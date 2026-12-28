@@ -518,9 +518,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       e.preventDefault();
       cancelCameraAnim();
       if (e.ctrlKey || e.metaKey) {
+        if (Date.now() < pinchCooldownUntil) return;
         const factor = Math.max(0.8, Math.min(1.25, Math.exp(-e.deltaY * 0.0085)));
         const next = scale * factor;
-        if (next < SEMANTIC_ZOOM_OUT && e.deltaY > 0 && Date.now() > pinchCooldownUntil) {
+        if (next < SEMANTIC_ZOOM_OUT && e.deltaY > 0) {
           pinchCooldownUntil = Date.now() + 450;
           userAdjusted = false;
           tx = 0;
@@ -562,9 +563,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   });
   viewportEl.addEventListener("gesturechange", (e) => {
     e.preventDefault();
+    if (Date.now() < pinchCooldownUntil) return;
     const gScale = /** @type {{ scale?: number }} */ (/** @type {unknown} */ (e)).scale ?? 1;
     const next = gestureBase * gScale;
-    if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && Date.now() > pinchCooldownUntil) {
+    if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT) {
       pinchCooldownUntil = Date.now() + 450;
       userAdjusted = false;
       tx = 0;
@@ -757,6 +759,14 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     getScale: () => scale,
     hasUserAdjusted: () => userAdjusted,
     syncToolMode,
+    /**
+     * Extends the board pinch cooldown window so residual trackpad inertia frames after pinching
+     * a drawer shut never punch through to zoom the board or jump to All lines.
+     * @param {number} [ms]
+     */
+    suppressPinch: (ms = 550) => {
+      pinchCooldownUntil = Math.max(pinchCooldownUntil, Date.now() + ms);
+    },
     /** @param {number} factor @param {boolean} [animate] */
     zoomBy: (factor, animate = true) => {
       const next = scale * factor;

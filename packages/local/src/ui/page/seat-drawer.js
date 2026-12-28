@@ -46,6 +46,7 @@ import {
   SENDING_UNAVAILABLE_MESSAGE,
   TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
+import { syncMessageJumpRail } from "./collab.js";
 import {
   applyInlineMentionCompletion,
   buildDrawerReferenceItems,
@@ -77,8 +78,10 @@ import {
   formatTranscriptTime,
   groupTranscriptTurns,
   hostCapabilities,
+  isAskQuestionTool,
   isSeat,
   normalizeTranscript,
+  parseAskQuestionPayload,
   resumeTranscript,
   SEAT_ABOUT_MAX,
   SEAT_TITLE_MAX,
@@ -101,7 +104,14 @@ import {
 import { isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
-import { quoted, renderPlainText, textElement, visible } from "./text.js";
+import {
+  quoted,
+  renderMarkdown,
+  renderPlainText,
+  stripMarkdownPlain,
+  textElement,
+  visible,
+} from "./text.js";
 import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -237,6 +247,10 @@ export function createSeatDrawerController(deps) {
   let linkConfirmKeyHandler = null;
   /** @type {Map<string, string>} */
   const draftsBySeat = new Map();
+  /** @type {Set<string>} */
+  const expandedReplyKeys = new Set();
+  /** @type {Map<string, Map<number, Set<string>>>} */
+  const askSelectionsByCard = new Map();
   /** @type {Map<string, Set<string>>} */
   const extraRecipientsBySeat = new Map();
   /**
@@ -1403,6 +1417,7 @@ export function createSeatDrawerController(deps) {
     } else {
       hintEl.textContent = draft.trim() === "" ? "" : backDraftNote;
     }
+    hintEl.hidden = hintEl.textContent === "";
 
     if (sentListEl !== null) {
       const { items, repliesById } = collectSentAndReplies(line, seat);
@@ -2412,6 +2427,8 @@ export function createSeatDrawerController(deps) {
     expandedFallbackKeys.clear();
     collapsedLiveEntries.clear();
     renderedFoldSteps.clear();
+    expandedReplyKeys.clear();
+    askSelectionsByCard.clear();
     lastRenderWasLive = false;
     transcriptReplaySynced = false;
     txRenderGen += 1;
@@ -3269,10 +3286,16 @@ export function createSeatDrawerController(deps) {
     const notice = el("drawer-tx-notice");
     const badge = el("drawer-tx-badge");
     const scopeEl = el("drawer-tx-scope");
+    const railEl = document.getElementById("drawer-tx-rail");
     if (seat === null) return;
+
+    const clearJumpRail = () => {
+      syncMessageJumpRail(document, list, railEl, []);
+    };
 
     const line = drawerLine();
     const o = drawerObject(line, seat);
+    const seatDisplayTitle = seatTitle(o, seat, page.localDevice);
     const isRemote =
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
@@ -3309,6 +3332,7 @@ export function createSeatDrawerController(deps) {
         t("span", "This host's adapter does not provide a session transcript."),
       );
       list.replaceChildren();
+      clearJumpRail();
       return;
     }
 
@@ -3329,6 +3353,7 @@ export function createSeatDrawerController(deps) {
         t("span", "Cross-user boundary (§6.2): transcripts of other users are not read."),
       );
       list.replaceChildren();
+      clearJumpRail();
       return;
     }
 
@@ -3373,6 +3398,7 @@ export function createSeatDrawerController(deps) {
       }
       notice.replaceChildren(...children);
       list.replaceChildren();
+      clearJumpRail();
       return;
     }
 
@@ -3473,11 +3499,241 @@ export function createSeatDrawerController(deps) {
     };
 
     /**
+     * Fills `#drawer-compose-input` with the user's selected option(s) from a structured
+     * `ask_question` card without ever sending automatically (Decision 0042).
+     * @param {import("./graph.js").AskQuestionItem[]} questions
+     * @param {Map<number, Set<string>>} selMap
+     */
+    const fillComposerFromAsk = (questions, selMap) => {
+      if (isForeign || page.queueSeat !== seat) return;
+      const curLine = drawerLine();
+      if (curLine === null) return;
+      const key = seatKey(curLine, seat);
+      /** @type {string[]} */
+      const linesOut = [];
+      for (let qi = 0; qi < questions.length; qi++) {
+        const picks = selMap.get(qi);
+        if (picks === undefined || picks.size === 0) continue;
+        const joined = [...picks].join(", ");
+        linesOut.push(questions.length > 1 ? `${qi + 1}. ${joined}` : joined);
+      }
+      const nextText = linesOut.join("\n");
+      draftsBySeat.set(key, nextText);
+      if (composeStatus?.kind === "error") composeStatus = null;
+      const inp = /** @type {HTMLTextAreaElement | null} */ (
+        document.getElementById("drawer-compose-input")
+      );
+      if (inp !== null) inp.value = nextText;
+      syncComposer();
+      if (inp !== null && !inp.disabled && typeof inp.focus === "function") inp.focus();
+    };
+
+    /**
+     * Builds a Drafting-Line structured question card for `ask_question` / `AskUserQuestion`.
+     * @param {import("./graph.js").TranscriptAskSegment} seg
+     */
+    const buildAskQuestionCard = (seg) => {
+      const parsed = parseAskQuestionPayload(seg.entry.text);
+      const timeStr = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
+
+      if (seg.answered) {
+        const det = document.createElement("details");
+        det.className = "tx-ask-card is-answered";
+        det.setAttribute("data-ask-id", seg.id);
+        const sum = document.createElement("summary");
+        sum.className = "tx-ask-answered-sum";
+        sum.append(t("span", "Answered", { className: "tx-ask-badge is-answered mono" }));
+        const firstQ = parsed?.[0]?.question ?? seg.entry.text.trim();
+        const snip = firstQ.length > 72 ? `${firstQ.slice(0, 71)}…` : firstQ;
+        sum.append(t("span", snip || "Question", { className: "tx-ask-answered-q" }));
+        if (timeStr !== "") sum.append(t("span", timeStr, { className: "tx-at" }));
+        det.append(sum);
+
+        const body = document.createElement("div");
+        body.className = "tx-ask-answered-body";
+        if (parsed !== null) {
+          parsed.forEach((q, qi) => {
+            const qBox = document.createElement("div");
+            qBox.className = "tx-ask-q";
+            const qHead = document.createElement("div");
+            qHead.className = "tx-ask-q-head";
+            if (parsed.length > 1) {
+              qHead.append(
+                t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }),
+              );
+            }
+            if (q.header !== "") {
+              qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
+            }
+            if (qHead.childNodes.length > 0) qBox.append(qHead);
+            qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
+            if (q.options.length > 0) {
+              const ul = document.createElement("ul");
+              ul.className = "tx-ask-opts is-readonly";
+              q.options.forEach((opt, oi) => {
+                const li = document.createElement("li");
+                li.className = "tx-ask-opt-ro";
+                li.append(
+                  t("span", `${oi + 1}.`, { className: "tx-ask-opt-num mono" }),
+                  t("span", opt.label),
+                );
+                if (opt.recommended) {
+                  li.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
+                }
+                ul.append(li);
+              });
+              qBox.append(ul);
+            }
+            body.append(qBox);
+          });
+        } else {
+          body.append(renderPlainText(document, seg.entry.text, { className: "tx-ask-fallback" }));
+        }
+        if (seg.answerText !== null && seg.answerText !== "") {
+          const ans = document.createElement("div");
+          ans.className = "tx-ask-answer-row";
+          ans.append(
+            t("span", "Response", { className: "tx-ask-idx mono" }),
+            t("span", seg.answerText, { className: "tx-ask-answer-txt", multiline: true }),
+          );
+          body.append(ans);
+        }
+        det.append(body);
+        return det;
+      }
+
+      const card = document.createElement("div");
+      card.className = "tx-ask-card is-pending";
+      card.setAttribute("data-ask-id", seg.id);
+      const top = document.createElement("div");
+      top.className = "tx-ask-top";
+      top.append(
+        t(
+          "span",
+          parsed !== null && parsed.length > 1 ? `QUESTIONS · ${parsed.length}` : "QUESTION",
+          { className: "tx-ask-badge mono" },
+        ),
+      );
+      if (timeStr !== "") top.append(t("span", timeStr, { className: "tx-at" }));
+      card.append(top);
+
+      if (parsed === null) {
+        card.append(renderPlainText(document, seg.entry.text, { className: "tx-ask-fallback" }));
+        return card;
+      }
+
+      let selMap = askSelectionsByCard.get(seg.id);
+      if (selMap === undefined) {
+        selMap = new Map();
+        askSelectionsByCard.set(seg.id, selMap);
+      }
+
+      parsed.forEach((q, qi) => {
+        const qBox = document.createElement("div");
+        qBox.className = "tx-ask-q";
+        const qHead = document.createElement("div");
+        qHead.className = "tx-ask-q-head";
+        if (parsed.length > 1) {
+          qHead.append(t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }));
+        }
+        if (q.header !== "") {
+          qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
+        }
+        if (q.multiSelect) {
+          qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
+        }
+        if (qHead.childNodes.length > 0) qBox.append(qHead);
+        qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
+
+        if (q.options.length > 0) {
+          const optsWrap = document.createElement("div");
+          optsWrap.className = "tx-ask-opts";
+          /** @type {HTMLButtonElement[]} */
+          const optBtns = [];
+          const pickedSet = selMap.get(qi) ?? new Set();
+
+          const syncBtnStates = () => {
+            const curSet = selMap.get(qi);
+            optBtns.forEach((b) => {
+              const lbl = b.dataset["askOption"] ?? "";
+              const on = curSet?.has(lbl) === true;
+              b.classList?.toggle("is-picked", on);
+              b.setAttribute("aria-pressed", String(on));
+            });
+          };
+
+          q.options.forEach((opt, oi) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `tx-ask-opt${pickedSet.has(opt.label) ? " is-picked" : ""}`;
+            btn.dataset["askOption"] = opt.label;
+            btn.setAttribute("data-ask-q", String(qi));
+            btn.setAttribute("data-ask-opt", String(oi));
+            btn.setAttribute("aria-pressed", String(pickedSet.has(opt.label)));
+            btn.disabled = isForeign;
+
+            btn.append(t("span", String(oi + 1), { className: "tx-ask-opt-num mono" }));
+            const main = document.createElement("span");
+            main.className = "tx-ask-opt-main";
+            const line1 = document.createElement("span");
+            line1.className = "tx-ask-opt-top";
+            line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
+            if (opt.recommended) {
+              line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
+            }
+            main.append(line1);
+            if (opt.description !== "") {
+              main.append(t("span", opt.description, { className: "tx-ask-opt-desc" }));
+            }
+            btn.append(main);
+            btn.addEventListener("click", () => {
+              if (isForeign) return;
+              let cur = selMap.get(qi);
+              if (cur === undefined) {
+                cur = new Set();
+                selMap.set(qi, cur);
+              }
+              if (q.multiSelect) {
+                if (cur.has(opt.label)) cur.delete(opt.label);
+                else cur.add(opt.label);
+              } else if (cur.has(opt.label)) {
+                cur.clear();
+              } else {
+                cur.clear();
+                cur.add(opt.label);
+              }
+              syncBtnStates();
+              fillComposerFromAsk(parsed, selMap);
+            });
+            optBtns.push(btn);
+            optsWrap.append(btn);
+          });
+          qBox.append(optsWrap);
+        }
+        card.append(qBox);
+      });
+
+      if (!isForeign) {
+        card.append(
+          t(
+            "p",
+            "Click an option to fill the message box — nothing is sent until you press Send.",
+            {
+              className: "tx-ask-foot",
+            },
+          ),
+        );
+      }
+      return card;
+    };
+
+    /**
      * @param {import("./graph.js").TranscriptItem} entry
      * @param {string} [overrideKind]
      * @param {string} [extraCls]
+     * @param {{ isLatestTurn?: boolean }} [entryOpts]
      */
-    const buildEntryNode = (entry, overrideKind, extraCls = "") => {
+    const buildEntryNode = (entry, overrideKind, extraCls = "", entryOpts = {}) => {
       const k = overrideKind ?? entry.kind;
       const isUser = k === "user";
       const isBatolin = k === "batolin";
@@ -3550,7 +3806,42 @@ export function createSeatDrawerController(deps) {
         });
         head.append(cpBtn);
       }
-      if (entry.kind === "assistant") {
+      if (entry.kind === "assistant" && !extraCls.includes("is-nested")) {
+        const isLatestTurn = entryOpts.isLatestTurn === true;
+        const replyKey = `${line ?? ""}|${seat}|${entry.at}|${entry.text.length}|${entry.text.slice(0, 48)}`;
+        row.append(
+          head,
+          renderMarkdown(document, entry.text, {
+            className: "tx-body",
+            collapsible: true,
+            expanded: expandedReplyKeys.has(replyKey),
+            compactClamp: !isLatestTurn,
+            collapseLines: isLatestTurn ? 24 : 10,
+            collapseChars: isLatestTurn ? 1800 : 520,
+            onToggleExpand: (nextExpanded) => {
+              if (nextExpanded) expandedReplyKeys.add(replyKey);
+              else expandedReplyKeys.delete(replyKey);
+              if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
+                list.dispatchEvent(new Event("scroll"));
+              }
+            },
+            onCopy: (txt, btn) => deps.copyText(txt, btn),
+            ...(!isForeign
+              ? {
+                  canOpenExternalLink: (url) => parseSafeLinkUrl(url) !== null,
+                  onExternalLink: (url, label) => {
+                    const safe = parseSafeLinkUrl(url);
+                    if (safe === null) return;
+                    openLinkConfirm(
+                      { url: safe.url, host: safe.host, label },
+                      { seat, line: line ?? "", title: seatDisplayTitle },
+                    );
+                  },
+                }
+              : {}),
+          }),
+        );
+      } else if (entry.kind === "assistant") {
         row.append(head, renderPlainText(document, entry.text, { className: "tx-body" }));
       } else {
         row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
@@ -3612,6 +3903,9 @@ export function createSeatDrawerController(deps) {
             if (usingLiveEntries && !transcriptReplaySynced) collapsedLiveEntries.add(e);
           }
         }
+        if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
+          list.dispatchEvent(new Event("scroll"));
+        }
       });
       const sum = document.createElement("summary");
       sum.className = "tx-fold-sum";
@@ -3645,12 +3939,16 @@ export function createSeatDrawerController(deps) {
 
     /** @type {HTMLLIElement[]} */
     const items = [];
+    /** @type {import("./collab.js").MessageRailAnchor[]} */
+    const railAnchors = [];
 
     if (filter === "chat") {
       for (let ti = 0; ti < turns.length; ti++) {
         const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const isLatestTurn = ti === turns.length - 1;
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
+        turnLi.setAttribute("data-turn-id", turn.id);
         let hasItems = false;
         if (turn.prompt !== null) {
           turnLi.append(buildEntryNode(turn.prompt));
@@ -3660,27 +3958,48 @@ export function createSeatDrawerController(deps) {
           if (seg.type === "fold") {
             turnLi.append(buildActivityFold(seg));
             hasItems = true;
+          } else if (seg.type === "ask_question") {
+            turnLi.append(buildAskQuestionCard(seg));
+            hasItems = true;
           } else if (seg.type === "gap") {
             turnLi.append(buildEntryNode(seg.entry, "unknown"));
             hasItems = true;
           } else if (seg.type === "promoted") {
-            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted"));
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted", { isLatestTurn }));
             hasItems = true;
           } else {
-            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final"));
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final", { isLatestTurn }));
             hasItems = true;
           }
         }
         if (
-          ti === turns.length - 1 &&
+          isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
+          turn.askQuestions.every((a) => a.answered) &&
           waitingFor !== ""
         ) {
           turnLi.append(buildWaitingRow(waitingFor));
           hasItems = true;
         }
-        if (hasItems) items.push(turnLi);
+        if (hasItems) {
+          items.push(turnLi);
+          railAnchors.push({
+            key: turn.id,
+            el: turnLi,
+            preview: stripMarkdownPlain(
+              turn.prompt?.text ||
+                turn.finalReply?.text ||
+                turn.promotedReply?.text ||
+                turn.askQuestions[0]?.entry.text ||
+                "",
+            ),
+            time: formatTranscriptTime(
+              turn.prompt?.at || turn.finalReply?.at || turn.raw[0]?.at || "",
+            ),
+            isAsk: turn.askQuestions.some((a) => !a.answered),
+          });
+        }
       }
       if (usingLiveEntries && transcriptReplaySynced && expandedFallbackKeys.size > 0) {
         expandedFallbackKeys.clear();
@@ -3705,18 +4024,27 @@ export function createSeatDrawerController(deps) {
     } else {
       for (let ti = 0; ti < turns.length; ti++) {
         const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const isLatestTurn = ti === turns.length - 1;
+        const askByEntry = new Map(turn.askQuestions.map((a) => [a.entry, a]));
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
+        turnLi.setAttribute("data-turn-id", turn.id);
         let hasItems = false;
         if (turn.prompt !== null) {
           turnLi.append(buildEntryNode(turn.prompt));
           hasItems = true;
         }
         for (const entry of turn.raw) {
-          if (entry === turn.finalReply) {
-            turnLi.append(buildEntryNode(entry, "assistant", "is-final"));
+          const askSeg =
+            entry.kind === "tool_call" && isAskQuestionTool(entry.tool)
+              ? askByEntry.get(entry)
+              : undefined;
+          if (askSeg !== undefined) {
+            turnLi.append(buildAskQuestionCard(askSeg));
+          } else if (entry === turn.finalReply) {
+            turnLi.append(buildEntryNode(entry, "assistant", "is-final", { isLatestTurn }));
           } else if (entry === turn.promotedReply) {
-            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted"));
+            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted", { isLatestTurn }));
           } else if (entry.kind === "unknown") {
             turnLi.append(buildEntryNode(entry, "unknown"));
           } else if (entry.kind === "assistant") {
@@ -3727,15 +4055,29 @@ export function createSeatDrawerController(deps) {
           hasItems = true;
         }
         if (
-          ti === turns.length - 1 &&
+          isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
+          turn.askQuestions.every((a) => a.answered) &&
           waitingFor !== ""
         ) {
           turnLi.append(buildWaitingRow(waitingFor));
           hasItems = true;
         }
-        if (hasItems) items.push(turnLi);
+        if (hasItems) {
+          items.push(turnLi);
+          railAnchors.push({
+            key: turn.id,
+            el: turnLi,
+            preview: stripMarkdownPlain(
+              turn.prompt?.text || turn.finalReply?.text || turn.promotedReply?.text || "",
+            ),
+            time: formatTranscriptTime(
+              turn.prompt?.at || turn.finalReply?.at || turn.raw[0]?.at || "",
+            ),
+            isAsk: turn.askQuestions.some((a) => !a.answered),
+          });
+        }
       }
     }
 
@@ -3751,12 +4093,14 @@ export function createSeatDrawerController(deps) {
         ),
       );
       list.replaceChildren();
+      clearJumpRail();
       return;
     }
 
     notice.hidden = true;
     notice.replaceChildren();
     list.replaceChildren(...items);
+    syncMessageJumpRail(document, list, railEl, railAnchors);
 
     if (renderOpts.forceScrollBottom || wasNearBottom) {
       requestAnimationFrame(() => {

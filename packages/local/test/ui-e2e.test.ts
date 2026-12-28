@@ -5868,6 +5868,531 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders rich Markdown transcripts, long-reply clamping, ask_question cards (0042), right jump rail, unwrapped header/composer layout, and trackpad pinch-to-collapse", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const answeredAsk = JSON.stringify({
+        questions: [
+          {
+            question: "Should we preserve existing fold persistence across reconnects?",
+            options: ["(Recommended) Yes, keep fold state", "Reset folds on reconnect"],
+          },
+        ],
+      });
+      const pendingAsk = JSON.stringify({
+        questions: [
+          {
+            header: "Rollout",
+            question: "Which target should receive this release build first?",
+            options: ["(Recommended) Desktop app local bundle", "Web UI preview only"],
+            is_multi_select: false,
+          },
+          {
+            header: "Checks",
+            question: "Which verification items should stay attached to the handoff?",
+            multiSelect: true,
+            options: [
+              {
+                label: "2x Retina screenshots",
+                description: "Header, Markdown, ask card, composer hint",
+              },
+              { label: "merge-tree check", description: "Verify clean merge with open UI PRs" },
+            ],
+          },
+        ],
+      });
+      const longMarkdownReply = [
+        "## Transcript upgrade summary",
+        "",
+        "Completed **pure-DOM Markdown rendering** with `visible()` escaping, ~~raw HTML~~ disabled, and copy-only file chips:",
+        "",
+        "- Updated [seat-drawer.js](file:///Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L120) and [text.js](file:///Users/admin/repo/packages/local/src/ui/page/text.js#L290)",
+        "- Linked handover [session](conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25)",
+        "- Reference spec: [Batolin Release Guide](https://docs.example.com/release)",
+        "",
+        "> External links remain behind the 0048 confirmation dialog and never navigate directly.",
+        "",
+        "| Area | Status | Notes |",
+        "| --- | --- | --- |",
+        "| Markdown renderer | Done | Pure DOM, zero innerHTML |",
+        "| Jump rail | Done | Reuses roving tabindex rail |",
+        "",
+        "```ts",
+        "export function clampOlderReply(lines: number): boolean {",
+        "  return lines > 10;",
+        "}",
+        "```",
+        "",
+        "Additional verification notes:",
+        "1. Confirmed single-line tab labels and pinned top-right close button.",
+        "2. Confirmed composer hint occupies its own row above the Send button.",
+        "3. Confirmed pinch-to-collapse suppresses residual canvas zoom inertia.",
+      ].join("\n");
+
+      const mockEntries = [
+        {
+          at: "2026-12-28T09:00:00Z",
+          kind: "user",
+          text: "Upgrade the seat drawer transcript readability and Markdown rendering.",
+        },
+        {
+          at: "2026-12-28T09:00:02Z",
+          kind: "assistant",
+          text: "Inspecting seat-drawer.js, text.js, and app.css to map all header and transcript constraints.",
+        },
+        {
+          at: "2026-12-28T09:00:03Z",
+          kind: "tool_call",
+          tool: "read_file",
+          text: "packages/local/src/ui/page/seat-drawer.js",
+        },
+        { at: "2026-12-28T09:00:04Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:00:05Z",
+          kind: "tool_call",
+          tool: "edit_file",
+          text: "packages/local/src/ui/page/text.js",
+        },
+        { at: "2026-12-28T09:00:06Z", kind: "tool_result", tool: "edit_file", text: "ok" },
+        { at: "2026-12-28T09:00:10Z", kind: "assistant", text: longMarkdownReply },
+        {
+          at: "2026-12-28T09:05:00Z",
+          kind: "user",
+          text: "Check fold persistence across live stream reconnects.",
+        },
+        { at: "2026-12-28T09:05:02Z", kind: "tool_call", tool: "ask_question", text: answeredAsk },
+        {
+          at: "2026-12-28T09:05:15Z",
+          kind: "tool_result",
+          tool: "ask_question",
+          text: "Yes, keep fold state",
+        },
+        {
+          at: "2026-12-28T09:05:22Z",
+          kind: "assistant",
+          text: "Kept expanded fold keys and added `expandedReplyKeys` so expanded long replies stay open during live transcript updates.",
+        },
+        {
+          at: "2026-12-28T09:10:00Z",
+          kind: "user",
+          text: "Prepare the release bundle and confirm rollout scope.",
+        },
+        {
+          at: "2026-12-28T09:10:02Z",
+          kind: "tool_call",
+          tool: "read_file",
+          text: "packages/local/package.json",
+        },
+        { at: "2026-12-28T09:10:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:10:05Z",
+          kind: "assistant",
+          text: "Build and 230 unit tests are green. Need your confirmation on the rollout options below.",
+        },
+        {
+          at: "2026-12-28T09:10:06Z",
+          kind: "tool_call",
+          tool: "default_api:ask_question",
+          text: pendingAsk,
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const mockEntries = ${JSON.stringify(mockEntries)};
+          window.__publishCalls = [];
+          window.__failNextPublish = false;
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (typeof init?.body === "string") {
+              try {
+                const parsed = JSON.parse(init.body);
+                if (parsed?.op === "msg.publish") {
+                  window.__publishCalls.push(parsed.params);
+                  if (window.__failNextPublish) {
+                    window.__failNextPublish = false;
+                    return new Response(
+                      JSON.stringify({
+                        ok: false,
+                        error: {
+                          code: "unavailable",
+                          message: "Could not deliver right now because the seat process is restarting; your draft is kept below.",
+                        },
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+              } catch {}
+            }
+            return origFetch(input, init);
+          };
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "copy") {
+                  const ws = this;
+                  setTimeout(() => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: m.id, result: null }),
+                    }));
+                    for (const entry of mockEntries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: m.id, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: m.id, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"copy\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("copy")',
+      );
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-ask-card.is-pending") !== null && document.querySelector("#drawer-tx-list .md-expand-btn") !== null',
+      );
+      await new Promise((r) => setTimeout(r, 260));
+
+      // 1. Header tabs stay single-line & top-right close button stays fully inside drawer bounds
+      const headerAudit = await cdp.eval<{
+        ovHeight: number;
+        txHeight: number;
+        badgeText: string;
+        closeInside: boolean;
+        closeWidth: number;
+        drawerRight: number;
+        closeRight: number;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
+        const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
+        const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
+        const badge = document.getElementById("drawer-tx-badge");
+        const close = document.getElementById("drawer-close").getBoundingClientRect();
+        return {
+          ovHeight: Math.round(ov.height),
+          txHeight: Math.round(tx.height),
+          badgeText: (badge?.textContent ?? "").trim(),
+          closeInside: close.right <= drawer.right - 2 && close.left >= drawer.left,
+          closeWidth: Math.round(close.width),
+          drawerRight: Math.round(drawer.right),
+          closeRight: Math.round(close.right),
+        };
+      })()`);
+      assert.ok(headerAudit.ovHeight <= 34, `Overview tab wrapped: ${headerAudit.ovHeight}px`);
+      assert.ok(headerAudit.txHeight <= 34, `Transcript tab wrapped: ${headerAudit.txHeight}px`);
+      assert.equal(headerAudit.badgeText, "16");
+      assert.equal(headerAudit.closeInside, true, `close clipped: ${JSON.stringify(headerAudit)}`);
+      assert.ok(headerAudit.closeWidth >= 26, `close button squished: ${headerAudit.closeWidth}px`);
+
+      // 2. Markdown rendering, clamping, zero <a> tags, file/session chips, and jump rail
+      const mdAudit = await cdp.eval<{
+        anchorCount: number;
+        headingCount: number;
+        codeBlockCount: number;
+        tableCount: number;
+        fileChipTexts: string[];
+        clampedCount: number;
+        expandLabel: string;
+        answeredAskCount: number;
+        pendingAskCount: number;
+        pendingInsideFold: boolean;
+        railHidden: boolean;
+        railDotCount: number;
+        railAskDotCount: number;
+        copyClearOfRail: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const rail = document.getElementById("drawer-tx-rail");
+        const railRect = rail.getBoundingClientRect();
+        const copyBtn = list.querySelector(".tx-copy-btn");
+        const copyRect = copyBtn ? copyBtn.getBoundingClientRect() : null;
+        return {
+          anchorCount: list.querySelectorAll("a").length,
+          headingCount: list.querySelectorAll(".md-h").length,
+          codeBlockCount: list.querySelectorAll(".md-code-wrap").length,
+          tableCount: list.querySelectorAll("table.md-table").length,
+          fileChipTexts: Array.from(list.querySelectorAll(".md-file-chip")).map((b) => b.textContent ?? ""),
+          clampedCount: list.querySelectorAll(".md-content.is-clamped").length,
+          expandLabel: list.querySelector(".md-expand-btn")?.textContent ?? "",
+          answeredAskCount: list.querySelectorAll("details.tx-ask-card.is-answered").length,
+          pendingAskCount: list.querySelectorAll(".tx-ask-card.is-pending").length,
+          pendingInsideFold: list.querySelector("details.tx-fold .tx-ask-card.is-pending") !== null,
+          railHidden: rail.hidden,
+          railDotCount: rail.querySelectorAll(".tx-rail-dot").length,
+          railAskDotCount: rail.querySelectorAll(".tx-rail-dot.is-ask").length,
+          copyClearOfRail: copyRect === null || rail.hidden || copyRect.right <= railRect.left + 2,
+        };
+      })()`);
+      assert.equal(mdAudit.anchorCount, 0, "Markdown transcript must never emit direct <a> tags");
+      assert.equal(mdAudit.headingCount, 1);
+      assert.equal(mdAudit.codeBlockCount, 1);
+      assert.equal(mdAudit.tableCount, 1);
+      assert.deepEqual(mdAudit.fileChipTexts, ["seat-drawer.js#L120", "text.js#L290", "session"]);
+      assert.equal(mdAudit.clampedCount, 1, "older long reply must clamp initially");
+      assert.match(mdAudit.expandLabel, /^Show full reply \(\d+ lines\)$/);
+      assert.equal(mdAudit.answeredAskCount, 1);
+      assert.equal(mdAudit.pendingAskCount, 1);
+      assert.equal(
+        mdAudit.pendingInsideFold,
+        false,
+        "pending ask_question must never be buried inside fold",
+      );
+      assert.equal(
+        mdAudit.railHidden,
+        false,
+        "jump rail must appear when multi-turn transcript overflows",
+      );
+      assert.equal(mdAudit.railDotCount, 3);
+      assert.equal(mdAudit.railAskDotCount, 1);
+      assert.equal(
+        mdAudit.copyClearOfRail,
+        true,
+        "transcript action buttons must not collide with jump rail",
+      );
+
+      // Scroll to top of Turn 1 and capture 2x screenshot showing header, Markdown, file chips, clamp button, jump rail
+      await cdp.eval('document.getElementById("drawer-tx-list").scrollTop = 0');
+      await new Promise((r) => setTimeout(r, 120));
+      await cdp.screenshot("drawer-tx-full");
+
+      // Expand older clamped reply & capture expanded Markdown (blockquote, GFM table, code block), then verify 0048 confirm dialog
+      await cdp.click("#drawer-tx-list .md-expand-btn");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .md-content.is-clamped") === null',
+      );
+      await cdp.eval(`(() => {
+        const tbl = document.querySelector("#drawer-tx-list table.md-table");
+        if (tbl) tbl.scrollIntoView({ block: "center" });
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      await cdp.screenshot("drawer-tx-markdown-expanded");
+      await cdp.click("#drawer-tx-list .md-ext-link");
+      await cdp.waitFor('!document.getElementById("link-confirm-sheet").hidden');
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor('document.getElementById("link-confirm-sheet").hidden');
+
+      // 3. Click ask_question options (single-select + multi-select): fills composer WITHOUT sending (0042)
+      await cdp.eval(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        list.scrollTop = list.scrollHeight;
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]',
+      );
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="1"][data-ask-opt="0"]',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-compose-input")?.value ?? "").includes("Desktop app local bundle")',
+      );
+      const askFillAudit = await cdp.eval<{
+        draft: string;
+        sendDisabled: boolean;
+        publishCalls: number;
+      }>(`(() => ({
+        draft: document.getElementById("drawer-compose-input").value,
+        sendDisabled: document.getElementById("drawer-compose-send").disabled,
+        publishCalls: window.__publishCalls.length,
+      }))()`);
+      assert.ok(askFillAudit.draft.includes("Desktop app local bundle"));
+      assert.ok(askFillAudit.draft.includes("2x Retina screenshots"));
+      assert.equal(askFillAudit.sendDisabled, false);
+      assert.equal(
+        askFillAudit.publishCalls,
+        0,
+        "Decision 0042: clicking ask_question options must never auto-send",
+      );
+
+      // 4. Trigger a long real #drawer-compose-hint and verify it sits on its own row without wrapping Send
+      await cdp.eval("window.__failNextPublish = true");
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-compose-hint").hidden && (document.getElementById("drawer-compose-hint").textContent ?? "").includes("Could not deliver right now")',
+      );
+      await new Promise((r) => setTimeout(r, 120));
+      const composerAudit = await cdp.eval<{
+        hintHidden: boolean;
+        hintAboveFoot: boolean;
+        sendAlignedWithAttach: boolean;
+        sendTop: number;
+        attachTop: number;
+      }>(`(() => {
+        const hint = document.getElementById("drawer-compose-hint");
+        const foot = document.querySelector("#drawer-composer .drawer-compose-foot");
+        const send = document.getElementById("drawer-compose-send");
+        const attach = document.getElementById("drawer-compose-attach");
+        const hr = hint.getBoundingClientRect();
+        const fr = foot.getBoundingClientRect();
+        const sr = send.getBoundingClientRect();
+        const ar = attach.getBoundingClientRect();
+        return {
+          hintHidden: hint.hidden,
+          hintAboveFoot: hr.bottom <= fr.top + 2,
+          sendAlignedWithAttach: Math.abs(sr.top - ar.top) <= 6,
+          sendTop: Math.round(sr.top),
+          attachTop: Math.round(ar.top),
+        };
+      })()`);
+      assert.equal(composerAudit.hintHidden, false);
+      assert.equal(
+        composerAudit.hintAboveFoot,
+        true,
+        "compose hint must render on its own dedicated row above footer",
+      );
+      assert.equal(
+        composerAudit.sendAlignedWithAttach,
+        true,
+        `Send wrapped onto second line: ${JSON.stringify(composerAudit)}`,
+      );
+      await cdp.screenshot("drawer-tx-ask-and-hint");
+
+      // 5. Narrow viewport (960x780 @ 2x) check: header tabs & close button still crisp with zero clipping
+      await cdp.eval('const r = document.getElementById("now-receipt"); if (r) r.hidden = true;');
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 960,
+        height: 780,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 140));
+      const narrowAudit = await cdp.eval<{
+        ovHeight: number;
+        txHeight: number;
+        closeInside: boolean;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
+        const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
+        const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
+        const close = document.getElementById("drawer-close").getBoundingClientRect();
+        return {
+          ovHeight: Math.round(ov.height),
+          txHeight: Math.round(tx.height),
+          closeInside: close.right <= drawer.right - 2 && close.width >= 26,
+        };
+      })()`);
+      assert.ok(
+        narrowAudit.ovHeight <= 34 && narrowAudit.txHeight <= 34,
+        `narrow header wrapped: ${JSON.stringify(narrowAudit)}`,
+      );
+      assert.equal(narrowAudit.closeInside, true, "narrow header clipped close button");
+      await cdp.screenshot("drawer-tx-narrow-header");
+
+      // Restore wide viewport for pinch-to-collapse checks
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 100));
+
+      // 6. Trackpad pinch-to-collapse on #seat-drawer + anti-bleed guard + #board-threads-drawer step-down
+      // 6a. Normal two-finger scroll must keep #seat-drawer open
+      await cdp.eval(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        list.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, ctrlKey: false, bubbles: true, cancelable: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'),
+        false,
+        "plain scroll wheel must not collapse seat drawer",
+      );
+
+      // 6b. Trackpad pinch-in closes #seat-drawer and blocks residual inertia from switching board to All lines
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        drawer.dispatchEvent(new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }));
+        // Immediate residual inertia frame hitting canvas stage right after drawer closes
+        const stage = document.getElementById("canvas-stage");
+        stage.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, ctrlKey: true, bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      const constellationAfterPinch = await cdp.eval<boolean>(
+        'document.body.classList.contains("is-constellation") || !document.getElementById("constellation-view")?.hidden',
+      );
+      assert.equal(
+        constellationAfterPinch,
+        false,
+        "residual pinch inertia after closing seat drawer must not trigger All-lines constellation zoom-out",
+      );
+
+      // 6c. #board-threads-drawer pinch-out (Docked -> Expanded) and pinch-in (Expanded -> Docked -> Closed)
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
+      const startExpanded = await cdp.eval<boolean>(
+        'document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
+      );
+      if (startExpanded) {
+        await cdp.click("#board-threads-expand");
+        await cdp.waitFor(
+          '!document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
+        );
+      }
+      await cdp.eval(`(() => {
+        const btd = document.getElementById("board-threads-drawer");
+        btd.dispatchEvent(new WheelEvent("wheel", { deltaY: -22, ctrlKey: true, bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
+      );
+
+      await new Promise((r) => setTimeout(r, 450));
+      await cdp.eval(`(() => {
+        const btd = document.getElementById("board-threads-drawer");
+        btd.dispatchEvent(new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && !document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
+      );
+
+      await new Promise((r) => setTimeout(r, 450));
+      await cdp.eval(`(() => {
+        const btd = document.getElementById("board-threads-drawer");
+        btd.dispatchEvent(new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows local-seat 24h summary in Seat Drawer, separates while free vs waited for a turn in Ops Stats, notes clamped 7d log horizon, and keeps collaborators unnamed (#897)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {

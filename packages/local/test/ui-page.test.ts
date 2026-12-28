@@ -197,7 +197,11 @@ import {
   reconcileStatusObjects,
   seatRow,
 } from "../src/ui/page/model.js";
-import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
+import {
+  bindDrawerPinchGesture,
+  hideOverlaySurface,
+  showOverlaySurface,
+} from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
   evaluateLiveNudges,
@@ -256,7 +260,14 @@ import {
   STATS_MAX_AGE_MS,
   STATS_UNSUPPORTED_NOTE,
 } from "../src/ui/page/stats-view.js";
-import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
+import {
+  formatDurationShort,
+  quoted,
+  renderMarkdown,
+  renderPlainText,
+  stripMarkdownPlain,
+  visible,
+} from "../src/ui/page/text.js";
 import {
   attentionItems,
   buildThreads,
@@ -3892,6 +3903,428 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
         "pre-toggle collapse on fallback must stay closed after returning to live",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders CSP-safe pure-DOM Markdown with copy-only file/conversation chips, guarded external links, jagged tables, and collapsible long replies", () => {
+    const dom = installFakeDom(["md-host"]);
+    try {
+      const copied: string[] = [];
+      const extClicks: Array<{ url: string; label: string }> = [];
+      const toggleEvents: boolean[] = [];
+
+      const longLines = Array.from({ length: 14 }, (_, idx) => `Line ${idx + 1}: detail item`);
+      const sampleMd = [
+        "## Summary with **bold**, *italic*, ~~strike~~, and `inline()`",
+        "",
+        "> Quoted note with bidi \u202e guard",
+        "",
+        "- See [seat-drawer.js](file:///Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42)",
+        "- Open [handoff](conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25)",
+        "- Docs: [Batolin Docs](https://docs.example.com/guide?ref=1)",
+        "- Localhost blocked: [loopback](http://127.0.0.1:4701/secret)",
+        "- Unsafe: [bad](javascript:alert(1))",
+        "",
+        "| Col A | Col B |",
+        "| --- | --- |",
+        "| r1c1 | r1c2 | extra-col |",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+        "",
+        ...longLines,
+      ].join("\n");
+
+      const rendered = renderMarkdown(dom.doc as never, sampleMd, {
+        className: "tx-body",
+        collapsible: true,
+        compactClamp: true,
+        collapseLines: 10,
+        collapseChars: 400,
+        onCopy: (txt) => copied.push(txt),
+        canOpenExternalLink: (url) => url.startsWith("https://docs.example.com/"),
+        onExternalLink: (url, label) => extClicks.push({ url, label }),
+        onToggleExpand: (next) => toggleEvents.push(next),
+      }) as unknown as FakeEl;
+
+      assert.equal(
+        dom.findAll(rendered, (n) => n.tag === "a").length,
+        0,
+        "renderMarkdown must never emit direct <a> tags",
+      );
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "h4").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "strong").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "em").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "del").length, 1);
+      assert.ok(dom.findAll(rendered, (n) => n.tag === "blockquote").length === 1);
+
+      // Bidi character inside blockquote must be escaped via visible()
+      const allText = dom
+        .findAll(rendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(allText.includes("⟨U+202E⟩"), "bidi override must render as visible mark");
+      assert.equal(allText.includes("\u202e"), false, "raw bidi control must not leak");
+
+      // File and conversation links become copy-only capsules
+      const chips = dom.findAll(rendered, (n) => n.className.includes("md-file-chip"));
+      assert.equal(chips.length, 2);
+      const fileChip = chips[0];
+      const convChip = chips[1];
+      assert.ok(fileChip !== undefined && convChip !== undefined);
+      assert.equal(
+        fileChip.attrs["data-copy-target"],
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42",
+      );
+      assert.equal(
+        dom.findAll(fileChip, () => true).some((n) => n.textContent.includes("seat-drawer.js#L42")),
+        true,
+      );
+      assert.equal(convChip.className.includes("is-conv"), true);
+      assert.equal(
+        convChip.attrs["data-copy-target"],
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+      );
+      fileChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      convChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+
+      // HTTPS link calls onExternalLink (0048 confirm dialog); javascript: is plain text only
+      const extBtns = dom.findAll(rendered, (n) => n.className.includes("md-ext-link"));
+      assert.equal(extBtns.length, 1, "only safe https link becomes an external-link button");
+      extBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(extClicks, [
+        { url: "https://docs.example.com/guide?ref=1", label: "Batolin Docs" },
+      ]);
+
+      // Jagged GFM table preserves all 3 columns (including extra-col)
+      const ths = dom.findAll(rendered, (n) => n.tag === "th");
+      const tds = dom.findAll(rendered, (n) => n.tag === "td");
+      assert.equal(ths.length, 3);
+      assert.equal(tds.length, 3);
+      assert.equal(
+        dom.findAll(rendered, () => true).some((n) => n.textContent.includes("extra-col")),
+        true,
+      );
+
+      // Fenced code block Copy button copies code body
+      const codeCopyBtn = dom.findAll(rendered, (n) => n.className === "md-code-copy")[0];
+      assert.ok(codeCopyBtn !== undefined);
+      codeCopyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, [
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42",
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+        "const answer = 42;",
+      ]);
+
+      // Long reply clamps initially and expands/collapses on button click
+      const contentDiv = dom.findAll(rendered, (n) => n.className.includes("md-content"))[0];
+      const expandBtn = dom.findAll(rendered, (n) => n.className === "md-expand-btn")[0];
+      assert.ok(contentDiv !== undefined && expandBtn !== undefined);
+      assert.equal(contentDiv.classList.contains("is-clamped"), true);
+      assert.equal(contentDiv.classList.contains("is-compact-clamp"), true);
+      assert.match(expandBtn.textContent, /^Show full reply \(\d+ lines\)$/);
+
+      expandBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.equal(contentDiv.classList.contains("is-clamped"), false);
+      assert.equal(expandBtn.textContent, "Collapse");
+      expandBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.equal(contentDiv.classList.contains("is-clamped"), true);
+      assert.deepEqual(toggleEvents, [true, false]);
+
+      // Plain text preview strips Markdown syntax cleanly
+      assert.equal(
+        stripMarkdownPlain("## **Done**: see [app.css](file:///a/app.css) and `sync()`"),
+        "Done: see app.css and sync()",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders ask_question cards outside folds, fills composer without auto-sending (0042), and hides empty compose hint", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const publishedCalls: unknown[] = [];
+      const pendingPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Which target branch should receive the fix?",
+            options: ["(Recommended) main", "release-0.4"],
+            is_multi_select: false,
+          },
+        ],
+      });
+      const answeredPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Include CSS polish?",
+            options: ["Yes", "No"],
+          },
+        ],
+      });
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "blocked",
+        host: "antigravity",
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "msg.publish") publishedCalls.push(params);
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      // Empty hint stays hidden so footer controls remain unobstructed
+      assert.equal(dom.el("drawer-compose-hint").hidden, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      page["transcriptEntries"] = [
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: answeredPayload,
+        },
+        { at: "2026-12-28T09:00:05Z", kind: "tool_result", tool: "ask_question", text: "Yes" },
+        { at: "2026-12-28T09:00:08Z", kind: "assistant", tool: null, text: "Cleaned up styles." },
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Prepare PR." },
+        { at: "2026-12-28T09:01:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:01:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: pendingPayload,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const answeredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered"),
+      );
+      assert.equal(answeredCards.length, 1, "answered ask_question must collapse as details card");
+
+      const pendingCards = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      );
+      assert.equal(pendingCards.length, 1, "pending ask_question must surface outside folds");
+      const pendingCard = pendingCards[0];
+      assert.ok(pendingCard !== undefined);
+      const optBtns = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(optBtns.length, 2);
+      assert.equal(
+        dom.findAll(pendingCard, (n) => n.className.includes("tx-ask-rec")).length,
+        1,
+        "recommended badge must render on (Recommended) option",
+      );
+
+      // Clicking an option fills #drawer-compose-input & enables Send, but NEVER calls msg.publish (0042)
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(dom.el("drawer-compose-send").disabled, false);
+      assert.deepEqual(
+        publishedCalls,
+        [],
+        "clicking an ask_question option must never auto-send msg.publish",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("binds trackpad pinch-to-collapse for Chromium wheel+ctrl and macOS WKWebView gesture events while ignoring ordinary scroll", () => {
+    const dom = installFakeDom(["pinch-drawer"]);
+    try {
+      const drawer = dom.el("pinch-drawer");
+      const target = drawer as unknown as FakeEl & {
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
+      };
+      target.removeEventListener = (ev, fn) => {
+        const arr = drawer.listeners[ev];
+        if (arr === undefined) return;
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      };
+
+      let open = true;
+      let canExpand = true;
+      let pinchInCount = 0;
+      let pinchOutCount = 0;
+      const cleanup = bindDrawerPinchGesture(target as never, {
+        isOpen: () => open,
+        onPinchIn: () => {
+          pinchInCount += 1;
+        },
+        onPinchOut: () => {
+          pinchOutCount += 1;
+        },
+        canPinchOut: () => canExpand,
+        cooldownMs: 0,
+      });
+
+      const onWheel = drawer.listeners["wheel"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureStart = drawer.listeners["gesturestart"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureChange = drawer.listeners["gesturechange"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureEnd = drawer.listeners["gestureend"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      assert.ok(onWheel && onGestureStart && onGestureChange && onGestureEnd);
+
+      // 1. Plain two-finger scroll (no ctrlKey/metaKey) passes through untouched
+      let prevented = false;
+      onWheel({
+        ctrlKey: false,
+        metaKey: false,
+        deltaY: 60,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(prevented, false);
+      assert.equal(pinchInCount, 0);
+
+      // 2. Chromium trackpad pinch-in (ctrlKey + positive deltaY) triggers onPinchIn past 0.85
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: 20,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(prevented, true);
+      assert.equal(pinchInCount, 1);
+
+      // 3. Chromium trackpad pinch-out (ctrlKey + negative deltaY) triggers onPinchOut past 1.18
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: -20,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+      assert.equal(pinchOutCount, 1);
+
+      // 4. macOS Safari / WKWebView native gesture events trigger onPinchIn and spring back on early release
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 0.92, preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchInCount, 1, "shallow pinch must not collapse yet");
+      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(drawer.style["transform"], "");
+
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 0.8, preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchInCount, 2, "WKWebView gesturechange < 0.85 must trigger onPinchIn");
+
+      // 5. Disabled when drawer is closed or canPinchOut is false
+      canExpand = false;
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 1.3, preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchOutCount, 1, "pinch-out must respect canPinchOut()");
+
+      open = false;
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: 25,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+      assert.equal(pinchInCount, 2, "closed drawer must ignore pinch events");
+
+      cleanup();
+      assert.equal(drawer.listeners["wheel"]?.length ?? 0, 0);
+      assert.equal(drawer.listeners["gesturechange"]?.length ?? 0, 0);
     } finally {
       dom.restore();
     }
