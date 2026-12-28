@@ -213,6 +213,7 @@ import {
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
+import { renderPermissionInspector } from "../src/ui/page/perm-inspector.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
@@ -22185,6 +22186,316 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           beforeLiveBurst + 1,
           "coalesced 7d refresh fires once after pause",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("cross-user open gates and permission lens DOM (#1101)", () => {
+    it("draws zero airlocks without open, preserves owner+peer gates on collaborator view, and enforces unidirectional permission lens", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+        "perm-inspector",
+      ]);
+      try {
+        const rulesClosed = { version: 3 };
+        const rulesOpen = {
+          version: 3,
+          grants: [
+            { user: "lan:alice", seats: ["alice-desk", "alice-secret"] },
+            { user: "lan:bob", seats: ["bob-qa"] },
+          ],
+          open: [
+            {
+              from: { match: ["dev"] },
+              to: { user: "lan:alice", match: ["alice-desk"] },
+              deliver: "turn",
+            },
+            {
+              from: { user: "lan:alice", match: [{ prefix: "alice-" }] },
+              to: { match: ["dev"] },
+            },
+            {
+              from: { user: "lan:bob", match: ["bob-qa"] },
+              to: { user: "lan:alice", match: ["alice-desk"] },
+            },
+          ],
+        };
+        const aliceCollabView = {
+          version: 3,
+          grants: [{ user: "lan:alice", seats: ["alice-desk", "alice-secret"] }],
+          open: rulesOpen.open,
+        };
+
+        const josephSeats = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              user: "lan:joseph",
+              device_name: "joseph-mac",
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          [
+            "hiddenowner",
+            {
+              seat: "hiddenowner",
+              user: "lan:joseph",
+              device_name: "joseph-mac",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+          [
+            "alice-desk",
+            {
+              seat: "alice-desk",
+              user: "lan:alice",
+              device_name: null,
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "alice-secret",
+            {
+              seat: "alice-secret",
+              user: "lan:alice",
+              device_name: null,
+              state: "idle",
+              instance: "i4",
+            },
+          ],
+          [
+            "bob-qa",
+            {
+              seat: "bob-qa",
+              user: "lan:bob",
+              device_name: null,
+              state: "idle",
+              instance: "i5",
+            },
+          ],
+        ]);
+
+        const renderCanvas = (
+          rules: Record<string, unknown>,
+          objects: Map<string, Record<string, unknown>>,
+          me: string,
+          lineRole: "owner" | "collaborator",
+          rev: string,
+        ) => {
+          renderTerritoryCanvas({
+            doc: dom.doc as never,
+            viewportEl: dom.el("territory-viewport") as never,
+            graphHost: dom.el("territory-graph") as never,
+            minimapEl: dom.el("canvas-minimap") as never,
+            tooltipEl: dom.el("canvas-tooltip") as never,
+            metaEl: dom.el("canvas-meta") as never,
+            accountRailEl: dom.el("account-rail") as never,
+            lineBadgesEl: dom.el("line-badges") as never,
+            clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+            resetPosBtn: dom.el("ctrl-reset-pos") as never,
+            objects,
+            line: "shared-line",
+            lineRole,
+            rules,
+            messages: new Map() as never,
+            threads: new Map(),
+            seenPairs: new Set(),
+            localDevice: me === "lan:alice" ? "alice-mac" : "joseph-mac",
+            me,
+            lens: "flow",
+            permActor: "__person__",
+            permDryVerdict: null,
+            showRules: true,
+            activeOnly: false,
+            selectedSeat: null,
+            selectedNodes: new Set(),
+            highlightedThread: null,
+            highlightAccount: null,
+            expandedPools: new Set(),
+            collabVisibility: new Map(),
+            nodeOffsets: new Map(),
+            renderRev: rev,
+            getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+            onPanToSvg: () => {},
+            onInteractionChange: () => {},
+            onOffsetsChanged: () => {},
+            onSelectSeat: () => {},
+            onClickOperator: () => {},
+            onSelectPermActor: () => {},
+            onInspectAirlock: () => {},
+            onToggleNodeSelect: () => {},
+            onPortConnect: () => {},
+            onTogglePool: () => {},
+            onToggleCollabVis: () => {},
+            onHoverAccount: () => {},
+            onClickAccount: () => {},
+          });
+        };
+
+        // #1: No `open` in rules -> zero airlock pills rendered across the membrane
+        renderCanvas(rulesClosed, josephSeats, "lan:joseph", "owner", "r-1101-closed");
+        const graph = dom.el("territory-graph");
+        assert.equal(
+          dom.findAll(graph, (n) => typeof n.attrs["data-airlock"] === "string").length,
+          0,
+          "must render zero airlocks when rules has no open entries",
+        );
+
+        // #3: On alice's page, omitted `user` resolves to line owner `lan:joseph`, keeping all 3 gates
+        const aliceVisibleSeats = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              user: "lan:joseph",
+              device_name: null,
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          [
+            "alice-desk",
+            {
+              seat: "alice-desk",
+              user: "lan:alice",
+              device_name: "alice-mac",
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "alice-secret",
+            {
+              seat: "alice-secret",
+              user: "lan:alice",
+              device_name: "alice-mac",
+              state: "idle",
+              instance: "i4",
+            },
+          ],
+          [
+            "bob-qa",
+            {
+              seat: "bob-qa",
+              user: "lan:bob",
+              device_name: null,
+              state: "idle",
+              instance: "i5",
+            },
+          ],
+        ]);
+        renderCanvas(
+          aliceCollabView,
+          aliceVisibleSeats,
+          "lan:alice",
+          "collaborator",
+          "r-1101-alice",
+        );
+        const aliceAirlocks = dom.findAll(
+          graph,
+          (n) => typeof n.attrs["data-airlock"] === "string",
+        );
+        assert.equal(
+          aliceAirlocks.length,
+          3,
+          "alice's board must draw both gates with joseph plus bob's gate",
+        );
+
+        // #4: Permission lens dry-run inspector reflects unidirectional `open`
+        const piEl = dom.el("perm-inspector");
+        const devToAlice = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "dev",
+          dryTarget: "alice-desk",
+          dryTier: "turn",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(devToAlice.verdict, "allow");
+        const devPiText = dom
+          .findAll(piEl, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(devPiText, /Allowed · @dev → @alice-desk \(turn\)/);
+
+        const devToSecret = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "dev",
+          dryTarget: "alice-secret",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(devToSecret.verdict, "deny");
+
+        const bobToAlice = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "bob-qa",
+          dryTarget: "alice-desk",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(bobToAlice.verdict, "allow");
+
+        const aliceToBob = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "alice-desk",
+          dryTarget: "bob-qa",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(aliceToBob.verdict, "deny");
+        const reversePiText = dom
+          .findAll(piEl, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(reversePiText, /Isolated · @alice-desk ✕ @bob-qa/);
       } finally {
         dom.restore();
       }

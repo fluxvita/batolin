@@ -194,10 +194,19 @@ const def = line(
   "default",
   {
     version: 1,
-    grants: [
-      { seat: "alpha", publish: ["seat.beta", "seat.gamma"], subscribe: ["t.github"] },
-      { seat: "beta", publish: ["seat.alpha"], deny: ["seat.gamma"] },
+    sources: { github: { publish: ["t.github.>"] } },
+    seats: [
+      {
+        match: ["alpha"],
+        publish: { allow: ["seat.beta", "seat.gamma"] },
+        subscribe: { allow: ["t.github.>"] },
+      },
+      {
+        match: ["beta"],
+        publish: { allow: ["seat.alpha", "seat.gamma"], deny: ["seat.gamma"] },
+      },
     ],
+    subscriptions: [{ seat: "alpha", subject: "t.github.>" }],
   },
   [
     seat("alpha", {
@@ -222,42 +231,38 @@ const def = line(
   ],
 );
 
-const solo = line(
-  "solo-desk",
-  { version: 1, star: { hub: "lead" }, manage: [{ seat: "lead", start_stop: ["tests", "docs"] }] },
-  [
-    seat("lead", {
-      account: "~/.claude-work",
-      signals: { context: knownCtx(62), quota_level: "at" },
-    }),
-    seat("frontend", { host: "antigravity", account: "antigravity" }),
-    seat("backend", { account: "~/.claude" }),
-    seat("tests", {
-      host: "codex",
-      account: "~/.codex",
-      permission_mode: "workspace-write",
-      failed_deliveries: 2,
-    }),
-    seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    // The line's wake-ups of the day are used up: said at its top (#702).
-    seat("review", {
-      account: "~/.claude",
-      undelivered: 1,
-      usage: [
-        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
-        {
-          limit: "line_day",
-          left: 0,
-          max: 1000,
-          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
-        },
-      ],
-    }),
-    // This computer's @helper was refused: the name is this one's (below).
-    seat("helper", { device_name: "alice-desktop", user: ME }),
-    source("github"),
-  ],
-);
+const solo = line("solo-desk", { version: 1, star: { hub: "lead" } }, [
+  seat("lead", {
+    account: "~/.claude-work",
+    signals: { context: knownCtx(62), quota_level: "at" },
+  }),
+  seat("frontend", { host: "antigravity", account: "antigravity" }),
+  seat("backend", { account: "~/.claude" }),
+  seat("tests", {
+    host: "codex",
+    account: "~/.codex",
+    permission_mode: "workspace-write",
+    failed_deliveries: 2,
+  }),
+  seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
+  // The line's wake-ups of the day are used up: said at its top (#702).
+  seat("review", {
+    account: "~/.claude",
+    undelivered: 1,
+    usage: [
+      { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+      {
+        limit: "line_day",
+        left: 0,
+        max: 1000,
+        resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+      },
+    ],
+  }),
+  // This computer's @helper was refused: the name is this one's (below).
+  seat("helper", { device_name: "alice-desktop", user: ME }),
+  source("github"),
+]);
 
 const fleet = line(
   "my-fleet",
@@ -635,8 +640,6 @@ const scale = line(
   {
     version: 2,
     star: { hub: "dispatch" },
-    templates: { worker: {}, qa: {} },
-    manage: [{ seat: "dispatch", start_stop: ["worker-*", "qa-*"] }],
   },
   [
     seat("dispatch", {
@@ -723,14 +726,27 @@ const team = line(
   {
     version: 3,
     star: { hub: "pm" },
-    manage: [{ seat: "pm", start_stop: [] }],
     open: [
       {
-        from: { user: ME, match: "pm" },
-        to: { user: "sam", match: "sam-*" },
+        from: { match: ["pm"] },
+        to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
         deliver: "passive",
       },
-      { from: { user: ME, match: "pm" }, to: { user: "mia", match: "mia-*" }, deliver: "turn" },
+      {
+        from: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+        to: { match: ["pm"] },
+        deliver: "passive",
+      },
+      {
+        from: { match: ["pm"] },
+        to: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+        deliver: "turn",
+      },
+      {
+        from: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+        to: { match: ["pm"] },
+        deliver: "turn",
+      },
     ],
   },
   [
@@ -753,7 +769,7 @@ const team = line(
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
     seat("sam-core", {
-      user: "sam",
+      user: "lan:sam",
       device_name: null,
       account: null,
       host: "claude-code",
@@ -776,14 +792,14 @@ const team = line(
       },
     }),
     seat("sam-review", {
-      user: "sam",
+      user: "lan:sam",
       device_name: null,
       account: null,
       host: "claude-code",
       transparent_preview: { device_name: "sam-laptop", host: "claude-code" },
     }),
     seat("mia-web", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       host: "antigravity",
@@ -803,14 +819,14 @@ const team = line(
       },
     }),
     seat("mia-qa", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       host: "codex",
       transparent_preview: { device_name: "mia-desktop", host: "codex" },
     }),
     seat("mia-docs", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       state: "starting",

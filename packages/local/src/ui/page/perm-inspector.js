@@ -16,6 +16,7 @@ import { dryRunDispatch, evaluatePermissions } from "./threads.js";
  *   rules: Record<string, unknown> | null,
  *   objects: Map<string, Record<string, unknown>>,
  *   me: string,
+ *   lineRole?: "owner" | "collaborator" | "unknown",
  *   actor: string,
  *   dryTarget: string,
  *   dryTier: "passive" | "turn" | "now",
@@ -60,7 +61,9 @@ export function renderPermissionInspector(ctx) {
   } else {
     el.classList.add("is-open");
   }
-  const mat = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.actor);
+  const ruleOpts =
+    ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {};
+  const mat = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.actor, ruleOpts);
   const allSeats = [...ctx.objects.values()]
     .filter((o) => "instance" in o)
     .map((o) => String(o["seat"]))
@@ -134,7 +137,15 @@ export function renderPermissionInspector(ctx) {
   /** @type {"allow" | "warn" | "deny" | null} */
   let dryVerdict = null;
   if (target !== "") {
-    const v = dryRunDispatch(ctx.rules, ctx.objects, ctx.me, ctx.actor, target, ctx.dryTier);
+    const v = dryRunDispatch(
+      ctx.rules,
+      ctx.objects,
+      ctx.me,
+      ctx.actor,
+      target,
+      ctx.dryTier,
+      ruleOpts,
+    );
     dryVerdict = v.verdict;
     const box = doc.createElement("div");
     box.className = `pi-verdict is-${v.verdict}`;

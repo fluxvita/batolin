@@ -108,6 +108,7 @@ const TOOLTIP_STATE = new WeakMap();
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
  *   line?: string | null,
+ *   lineRole?: "owner" | "collaborator" | "unknown",
  *   rules: Record<string, unknown> | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -165,7 +166,9 @@ export function renderTerritoryCanvas(ctx) {
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
-  const gates = openGates(ctx.rules, allObjs, ctx.me);
+  const ruleOpts =
+    ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {};
+  const gates = openGates(ctx.rules, allObjs, ctx.me, ruleOpts);
   const flowEdges = activeFlowEdges(
     ctx.messages.values(),
     ctx.threads,
@@ -501,7 +504,7 @@ export function renderTerritoryCanvas(ctx) {
     viewportEl.addEventListener("mouseleave", hideTip);
   }
   const permMatrix = isPerm
-    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
+    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, ruleOpts)
     : null;
 
   ctx.clearFocusBtn.hidden =
@@ -1676,8 +1679,9 @@ export function renderTerritoryCanvas(ctx) {
         const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
         gt.textContent = gate.maxDeliver === "passive" ? "passive gate" : `${gate.maxDeliver} gate`;
         gg.append(gt);
+        const seatWord = gate.seats.length === 1 ? "seat" : "seats";
         const gateTipHead = `Cross-user gate · max ${gate.maxDeliver}`;
-        const gateTipSub = `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`;
+        const gateTipSub = `${gate.fromUser} → ${gate.toUser} (${gate.seats.length} ${seatWord}) · click for permission lens`;
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();

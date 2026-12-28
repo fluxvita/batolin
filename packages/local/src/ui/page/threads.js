@@ -2053,83 +2053,226 @@ export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.
 }
 
 /**
- * Extracts explicit cross-user `open` gate bridges declared in rules (spec §6.2).
+ * Matches a seat or source name against a §4.15 `match` name list (`(string | { prefix: string })[]`).
+ * Non-array or malformed values match nothing (never `*`).
+ * @param {unknown} rawMatch
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function matchesRuleNameList(rawMatch, name) {
+  if (!Array.isArray(rawMatch) || name === "") return false;
+  for (const item of rawMatch) {
+    if (typeof item === "string") {
+      if (item === name) return true;
+    } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      const prefix = /** @type {{ prefix?: unknown }} */ (item).prefix;
+      if (typeof prefix === "string" && prefix !== "" && name.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Formats a §4.15 `match` name list into a compact label (`"alice-desk"`, `"sam-*"`).
+ * @param {unknown} rawMatch
+ * @returns {string}
+ */
+function formatRuleNameList(rawMatch) {
+  if (!Array.isArray(rawMatch) || rawMatch.length === 0) return "";
+  /** @type {string[]} */
+  const parts = [];
+  for (const item of rawMatch) {
+    if (typeof item === "string" && item !== "") {
+      parts.push(item);
+    } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      const prefix = /** @type {{ prefix?: unknown }} */ (item).prefix;
+      if (typeof prefix === "string" && prefix !== "") parts.push(`${prefix}*`);
+    }
+  }
+  return parts.join(", ");
+}
+
+/**
+ * Resolves the user identifier a seat state object belongs to (spec §4.14 `user`).
+ * Off-device seats with `user: null` and `device_name: null` have an unknown owner and are never
+ * treated as the viewer's own.
+ * @param {Record<string, unknown> | undefined} seatObj
+ * @param {string} me
+ * @returns {string}
+ */
+export function resolveSeatUser(seatObj, me) {
+  if (seatObj === undefined) return me;
+  const u = seatObj["user"];
+  if (typeof u === "string" && u !== "") return u;
+  if (u === null && ("remote_reason" in seatObj || seatObj["device_name"] === null)) {
+    return `\0unknown:${String(seatObj["seat"] ?? "")}`;
+  }
+  return me;
+}
+
+/**
+ * Resolves the line owner's user identifier for §4.15 rules, where omitting `user` in `open`
+ * means the line's owner (not the viewer) and explicit `user` values in `grants` / `open` always
+ * name collaborators.
+ *
+ * @typedef {{ owner?: string | null, role?: "owner" | "collaborator" | "unknown" }} RuleContextOptions
+ * @param {Record<string, unknown> | null} rules
+ * @param {readonly Record<string, unknown>[]} seats
+ * @param {string} me
+ * @param {RuleContextOptions} [opts]
+ * @returns {string}
+ */
+export function resolveLineOwner(rules, seats, me, opts = {}) {
+  if (typeof opts.owner === "string" && opts.owner !== "") return opts.owner;
+  if (opts.role === "owner" && me !== "") return me;
+
+  /** @type {Set<string>} */
+  const collaboratorUsers = new Set();
+  if (Array.isArray(rules?.["grants"])) {
+    for (const g of rules["grants"]) {
+      const u = /** @type {{ user?: unknown } | null | undefined} */ (g)?.user;
+      if (typeof u === "string" && u !== "") collaboratorUsers.add(u);
+    }
+  }
+  const rawOpen = Array.isArray(rules?.["open"])
+    ? /** @type {Record<string, unknown>[]} */ (rules["open"])
+    : [];
+  for (const op of rawOpen) {
+    const fUser = /** @type {{ user?: unknown } | null | undefined} */ (op?.["from"])?.user;
+    const tUser = /** @type {{ user?: unknown } | null | undefined} */ (op?.["to"])?.user;
+    if (typeof fUser === "string" && fUser !== "") collaboratorUsers.add(fUser);
+    if (typeof tUser === "string" && tUser !== "") collaboratorUsers.add(tUser);
+  }
+
+  const isEligibleOwner = (/** @type {string} */ u) =>
+    u !== "" &&
+    !u.startsWith("\0") &&
+    !collaboratorUsers.has(u) &&
+    !(opts.role === "collaborator" && u === me);
+
+  // 1. An omitted-`user` side in `open` names the owner's seats directly.
+  for (const op of rawOpen) {
+    const f = /** @type {{ user?: unknown, match?: unknown } | null | undefined} */ (op?.["from"]);
+    const t = /** @type {{ user?: unknown } & { match?: unknown } | null | undefined} */ (
+      op?.["to"]
+    );
+    for (const side of [f, t]) {
+      if (side === null || side === undefined) continue;
+      if (side.user !== undefined && side.user !== null) continue;
+      for (const s of seats) {
+        if (!matchesRuleNameList(side.match, String(s["seat"] ?? ""))) continue;
+        const u = resolveSeatUser(s, me);
+        if (isEligibleOwner(u)) return u;
+      }
+    }
+  }
+
+  // 2. `star.hub` is an owner-only rule key (§6.2).
+  const starHub = /** @type {{ hub?: unknown } | null | undefined} */ (rules?.["star"])?.hub;
+  if (typeof starHub === "string" && starHub !== "") {
+    const hubSeat = seats.find((s) => String(s["seat"] ?? "") === starHub);
+    if (hubSeat !== undefined) {
+      const u = resolveSeatUser(hubSeat, me);
+      if (isEligibleOwner(u)) return u;
+    }
+  }
+
+  // 3. Any seat user on the line that is not a declared collaborator.
+  /** @type {string[]} */
+  const candidates = [];
+  for (const s of seats) {
+    const u = resolveSeatUser(s, me);
+    if (isEligibleOwner(u) && !candidates.includes(u)) candidates.push(u);
+  }
+  if (!collaboratorUsers.has(me) && opts.role !== "collaborator") {
+    if (candidates.includes(me) || candidates.length === 0) return me;
+  }
+  if (candidates.length === 1 && candidates[0] !== undefined) return candidates[0];
+  if (collaboratorUsers.has(me) || opts.role === "collaborator") return "owner";
+  return me;
+}
+
+/**
+ * Extracts explicit cross-user `open` gate bridges declared in rules (spec §4.15, §6.2).
+ * With no `open` entries in the rules, nothing may cross between people (§6.2) and no gate is drawn.
  *
  * @typedef {{ id: string, fromUser: string, toUser: string, fromMatch: string, toMatch: string,
- *   maxDeliver: string, seats: string[] }} OpenGate
+ *   fromSeats: string[], toSeats: string[], maxDeliver: string, seats: string[] }} OpenGate
  * @param {Record<string, unknown> | null} rules
  * @param {Iterable<Record<string, unknown>>} objects
  * @param {string} me
+ * @param {RuleContextOptions} [opts]
  * @returns {OpenGate[]}
  */
-export function openGates(rules, objects, me) {
+export function openGates(rules, objects, me, opts = {}) {
   const seats = [...objects].filter(isSeat);
+  /** @type {Map<string, string[]>} */
   const byUser = new Map();
   for (const s of seats) {
-    const u = typeof s["user"] === "string" && s["user"] !== "" ? s["user"] : me;
+    const u = resolveSeatUser(s, me);
     const list = byUser.get(u) ?? [];
     list.push(String(s["seat"]));
     byUser.set(u, list);
   }
   if (byUser.size <= 1) return [];
 
-  /** @param {string} pat @param {string[]} pool */
-  const matchNames = (pat, pool) => {
-    const clean = pat.startsWith("seat.") ? pat.slice(5) : pat;
-    if (clean === "*" || clean === ">") return [...pool];
-    if (clean.endsWith("*")) {
-      const p = clean.slice(0, -1);
-      return pool.filter((n) => n.startsWith(p));
-    }
-    return pool.includes(clean) ? [clean] : [];
-  };
+  const lineOwner = resolveLineOwner(rules, seats, me, opts);
 
   /** @type {OpenGate[]} */
   const out = [];
   const rawOpen = rules?.["open"];
-  if (Array.isArray(rawOpen)) {
-    for (let i = 0; i < rawOpen.length; i++) {
-      const item = /** @type {Record<string, unknown> | undefined} */ (rawOpen[i]);
-      if (item === undefined || item === null) continue;
-      const fromObj = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (item["from"]);
-      const toObj = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (item["to"]);
-      const fromUser = typeof fromObj?.user === "string" && fromObj.user !== "" ? fromObj.user : me;
-      const toUser = typeof toObj?.user === "string" && toObj.user !== "" ? toObj.user : me;
-      if (fromUser === toUser) continue;
-      const fromMatch = typeof fromObj?.match === "string" ? fromObj.match : "*";
-      const toMatch = typeof toObj?.match === "string" ? toObj.match : "*";
-      const maxDeliver =
-        typeof item["deliver"] === "string" && item["deliver"] !== "" ? item["deliver"] : "passive";
-      const foreignUser = fromUser === me ? toUser : fromUser;
-      const foreignMatch = fromUser === me ? toMatch : fromMatch;
-      const matched = matchNames(foreignMatch, byUser.get(foreignUser) ?? []);
-      out.push({
-        id: `gate-${i}-${foreignUser}`,
-        fromUser,
-        toUser,
-        fromMatch,
-        toMatch,
-        maxDeliver,
-        seats: matched,
-      });
-    }
-  }
+  if (!Array.isArray(rawOpen)) return out;
 
-  // Fallback when a multi-user line has not yet expanded explicit `open` entries in rules:
-  // synthesize one honest default `passive` bridge per collaborator so the trust divider is never blank.
-  if (out.length === 0) {
-    for (const [u, list] of byUser) {
-      if (u === me) continue;
-      out.push({
-        id: `gate-default-${u}`,
-        fromUser: me,
-        toUser: u,
-        fromMatch: "*",
-        toMatch: `${u}-*`,
-        maxDeliver: "passive",
-        seats: [...list],
-      });
+  for (let i = 0; i < rawOpen.length; i++) {
+    const item = /** @type {Record<string, unknown> | undefined} */ (rawOpen[i]);
+    if (item === undefined || item === null) continue;
+    const fromObj = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (item["from"]);
+    const toObj = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (item["to"]);
+    if (fromObj === undefined || fromObj === null || toObj === undefined || toObj === null) {
+      continue;
     }
+    if (!Array.isArray(fromObj.match) || !Array.isArray(toObj.match)) continue;
+    const fromUser =
+      typeof fromObj.user === "string" && fromObj.user !== "" ? fromObj.user : lineOwner;
+    const toUser = typeof toObj.user === "string" && toObj.user !== "" ? toObj.user : lineOwner;
+    if (fromUser === toUser) continue;
+
+    const rawDeliver = item["deliver"];
+    const maxDeliver =
+      rawDeliver === "now" ||
+      rawDeliver === "turn" ||
+      rawDeliver === "passive" ||
+      rawDeliver === "hold"
+        ? rawDeliver
+        : rawDeliver === undefined
+          ? "passive"
+          : null;
+    if (maxDeliver === null) continue;
+
+    const fromSeats = (byUser.get(fromUser) ?? []).filter((n) =>
+      matchesRuleNameList(fromObj.match, n),
+    );
+    const toSeats = (byUser.get(toUser) ?? []).filter((n) => matchesRuleNameList(toObj.match, n));
+    const foreignKey =
+      fromUser === me ? toUser : toUser === me ? fromUser : `${fromUser}-${toUser}`;
+    const coveredSeats =
+      fromUser === me
+        ? toSeats
+        : toUser === me
+          ? fromSeats
+          : [...new Set([...fromSeats, ...toSeats])];
+
+    out.push({
+      id: `gate-${i}-${foreignKey}`,
+      fromUser,
+      toUser,
+      fromMatch: formatRuleNameList(fromObj.match),
+      toMatch: formatRuleNameList(toObj.match),
+      fromSeats,
+      toSeats,
+      maxDeliver,
+      seats: coveredSeats,
+    });
   }
   return out;
 }
@@ -2471,23 +2614,40 @@ function matchSeatPattern(pat, seat) {
   return clean === seat;
 }
 
-/** Numeric rank of Batolin deliver tier (passive < turn < now). @param {string | null} d */
+/** Matches a §4.3 subject pattern (such as `"seat.*"`, `"seat.beta"`, `">"`) against `seat.<to>`. @param {string} pat @param {string} toSeat */
+function matchesSeatSubjectPattern(pat, toSeat) {
+  const subj = `seat.${toSeat}`;
+  if (pat === ">" || pat === "seat.>" || pat === "seat.*") return true;
+  if (pat === subj) return true;
+  const parts = pat.split(".");
+  const subjParts = ["seat", toSeat];
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    if (seg === ">") return true;
+    if (i >= subjParts.length) return false;
+    if (seg !== "*" && seg !== subjParts[i]) return false;
+  }
+  return parts.length === subjParts.length;
+}
+
+/** Numeric rank of Batolin deliver tier (hold < passive < turn < now). @param {string | null} d */
 function deliverRank(d) {
-  if (d === "passive") return 1;
-  if (d === "turn") return 2;
-  if (d === "now") return 3;
+  if (d === "hold") return 1;
+  if (d === "passive") return 2;
+  if (d === "turn") return 3;
+  if (d === "now") return 4;
   return 0;
 }
 
 /**
  * Evaluates full real-time Permission & Governance reachability for a given actor (`"__person__"` or seat name).
- * Strictly honors Batolin's `star.hub`, `grants`, `deny` (deny-overrides), `manage`, `open` airlocks,
- * and §6.2 cross-user zero-trust default isolation.
+ * Strictly honors Batolin's §4.15 `star.hub`, `seats`, `grants`, `open` (unidirectional, omitted `user` = line owner,
+ * `match` = list of exact names and `{prefix}`), and §6.2 cross-user zero-trust default isolation.
  *
  * @typedef {{
  *   target: string,
  *   effect: "allow" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   canManage: boolean,
  *   boundary: "same_user" | "cross_user",
  *   ruleSource: string,
@@ -2511,20 +2671,22 @@ function deliverRank(d) {
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
  * @param {string} actor `"__person__"` for human operator or a seat name
+ * @param {RuleContextOptions} [opts]
  * @returns {PermissionMatrix}
  */
-export function evaluatePermissions(rules, states, me, actor) {
+export function evaluatePermissions(rules, states, me, actor, opts = {}) {
   const isPerson = actor === "__person__";
   const allSeats = [...states.values()].filter(isSeat);
+  const lineOwner = resolveLineOwner(rules, allSeats, me, opts);
   const star = /** @type {{ hub?: unknown } | undefined} */ (rules?.["star"]);
   const hubName = typeof star?.hub === "string" && star.hub !== "" ? star.hub : null;
-  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) => {
-    const u = o?.["user"];
-    return typeof u === "string" && u !== "" ? u : me;
-  };
+  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) => resolveSeatUser(o, me);
   const actorObj = isPerson ? undefined : states.get(actor);
   const actorUser = isPerson ? me : userOf(actorObj);
 
+  const rawSeats = Array.isArray(rules?.["seats"])
+    ? /** @type {Record<string, unknown>[]} */ (rules["seats"])
+    : [];
   const rawGrants = Array.isArray(rules?.["grants"])
     ? /** @type {Record<string, unknown>[]} */ (rules["grants"])
     : [];
@@ -2537,6 +2699,11 @@ export function evaluatePermissions(rules, states, me, actor) {
   const rawOpen = Array.isArray(rules?.["open"])
     ? /** @type {Record<string, unknown>[]} */ (rules["open"])
     : [];
+  const hasLegacySeatGrants = rawGrants.some(
+    (g) =>
+      typeof g?.["user"] !== "string" &&
+      (typeof g?.["seat"] === "string" || typeof g?.["from"] === "string"),
+  );
 
   /** Checks whether `fromSeat` holds `manage.start_stop` over `toSeat`. @param {string} from @param {string} to */
   const checksManage = (from, to) => {
@@ -2548,6 +2715,99 @@ export function evaluatePermissions(rules, states, me, actor) {
       }
     }
     return false;
+  };
+
+  /**
+   * Evaluates §4.15 publish lists (`seats[]` for the owner's seats, `grants[]` by `user` for collaborators)
+   * on `from` publishing to `seat.<to>`. Returns `"deny"` if explicitly denied, `"not_allowed"` if excluded
+   * by an explicit `publish.allow` list, or `"ok"` otherwise.
+   * @param {string} from
+   * @param {string} fromUser
+   * @param {string} to
+   * @returns {{ status: "ok" | "deny" | "not_allowed", source: string }}
+   */
+  const checkSenderPublishRules = (from, fromUser, to) => {
+    if (fromUser === lineOwner) {
+      const matched = rawSeats.filter((r) => matchesRuleNameList(r["match"], from));
+      if (matched.length === 0) return { status: "ok", source: "" };
+      /** @type {string[]} */
+      const allows = [];
+      let hasExplicitAllow = false;
+      for (const r of matched) {
+        const pub = /** @type {{ allow?: unknown, deny?: unknown } | null | undefined} */ (
+          r["publish"]
+        );
+        if (pub === null || pub === undefined || typeof pub !== "object") continue;
+        if (Array.isArray(pub.deny)) {
+          if (pub.deny.some((p) => typeof p === "string" && matchesSeatSubjectPattern(p, to))) {
+            return { status: "deny", source: "seats.publish.deny" };
+          }
+        }
+        if (Array.isArray(pub.allow)) {
+          hasExplicitAllow = true;
+          for (const p of pub.allow) {
+            if (typeof p === "string") allows.push(p);
+          }
+        }
+      }
+      if (hasExplicitAllow && !allows.some((p) => matchesSeatSubjectPattern(p, to))) {
+        return { status: "not_allowed", source: "seats.publish.allow" };
+      }
+      return { status: "ok", source: hasExplicitAllow ? "seats.publish.allow" : "" };
+    }
+
+    const collabGrant = rawGrants.find((g) => g?.["user"] === fromUser);
+    if (collabGrant === undefined) return { status: "ok", source: "" };
+    const pub = /** @type {{ allow?: unknown, deny?: unknown } | null | undefined} */ (
+      collabGrant["publish"]
+    );
+    if (pub === null || pub === undefined || typeof pub !== "object" || Array.isArray(pub)) {
+      return { status: "ok", source: "" };
+    }
+    if (
+      Array.isArray(pub.deny) &&
+      pub.deny.some((p) => typeof p === "string" && matchesSeatSubjectPattern(p, to))
+    ) {
+      return { status: "deny", source: "grants.publish.deny" };
+    }
+    if (
+      Array.isArray(pub.allow) &&
+      !pub.allow.some((p) => typeof p === "string" && matchesSeatSubjectPattern(p, to))
+    ) {
+      return { status: "not_allowed", source: "grants.publish.allow" };
+    }
+    return { status: "ok", source: Array.isArray(pub.allow) ? "grants.publish.allow" : "" };
+  };
+
+  /**
+   * Computes recipient rule cap (`caps` on `seats[]` or `grants[]`) for `seat.<to>`, if any.
+   * @param {string} to
+   * @param {string} toUser
+   * @param {"hold" | "passive" | "turn" | "now"} base
+   * @returns {"hold" | "passive" | "turn" | "now"}
+   */
+  const applyRecipientCaps = (to, toUser, base) => {
+    let cur = base;
+    const entries =
+      toUser === lineOwner
+        ? rawSeats.filter((r) => matchesRuleNameList(r["match"], to))
+        : rawGrants.filter((g) => g?.["user"] === toUser);
+    for (const r of entries) {
+      const caps = r?.["caps"];
+      if (caps === null || caps === undefined || typeof caps !== "object" || Array.isArray(caps)) {
+        continue;
+      }
+      for (const [pat, mode] of Object.entries(/** @type {Record<string, unknown>} */ (caps))) {
+        if (
+          (mode === "hold" || mode === "passive" || mode === "turn" || mode === "now") &&
+          matchesSeatSubjectPattern(pat, to) &&
+          deliverRank(mode) < deliverRank(cur)
+        ) {
+          cur = mode;
+        }
+      }
+    }
+    return cur;
   };
 
   /** Evaluates directed permission `from -> to`. @param {string} from @param {string} to @returns {PermissionRelation} */
@@ -2574,6 +2834,7 @@ export function evaluatePermissions(rules, states, me, actor) {
         }
       }
       for (const g of rawGrants) {
+        if (typeof g["user"] === "string") continue;
         const gFrom = g["seat"] ?? g["from"];
         if (gFrom !== from) continue;
         const isDenyGrant = g["effect"] === "deny" || g["action"] === "deny";
@@ -2594,44 +2855,96 @@ export function evaluatePermissions(rules, states, me, actor) {
           };
         }
       }
+      const pubCheck = checkSenderPublishRules(from, fromUser, to);
+      if (pubCheck.status === "deny") {
+        return {
+          target: to,
+          effect: "deny",
+          maxDeliver: null,
+          canManage,
+          boundary,
+          ruleSource: pubCheck.source,
+          bypassWarning: false,
+        };
+      }
+      if (pubCheck.status === "not_allowed" && boundary === "same_user") {
+        return {
+          target: to,
+          effect: "isolated",
+          maxDeliver: null,
+          canManage,
+          boundary,
+          ruleSource: `Not listed in ${pubCheck.source}`,
+          bypassWarning: false,
+        };
+      }
     }
 
-    // 2. Cross-user boundary: STRICT zero-trust isolation unless matched by explicit `rules.open` airlock!
+    // 2. Cross-user boundary: STRICT zero-trust isolation unless matched by explicit unidirectional `rules.open`!
     if (boundary === "cross_user") {
-      /** @type {"passive" | "turn" | "now" | null} */
+      if (from === "__person__") {
+        return {
+          target: to,
+          effect: "isolated",
+          maxDeliver: null,
+          canManage: false,
+          boundary,
+          ruleSource: "Cross-user isolated (route via open hub)",
+          bypassWarning: false,
+        };
+      }
+      const senderPub = checkSenderPublishRules(from, fromUser, to);
+      if (senderPub.status === "not_allowed") {
+        return {
+          target: to,
+          effect: "isolated",
+          maxDeliver: null,
+          canManage: false,
+          boundary,
+          ruleSource: `Not listed in ${senderPub.source}`,
+          bypassWarning: false,
+        };
+      }
+      if (fromUser === lineOwner && hubName !== null && from !== hubName) {
+        return {
+          target: to,
+          effect: "isolated",
+          maxDeliver: null,
+          canManage: false,
+          boundary,
+          ruleSource: `Star-isolated (route via @${hubName})`,
+          bypassWarning: false,
+        };
+      }
+      /** @type {"hold" | "passive" | "turn" | "now" | null} */
       let bestDeliver = null;
       for (const op of rawOpen) {
         const f = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["from"]);
         const t = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["to"]);
-        const fUser = typeof f?.user === "string" ? f.user : null;
-        const tUser = typeof t?.user === "string" ? t.user : null;
-        const fPat = typeof f?.match === "string" ? f.match : "*";
-        const tPat = typeof t?.match === "string" ? t.match : "*";
+        if (f === undefined || f === null || t === undefined || t === null) continue;
+        const fUser = typeof f.user === "string" && f.user !== "" ? f.user : lineOwner;
+        const tUser = typeof t.user === "string" && t.user !== "" ? t.user : lineOwner;
+        if (fUser !== fromUser || tUser !== toUser) continue;
+        if (!matchesRuleNameList(f.match, from) || !matchesRuleNameList(t.match, to)) continue;
+        const rawDeliv = op["deliver"];
         const deliv =
-          op["deliver"] === "now" ? "now" : op["deliver"] === "passive" ? "passive" : "turn";
-        const forward =
-          fUser === fromUser &&
-          tUser === toUser &&
-          (from === "__person__" ? false : matchSeatPattern(fPat, from)) &&
-          matchSeatPattern(tPat, to);
-        // Reply return channel along an open airlock
-        const reverse =
-          fUser === toUser &&
-          tUser === fromUser &&
-          matchSeatPattern(fPat, to) &&
-          (from === "__person__" ? false : matchSeatPattern(tPat, from));
-        if (forward || reverse) {
-          if (deliverRank(deliv) > deliverRank(bestDeliver)) bestDeliver = deliv;
-        }
+          rawDeliv === "now" || rawDeliv === "turn" || rawDeliv === "passive" || rawDeliv === "hold"
+            ? rawDeliv
+            : rawDeliv === undefined
+              ? "passive"
+              : null;
+        if (deliv === null) continue;
+        if (deliverRank(deliv) > deliverRank(bestDeliver)) bestDeliver = deliv;
       }
       if (bestDeliver !== null) {
+        const capped = applyRecipientCaps(to, toUser, bestDeliver);
         return {
           target: to,
           effect: "allow",
-          maxDeliver: bestDeliver,
+          maxDeliver: capped,
           canManage: false,
           boundary,
-          ruleSource: `open gate (max ${bestDeliver})`,
+          ruleSource: `open gate (max ${capped})`,
           bypassWarning: false,
         };
       }
@@ -2641,21 +2954,19 @@ export function evaluatePermissions(rules, states, me, actor) {
         maxDeliver: null,
         canManage: false,
         boundary,
-        ruleSource:
-          from === "__person__"
-            ? "Cross-user isolated (route via open hub)"
-            : "§6.2 cross-user isolated by default",
+        ruleSource: "§6.2 cross-user isolated by default",
         bypassWarning: false,
       };
     }
 
     // 3. Human operator (`__person__`) to own seats
     if (from === "__person__") {
-      const bypass = hubName !== null && to !== hubName;
+      const ownerHasHub = fromUser === lineOwner && hubName !== null;
+      const bypass = ownerHasHub && to !== hubName;
       return {
         target: to,
         effect: "allow",
-        maxDeliver: "now",
+        maxDeliver: applyRecipientCaps(to, toUser, "now"),
         canManage: true,
         boundary,
         ruleSource: bypass
@@ -2665,13 +2976,13 @@ export function evaluatePermissions(rules, states, me, actor) {
       };
     }
 
-    // 4. Star Hub topology rules (same user)
-    if (hubName !== null) {
+    // 4. Star Hub topology rules (applies to the line owner's seats only, §6.2)
+    if (fromUser === lineOwner && hubName !== null) {
       if (from === hubName) {
         return {
           target: to,
           effect: "allow",
-          maxDeliver: "now",
+          maxDeliver: applyRecipientCaps(to, toUser, "now"),
           canManage,
           boundary,
           ruleSource: canManage ? "star.hub + manage" : "star.hub",
@@ -2682,48 +2993,71 @@ export function evaluatePermissions(rules, states, me, actor) {
         return {
           target: to,
           effect: "allow",
-          maxDeliver: "turn",
+          maxDeliver: applyRecipientCaps(to, toUser, "turn"),
           canManage,
           boundary,
           ruleSource: "star.hub return route",
           bypassWarning: false,
         };
       }
+      return {
+        target: to,
+        effect: "isolated",
+        maxDeliver: null,
+        canManage,
+        boundary,
+        ruleSource: `Star-isolated (route via @${hubName})`,
+        bypassWarning: false,
+      };
     }
 
-    // 5. Explicit same-user `grants`
-    for (const g of rawGrants) {
-      const gFrom = g["seat"] ?? g["from"];
-      if (gFrom !== from) continue;
-      if (g["effect"] === "deny" || g["action"] === "deny") continue;
-      const targets = [
-        ...(Array.isArray(g["publish"]) ? g["publish"] : []),
-        ...(Array.isArray(g["allow"]) ? g["allow"] : []),
-        ...(Array.isArray(g["to"]) ? g["to"] : []),
-      ];
-      if (targets.some((p) => typeof p === "string" && matchSeatPattern(p, to))) {
-        const deliv =
-          g["deliver"] === "now" ? "now" : g["deliver"] === "passive" ? "passive" : "turn";
-        return {
-          target: to,
-          effect: "allow",
-          maxDeliver: deliv,
-          canManage,
-          boundary,
-          ruleSource: `grants.publish (${deliv})`,
-          bypassWarning: false,
-        };
+    // 5. Legacy per-seat `grants` compatibility (`{ seat, publish: [...] }`)
+    if (hasLegacySeatGrants) {
+      for (const g of rawGrants) {
+        if (typeof g["user"] === "string") continue;
+        const gFrom = g["seat"] ?? g["from"];
+        if (gFrom !== from) continue;
+        if (g["effect"] === "deny" || g["action"] === "deny") continue;
+        const targets = [
+          ...(Array.isArray(g["publish"]) ? g["publish"] : []),
+          ...(Array.isArray(g["allow"]) ? g["allow"] : []),
+          ...(Array.isArray(g["to"]) ? g["to"] : []),
+        ];
+        if (targets.some((p) => typeof p === "string" && matchSeatPattern(p, to))) {
+          const deliv =
+            g["deliver"] === "now" ? "now" : g["deliver"] === "passive" ? "passive" : "turn";
+          return {
+            target: to,
+            effect: "allow",
+            maxDeliver: deliv,
+            canManage,
+            boundary,
+            ruleSource: `grants.publish (${deliv})`,
+            bypassWarning: false,
+          };
+        }
       }
+      return {
+        target: to,
+        effect: "isolated",
+        maxDeliver: null,
+        canManage,
+        boundary,
+        ruleSource: "No grant route",
+        bypassWarning: false,
+      };
     }
 
-    // Default deny / ungranted mesh or sibling-to-sibling in star mode
+    // 6. §4.15 default same-user publish allow (`seat.*` permitted when not restricted by `star` or `publish`)
+    const pubCheck = checkSenderPublishRules(from, fromUser, to);
+    const maxDeliv = applyRecipientCaps(to, toUser, "now");
     return {
       target: to,
-      effect: "isolated",
-      maxDeliver: null,
+      effect: "allow",
+      maxDeliver: maxDeliv,
       canManage,
       boundary,
-      ruleSource: hubName !== null ? `Star-isolated (route via @${hubName})` : "No grant route",
+      ruleSource: pubCheck.source || "Default same-user seat.* route",
       bypassWarning: false,
     };
   };
@@ -2783,11 +3117,12 @@ export function evaluatePermissions(rules, states, me, actor) {
  * @param {string} me
  * @param {string} fromActor `"__person__"` or seat name
  * @param {string} toSeat
- * @param {"passive" | "turn" | "now"} deliver
+ * @param {"hold" | "passive" | "turn" | "now"} deliver
+ * @param {RuleContextOptions} [opts]
  * @returns {{ verdict: "allow" | "warn" | "deny", headline: string, detail: string, ruleSource: string }}
  */
-export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
-  const mat = evaluatePermissions(rules, states, me, fromActor);
+export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver, opts = {}) {
+  const mat = evaluatePermissions(rules, states, me, fromActor, opts);
   const rel = mat.outgoing.get(toSeat);
   const fromLabel = fromActor === "__person__" ? "you" : `@${fromActor}`;
   if (rel === undefined) {

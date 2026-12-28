@@ -2998,6 +2998,12 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
+      const activeRuleOpts =
+        activeLineRole === "owner" || activeLineRole === "collaborator"
+          ? { role: activeLineRole }
+          : {};
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -3093,6 +3099,7 @@ function startBrowserApp() {
           localDevice: page.localDevice,
           me: page.me,
           localAccounts: liveQuotaAccounts,
+          lineRole: activeLineRole,
           lens: page.canvasLens,
           permActor: page.permActor,
           permDryTarget: page.permDryTarget,
@@ -3132,6 +3139,7 @@ function startBrowserApp() {
                 actor,
                 dryTarget,
                 "turn",
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             } else {
@@ -3181,6 +3189,7 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,
           dryTier: page.permDryTier,
@@ -3193,6 +3202,7 @@ function startBrowserApp() {
               page.permActor,
               tgt,
               page.permDryTier,
+              activeRuleOpts,
             );
             page.permDryVerdict = v.verdict;
             draw();
@@ -3207,6 +3217,7 @@ function startBrowserApp() {
                 page.permActor,
                 page.permDryTarget,
                 tier,
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             }
