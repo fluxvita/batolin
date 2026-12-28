@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
+import { Client } from "../../src/client.ts";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
@@ -83,6 +84,23 @@ describe("every passphrase forgotten", { skip: NOT_AMONG_FEW }, () => {
     assert.ok(!done.stdout.includes(second.code), "not echoed");
     assert.equal(a.old().length, 1);
     assert.ok(done.stdout.includes(a.old()[0] as string), done.stdout);
+    // The page's part of it (notice.list, notice.dismiss): read there, then in no terminal.
+    const page = await Client.connect({
+      home: a.box.home,
+      client: { kind: "ui" },
+      autospawn: false,
+    });
+    t.after(() => page.close());
+    const listed = async () =>
+      ((await page.request("notice.list")) as { notices: { id: string; action: string }[] })
+        .notices;
+    const used = await a.all.wait("the page has that the code was used", async () => {
+      return (await listed()).find((x) => x.action === "reset_code.used") ?? null;
+    });
+    await page.request("notice.dismiss", { ids: [used.id] });
+    assert.ok(!(await listed()).some((x) => x.id === used.id));
+    const next = await a.box.ok(["hub", "user", "ls"], { answers: [] });
+    assert.doesNotMatch(next.stderr, /reset code/);
     const shared = await a.shares("hers", OTHER);
     assert.equal(shared.code, 0, shared.stderr);
     // Another hub's code, as far as it says: not sent.

@@ -282,7 +282,11 @@ function context(t: TestContext, answers: Record<string, unknown>) {
       return {
         caller: { kind: "operator", line: o.line ?? "default" },
         request: async (op: string) => {
-          const a = answers[op] ?? (op === "log.query" ? { events: [], next: null } : undefined);
+          const none: Record<string, unknown> = {
+            "log.query": { events: [], next: null },
+            "notice.list": { notices: [], next: null },
+          };
+          const a = answers[op] ?? none[op];
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
         },
       } as unknown as Client;

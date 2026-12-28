@@ -451,7 +451,7 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
 
   // Fails if a device approved on this computer, or its first confirm key, is told of here; or if
   // any other is not: approved elsewhere, another proposal or device or key than the one confirmed
-  // here, a reset's key, one the hub says less of, or one approved more than 30 days ago.
+  // here, a reset's key, or one the hub says less of.
   it("a device approved here, and its confirm key: not told of; every other is", async (t) => {
     const sb = new Sandbox(t);
     let now = Date.parse("2026-12-24T00:00:00Z");
@@ -483,8 +483,8 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
       return (await worthTelling(list, sb.home, ask)).length;
     };
     assert.equal(await told(), others.length);
-    now += 31 * 24 * 3600_000;
-    assert.equal(await told(), others.length + own.length, "long ago");
+    now += 89 * 24 * 3600_000;
+    assert.equal(await told(), others.length, "as long as the notices themselves");
   });
 
   // Fails if the hub's word on the key is lost between its connection and an operator's hello.

@@ -183,6 +183,31 @@ const MORE: Partial<Record<Key, Given[]>> = {
   ],
   hub_may_wait: [{ off: { key: "hub_offline", with: { which: { key: "hub_at" } } } }],
   hub_restored: [{ which: { key: "hub_at" } }],
+  notice_put_away: [
+    {
+      text: {
+        shared: "hub_followed",
+        with: {
+          code: "7Q2M4-XK9TD",
+          origin: "https://192.0.2.8:7443",
+          before: "https://192.0.2.7:7443",
+        },
+      },
+    },
+  ],
+  notice_put_away_advice: [
+    {
+      advice: "batolin device list",
+      text: {
+        shared: "hub_followed",
+        with: {
+          code: "7Q2M4-XK9TD",
+          origin: "https://192.0.2.8:7443",
+          before: "https://192.0.2.7:7443",
+        },
+      },
+    },
+  ],
   proposals_expire: [{ waiting: { key: "proposals_wait", with: { n: 1 } } }, {}],
   hub_address_lost: [{}, { interface: { key: "its_interface" } }],
   probe_failed: [

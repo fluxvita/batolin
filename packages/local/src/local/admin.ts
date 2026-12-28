@@ -104,6 +104,8 @@ export interface LocalStatus {
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
   for_you?: ForYou;
+  /** The hub's notices not said yet (4.14 notice.list). */
+  notices?: { waiting: number; rev: number };
   /** Operators only: what the person here wrote that did not get to a session, for a day (4.13). */
   not_delivered?: { count: number; messages: NotDelivered[] };
   /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */

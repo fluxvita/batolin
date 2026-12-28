@@ -130,6 +130,7 @@ import {
   type SeatStateNotice,
 } from "./messages.ts";
 import { PersonInbox } from "./person-inbox.ts";
+import { PersonNotices } from "./person-notices.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
@@ -207,6 +208,7 @@ export class LocalProcess {
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
+  private readonly personNotices: PersonNotices | null;
   private readonly seatDescribe: SeatDescribe | null;
   private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
@@ -850,6 +852,14 @@ export class LocalProcess {
       store === null || queries === null
         ? null
         : new PersonInbox(store, () => queries.pageBudget());
+    this.personNotices =
+      store === null || queries === null
+        ? null
+        : new PersonNotices({
+            store,
+            link: () => this.cloud,
+            budget: () => queries.pageBudget(),
+          });
     this.delivery =
       store === null || messages === null
         ? null
@@ -1301,6 +1311,7 @@ export class LocalProcess {
               undeclared_seats: this.undeclared?.list() ?? [],
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
+              notices: this.personNotices?.waiting() ?? { waiting: 0, rev: 0 },
               not_delivered: store?.notDelivered() ?? { count: 0, messages: [] },
               invites: extra.waitingInvites?.list() ?? [],
               openings: extra.waitingInvites?.openings() ?? [],
@@ -1327,7 +1338,7 @@ export class LocalProcess {
           // seconds, or null.
           hub_went_back_at: (() => {
             const link = this.cloud?.linkName() ?? null;
-            const at = link === null ? null : (store?.hubWentBackAt(link) ?? null);
+            const at = link === null ? null : (store?.hubSettings("").wentBackAt(link) ?? null);
             return at === null ? null : Math.floor(at / 1000);
           })(),
           // When the pinned hub told of another made with its key (hub.superseded, 0052), for
@@ -1435,7 +1446,10 @@ export class LocalProcess {
     this.signals?.onQuota(touch);
     extra.accountLink?.onRemoteChanged(touch);
     store?.cloudLines.onLineChanged(touch);
-    if (store !== null) store.forPerson.onChange = touch;
+    if (store !== null) {
+      store.forPerson.onChange = touch;
+      store.cloudNotices.onChange = touch;
+    }
     net = new Connections(
       log,
       {
@@ -1566,6 +1580,7 @@ export class LocalProcess {
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
+          ...(this.personNotices?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
           ...(store === null

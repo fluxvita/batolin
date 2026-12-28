@@ -156,7 +156,7 @@ describe("NoticeKeeper", () => {
     const unshown = () => store.unshown(DEVICE).map((n) => n.event);
     const events = ["passkey.added", "passkey.removed", "passkey.reset"];
     await hello(events.map((e, i) => notice(i + 4, e)));
-    store.markShown(DEVICE, [4]);
+    store.markShown(store.unshown(DEVICE).flatMap((n) => (n.seq === 4 ? [n.id] : [])));
     assert.deepEqual([r.acks, store.acked(DEVICE)], [[6], 6]);
     // Its first name for them, as a restored hub gives.
     const [one, two] = ["1".repeat(22), "2".repeat(22)];
@@ -308,7 +308,7 @@ describe("the store's notices", () => {
         [2, "device.added", "box", "device_code"],
       ],
     );
-    n.markShown(DEVICE, [1, 2]);
+    n.markShown(n.unshown(DEVICE).map((x) => x.id));
     assert.deepEqual(n.unshown(DEVICE), []);
     assert.equal(n.unshown(OTHER).length, 1);
     s.advance(NOTICE_RETENTION_MS + 1);

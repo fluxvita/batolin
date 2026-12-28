@@ -4,9 +4,8 @@
 // cloud.json is written, and counts only while cloud.json pins what it led to: cut short in
 // between, it is none.
 
-import type { DatabaseSync } from "node:sqlite";
-import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import type { CloudNotices } from "./cloud-notices.ts";
+import type { HubRows } from "./hub-settings.ts";
 
 /** How long going back is possible (initial value). */
 export const GO_BACK_MS = 30 * 24 * 3600 * 1000;
@@ -32,6 +31,9 @@ export interface Followed {
   numbering: string | null;
   /** Whether a person was told. */
   seen: boolean;
+  /** When (Unix ms): on the command line, or as they put it away on the page (4.14). */
+  said_at?: number;
+  put_away_at?: number;
 }
 
 interface Kept {
@@ -40,17 +42,25 @@ interface Kept {
   unwanted: string[];
 }
 
-const KEY = "hub_follows";
+const KEY = "follows";
 
 export class HubFollows {
-  private readonly db: DatabaseSync;
+  private readonly rows: HubRows;
   private readonly now: () => number;
   private readonly notices: CloudNotices;
+  private readonly forgetWentBack: (link: string) => void;
 
-  constructor(db: DatabaseSync, now: () => number, notices: CloudNotices) {
-    this.db = db;
+  /** `forgetWentBack`: that a hub was seen restored (hub-settings.ts wentBackAt). */
+  constructor(
+    rows: HubRows,
+    now: () => number,
+    notices: CloudNotices,
+    forgetWentBack: (link: string) => void,
+  ) {
+    this.rows = rows;
     this.now = now;
     this.notices = notices;
+    this.forgetWentBack = forgetWentBack;
   }
 
   /** The step that led to `pinned`, while it can be gone back; null: none. */
@@ -86,14 +96,21 @@ export class HubFollows {
     return this.read(link).unwanted.includes(fingerprint);
   }
 
-  /** A person was told of the step that led to `pinned`. */
-  markSeen(link: string, pinned: string): void {
+  /**
+   * A person was told of the step that led to `pinned`; `putAway`: they put it away on the page.
+   * False: they were told already, or there is none.
+   */
+  markSeen(link: string, pinned: string, putAway = false): boolean {
     const kept = this.read(link);
     const steps = this.steps(kept, pinned);
     const last = steps.at(-1);
-    if (last === undefined || last.seen) return;
+    if (last === undefined || last.seen) return false;
     last.seen = true;
+    last.said_at = this.now();
+    if (putAway) last.put_away_at = last.said_at;
     this.write({ ...kept, steps });
+    this.notices.onChange();
+    return true;
   }
 
   /**
@@ -105,13 +122,9 @@ export class HubFollows {
     const unwanted = [...kept.unwanted.filter((f) => !step.to.includes(f)), ...step.to];
     this.notices.countAnew(device, step.numbering);
     this.write({ ...kept, unwanted: unwanted.slice(-MOST) });
-    // Of the one left (store.ts hubWentBackAt): nothing was changed on the hub gone back to. Not
-    // what was recorded of another network's.
-    this.db
-      .prepare(
-        "DELETE FROM local_settings WHERE key = 'hub_went_back_at' AND value ->> '$.link' = ?",
-      )
-      .run(link);
+    // Of the one left: nothing was changed on the hub gone back to. Not what was recorded of another
+    // network's.
+    this.forgetWentBack(link);
   }
 
   /** The steps up to the one that led to `pinned`, none too old to be gone back. */
@@ -121,23 +134,12 @@ export class HubFollows {
   }
 
   private read(link: string): Kept {
-    const none = { link, steps: [], unwanted: [] };
-    const r = this.db.prepare("SELECT value FROM local_settings WHERE key = ?").get(KEY) as
-      | { value: string }
-      | undefined;
-    const v = r === undefined ? null : parseJson(r.value);
-    if (v === null || !v.ok) return none;
-    const kept = v.value as unknown as Kept;
-    // Another network's: this device joined elsewhere since.
-    return kept.link === link ? kept : none;
+    // Another network's is none: this device joined elsewhere since.
+    const kept = this.rows.read(KEY, link) as unknown as Kept | null;
+    return kept ?? { link, steps: [], unwanted: [] };
   }
 
   private write(kept: Kept): void {
-    this.db
-      .prepare(
-        `INSERT INTO local_settings (key, value) VALUES (?, ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(KEY, JSON.stringify(kept));
+    this.rows.write(KEY, { ...kept });
   }
 }

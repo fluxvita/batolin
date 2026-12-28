@@ -19,6 +19,8 @@ import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { certificateCode } from "../src/hub/lan/join-check-code.ts";
 import { signMoved } from "../src/hub/lan/moved.ts";
+import type { RequestContext } from "../src/local/connections.ts";
+import { type ListedNotice, PersonNotices } from "../src/local/person-notices.ts";
 import { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
@@ -74,7 +76,7 @@ function rig(t: TestContext) {
     ...{ home: sb.home, version: "0.0.0-test", now: () => now, timers },
     log: (l) => logs.push(l),
     addresses: () => "192.0.2.2",
-    follows: store.hubFollows,
+    follows: store.hubSettings("").follows,
     makeLink: (p) => {
       last = p;
       return {
@@ -222,6 +224,37 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.equal(r.link.status().hub_followed?.seen, true, "the person knows");
   });
 
+  // Fails if that it went over, put away on the page (4.14 notice.dismiss), is said again; if when it
+  // was is not kept; or if it is put away though the run log could not take that: all of it in the
+  // store as it is, not a stand-in's.
+  it("put away on the page: with its trace, or not at all", async (t) => {
+    const r = rig(t);
+    await r.offline(3);
+    await r.pass(11 * MIN);
+    assert.deepEqual(r.at(), [THERE, 2]);
+    const page = new PersonNotices({ store: r.store, link: () => r.link, budget: () => 1e6 });
+    const ask = (op: string, frame: Record<string, unknown> = {}) =>
+      new Map(page.handlers()).get(op)?.({
+        caller: { kind: "operator" },
+        request: { frame },
+      } as unknown as RequestContext) as { notices: ListedNotice[] };
+    const [one] = ask("notice.list").notices;
+    assert.equal(one?.action, "hub.followed");
+    const append = r.store.appendEvent;
+    r.store.appendEvent = () => {
+      throw new Error("no room");
+    };
+    assert.throws(() => ask("notice.dismiss", { ids: [one?.id] }), /no room/);
+    r.store.appendEvent = append;
+    assert.deepEqual(ask("notice.list").notices, [one], "as it was");
+    ask("notice.dismiss", { ids: [one?.id] });
+    assert.deepEqual(ask("notice.list").notices, []);
+    assert.equal(withHubFollowed(null, r.link), null, "nor in the terminal");
+    const at = Math.floor(r.now() / 1000);
+    const kept = ask("notice.list", { said: true }).notices;
+    assert.deepEqual(kept, [{ ...one, said_at: at, put_away_at: at }]);
+  });
+
   // Fails if going back does not pin what was pinned before, or the hub left is followed again: by
   // itself, or by a hub.moved to it; or if a person cannot change their mind.
   it("back: pinned as before, the other not followed again", async (t) => {
@@ -243,9 +276,9 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
 
     // That the hub was restored is recorded of the one left: it goes. Another network's stays.
     const mine = `lan:${NETWORK}`;
-    r.store.setHubWentBackAt(mine, r.now());
+    r.store.hubSettings("").setWentBackAt(mine, r.now());
     assert.equal(r.link.goBack()?.origin, HERE);
-    assert.equal(r.store.hubWentBackAt(mine), null);
+    assert.equal(r.store.hubSettings("").wentBackAt(mine), null);
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(r.link.status().hub_followed, null);
     await r.offline(3);
@@ -259,9 +292,9 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(await r.link.follow(code), "followed");
     await tick();
-    r.store.setHubWentBackAt("lan:another", 7);
+    r.store.hubSettings("").setWentBackAt("lan:another", 7);
     assert.equal(r.link.goBack()?.origin, HERE);
-    assert.equal(r.store.hubWentBackAt("lan:another"), 7);
+    assert.equal(r.store.hubSettings("").wentBackAt("lan:another"), 7);
   });
 
   // Fails if the hub gone over to can take the way back away by leading the device on to a third.
@@ -279,7 +312,7 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.equal(r.link.goBack()?.origin, HERE);
     const link = `lan:${NETWORK}`;
     for (const f of [r.content.fingerprint, fingerprint]) {
-      assert.ok(r.store.hubFollows.isUnwanted(link, f));
+      assert.ok(r.store.hubSettings("").follows.isUnwanted(link, f));
     }
   });
 

@@ -26,7 +26,7 @@ import type {
   OpenedName,
 } from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
-import type { CloudLink } from "./cloud-link.ts";
+import type { CloudLink, HubFollowed } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
 
 /** The latest `at` a Date can show (seconds). */
@@ -587,6 +587,39 @@ export interface HelloNotice {
   until?: number;
 }
 
+/** A notice kept, as an operator is given it (4.14 `cloud_notices`, notice.list). */
+export function givenNotice(n: Notice): HelloNotice {
+  return {
+    action: n.event,
+    at: n.at,
+    device: n.device_name,
+    reason: n.method,
+    ...n.key,
+    ...(n.restored === true ? { restored: true as const } : {}),
+    ...(n.removed === undefined
+      ? {}
+      : {
+          line: n.removed.line,
+          ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
+        }),
+    ...n.account,
+    ...n.pairing,
+    ...n.invite,
+    ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
+  };
+}
+
+/** This device's own word that it went over to a hub with another certificate (0052). */
+export const followedNotice = (f: HubFollowed, origin: string | null): HelloNotice => ({
+  action: "hub.followed",
+  at: Math.floor(Date.parse(f.at) / 1000),
+  device: null,
+  reason: f.certificate,
+  address: origin ?? "",
+  from: f.from,
+  back_until: f.until,
+});
+
 /**
  * hello's `cloud_notices` for an operator: the notices of `deviceId` not shown yet, marked shown
  * once the reply is written (4.14). Null when there are none.
@@ -601,32 +634,13 @@ export function helloNotices(
   return {
     fields: {
       cloud_notices: unshown.map((n) => ({
-        action: n.event,
-        at: n.at,
-        device: n.device_name,
-        reason: n.method,
-        ...n.key,
-        ...(n.restored === true ? { restored: true as const } : {}),
-        ...(n.removed === undefined
-          ? {}
-          : {
-              line: n.removed.line,
-              ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
-            }),
-        ...n.account,
-        ...n.pairing,
-        ...n.invite,
-        ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
+        ...givenNotice(n),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),
     },
     written: (ok) => {
-      if (ok)
-        notices.markShown(
-          deviceId,
-          unshown.map((n) => n.seq),
-        );
+      if (ok) notices.markShown(unshown.map((n) => n.id));
     },
   };
 }
@@ -641,15 +655,7 @@ export function withHubFollowed(
 ): ReturnType<typeof helloNotices> {
   const { hub_followed: f, origin } = link?.status() ?? { hub_followed: null, origin: null };
   if (link === null || f === null || f.seen) return extra;
-  const own: HelloNotice = {
-    action: "hub.followed",
-    at: Math.floor(Date.parse(f.at) / 1000),
-    device: null,
-    reason: f.certificate,
-    address: origin ?? "",
-    from: f.from,
-    back_until: f.until,
-  };
+  const own = followedNotice(f, origin);
   return {
     fields: { cloud_notices: [...(extra?.fields.cloud_notices ?? []), own] },
     written: (ok) => {

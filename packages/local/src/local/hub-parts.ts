@@ -79,6 +79,7 @@ export function hubParts(o: HubPartsOptions) {
   const { makeLink, addressCheck, findHub } = o;
   // The cache of this registration's lines alone, and the prefixes held at it.
   const lines = store.cloudLines.of(o.hub);
+  const settings = store.hubSettings(o.hub);
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
   // after the pulls at each hello, the declared seats are registered and unregistered (step
   // 3), then the subscription changes queued while offline are sent (step 4).
@@ -183,7 +184,7 @@ export function hubParts(o: HubPartsOptions) {
     wentBack: (named) => {
       const link = cloud.linkName();
       // One that joined a hub restored before has nothing to be told.
-      if (link !== null && !cloud.firstConnection()) store.setHubWentBackAt(link, Date.now());
+      if (link !== null && !cloud.firstConnection()) settings.setWentBackAt(link, Date.now());
       for (const line of named) {
         const { lineRemovals } = store;
         const gone = lineRemovals.wasRemoved(line) || lineRemovals.get(line) !== null;
@@ -330,11 +331,11 @@ export function hubParts(o: HubPartsOptions) {
     // Where the relay's queue was made durable to (hello's queue).
     queue: (deviceId) => lines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
-    follows: store.hubFollows,
+    follows: settings.follows,
     // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
     lastConnected: {
-      get: (link) => store.lastConnectedAt(link),
-      set: (link, ms) => store.setLastConnectedAt(link, ms),
+      get: (link) => settings.lastConnectedAt(link),
+      set: (link, ms) => settings.setLastConnectedAt(link, ms),
     },
     // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
     ownMoved: (moved, content) => ownMoved(home, moved, content, addressCheck),

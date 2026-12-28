@@ -135,21 +135,29 @@ export function applyStatus(view, event) {
 }
 
 /**
- * Replaces `objects` in place with the authoritative `status.get` array so seats that were
- * removed while a stream was reconnecting or between polls do not linger in `page.status` or
- * `page.allLines`.
+ * Reconciles `objects` in place with an authoritative `status.get` array: updates or inserts
+ * every seat present in `list`, and deletes only names that were already in `knownBefore` when
+ * `status.get` was asked (or all current names when `knownBefore` is omitted), so seats added by
+ * the live stream while `status.get` was in flight are never dropped (#729).
  * @param {Map<string, Record<string, unknown>>} objects
  * @param {readonly unknown[]} list
+ * @param {ReadonlySet<string>} [knownBefore]
  */
-export function reconcileStatusObjects(objects, list) {
-  objects.clear();
+export function reconcileStatusObjects(objects, list, knownBefore) {
+  /** @type {Set<string>} */
+  const seen = new Set();
   for (const item of list) {
     if (item !== null && typeof item === "object") {
       const rec = /** @type {Record<string, unknown>} */ (item);
       if (typeof rec["seat"] === "string" && rec["seat"] !== "") {
+        seen.add(rec["seat"]);
         objects.set(rec["seat"], rec);
       }
     }
+  }
+  const candidates = knownBefore ?? new Set(objects.keys());
+  for (const name of candidates) {
+    if (!seen.has(name)) objects.delete(name);
   }
 }
 
@@ -254,7 +262,11 @@ export function seatRow(o, opts = {}) {
   const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
   const mismatch = o["name_mismatch"];
   const sandbox = resolveSeatSandbox(o, opts);
-  const rb = describeReplyBlocked(o["reply_blocked"], { cause: opts.replyBlockedCause ?? null });
+  const rb = describeReplyBlocked(o["reply_blocked"], {
+    cause: opts.replyBlockedCause ?? null,
+    host: typeof o["host"] === "string" ? o["host"] : null,
+    adapters: opts.adapters ?? null,
+  });
   const openLine = formatOpenCommand(o["open"]);
   const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
   const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;

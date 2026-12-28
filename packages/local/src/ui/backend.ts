@@ -38,7 +38,13 @@ import {
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
-import { rebindParams, type StatusForChoices, seatChoices, writeSeat } from "./seats.ts";
+import {
+  queueDropParams,
+  rebindParams,
+  type StatusForChoices,
+  seatChoices,
+  writeSeat,
+} from "./seats.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -157,6 +163,7 @@ export class CliBackend implements UiBackend {
       const { client } = await this.clientFor(on);
       return client.request(op, asked, { signal: this.o.ctx.signal });
     }
+    const asked = op === "queue.drop" ? queueDropParams(params) : params;
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
     if (op === "primary.list") return this.primary(client);
@@ -175,7 +182,7 @@ export class CliBackend implements UiBackend {
     if (op === "rules.check" && RulesGuard.asks(params)) {
       return this.rulesGuard(client).check(params);
     }
-    return client.request(op, params, { signal: this.o.ctx.signal });
+    return client.request(op, asked, { signal: this.o.ctx.signal });
   }
 
   async follow(

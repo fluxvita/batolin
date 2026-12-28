@@ -590,6 +590,168 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     }
   });
 
+  /**
+   * Fits the SVG canvas cleanly inside the unobstructed viewport area.
+   * @param {{ leftPad?: number, rightPad?: number, topPad?: number, bottomPad?: number }} [pad]
+   * @param {boolean} [animate]
+   * @param {boolean} [clearUserAdjusted]
+   */
+  const runFitToView = (pad = {}, animate = true, clearUserAdjusted = true) => {
+    if (clearUserAdjusted) userAdjusted = false;
+    const svg = worldEl.querySelector("svg");
+    const r = viewportEl.getBoundingClientRect();
+    if (svg === null || r.width < 100 || r.height < 100) {
+      if (animate) animateTo(0, 0, 1, 240);
+      else {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+      }
+      return;
+    }
+    let measuredTop = Math.max(18, Math.ceil(98 - r.top));
+    let measuredBottom = 68;
+    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+      for (const sel of [
+        "header.top",
+        ".top-notes",
+        ".canvas-float-tr",
+        ".canvas-controls",
+        "#triage-dock .triage-pill",
+      ]) {
+        const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
+        if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
+          const bb = bar.getBoundingClientRect();
+          if (bb.height > 0 && bb.bottom > r.top) {
+            measuredTop = Math.max(measuredTop, Math.ceil(bb.bottom - r.top + 12));
+          }
+        }
+      }
+      for (const sel of ["#zoom-hud", "#skydive-pill", "#account-rail"]) {
+        const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
+        if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
+          const bb = bar.getBoundingClientRect();
+          if (bb.height > 0 && bb.top < r.bottom) {
+            measuredBottom = Math.max(measuredBottom, Math.ceil(r.bottom - bb.top + 10));
+          }
+        }
+      }
+    }
+    const leftPad = pad.leftPad ?? 36;
+    const rightPad = pad.rightPad ?? 36;
+    const topPad = pad.topPad ?? measuredTop;
+    const bottomPad = pad.bottomPad ?? measuredBottom;
+    const sw = Number(svg.getAttribute("width")) || 820;
+    const sh = Number(svg.getAttribute("height")) || 380;
+    const availW = Math.max(200, r.width - leftPad - rightPad);
+    const availH = Math.max(120, r.height - topPad - bottomPad);
+    const fit = Math.min(availW / sw, availH / sh);
+    const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
+    const nextTx = Math.round((leftPad - rightPad) / 2);
+    const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
+    const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
+    if (animate) animateTo(nextTx, nextTy, nextScale, 280);
+    else {
+      cancelCameraAnim();
+      scale = nextScale;
+      tx = nextTx;
+      ty = nextTy;
+      apply();
+    }
+  };
+
+  let autoFittedForTopNotes = false;
+  let lastTopNotesFitSig = "";
+  let topNotesFitRaf = 0;
+  const topNotesEl =
+    typeof document !== "undefined" && typeof document.querySelector === "function"
+      ? /** @type {HTMLElement | null} */ (document.querySelector(".top-notes"))
+      : null;
+
+  const syncTopNotesFit = () => {
+    topNotesFitRaf = 0;
+    if (userAdjusted || opts.isConstellation()) return;
+    if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+      const entryDesk = document.getElementById("entry-desk");
+      if (entryDesk !== null && !entryDesk.hidden) return;
+      const viewNow = document.getElementById("view-now");
+      if (viewNow?.hidden) return;
+    }
+    const vr = viewportEl.getBoundingClientRect();
+    if (vr.width < 100 || vr.height < 100) return;
+    const svg = worldEl.querySelector("svg");
+    if (svg === null) return;
+
+    let hasVisibleNote = false;
+    if (topNotesEl?.children) {
+      for (let i = 0; i < topNotesEl.children.length; i++) {
+        const child = /** @type {HTMLElement | undefined} */ (topNotesEl.children[i]);
+        if (child !== undefined && !child.hidden) {
+          hasVisibleNote = true;
+          break;
+        }
+      }
+    }
+    const notesH =
+      hasVisibleNote && topNotesEl !== null
+        ? Math.round(topNotesEl.getBoundingClientRect().height)
+        : 0;
+
+    if (notesH > 0) {
+      const sig = `${notesH}:${Math.round(vr.width)}x${Math.round(vr.height)}:${svg.getAttribute("width") ?? ""}x${svg.getAttribute("height") ?? ""}`;
+      if (sig === lastTopNotesFitSig) return;
+      lastTopNotesFitSig = sig;
+      autoFittedForTopNotes = true;
+      runFitToView({}, false, false);
+    } else if (autoFittedForTopNotes) {
+      autoFittedForTopNotes = false;
+      lastTopNotesFitSig = "";
+      const dock =
+        typeof document !== "undefined" && typeof document.getElementById === "function"
+          ? document.getElementById("timeline-dock")
+          : null;
+      if (dock !== null && !dock.classList.contains("is-compact")) {
+        runFitToView({}, false, false);
+      } else {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+      }
+    }
+  };
+
+  const scheduleTopNotesFit = () => {
+    if (userAdjusted || topNotesEl === null) return;
+    if (typeof requestAnimationFrame === "function") {
+      if (topNotesFitRaf === 0) topNotesFitRaf = requestAnimationFrame(syncTopNotesFit);
+    } else {
+      syncTopNotesFit();
+    }
+  };
+
+  if (topNotesEl !== null) {
+    if (typeof ResizeObserver === "function") {
+      const notesRo = new ResizeObserver(scheduleTopNotesFit);
+      notesRo.observe(topNotesEl);
+      notesRo.observe(viewportEl);
+    }
+    if (typeof MutationObserver === "function") {
+      const notesMo = new MutationObserver(scheduleTopNotesFit);
+      notesMo.observe(topNotesEl, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ["hidden", "open"],
+      });
+      const worldMo = new MutationObserver(scheduleTopNotesFit);
+      worldMo.observe(worldEl, { childList: true, subtree: true });
+    }
+  }
+
   syncToolMode();
   apply();
 
@@ -651,68 +813,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
      * @param {boolean} [animate]
      */
     fitToView: (pad = {}, animate = true) => {
-      userAdjusted = false;
-      const svg = worldEl.querySelector("svg");
-      const r = viewportEl.getBoundingClientRect();
-      if (svg === null || r.width < 100 || r.height < 100) {
-        if (animate) animateTo(0, 0, 1, 240);
-        else {
-          cancelCameraAnim();
-          tx = 0;
-          ty = 0;
-          scale = 1;
-          apply();
-        }
-        return;
-      }
-      let measuredTop = 98;
-      let measuredBottom = 68;
-      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-        for (const sel of [
-          "header.top",
-          ".canvas-float-tr",
-          ".canvas-controls",
-          "#triage-dock .triage-pill",
-        ]) {
-          const bar = document.querySelector(sel);
-          if (bar !== null && typeof bar.getBoundingClientRect === "function") {
-            const bb = bar.getBoundingClientRect();
-            if (bb.height > 0 && bb.bottom > r.top) {
-              measuredTop = Math.max(measuredTop, Math.ceil(bb.bottom - r.top + 10));
-            }
-          }
-        }
-        for (const sel of ["#zoom-hud", "#skydive-pill", "#account-rail"]) {
-          const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
-          if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
-            const bb = bar.getBoundingClientRect();
-            if (bb.height > 0 && bb.top < r.bottom) {
-              measuredBottom = Math.max(measuredBottom, Math.ceil(r.bottom - bb.top + 10));
-            }
-          }
-        }
-      }
-      const leftPad = pad.leftPad ?? 36;
-      const rightPad = pad.rightPad ?? 36;
-      const topPad = pad.topPad ?? measuredTop;
-      const bottomPad = pad.bottomPad ?? measuredBottom;
-      const sw = Number(svg.getAttribute("width")) || 820;
-      const sh = Number(svg.getAttribute("height")) || 380;
-      const availW = Math.max(200, r.width - leftPad - rightPad);
-      const availH = Math.max(120, r.height - topPad - bottomPad);
-      const fit = Math.min(availW / sw, availH / sh);
-      const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
-      const nextTx = Math.round((leftPad - rightPad) / 2);
-      const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
-      const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
-      if (animate) animateTo(nextTx, nextTy, nextScale, 280);
-      else {
-        cancelCameraAnim();
-        scale = nextScale;
-        tx = nextTx;
-        ty = nextTy;
-        apply();
-      }
+      runFitToView(pad, animate, true);
     },
   };
 }
