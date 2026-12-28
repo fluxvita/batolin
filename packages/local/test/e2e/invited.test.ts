@@ -742,7 +742,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       /You are invited to a line\. It is not accepted unless you say so\./,
     );
     assert.match(joined.stderr, /accept the invitation of lan:joseph to the line "team"/);
-    assert.match(joined.stderr, /you take part in team, with this computer/);
+    assert.match(joined.stderr, /you take part in the line team, with this computer\.\n/);
+    // Last: what is left, for one who came by an agent and for one who did not.
+    assert.match(joined.stdout, /If an agent gave you this command.*line team as alice-desk\n$/);
     assert.ok(
       !`${joined.stdout}${joined.stderr}`.includes(PASS),
       "the passphrase is shown nowhere",

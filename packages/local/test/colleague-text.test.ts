@@ -20,6 +20,9 @@ describe("the text for a colleague's agent (#1116)", () => {
     for (const language of LANGUAGES) {
       const text = colleagueText(mick, language);
       const all = withCode(mick, CODE, text, "2027-01-04 21:37", language);
+      // Another prefix than the account's own: a new code is asked for with it.
+      assert.ok(all.includes("batolin hub user add mick --line team --prefix mi-"), all);
+      assert.ok(!all.includes("hub start --listen"), "the address is known");
       assert.ok(!text.includes(CODE), language);
       assert.equal(all.split(CODE).length, 2, "the code once");
       assert.ok(all.indexOf(CODE) < all.indexOf(text), "and before the text, which is whole");
@@ -56,19 +59,30 @@ describe("the text for a colleague's agent (#1116)", () => {
     assert.match(text, /port 9000 of 192\.168\.1\.20 can be reached/);
     assert.match(text, /--lan 192\.168\.1\.20:9000 --pair -/);
     const here = { host: null, port: 7443, address: null };
-    assert.match(colleagueText({ ...mick, at: here }, "en"), /--lan <this hub's address> --pair -/);
+    const left = { ...mick, prefix: "mick-", at: here };
+    const text0 = colleagueText(left, "en");
+    assert.match(text0, /--lan <this hub's address> --pair -/);
+    // Said before the text, or it would be sent as it is.
+    const all = withCode(left, CODE, text0, "x", "en");
+    const first = all.indexOf("Put an address your colleague can reach in place of <this hub's");
+    assert.ok(first > 0 && first < all.indexOf(text0), all);
+    assert.ok(all.includes("batolin hub user add mick --line team again"), "its own prefix");
   });
 
   // Fails if whoever joined is not told the code, or whom to read it to; or is sent back to an
   // agent that waits for a line this computer does not take part in.
   it("the end of the command: the check code, and whom to read it to", () => {
-    const lines = (inviters: string[], joined: boolean) =>
-      checkCodeLines("5H49M-J98KH", { inviters, joined }, "en").join("\n");
+    const lines = (inviters: string[], here: boolean) =>
+      checkCodeLines(
+        "5H49M-J98KH",
+        { inviters, joined: here ? [{ line: "team", prefix: "mi-" }] : [] },
+        "en",
+      ).join("\n");
     assert.match(
       lines(["lan:joseph"], true),
-      /code: 5H49M-J98KH\nRead it to joseph now.*\nYou can/s,
+      /code: 5H49M-J98KH\nRead it to joseph now.*\nIf an agent .*team as mi-desk$/s,
     );
-    assert.ok(!lines(["lan:joseph"], false).includes("your agent"));
+    assert.ok(!lines(["lan:joseph"], false).includes("agent"));
     assert.match(lines([], false), /Read it to the hub's administrator now/);
   });
 });

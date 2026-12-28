@@ -15,6 +15,9 @@ export interface HubAt {
   address: string | null;
 }
 
+/** The prefix of an account's seats on a line, when none is given. */
+export const prefixOf = (name: string): string => `${name.replaceAll(".", "-")}-`;
+
 export interface Colleague {
   name: string;
   line: string;
@@ -60,19 +63,25 @@ export function withCode(
   language: Language,
 ): string {
   const say = colleagueWords(language);
-  const { name, line } = c;
+  const { name, line, prefix } = c;
+  // As it was given: another prefix than the text has would not go with the seat in it.
+  const more = prefix === prefixOf(name) ? "" : ` --prefix ${prefix}`;
+  const command = `batolin hub user add ${name} --line ${line}${more}`;
   return [
     say("code_1", { name, account: `lan:${name}` }),
     "",
     `  ${code}`,
     "",
     "",
+    ...(c.at.address === null
+      ? [say("address_first", { unknown: confirmWords(language)("code_address") }), ""]
+      : []),
     say("text_2", { name }),
     "",
     text,
     "",
     "",
     say(c.open === null ? "then_none" : "then_open", { name, line }),
-    say("lost", { name, line, time: until }),
+    say("lost", { command, time: until }),
   ].join("\n");
 }

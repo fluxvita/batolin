@@ -8,13 +8,15 @@ import { type Chinese, type Language, speaker } from "./catalogue.ts";
 export const en = {
   code_1:
     "1. The pairing code. It is shown only now, works once, and for 24 hours. Give it to {name} by itself, in private, not together with the text below: whoever uses it first is {account}.",
+  address_first:
+    "Put an address your colleague can reach in place of {unknown} below before you send it. This hub listens on this computer only now, and no other can connect to it: see batolin hub status. To change it: batolin hub stop, then batolin hub start --listen <address>.",
   text_2:
     "2. What to send to {name}, by any chat: the code is not in it. They hand it to their Claude Code:",
   then_open:
     "Then: you are told when {name} has joined. Have them read you the check code, in person or by phone, and run: batolin invite open {line} --to {name}",
   then_none:
     "Then: you are told when {name} has joined. Have them read you the check code, in person or by phone. You opened no seat to them: until you do, in the rules of {line}, no message passes.",
-  lost: "If the code is lost, or not used in time: run batolin hub user add {name} --line {line} again for a new one. The invitation lasts until {time}.",
+  lost: "If the code is lost, or not used in time: run {command} again for a new one. The invitation lasts until {time}.",
 
   intro:
     'Please install batolin for me and join a colleague\'s line, "{line}". My account there is {name}, and the hub is at {address}. batolin lets agent sessions on different computers send each other messages. Do yourself whatever you can; one command in the middle is for me alone.',
@@ -45,6 +47,10 @@ export const zh: Chinese<typeof en> = {
     "adda0e49",
     "1. 配对码，只显示这一次，24 小时内有效，只能用一次。私下单独交给 {name}，不要和下面那段放在一起：谁先用它，谁就是 {account}。",
   ],
+  address_first: [
+    "22469fb8",
+    "先把下面的 {unknown} 换成同事连得到的地址，再发。这个中枢现在只听这台电脑，别的电脑连不上：看 batolin hub status。换地址：先 batolin hub stop，再 batolin hub start --listen <address>。",
+  ],
   text_2: [
     "3845cb15",
     "2. 发给 {name} 的话，可以走平常的聊天，里面没有配对码。请 TA 粘给自己的 Claude Code：",
@@ -58,8 +64,8 @@ export const zh: Chinese<typeof en> = {
     "之后：{name} 加入时会通知你。当面或打电话听 TA 念核对码。这次一个席位都没有放开：在 line {line} 的规则里放开之前，一条消息都过不去。",
   ],
   lost: [
-    "fc92c5ba",
-    "配对码丢了，或者过期没用：再执行一次 batolin hub user add {name} --line {line}，会给一个新的。邀请在 {time} 之前有效。",
+    "70505b10",
+    "配对码丢了，或者过期没用：再执行一次 {command}，会给一个新的。邀请在 {time} 之前有效。",
   ],
 
   intro: [

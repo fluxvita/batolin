@@ -9,6 +9,7 @@ import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
+import { prefixOf } from "../colleague-text.ts";
 import { comingAlong, withoutPrefix } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
@@ -158,7 +159,7 @@ export async function invitationAsked(
   if (names === null) {
     throw new UsageError(say("open_form"));
   }
-  const prefix = values["prefix"] ?? `${name.replaceAll(".", "-")}-`;
+  const prefix = values["prefix"] ?? prefixOf(name);
   if (!isName(prefix)) {
     throw new UsageError(say("prefix_form"));
   }
@@ -379,10 +380,10 @@ const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<strin
   };
 };
 
-/** Who invited whoever just joined, and whether this computer takes part in a line of theirs now. */
-interface Asked {
+/** Who invited whoever just joined, and the lines of theirs this computer takes part in now. */
+export interface Asked {
   inviters: string[];
-  joined: boolean;
+  joined: { line: string; prefix: string }[];
 }
 
 /**
@@ -398,7 +399,7 @@ export async function askAboutInvites(
 ): Promise<Asked> {
   const { language } = o;
   const say = invitedWords(language);
-  const asked: Asked = { inviters: [], joined: false };
+  const asked: Asked = { inviters: [], joined: [] };
   const broken = await lineBreaks(ctx, "stderr");
   const write = (text: string) => ctx.stderr.write(`${broken(text)}\n`);
   let d: LanDevice;
@@ -429,8 +430,9 @@ export async function askAboutInvites(
       const answer = await decideWith(d, id, content, kind, passphrase, language);
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
-        if (joins) asked.joined = true;
-        write(joins ? takesPart(i.line, i.prefix, language) : await doesNot(ctx, i, language));
+        // What is left to be done is said at the end, once (checkCodeLines).
+        if (joins) asked.joined.push({ line: i.line, prefix: i.prefix });
+        write(joins ? say("joined", { line: i.line }) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
         throw new Error(

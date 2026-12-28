@@ -57,7 +57,7 @@ import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
 import { whoseLines } from "./device-lines.ts";
-import { askAboutInvites } from "./invites.ts";
+import { type Asked, askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -521,7 +521,7 @@ async function joinLanCommand(
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own, w.out)),
       ].join("\n"),
   );
-  let asked: Awaited<ReturnType<typeof askAboutInvites>> = { inviters: [], joined: false };
+  let asked: Asked = { inviters: [], joined: [] };
   try {
     // This computer's own lines that were chosen for it on another (5.0): asked about here.
     await askAboutOwnLines(ctx, {
@@ -549,7 +549,7 @@ async function joinLanCommand(
 /** The check code of the computer that just joined, whom to read it to, and what is next. */
 export function checkCodeLines(
   code: string,
-  { inviters, joined }: { inviters: readonly string[]; joined: boolean },
+  { inviters, joined }: Asked,
   language: Language,
   drawn = false,
 ): string[] {
@@ -561,7 +561,7 @@ export function checkCodeLines(
       code: drawn ? styleText("bold", shown, { validateStream: false }) : shown,
     }),
     who.length === 0 ? say("read_to_admin") : say("read_to", { owner: inARow(who, language) }),
-    ...(joined ? [say("back_to_agent")] : []),
+    ...joined.map((l) => say("next", { line: l.line, prefix: visible(l.prefix) })),
   ];
 }
 

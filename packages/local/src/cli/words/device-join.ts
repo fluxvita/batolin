@@ -160,7 +160,7 @@ export const en = {
     "Read it to {owner} now, in person or by phone, not by chat. Nothing gets through until they have checked it. batolin device list shows it again.",
   read_to_admin:
     "Read it to the hub's administrator now, in person or by phone, not by chat, so that they know it is you. batolin device list shows it again.",
-  back_to_agent: "You can go back to your agent: it goes on from here.",
+  next: "If an agent gave you this command, go back to it: it goes on from here. If not: once they have checked it, open a new session of Claude Code and tell it: join batolin's line {line} as {prefix}desk",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -383,7 +383,10 @@ export const zh: Chinese<typeof en> = {
     "f7e71e4a",
     "现在当面或打电话念给中枢的管理员，不要用聊天发，好确认加入的是你。以后再看：batolin device list。",
   ],
-  back_to_agent: ["798978e5", "你可以回到 Agent 那里了，它会接着做。"],
+  next: [
+    "10f25b8f",
+    "这条命令是 Agent 给你的：回到它那里，它会接着做。不是的：等 TA 核对完，开一个新的 Claude Code 会话，对它说：加入 batolin 的 {line} 这条 line，当 {prefix}desk",
+  ],
 };
 
 export const joinWords = (language: Language) => speaker(en, zh, language);
