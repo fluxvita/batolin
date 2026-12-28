@@ -14295,6 +14295,33 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   overscroll-behavior: contain;
   padding-right: 4px;
 }
+.drawer-pane-right > .drawer-sent-list.is-in-chat {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 38%;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--hair);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.drawer-pane-right.has-sent-only > .tx-list,
+.drawer-pane-right.has-sent-only > .tx-stage {
+  display: none;
+}
+.drawer-pane-right.has-sent-only > .drawer-sent-list.is-in-chat {
+  flex: 1 1 0;
+  max-height: none;
+  margin-top: 4px;
+  padding-top: 2px;
+  border-top: 0;
+}
+.seat-drawer > .drawer-sent-list.is-above-composer {
+  flex: none;
+  max-height: 152px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .drawer-meta-fold[open] .detail {
   margin-top: 8px;
   padding: 6px 0 2px;

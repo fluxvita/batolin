@@ -49,6 +49,7 @@ import {
 import {
   applyInlineMentionCompletion,
   buildDrawerReferenceItems,
+  COMPOSE_SEND_SHORTCUT_HINT,
   countOtherOwnSeats,
   createTranscriptQuotePart,
   detectReferenceTrigger,
@@ -1062,6 +1063,7 @@ export function createSeatDrawerController(deps) {
    * @returns {boolean}
    */
   function handleComposeKeydown(ke) {
+    if (ke.isComposing || ke.keyCode === 229) return false;
     if (!isRefPopoverOpen()) return false;
     const enabledIndices = refPopState.items
       .map((item, idx) => (item.disabled ? -1 : idx))
@@ -1072,7 +1074,14 @@ export function createSeatDrawerController(deps) {
       closeRefPopover();
       return true;
     }
-    if (enabledIndices.length === 0) return false;
+    if (enabledIndices.length === 0) {
+      if (ke.key === "Enter" && !ke.metaKey && !ke.ctrlKey && !ke.shiftKey && !ke.altKey) {
+        ke.preventDefault();
+        closeRefPopover();
+        return true;
+      }
+      return false;
+    }
     if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
       ke.preventDefault();
       const curPos = enabledIndices.indexOf(refPopState.idx);
@@ -1336,6 +1345,7 @@ export function createSeatDrawerController(deps) {
       pendingSecrets.length === 0 &&
       (draft.trim() !== "" || stagedParts.length > 0);
     sendBtn.disabled = !canSend;
+    sendBtn.title = COMPOSE_SEND_SHORTCUT_HINT;
     const sendLabel = sendBtn.querySelector("span:last-child");
     const nextBtnText =
       unavailable !== null
@@ -1417,6 +1427,7 @@ export function createSeatDrawerController(deps) {
       if (items.length === 0) {
         sentListEl.hidden = true;
         sentListEl.replaceChildren();
+        syncSentListPlacement();
       } else {
         sentListEl.hidden = false;
         let scrollTarget = /** @type {HTMLElement | null} */ (null);
@@ -1548,7 +1559,8 @@ export function createSeatDrawerController(deps) {
           return li;
         });
         sentListEl.replaceChildren(...rows);
-        if (scrollTarget !== null) {
+        syncSentListPlacement();
+        if (scrollTarget !== null && !sentListEl.hidden) {
           if (typeof scrollTarget.scrollIntoView === "function") {
             scrollTarget.scrollIntoView({ block: "nearest" });
           }
@@ -2285,7 +2297,7 @@ export function createSeatDrawerController(deps) {
   /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
   function flushTranscriptRender(renderOpts) {
     cancelTranscriptRender();
-    renderSeatTranscript(renderOpts);
+    renderSeatTranscriptWithSent(renderOpts);
   }
 
   function scheduleTranscriptEntryRender() {
@@ -2299,7 +2311,7 @@ export function createSeatDrawerController(deps) {
     ) {
       cancelTranscriptRender();
       txLastEntryRenderAt = now;
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
       return;
     }
     txPendingRender = true;
@@ -2314,7 +2326,7 @@ export function createSeatDrawerController(deps) {
       if (!txPendingRender) return;
       txPendingRender = false;
       txLastEntryRenderAt = Date.now();
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
     }, waitMs);
     /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (txRenderTimer))?.unref?.();
   }
@@ -2400,6 +2412,104 @@ export function createSeatDrawerController(deps) {
       noTxNote.hidden = true;
       noTxNote.replaceChildren();
     }
+    syncSentListPlacement();
+  }
+
+  /**
+   * Keeps `#drawer-sent-list` at the bottom of the right-hand Chat pane (`#drawer-transcript-pane`)
+   * whenever the transcript pane is visible, and falls back above `#drawer-composer` when the host
+   * has no transcript (`.is-no-transcript`, e.g. OpenCode) or on narrow Overview tabs.
+   * Also hides the `"No transcript entries yet."` placeholder while sent rows are shown in Chat/All.
+   */
+  function syncSentListPlacement() {
+    const sentListEl = document.getElementById("drawer-sent-list");
+    if (sentListEl === null) return;
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    const o = seat !== null ? drawerObject(line, seat) : undefined;
+    const supportsTx = seatSupportsTranscript(o);
+    const txPane = document.getElementById("drawer-transcript-pane");
+    const txList = document.getElementById("drawer-tx-list");
+    const notice = document.getElementById("drawer-tx-notice");
+    const drawer = document.getElementById("seat-drawer");
+    const composer = document.getElementById("drawer-composer");
+
+    const txPaneVisible = supportsTx && txPane !== null && !txPane.hidden;
+    const hasSentRows = sentListEl.childNodes.length > 0;
+    const canRelocate =
+      txPane !== null &&
+      drawer !== null &&
+      composer !== null &&
+      typeof txPane.append === "function" &&
+      typeof drawer.insertBefore === "function" &&
+      composer.parentNode === drawer;
+
+    if (canRelocate) {
+      if (txPaneVisible) {
+        if (sentListEl.parentNode !== txPane) txPane.append(sentListEl);
+        sentListEl.classList?.add("is-in-chat");
+        sentListEl.classList?.remove("is-above-composer");
+      } else {
+        if (sentListEl.parentNode !== drawer || sentListEl.nextElementSibling !== composer) {
+          drawer.insertBefore(sentListEl, composer);
+        }
+        sentListEl.classList?.remove("is-in-chat");
+        sentListEl.classList?.add("is-above-composer");
+      }
+    }
+
+    const hideForTools = txPaneVisible && page.transcriptFilter === "tools";
+    const showSent = hasSentRows && !hideForTools;
+    sentListEl.hidden = !showSent;
+
+    const txHasItems = txList !== null && txList.childNodes.length > 0;
+    const showingSentInChat = txPaneVisible && showSent;
+    if (txPane !== null) {
+      txPane.classList?.toggle("has-sent-rows", showingSentInChat);
+      txPane.classList?.toggle("has-sent-only", showingSentInChat && !txHasItems);
+    }
+
+    if (notice !== null) {
+      const ownNoticeText = String(notice.textContent ?? "").trim();
+      const noticeText =
+        ownNoticeText !== ""
+          ? ownNoticeText
+          : [...(notice.childNodes ?? [])]
+              .map((ch) => String(ch.textContent ?? "").trim())
+              .filter((s) => s !== "")
+              .join(" ");
+      if (
+        showingSentInChat &&
+        !txHasItems &&
+        !notice.hidden &&
+        noticeText === "No transcript entries yet."
+      ) {
+        notice.hidden = true;
+        notice.setAttribute?.("data-suppressed-empty", "1");
+      } else if (
+        notice.getAttribute?.("data-suppressed-empty") === "1" &&
+        (!showingSentInChat || txHasItems)
+      ) {
+        notice.removeAttribute?.("data-suppressed-empty");
+        const isForeign =
+          typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+        if (
+          !txHasItems &&
+          page.transcriptError === null &&
+          supportsTx &&
+          !isForeign &&
+          noticeText === "No transcript entries yet."
+        ) {
+          notice.hidden = false;
+        }
+      }
+    }
+  }
+
+  /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
+  function renderSeatTranscriptWithSent(renderOpts = {}) {
+    renderSeatTranscript(renderOpts);
+    syncSentListPlacement();
   }
 
   function stopSeatTranscript() {
@@ -2550,7 +2660,7 @@ export function createSeatDrawerController(deps) {
     txAskedFor = session;
     followSeatTranscript(seat, line);
     // What was said of it does not hold any more, whatever comes of asking.
-    renderSeatTranscript();
+    renderSeatTranscriptWithSent();
   }
 
   /** The seat is gone: its conversation stays as it is, and is not asked for any more. */
@@ -2596,7 +2706,7 @@ export function createSeatDrawerController(deps) {
           return;
         }
       }
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
       return;
     }
     if (txPendingRender) flushTranscriptRender();
@@ -2708,6 +2818,7 @@ export function createSeatDrawerController(deps) {
     txTabBtn.setAttribute("aria-selected", String(supportsTx && effectiveTab === "transcript"));
     el("drawer-overview-pane").hidden = !wide && effectiveTab !== "overview";
     el("drawer-transcript-pane").hidden = !supportsTx || (!wide && effectiveTab !== "transcript");
+    syncSentListPlacement();
     if (supportsTx) {
       requestAnimationFrame(() =>
         updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
@@ -4466,7 +4577,7 @@ export function createSeatDrawerController(deps) {
     isLinkConfirmOpen,
     setDrawerTab,
     renderSeatDrawer,
-    renderSeatTranscript,
+    renderSeatTranscript: renderSeatTranscriptWithSent,
     followSeatTranscript,
     stopSeatTranscript,
     connected,

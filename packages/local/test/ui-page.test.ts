@@ -135,6 +135,7 @@ import {
   MAX_QUOTE_BYTES,
   readPlainTextFile,
   renderMessageExtras,
+  shouldSendOnComposeKeydown,
   stripReferenceTriggerToken,
   summarizeMessageContent,
   toAskedParts,
@@ -10645,6 +10646,298 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         } finally {
           addFormDom.restore();
         }
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("hosts #drawer-sent-list in the right-hand Chat pane (with no-transcript fallback), hides empty notice, and guards Enter-to-send against Shift+Enter, IME, and @ popovers", async () => {
+      // 1. Pure keydown shortcut predicate: Enter / Cmd+Enter / Ctrl+Enter send; Shift+Enter / Alt+Enter / IME do not
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter" }), true);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", metaKey: true }), true);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", ctrlKey: true }), true);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", shiftKey: true }), false);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", altKey: true }), false);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", isComposing: true }), false);
+      assert.equal(shouldSendOnComposeKeydown({ key: "Enter", keyCode: 229 }), false);
+      assert.equal(shouldSendOnComposeKeydown({ key: "a" }), false);
+
+      // 2. Host relocation + empty transcript notice suppression + Tools filter + no-transcript fallback + @ popover Enter guard
+      const flush = () => new Promise((r) => setTimeout(r, 0));
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-scope",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        // Wire minimal parent-child relationships on FakeEl so DOM relocation runs identically to browser
+        const drawer = dom.el("seat-drawer") as unknown as FakeEl & {
+          insertBefore: (node: FakeEl, ref: FakeEl | null) => FakeEl;
+        };
+        const txPane = dom.el("drawer-transcript-pane");
+        const composer = dom.el("drawer-composer");
+        const sentList = dom.el("drawer-sent-list");
+        const attachParentTracking = (parent: FakeEl) => {
+          const origAppend = parent.append.bind(parent);
+          parent.append = (...nodes: FakeEl[]) => {
+            for (const n of nodes) {
+              const old = (n as unknown as { parentNode?: FakeEl | null }).parentNode;
+              if (old && old !== parent) {
+                const idx = old.children.indexOf(n);
+                if (idx >= 0) old.children.splice(idx, 1);
+              }
+              (n as unknown as { parentNode: FakeEl | null }).parentNode = parent;
+            }
+            origAppend(...nodes);
+          };
+          (
+            parent as unknown as {
+              insertBefore: (node: FakeEl, ref: FakeEl | null) => FakeEl;
+            }
+          ).insertBefore = (node: FakeEl, ref: FakeEl | null) => {
+            const old = (node as unknown as { parentNode?: FakeEl | null }).parentNode;
+            if (old) {
+              const idx = old.children.indexOf(node);
+              if (idx >= 0) old.children.splice(idx, 1);
+            }
+            (node as unknown as { parentNode: FakeEl | null }).parentNode = parent;
+            const refIdx = ref !== null ? parent.children.indexOf(ref) : -1;
+            if (refIdx >= 0) parent.children.splice(refIdx, 0, node);
+            else parent.children.push(node);
+            return node;
+          };
+        };
+        attachParentTracking(drawer);
+        attachParentTracking(txPane);
+        drawer.append(txPane, composer);
+        (composer as unknown as { parentNode: FakeEl }).parentNode = drawer;
+
+        Object.defineProperty(sentList, "nextElementSibling", {
+          configurable: true,
+          get: () => {
+            const p = (sentList as unknown as { parentNode?: FakeEl | null }).parentNode;
+            if (!p) return null;
+            const idx = p.children.indexOf(sentList);
+            return idx >= 0 ? (p.children[idx + 1] ?? null) : null;
+          },
+        });
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "router",
+            {
+              seat: "router",
+              instance: "i-1",
+              host: "claude-code",
+              user: "alice",
+              state: "idle",
+              signals: {},
+            },
+          ],
+          [
+            "builder",
+            {
+              seat: "builder",
+              instance: "i-2",
+              host: "claude-code",
+              user: "alice",
+              state: "idle",
+              signals: {},
+            },
+          ],
+          [
+            "oc",
+            {
+              seat: "oc",
+              instance: "i-3",
+              host: "opencode",
+              user: "alice",
+              state: "idle",
+              signals: {},
+            },
+          ],
+        ]);
+        const testPage: Record<string, unknown> = {
+          line: "ops",
+          lineOrder: ["ops"],
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          localRawStatus: {
+            adapters: [
+              { host: "claude-code", transcript: true, attach: true },
+              { host: "opencode", transcript: false, attach: true },
+            ],
+          },
+          status: { objects },
+          allLines: new Map(),
+          messages: new Map(),
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          sendingUnavailableReason: null,
+          capabilities: { supportsApiV1: true },
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+        };
+        let pubSeq = 0;
+        const ctrl = createSeatDrawerController({
+          page: testPage as never,
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "msg.publish") {
+              pubSeq += 1;
+              return {
+                ok: true as const,
+                result: {
+                  id: `01JFSENT${pubSeq}`,
+                  duplicate: false,
+                  deliveries: [{ seat: testPage["queueSeat"], mode: "turn" }],
+                  relayed: false,
+                },
+              };
+            }
+            return { ok: true as const, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        // Open transcript-capable seat with empty transcript -> shows empty notice initially
+        ctrl.openSeatDrawer("router", { tab: "transcript" });
+        await flush();
+        assert.equal(dom.el("drawer-tx-notice").hidden, false);
+        const initialNoticeText = dom
+          .findAll(dom.el("drawer-tx-notice"), () => true)
+          .map((n) => n.textContent)
+          .join(" ")
+          .trim();
+        assert.equal(initialNoticeText, "No transcript entries yet.");
+        assert.equal((sentList as unknown as { parentNode: FakeEl }).parentNode, txPane);
+        assert.equal(sentList.hidden, true);
+
+        // Open @ mention popover -> Enter picks completion item (returns true) instead of sending
+        ctrl.handleComposeInputChange("Hi @bui", 7);
+        assert.equal(ctrl.isRefPopoverOpen(), true);
+        let prevented = false;
+        assert.equal(
+          ctrl.handleComposeKeydown({
+            key: "Enter",
+            isComposing: true,
+            preventDefault: () => {
+              prevented = true;
+            },
+          } as never),
+          false,
+          "IME composing Enter must not commit @ popover",
+        );
+        assert.equal(
+          ctrl.handleComposeKeydown({
+            key: "Enter",
+            preventDefault: () => {
+              prevented = true;
+            },
+          } as never),
+          true,
+          "Enter while @ popover is open must pick mention rather than send",
+        );
+        assert.equal(prevented, true);
+        assert.equal(ctrl.isRefPopoverOpen(), false);
+        assert.equal(dom.el("drawer-compose-input").value, "Hi @builder ");
+
+        // Send message -> #drawer-sent-list appears inside #drawer-transcript-pane and hides empty notice
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        await flush();
+        assert.equal((sentList as unknown as { parentNode: FakeEl }).parentNode, txPane);
+        assert.equal(sentList.hidden, false);
+        assert.equal(txPane.classList.contains("has-sent-only"), true);
+        assert.equal(dom.el("drawer-tx-notice").hidden, true);
+        const sentText = dom
+          .findAll(sentList, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(sentText.includes("Hi @builder"));
+        assert.ok(sentText.includes("Queued"));
+
+        // Switching to Tools hides #drawer-sent-list and restores empty notice; Chat/All restores sent list
+        testPage["transcriptFilter"] = "tools";
+        ctrl.renderSeatTranscript();
+        assert.equal(sentList.hidden, true);
+        assert.equal(dom.el("drawer-tx-notice").hidden, false);
+
+        testPage["transcriptFilter"] = "all";
+        ctrl.renderSeatTranscript();
+        assert.equal(sentList.hidden, false);
+        assert.equal(dom.el("drawer-tx-notice").hidden, true);
+
+        // No-transcript host (OpenCode) relocates #drawer-sent-list above #drawer-composer
+        testPage["transcriptFilter"] = "chat";
+        ctrl.openSeatDrawer("oc");
+        await flush();
+        ctrl.setComposeDraft("Check headless host");
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        await flush();
+        assert.equal(txPane.hidden, true);
+        assert.equal((sentList as unknown as { parentNode: FakeEl }).parentNode, drawer);
+        assert.equal(sentList.classList.contains("is-above-composer"), true);
+        assert.equal(sentList.hidden, false);
       } finally {
         dom.restore();
       }
