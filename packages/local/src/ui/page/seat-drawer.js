@@ -460,7 +460,10 @@ export function createSeatDrawerController(deps) {
       sentCheckState.set(item.id, resolved);
       if (resolved.state === "waiting") stillWaiting = true;
     }
-    if (changed) syncComposer();
+    if (changed) {
+      syncComposer();
+      deps.draw();
+    }
     if (stillWaiting && mySeq === sentPollSeq && page.queueSeat === seat && drawerLine() === line) {
       const delay = sentPollDelayMs;
       sentPollDelayMs = Math.min(SENT_POLL_MAX_MS, delay * 2);
@@ -469,6 +472,54 @@ export function createSeatDrawerController(deps) {
         void checkRelayedStatuses(line, seat, true);
       }, delay);
     }
+  }
+
+  /**
+   * Refreshes delivery / refusal outcome for a single sent `messageId` on `(line, seat)` even
+   * when the Seat Drawer is closed (e.g., `"New message"` or a cross-line reply in `"For you"`,
+   * #742): queries `log.query` when `line !== page.line`, and queries `msg.sent` when relayed or
+   * addressed to a seat on another computer while still unsettled.
+   * @param {string} messageId
+   * @param {string | null} line
+   * @param {string} seat
+   * @param {boolean} relayed
+   * @param {{ skipLineEvents?: boolean }} [opts]
+   * @returns {Promise<{ state: "handed" | "taken" | "waiting" | "refused" | "sent", text: string }>}
+   */
+  async function refreshSentOutcome(messageId, line, seat, relayed, opts = {}) {
+    if (!page.connected || messageId === "" || line === null || line === "" || seat === "") {
+      return getSentOutcome(messageId, line, seat, relayed);
+    }
+    if (opts.skipLineEvents !== true && line !== page.line) {
+      await refreshLineSentEvents(line);
+    }
+    const o = drawerObject(line, seat);
+    const dev = rememberSeatDeviceName(page, line, seat, o);
+    const isRemoteSeat = dev !== null && dev !== "" && dev !== page.localDevice;
+    const prev = sentCheckState.get(messageId);
+    if (
+      (relayed || isRemoteSeat) &&
+      !page.rejectedMessages?.has(messageId) &&
+      prev?.state !== "taken" &&
+      prev?.state !== "refused"
+    ) {
+      const r = await deps.ask("msg.sent", { message_id: messageId }, line);
+      const next = r?.ok ? parseMsgSentResult(r.result) : null;
+      const resolved = next ?? { state: /** @type {const} */ ("unknown") };
+      const changed =
+        prev?.state !== resolved.state ||
+        (prev?.state === "waiting" &&
+          resolved.state === "waiting" &&
+          prev.connected !== resolved.connected);
+      sentCheckState.set(messageId, resolved);
+      if (changed) {
+        if (page.queueSeat !== null && drawerLine() === line) {
+          syncComposer();
+        }
+        deps.draw();
+      }
+    }
+    return getSentOutcome(messageId, line, seat, relayed);
   }
 
   /** @param {string | null} line @param {string} seat */
@@ -3828,6 +3879,7 @@ export function createSeatDrawerController(deps) {
     getSentOutcome,
     isTurnEndedWithoutAnswer,
     refreshLineSentEvents,
+    refreshSentOutcome,
     publishToSeat,
     openLinkConfirm,
     setComposeDraft,
