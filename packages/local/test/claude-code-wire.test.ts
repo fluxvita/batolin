@@ -518,6 +518,12 @@ test("`claude --version` gives up after its own short timeout", async (t) => {
 
 // ---- entry points ----
 
+/**
+ * `done` waits for the end of the process and of its output. It fails after `LIMIT_MS`, before the
+ * test's own limit, saying how far that was: a test that is only cut off does not (#1013).
+ */
+const LIMIT_MS = 15_000;
+
 function run(
   script: string,
   env: NodeJS.ProcessEnv,
@@ -542,8 +548,21 @@ function run(
   });
   if (input !== undefined) child.stdin.end(input);
   else child.stdin.end();
+  let exited = "still running";
+  child.on("exit", (code, signal) => {
+    exited = `it exited (${code ?? signal}), its output still open`;
+  });
   return {
-    done: new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr }))),
+    done: new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`pid ${child.pid}: ${exited}; ${JSON.stringify({ stdout, stderr })}`));
+        child.kill("SIGKILL");
+      }, LIMIT_MS);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    }),
     kill: () => child.kill("SIGTERM"),
     stderr: () => stderr,
   };
@@ -581,17 +600,26 @@ test("the hook's entry point is silent and exits 0, with or without a local proc
   const sb = new Sandbox(t);
   const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
   const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
-  const none = await run(HOOK_MAIN, env, input).done;
+  // Which step it was, when one does not end.
+  const step = async <T>(name: string, done: Promise<T>): Promise<T> => {
+    const from = Date.now();
+    try {
+      return await done;
+    } catch (err) {
+      throw new Error(`${name}, after ${Date.now() - from} ms`, { cause: err });
+    }
+  };
+  const none = await step("no local process", run(HOOK_MAIN, env, input).done);
   assert.deepEqual(none, { code: 0, stdout: "", stderr: "" });
   assert.equal(sb.localPidOrNull(), null, "the hook did not start a local process");
-  await sb.hello();
-  const refused = await run(HOOK_MAIN, { ...env, BATOLIN: "1", BATOLIN_CREDENTIAL: "c" }, input)
-    .done;
+  await step("the local process starts", sb.hello());
+  const session = { ...env, BATOLIN: "1", BATOLIN_CREDENTIAL: "c" };
+  const refused = await step("refused", run(HOOK_MAIN, session, input).done);
   assert.deepEqual(refused, { code: 0, stdout: "", stderr: "" });
-  const operator = await run(HOOK_MAIN, env, input).done;
+  const operator = await step("the operator's", run(HOOK_MAIN, env, input).done);
   assert.deepEqual(operator, { code: 0, stdout: "", stderr: "" });
   // No input at all: still silent.
-  const empty = await run(HOOK_MAIN, env, "").done;
+  const empty = await step("no input", run(HOOK_MAIN, env, "").done);
   assert.equal(empty.code, 0);
   assert.equal(empty.stdout, "");
 });
