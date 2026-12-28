@@ -1,8 +1,9 @@
 // A device's confirm key on a LAN hub (5.11 "人在场"; 4.15 confirm-key.json): a P-256 key pair
 // whose private key is kept in <data directory>/confirm-key.json encrypted under a passphrase
 // the person sets (scrypt, then AES-256-GCM). Only the command line's process (and batolin ui's)
-// reads it, asks for the passphrase, unlocks the key and signs: the local process never touches
-// the passphrase or the private key (4.14 cloud.control takes the signature only).
+// asks for the passphrase, unlocks the key and signs: the local process never touches the
+// passphrase or the private key (4.14 cloud.control takes the signature only), and uses the file's
+// public key alone, to tell this device's own from another's (person-notices.ts).
 //
 // The file: {"version": 1, "public_jwk", "kdf": {"name": "scrypt", N, r, p, salt}, "nonce",
 // "ciphertext"}, salt, nonce and ciphertext base64url; ciphertext is the encrypted private JWK

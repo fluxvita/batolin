@@ -840,6 +840,16 @@ const LEFT_LINES = `
 // Which registration's each is (decision 0043), by its place (registrations.ts); '' is the first, the
 // only one until now. What waits for a hub, or is held at one, says so itself, and not by its line
 // alone: it may outlast that (a name registered just as its line was left), and has to go with it.
+// What the page puts a notice away by (4.14 notice.dismiss), and when it did. By an id of its own:
+// the hub may number its notices anew (cloud-notices.ts countAnew), and the same seq is then
+// another's. The ones there are named by their row, so that one store comes out the same always.
+const NOTICE_IDS = `
+  ALTER TABLE cloud_notices ADD COLUMN id TEXT;
+  ALTER TABLE cloud_notices ADD COLUMN put_away_at INTEGER;
+  UPDATE cloud_notices SET id = 'n' || rowid;
+  CREATE UNIQUE INDEX cloud_notices_id ON cloud_notices (id);
+`;
+
 const HUBS = `
   ALTER TABLE cloud_lines ADD COLUMN hub TEXT NOT NULL DEFAULT '';
   ALTER TABLE cloud_sub_queue ADD COLUMN hub TEXT NOT NULL DEFAULT '';
@@ -1055,6 +1065,7 @@ export const MIGRATIONS: readonly string[] = [
   START_VALUES,
   LEFT_LINES,
   HUBS,
+  NOTICE_IDS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -1073,6 +1084,9 @@ export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
 
 /** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
 export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
+
+/** The index of NOTICE_IDS in MIGRATIONS (tests build the store before it). */
+export const NOTICE_IDS_INDEX = MIGRATIONS.indexOf(NOTICE_IDS);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

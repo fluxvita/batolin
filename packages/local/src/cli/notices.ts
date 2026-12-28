@@ -4,7 +4,7 @@
 // a LAN hub has no pages, passkeys or device code flow.
 
 import type { Writable } from "node:stream";
-import type { Client } from "../client.ts";
+import { type Client, RequestError } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -191,74 +191,122 @@ async function withoutOwnKey(
   return notices.filter((n) => !(first(n) && n["device_id"] === device && n["key"] === key));
 }
 
+/** Of the person's own account or devices: what is said of one put away on the page (4.13). */
+export const ofOwnAccount = (n: Record<string, unknown>): boolean =>
+  /^(?:passkey\..+|device\.added|confirm_key\..+|user\.reset|hub\.(?:superseded|followed))$/.test(
+    plain(n["action"]),
+  );
+
+/** What to do about one of those that was not the person's own doing. */
+export const notYou = (upstream: Upstream, language: Language): string =>
+  noticeWords(language)(upstream === "the hub" ? "not_you_hub" : "not_you_cloud");
+
+/** One notice as a sentence, without when it was: the same for the command line and the page. */
+export function noticeText(
+  n: Record<string, unknown>,
+  upstream: Upstream,
+  language: Language,
+): string {
+  const action = plain(n["action"]);
+  // This device's own word (0052), not the hub's.
+  if (action === "hub.followed") {
+    return hubFollowedText(
+      {
+        ...{ from: plain(n["from"]), to: plain(n["address"]) },
+        ...{ certificate: plain(n["reason"]), until: plain(n["back_until"]) },
+      },
+      language,
+    );
+  }
+  const say = noticeWords(language);
+  const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
+  // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+  const on = named(n["reason"]);
+  const what = saysOf(
+    action,
+    {
+      device: named(n["device"]),
+      by:
+        n["restored"] === true
+          ? say("how_restored")
+          : n["how"] === "reset_code"
+            ? say("how_reset")
+            : on === ""
+              ? ""
+              : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
+      line: inCurly(plain(n["line"])),
+      typed: plain(n["line"]),
+      reason: plain(n["reason"]),
+      account: plain(n["account"]),
+      code: plain(n["check_code"]),
+      lan: upstream === "the hub",
+      ...{ at: plain(n["address"]), since: when(n["since"]) },
+      notice: n,
+    },
+    say,
+    language,
+  );
+  return what ?? say("unknown", { action });
+}
+
 /** The notices as the lines written to standard error. */
 export function noticesText(
   notices: readonly Record<string, unknown>[],
   upstream: Upstream = "the cloud",
   language: Language = "en",
 ): string {
-  const lan = upstream === "the hub";
-  // This device's own word (0052), not the hub's.
-  const own = notices
-    .filter((n) => n["action"] === "hub.followed")
-    .map((n) => {
-      const f = { from: plain(n["from"]), to: plain(n["address"]) };
-      const text = hubFollowedText(
-        {
-          ...f,
-          certificate: plain(n["reason"]),
-          until: plain(n["back_until"]),
-        },
-        language,
-      );
-      return `batolin: !! ${when(n["at"])}: ${text}\n`;
-    })
-    .join("");
-  const theirs = notices.filter((n) => n["action"] !== "hub.followed");
+  const line = (n: Record<string, unknown>) =>
+    `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
+  const followed = (n: Record<string, unknown>) => n["action"] === "hub.followed";
+  const own = notices.filter(followed).map(line).join("");
+  const theirs = notices.filter((n) => !followed(n));
   if (theirs.length === 0) return own;
   const say = noticeWords(language);
-  const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
-  const lines = theirs.map((n) => {
-    const action = plain(n["action"]);
-    const at = when(n["at"]);
-    // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-    const on = named(n["reason"]);
-    const what = saysOf(
-      action,
-      {
-        device: named(n["device"]),
-        by:
-          n["restored"] === true
-            ? say("how_restored")
-            : n["how"] === "reset_code"
-              ? say("how_reset")
-              : on === ""
-                ? ""
-                : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
-        line: inCurly(plain(n["line"])),
-        typed: plain(n["line"]),
-        reason: plain(n["reason"]),
-        account: plain(n["account"]),
-        code: plain(n["check_code"]),
-        lan,
-        ...{ at: plain(n["address"]), since: when(n["since"]) },
-        notice: n,
-      },
-      say,
-      language,
-    );
-    return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
-  });
+  const lines = theirs.map(line).join("");
   // Another person's: what to do is said with it, and revoking there is not one's own.
-  if (theirs.every(ofAnother)) {
-    return `${own}${[`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n")}`;
-  }
-  return `${own}${[
-    `batolin: !! ${say(lan ? "from_hub" : "from_cloud")}`,
-    ...lines,
-    `batolin: !! ${say(lan ? "not_you_hub" : "not_you_cloud")}`,
-    "",
-  ].join("\n")}`;
+  if (theirs.every(ofAnother)) return `${own}batolin: !! ${say("from_hub_plain")}\n${lines}`;
+  const from = say(upstream === "the hub" ? "from_hub" : "from_cloud");
+  return `${own}batolin: !! ${from}\n${lines}batolin: !! ${notYou(upstream, language)}\n`;
+}
+
+/** For how long doctor says of a notice that it was put away on the page (4.13, initial value). */
+const PUT_AWAY_SHOWN_S = 7 * 24 * 3600;
+
+/**
+ * The notices of the person's own account put away on the page of late, for doctor (4.13), newest
+ * first: `time` and `text`. A session that can work the browser can put one away: it is seen here.
+ * None from a local process that does not know them, or for a session.
+ */
+export async function putAwayOfLate(
+  client: Pick<Client, "request">,
+  signal: AbortSignal,
+  upstream: Upstream,
+  language: Language,
+  now = Date.now() / 1000,
+): Promise<{ time: string; text: string }[]> {
+  const out: { time: string; text: string }[] = [];
+  let before: string | null = null;
+  do {
+    let page: Record<string, unknown>;
+    try {
+      page = (await client.request(
+        "notice.list",
+        { said: true, limit: 200, ...(before === null ? {} : { before }) },
+        { signal },
+      )) as Record<string, unknown>;
+    } catch (err) {
+      const none = ["unknown_op", "not_allowed"];
+      if (err instanceof RequestError && none.includes(err.code)) return out;
+      throw err;
+    }
+    for (const n of page["notices"] as Record<string, unknown>[]) {
+      const at = n["put_away_at"];
+      if (typeof at !== "number" || now - at > PUT_AWAY_SHOWN_S || !ofOwnAccount(n)) continue;
+      out.push({ time: when(at), text: noticeText(n, upstream, language) });
+    }
+    before = page["next"] as string | null;
+  } while (before !== null);
+  return out;
 }
 
 /**

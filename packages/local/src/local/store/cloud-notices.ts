@@ -2,6 +2,7 @@
 // device by its seq, the cursor of what was acknowledged, and which were shown on the command
 // line. Guardrails: a session can change the data directory, and so suppress what is shown.
 
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 
 /** The notice events (5.10). */
@@ -138,17 +139,25 @@ export interface NoticeKey {
   how?: "reset_code";
 }
 
-/** A notice as kept: when it came, and when the command line showed it. */
+/**
+ * A notice as kept: when it came, when it was said (the command line showed it, or the person put
+ * it away on the page), and when it was put away. `id`: its own, whatever the hub numbers it.
+ */
 export interface KeptNotice extends Notice {
+  id: string;
   received_at: number;
   shown_at: number | null;
+  put_away_at: number | null;
 }
-
-/** How long an approval made on this device is remembered (5.11, initial value). */
-export const APPROVAL_RETENTION_MS = 30 * 24 * 3600 * 1000;
 
 /** How long a notice is kept: as long as the cloud keeps it (5.10, 90 days). */
 export const NOTICE_RETENTION_MS = 90 * 24 * 3600 * 1000;
+
+/**
+ * How long an approval made on this device is remembered (5.11): as long as the notices of it, or
+ * one not said would turn up as news once the approval was forgotten.
+ */
+export const APPROVAL_RETENTION_MS = NOTICE_RETENTION_MS;
 
 /** 2^62, as SQL reads it: farther from 0 than any seq (2^53 at most) in either direction. */
 const FAR = "4611686018427387904";
@@ -157,6 +166,8 @@ export class CloudNotices {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
+  /** Told when what is there, or was said of it, changes (local.follow's `notices`). */
+  onChange: () => void = () => {};
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -164,8 +175,8 @@ export class CloudNotices {
     this.stmt = {
       insert: db.prepare(
         `INSERT OR IGNORE INTO cloud_notices
-           (device_id, seq, event, at, device_name, method, received_at, key_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (device_id, seq, event, at, device_name, method, received_at, key_json, id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       isKept: db.prepare("SELECT 1 FROM cloud_notices WHERE device_id = ? AND seq = ?"),
       seqsFrom: db.prepare(
@@ -183,8 +194,17 @@ export class CloudNotices {
       unshown: db.prepare(
         "SELECT * FROM cloud_notices WHERE device_id = ? AND shown_at IS NULL ORDER BY seq",
       ),
+      // Newest first; not the placeholders.
+      all: db.prepare(
+        `SELECT * FROM cloud_notices WHERE device_id = ? AND event <> 'invalid'
+         ORDER BY received_at DESC, seq DESC`,
+      ),
       markShown: db.prepare(
-        "UPDATE cloud_notices SET shown_at = ? WHERE device_id = ? AND seq = ? AND shown_at IS NULL",
+        "UPDATE cloud_notices SET shown_at = ? WHERE id = ? AND shown_at IS NULL",
+      ),
+      putAway: db.prepare(
+        `UPDATE cloud_notices SET shown_at = ?1, put_away_at = ?1
+         WHERE id = ?2 AND shown_at IS NULL`,
       ),
       sweep: db.prepare("DELETE FROM cloud_notices WHERE received_at < ?"),
       approve: db.prepare(
@@ -202,8 +222,8 @@ export class CloudNotices {
       ),
       placeholder: db.prepare(
         `INSERT OR IGNORE INTO cloud_notices
-           (device_id, seq, event, at, device_name, method, received_at, shown_at)
-         VALUES (?, ?, 'invalid', 0, NULL, NULL, ?, ?)`,
+           (device_id, seq, event, at, device_name, method, received_at, shown_at, id)
+         VALUES (?, ?, 'invalid', 0, NULL, NULL, ?, ?, ?)`,
       ),
     };
   }
@@ -225,8 +245,11 @@ export class CloudNotices {
       n.method,
       this.now(),
       detailOf(n),
+      randomUUID(),
     );
-    return Number(r.changes) > 0;
+    if (Number(r.changes) === 0) return false;
+    this.onChange();
+    return true;
   }
 
   /** What the hub called the numbering of its notices last (renumbered); null when never said. */
@@ -298,7 +321,7 @@ export class CloudNotices {
    */
   keepPlaceholder(deviceId: string, seq: number): void {
     const now = this.now();
-    this.st("placeholder").run(deviceId, seq, now, now);
+    this.st("placeholder").run(deviceId, seq, now, now, randomUUID());
   }
 
   /**
@@ -350,16 +373,12 @@ export class CloudNotices {
 
   /** The notices of `deviceId` not shown yet, oldest first. */
   unshown(deviceId: string): KeptNotice[] {
-    return (this.st("unshown").all(deviceId) as Record<string, unknown>[]).map((r) => ({
-      seq: r["seq"] as number,
-      event: r["event"] as NoticeEvent,
-      at: r["at"] as number,
-      device_name: (r["device_name"] as string | null) ?? null,
-      method: (r["method"] as Notice["method"]) ?? null,
-      ...more(r["event"], r["key_json"]),
-      received_at: r["received_at"] as number,
-      shown_at: null,
-    }));
+    return (this.st("unshown").all(deviceId) as Record<string, unknown>[]).map(toKept);
+  }
+
+  /** Every notice of `deviceId` kept, newest first, said or not. */
+  all(deviceId: string): KeptNotice[] {
+    return (this.st("all").all(deviceId) as Record<string, unknown>[]).map(toKept);
   }
 
   /** `a.device`, with its confirm key, was approved by `proposal`, confirmed here (5.11). */
@@ -386,10 +405,21 @@ export class CloudNotices {
     return this.st("approved").get(proposal_id, device_id, since) !== undefined;
   }
 
-  /** Marks these notices of `deviceId` shown. */
-  markShown(deviceId: string, seqs: readonly number[]): void {
+  /**
+   * Marks these notices shown, by their ids: the hub may have numbered them anew since they were
+   * read.
+   */
+  markShown(ids: readonly string[]): void {
     const at = this.now();
-    for (const seq of seqs) this.st("markShown").run(at, deviceId, seq);
+    for (const id of ids) this.st("markShown").run(at, id);
+    if (ids.length > 0) this.onChange();
+  }
+
+  /** The person puts this notice away on the page: said, too. False: it was said already. */
+  putAway(id: string): boolean {
+    if (Number(this.st("putAway").run(this.now(), id).changes) === 0) return false;
+    this.onChange();
+    return true;
   }
 
   /** When the latest notice of `event` kept for `deviceId` happened (Unix seconds), or null. */
@@ -423,6 +453,21 @@ function detailOf(n: Notice): string | null {
   const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
   if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
+}
+
+function toKept(r: Record<string, unknown>): KeptNotice {
+  return {
+    id: r["id"] as string,
+    seq: r["seq"] as number,
+    event: r["event"] as NoticeEvent,
+    at: r["at"] as number,
+    device_name: (r["device_name"] as string | null) ?? null,
+    method: (r["method"] as Notice["method"]) ?? null,
+    ...more(r["event"], r["key_json"]),
+    received_at: r["received_at"] as number,
+    shown_at: r["shown_at"] as number | null,
+    put_away_at: r["put_away_at"] as number | null,
+  };
 }
 
 /** What key_json holds, by the notice's event. */
