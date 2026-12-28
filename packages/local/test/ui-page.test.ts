@@ -15335,6 +15335,20 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             objects: new Map<string, Record<string, unknown>>([
               ["frontend", frontendObj],
               ["remote-worker", remoteObj],
+              // Another person's, as the local process gives it (#1100): no computer named.
+              [
+                "alice-desk",
+                {
+                  seat: "alice-desk",
+                  state: "stopped",
+                  host: null,
+                  instance: "1.1",
+                  title: null,
+                  about: null,
+                  device_name: null,
+                  remote_reason: null,
+                },
+              ],
               [
                 "lead",
                 {
@@ -15497,9 +15511,44 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           0,
         );
 
+        // Another person's: nothing that changes it, and not said to be on this computer (#1100)
+        const offered = () =>
+          ["drawer-actions", "drawer-describe-sec"]
+            .flatMap((id) => dom.findAll(dom.el(id), (n) => n.type === "button"))
+            .map((n) => n.children.at(-1)?.textContent ?? n.textContent);
+        for (const [state, remote_reason] of [
+          ["stopped", null],
+          ["working", null],
+          ["failed", null],
+          ["unknown", "holder_offline"],
+        ] as const) {
+          const { objects } = page["status"] as { objects: Map<string, Record<string, unknown>> };
+          objects.set("alice-desk", { ...objects.get("alice-desk"), state, remote_reason });
+          drawerCtrl.openSeatDrawer("alice-desk");
+          assert.deepEqual(offered(), [], state);
+          assert.equal(
+            dom.el("drawer-seat-sub").textContent,
+            "solo-desk · unknown host · another computer",
+          );
+        }
+        assert.ok(
+          dom
+            .findAll(dom.el("drawer-describe-sec"), () => true)
+            .some((n) => n.textContent.includes("This seat is on another computer. Change")),
+        );
+
         // 2. Local seat shows "written by session" attribution, edits via seat.describe, and offers Change session
         drawerCtrl.openSeatDrawer("frontend");
         assert.equal(dom.el("drawer-seat-name").textContent, '"UI Workbench" (@frontend)');
+        // As the local process gives one of this computer: with neither of the two.
+        const { device_name: _, ...own } = frontendObj;
+        const objects = (page["status"] as { objects: Map<string, Record<string, unknown>> })
+          .objects;
+        for (const o of [own, frontendObj]) {
+          objects.set("frontend", o);
+          drawerCtrl.openSeatDrawer("frontend");
+          assert.deepEqual(offered(), ["Enter", "Start", "Stop", "Change session", "Edit"]);
+        }
         const initDescText = dom
           .findAll(dom.el("drawer-describe-sec"), () => true)
           .map((n) => n.textContent)

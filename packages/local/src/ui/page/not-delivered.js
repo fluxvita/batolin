@@ -299,6 +299,17 @@ export function isSeatHere(o, localDevice) {
   return device === "" ? !("remote_reason" in o) : device === localDevice;
 }
 
+/** Where a seat is that is not on this computer, when it is not said which computer has it. */
+export const ANOTHER_COMPUTER = "another computer";
+
+/**
+ * Whether a seat is on a computer that is not named: another person's (6.2), or one of one's own
+ * that cannot be said now. What changes a seat is not offered there: it is refused (#1100).
+ * @param {Rec | null | undefined} o
+ */
+export const isElsewhereUnnamed = (o) =>
+  o !== null && o !== undefined && str(o["device_name"]) === "" && "remote_reason" in o;
+
 /** What is said of one, at the top of its line and in its open details. @param {Refused} r */
 export function refusedText(r) {
   const why =

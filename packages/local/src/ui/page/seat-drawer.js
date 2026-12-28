@@ -98,7 +98,7 @@ import {
   triggerShake,
   updateSegmentedSlider,
 } from "./motion.js";
-import { isSeatHere } from "./not-delivered.js";
+import { ANOTHER_COMPUTER, isElsewhereUnnamed, isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { quoted, renderPlainText, textElement, visible } from "./text.js";
@@ -3842,10 +3842,11 @@ export function createSeatDrawerController(deps) {
     const title = seatTitle(o, seat, page.localDevice);
     const seatInfo = seatDisplayInfo(o, seat, page.localDevice);
     const hostName = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
-    const dev =
-      typeof o?.["device_name"] === "string" && o["device_name"] !== ""
-        ? o["device_name"]
-        : page.localDevice;
+    const elsewhere = o !== undefined && !isSeatHere(o, page.localDevice ?? null);
+    const unnamed = isElsewhereUnnamed(o);
+    const namedDevice =
+      typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
+    const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
@@ -3929,7 +3930,7 @@ export function createSeatDrawerController(deps) {
       });
       actions.append(enterBtn);
     }
-    if (!isForeign && !gone) {
+    if (!isForeign && !gone && !unnamed) {
       if (st === "stopped" || st === "idle") {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
@@ -3965,13 +3966,9 @@ export function createSeatDrawerController(deps) {
       }
       const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (o?.["launcher"])
         ?.code;
-      const isRemoteSeat =
-        typeof o?.["device_name"] === "string" &&
-        o["device_name"] !== "" &&
-        o["device_name"] !== page.localDevice;
       if (
         deps.openRebindSeatSheet !== undefined &&
-        !isRemoteSeat &&
+        !elsewhere &&
         page.sessionListSupported === true
       ) {
         const rebindBtn = document.createElement("button");
@@ -3986,7 +3983,7 @@ export function createSeatDrawerController(deps) {
         actions.append(rebindBtn);
       }
       const isClearlyUndeclared = launcherCode === "not_declared" || launcherCode === "not_ours";
-      if (deps.openRemoveSeatSheet !== undefined && !isRemoteSeat && !isClearlyUndeclared) {
+      if (deps.openRemoveSeatSheet !== undefined && !elsewhere && !isClearlyUndeclared) {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.id = "drawer-remove-seat-btn";
@@ -4002,10 +3999,6 @@ export function createSeatDrawerController(deps) {
 
     // 0057 Seat name & description section (`seat.describe`)
     const descSec = document.getElementById("drawer-describe-sec");
-    const isRemoteForDescribe =
-      typeof o?.["device_name"] === "string" &&
-      o["device_name"] !== "" &&
-      o["device_name"] !== page.localDevice;
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
       if (gone || isForeign || o === undefined) {
@@ -4018,7 +4011,7 @@ export function createSeatDrawerController(deps) {
       } else {
         descSec.hidden = false;
         const existingForm =
-          describeEditKey === curSeatKey && !isRemoteForDescribe
+          describeEditKey === curSeatKey && !elsewhere
             ? descSec.querySelector("#drawer-describe-form")
             : null;
         if (existingForm !== null && existingForm.getAttribute("data-seat-key") === curSeatKey) {
@@ -4030,7 +4023,7 @@ export function createSeatDrawerController(deps) {
             errNode.hidden = describeError === null;
             errNode.textContent = visible(describeError ?? "");
           }
-        } else if (describeEditKey === curSeatKey && !isRemoteForDescribe) {
+        } else if (describeEditKey === curSeatKey && !elsewhere) {
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
           head.append(t("span", "Name & description", { className: "drawer-subhead" }));
@@ -4218,7 +4211,7 @@ export function createSeatDrawerController(deps) {
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
           head.append(t("span", "Name & description", { className: "drawer-subhead" }));
-          if (!isRemoteForDescribe) {
+          if (!elsewhere) {
             const editBtn = document.createElement("button");
             editBtn.type = "button";
             editBtn.id = "drawer-describe-edit-btn";
@@ -4276,11 +4269,11 @@ export function createSeatDrawerController(deps) {
             );
           }
 
-          if (isRemoteForDescribe) {
+          if (elsewhere) {
             content.append(
               t(
                 "p",
-                `This seat is on ${quoted(dev)}. Change its name or description on that computer.`,
+                `This seat is on ${namedDevice === null ? ANOTHER_COMPUTER : quoted(namedDevice)}. Change its name or description on that computer.`,
                 { className: "hint drawer-remote-describe-note" },
               ),
             );
