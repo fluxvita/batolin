@@ -5,6 +5,7 @@ import { CloudNames } from "../src/cloud/names.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { DEFAULT_POLICY } from "../src/local/policy.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { byLine } from "./by-line.ts";
 import { code, GH, ok, world } from "./world.ts";
 
 // seat.unregister (4.14, as of !208): who may, declared seats refused, what goes with the seat
@@ -187,6 +188,7 @@ describe("seat.unregister on a line on the cloud", () => {
     let store: Store | null = null;
     const lines = {
       isJoined: (line: string) => store?.cloudLines.isJoined(line) ?? false,
+      hubOf: (line: string) => store?.cloudLines.hubOf(line) ?? null,
       get: (line: string) => store?.cloudLines.get(line) ?? null,
       lastPullBegun: () => store?.cloudLines.lastPullBegun() ?? 0,
       pulledSince: (line: string, mark: number) =>
@@ -205,7 +207,7 @@ describe("seat.unregister on a line on the cloud", () => {
     const w = await world(
       t,
       { version: 1 },
-      { cloudNames: names, policy: { ...DEFAULT_POLICY, isDeclared } },
+      { cloudNames: byLine(names, lines, () => ME), policy: { ...DEFAULT_POLICY, isDeclared } },
     );
     store = w.store;
     w.store.cloudLines.setJoined(["default"]);

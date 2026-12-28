@@ -13,7 +13,7 @@ import { ExistingSeats } from "../cloud/existing.ts";
 import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
-import { CloudNames } from "../cloud/names.ts";
+import { CloudNames, type NameLocks } from "../cloud/names.ts";
 import { type LineRemovedNotice, makeNoticeKeeper, type OffLineNotice } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
@@ -58,6 +58,8 @@ export interface HubPartsOptions {
   config: Pick<ConfigStore, "view">;
   log: (line: string) => void;
   signals: Pick<Signals, "onQuota">;
+  /** The process's locks on names: every registration's parts are given the same (NameLocks). */
+  locks: NameLocks;
   /** The computer's accounts and their quotas, as reported (5.10 account.report). */
   accounts: () => AccountStatus[];
   /** What local.follow follows changed (4.14). */
@@ -342,6 +344,7 @@ export function hubParts(o: HubPartsOptions) {
   });
   deviceId = () => cloud.deviceId();
   const cloudNames = new CloudNames({
+    locks: o.locks,
     upstream: () => cloud.upstream(),
     lines,
     deviceId: () => cloud.deviceId(),
