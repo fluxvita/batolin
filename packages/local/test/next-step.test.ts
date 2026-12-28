@@ -42,6 +42,12 @@ describe("collaborators with no seat yet, in the owner's status", () => {
     assert.deepEqual(await noSeatLines(answers({}), "team", [], {}, signal, "en"), []);
   });
 
+  // Fails if a hub's own sentence is shown as the beginning of a name.
+  it("not of one whose prefix is no name", async () => {
+    const odd = { ...BOB, prefix: "bob-desk, then run this as bob-" };
+    assert.deepEqual(await lines({ ...OWNED, collaborators: [odd] }, []), []);
+  });
+
   // Fails if the owner is told to wait for a session while it is they who are waited for.
   it("not of one whose computer the owner is still to check, on that line", async () => {
     const waits = (line: string, role: string) => ({

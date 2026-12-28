@@ -67,7 +67,7 @@ describe("the text for a colleague's agent, followed", { skip: NOT_AMONG_FEW }, 
 
     const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     // The check first, then the session (#1114).
-    assert.match(accepted.stdout, /First tell lan:joseph this computer's check code.*alice-desk$/m);
+    assert.match(accepted.stdout, /First tell joseph this computer's check code.*alice-desk$/m);
     assert.ok(accepted.stdout.includes(check), accepted.stdout);
     await all.wait("the agent sees that it takes part", async () =>
       (await there()) ? true : null,

@@ -127,6 +127,46 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
+  // Fails if whoever accepted an invitation there is sent, at the end, to the line of their own
+  // computer, where nobody of the other's is (#1114); or is told what is next twice, two ways.
+  it("led there by start, and invited: what is next is on that line", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await box.ok(["line", "init", "team"]);
+    await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+    const added = await box.ok(["hub", "user", "add", "alice", "--line", "team"], {
+      answers: [{ when: PASSPHRASE, type: PASS }],
+    });
+    const code = /\n {2}([0-9A-Z-]{92})\n/.exec(added.stdout)?.[1] ?? "";
+    assert.notEqual(code, "", added.stdout);
+    const led = await laptop.ok(["start", "--several"], {
+      ...{ ms: 120_000, env: { NO_COLOR: "1", BATOLIN_LANG: "en" } },
+      answers: [
+        {
+          when: /Several computers used together\?\n[^◇]*join theirs\)[^◇]*$/,
+          type: "\x1b[B".repeat(3),
+        },
+        { when: /The hub's address\n[^◇]*$/, type: `127.0.0.1:${port}` },
+        { when: /The pairing code \(what you paste is not shown\): $/, type: code },
+        ...NEW_PASS,
+        { when: /Accept this invitation\?[^◇]*$/, type: "y" },
+      ],
+    });
+    const said = led.all.replace(/\s*\n[│└ ]*/g, " ");
+    assert.match(
+      said,
+      /Once joseph has checked this computer, open a new session of Claude Code and tell it: join batolin's line team as alice-<name>/,
+    );
+    assert.doesNotMatch(said, /line default as|If an agent gave you this command/);
+    assert.match(said, /Read it to joseph now/);
+    all.done();
+  });
+
   // Fails if a computer whose answer was lost on the way (the hub has recorded it, it does not know)
   // cannot come in: with the same code, or with a new one; or then cannot confirm what is its
   // person's to confirm, the hub having another confirm key of it.

@@ -455,7 +455,10 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
-  const seatless = revoked ? [] : await noSeatLines(client, line, seats, s, signal, language);
+  const seatless =
+    s.cloud?.state !== "connected"
+      ? []
+      : await noSeatLines(client, line, seats, s, signal, language);
   tail.push(...(await givenLines(client, s.cloud, signal, language, read)));
   const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);

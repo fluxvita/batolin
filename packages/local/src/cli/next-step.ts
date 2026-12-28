@@ -1,6 +1,8 @@
 // Which step is left once a person takes part in another's line (#1114, words/next-step.ts): who of
 // a line's collaborators has no seat there yet, and what whoever accepted is to do.
 
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../client.ts";
 import { waitingOpenings } from "./opened.ts";
 import { visible } from "./picker.ts";
@@ -41,7 +43,9 @@ export async function withoutSeat(
   }
   if (r.view !== "owner" || r.stale === true) return [];
   const names = seatNames(objects);
+  // From the hub: a person is told to say the prefix to an agent, so it is a name or not shown.
   return (r.collaborators ?? [])
+    .filter((c) => isStableUser(c.user) && isName(c.prefix))
     .filter((c) => !names.some((n) => n.startsWith(c.prefix)))
     .map((c) => ({ line: r.line, user: c.user, prefix: c.prefix }));
 }

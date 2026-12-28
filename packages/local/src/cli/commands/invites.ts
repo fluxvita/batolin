@@ -5,7 +5,11 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, type Client, RequestError } from "../../client.ts";
-import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.ts";
+import {
+  receivedInvites,
+  type WaitingInvite,
+  type WaitingOpening,
+} from "../../cloud/waiting-invites.ts";
 import { checkCode } from "../../hub/device/register.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
@@ -276,7 +280,7 @@ export async function listed(d: LanDevice, language: Language): Promise<Listed> 
     Record<keyof Listed, unknown>
   >;
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
-  return { sent: list(r.sent), received: list(r.received), opening: list(r.opening) };
+  return { sent: list(r.sent), received: receivedInvites(r.received), opening: list(r.opening) };
 }
 
 export const inviteLs: Command = {
@@ -384,10 +388,13 @@ const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<strin
   };
 };
 
+/** An account of a LAN hub as it is spoken of between people. */
+export const accountName = (user: string): string => visible(user.replace(/^lan:/, ""));
+
 /** Who invited whoever just joined, and the lines of theirs this computer takes part in now. */
 export interface Asked {
   inviters: string[];
-  joined: { line: string; prefix: string }[];
+  joined: { line: string; prefix: string; inviter: string }[];
 }
 
 /**
@@ -410,7 +417,7 @@ export async function askAboutInvites(
   let received: WaitingInvite[];
   try {
     d = await lanDevice(ctx, "batolin device join", language);
-    received = (await listed(d, language)).received.filter((i) => isName(i.line));
+    received = (await listed(d, language)).received;
   } catch {
     write(say("not_read"));
     return asked;
@@ -435,7 +442,7 @@ export async function askAboutInvites(
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
         // What is left to be done is said at the end, once (checkCodeLines).
-        if (joins) asked.joined.push({ line: i.line, prefix: i.prefix });
+        if (joins) asked.joined.push(i);
         write(joins ? say("joined", { line: i.line }) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
@@ -474,7 +481,7 @@ async function takesPart(
   const given = { line: i.line, prefix: visible(i.prefix) };
   const any = await noClaudeCode(await ctx.connect(), ctx.signal);
   if (open != null && open.at_once !== true) {
-    const first = { ...given, user: visible(i.inviter), code: checkCode(d.deviceId) };
+    const first = { ...given, user: accountName(i.inviter), code: checkCode(d.deviceId) };
     return any ? say("check_first_any", first) : say("check_first", first);
   }
   return [

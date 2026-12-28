@@ -16,6 +16,10 @@ export const en = {
     "You take part in the line {line}, with this computer. One step is left, in a conversation and not in the terminal: open a new session of Claude Code and tell it: join batolin's line {line} as {prefix}desk (any name that begins with {prefix})",
   one_left_any:
     "You take part in the line {line}, with this computer. One step is left, in a conversation and not in the terminal: open a new session and tell it: join batolin's line {line} as {prefix}desk (any name that begins with {prefix})",
+  once_checked:
+    "Once {user} has checked this computer, open a new session of Claude Code and tell it: join batolin's line {line} as {prefix}<name>",
+  once_checked_any:
+    "Once {user} has checked this computer, open a new session and tell it: join batolin's line {line} as {prefix}<name>",
   not_on_line:
     "This computer does not take part in the line {line}. If you were invited: batolin invite ls",
   in_conversation:
@@ -48,6 +52,14 @@ export const zh: Chinese<typeof en> = {
   one_left_any: [
     "6acbbbbf",
     "你参加了 line {line}，这台电脑也参加了。还差一步，在对话里做，不是在终端里：开一个新的会话，对它说：加入 batolin 的 {line} 这条 line，当 {prefix}desk（名字以 {prefix} 开头就行）",
+  ],
+  once_checked: [
+    "6d599219",
+    "等 {user} 核对完这台电脑，开一个新的 Claude Code 会话，对它说：加入 batolin 的 {line} 这条 line，当 {prefix}<名字>",
+  ],
+  once_checked_any: [
+    "36f04a33",
+    "等 {user} 核对完这台电脑，开一个新的会话，对它说：加入 batolin 的 {line} 这条 line，当 {prefix}<名字>",
   ],
   not_on_line: ["024f653c", "这台电脑没有参加 line {line}。有邀请的话：batolin invite ls"],
   in_conversation: [
