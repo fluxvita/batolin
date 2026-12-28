@@ -30,11 +30,176 @@ import {
 } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 import { agoText, clock, parseLinks } from "./threads.js";
 
 export const FOR_YOU_DISCLAIMER = "Written by your sessions — not verified by batolin.";
 export const FOR_YOU_MARK_MAX = 100;
+export const NOT_DELIVERED_SHOWN_DEFAULT = 3;
+export const NOT_DELIVERED_TEXT_MAX = 60;
+export const NOT_DELIVERED_REASONS = /** @type {const} */ ({
+  seat_gone: "the seat is no more",
+  too_long: "it waited too long",
+  not_allowed: "the line's rules do not allow it any more",
+  left: "this computer left the line before it was sent",
+  refused: "the hub, or the other computer, did not take it",
+});
+
+const WIRE_NAME_RE = /^[a-z0-9_-]{1,64}$/;
+const ND_MINUTE_MS = 60_000;
+const ND_HOUR_MS = 60 * ND_MINUTE_MS;
+const ND_DAY_MS = 24 * ND_HOUR_MS;
+export const NOT_DELIVERED_WINDOW_MS = ND_DAY_MS;
+
+/** @param {unknown} value @returns {value is string} */
+function isValidWireName(value) {
+  return typeof value === "string" && WIRE_NAME_RE.test(value);
+}
+
+/**
+ * Formats the first line of an undelivered message body (at most 60 code points, control/bidi
+ * characters made visible, and wrapped via `quoted` so embedded quotes cannot close early).
+ * @param {unknown} body
+ * @returns {string}
+ */
+export function formatNotDeliveredFirstLine(body) {
+  const first = visible(
+    String(body ?? "")
+      .trim()
+      .split(/\r?\n/, 1)[0] ?? "",
+  );
+  const chars = [...first];
+  const clipped =
+    chars.length > NOT_DELIVERED_TEXT_MAX
+      ? `${chars.slice(0, NOT_DELIVERED_TEXT_MAX - 1).join("")}…`
+      : first;
+  return quoted(clipped);
+}
+
+/**
+ * Formats elapsed duration since `writtenIso` using the same two-figure scale as `batolin status`
+ * (`1.5 s`, `12 s`, `3 min`, `2 h`, `1 d`).
+ * @param {unknown} writtenIso
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatNotDeliveredAge(writtenIso, nowMs = Date.now()) {
+  const writtenMs = Date.parse(String(writtenIso ?? ""));
+  if (Number.isNaN(writtenMs)) return "";
+  const ms = Math.max(0, nowMs - writtenMs);
+  if (ms < 9_950) return `${Math.round(ms / 100) / 10} s`;
+  if (ms < 59_500) return `${Math.round(ms / 1000)} s`;
+  if (ms < 59.5 * ND_MINUTE_MS) return `${Math.round(ms / ND_MINUTE_MS)} min`;
+  if (ms < 47.5 * ND_HOUR_MS) return `${Math.round(ms / ND_HOUR_MS)} h`;
+  return `${Math.round(ms / ND_DAY_MS)} d`;
+}
+
+/**
+ * @typedef {{
+ *   messageId: string,
+ *   line: string,
+ *   seat: string,
+ *   written: string,
+ *   writtenMs: number,
+ *   at: string,
+ *   atMs: number | null,
+ *   why: string,
+ *   whyText: string | null,
+ *   body: string,
+ *   snippet: string,
+ * }} NormalizedNotDeliveredItem
+ */
+
+/**
+ * Validates and normalizes `local.status.not_delivered` (#996), mirroring `cli/not-delivered.ts`:
+ *   - Returns `{ count: 0, messages: [] }` when missing, malformed, or empty (including on older
+ *     local processes that do not expose `not_delivered`).
+ *   - Drops entries whose `at` timestamp aged past the 24-hour window (`atMs < nowMs - 24h`) and
+ *     lowers `count` with them so a long-open page never keeps showing stale items.
+ *   - Preserves rows with an unknown `why` from a newer local process (`whyText: null`).
+ * @param {unknown} raw
+ * @param {number} [nowMs]
+ * @returns {{ count: number, messages: NormalizedNotDeliveredItem[] }}
+ */
+export function normalizeLocalNotDelivered(raw, nowMs = Date.now()) {
+  if (raw === null || raw === undefined || typeof raw !== "object") {
+    return { count: 0, messages: [] };
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const count = obj["count"];
+  const rawMessages = obj["messages"];
+  if (
+    !Array.isArray(rawMessages) ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count <= 0
+  ) {
+    return { count: 0, messages: [] };
+  }
+  const cutoffMs = nowMs - NOT_DELIVERED_WINDOW_MS;
+  let expiredCount = 0;
+  /** @type {NormalizedNotDeliveredItem[]} */
+  const messages = [];
+  for (const entry of rawMessages) {
+    if (entry === null || typeof entry !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (entry);
+    const line = rec["line"];
+    const seat = rec["seat"];
+    const written = typeof rec["written"] === "string" ? rec["written"] : "";
+    const writtenMs = Date.parse(written);
+    if (!isValidWireName(line) || !isValidWireName(seat) || Number.isNaN(writtenMs)) continue;
+    const messageId = typeof rec["message_id"] === "string" ? rec["message_id"] : "";
+    const rawAt = typeof rec["at"] === "string" ? rec["at"] : "";
+    const parsedAtMs = rawAt !== "" ? Date.parse(rawAt) : Number.NaN;
+    const atMs = Number.isNaN(parsedAtMs) ? null : parsedAtMs;
+    const at = atMs !== null ? rawAt : "";
+    if (atMs !== null && atMs < cutoffMs) {
+      expiredCount += 1;
+      continue;
+    }
+    const why = typeof rec["why"] === "string" ? rec["why"] : "";
+    const whyText = Object.hasOwn(NOT_DELIVERED_REASONS, why)
+      ? NOT_DELIVERED_REASONS[/** @type {keyof typeof NOT_DELIVERED_REASONS} */ (why)]
+      : null;
+    const body = typeof rec["body"] === "string" ? rec["body"] : "";
+    messages.push({
+      messageId,
+      line,
+      seat,
+      written,
+      writtenMs,
+      at,
+      atMs,
+      why,
+      whyText,
+      body,
+      snippet: formatNotDeliveredFirstLine(body),
+    });
+  }
+  if (messages.length === 0) return { count: 0, messages: [] };
+  // `local.status.not_delivered.messages` holds the newest entries by `at`; once any listed entry
+  // ages past 24 hours, every older omitted overflow entry has aged out too.
+  const activeCount = expiredCount > 0 ? messages.length : Math.max(count, messages.length);
+  return { count: activeCount, messages };
+}
+
+/**
+ * Merges only `not_delivered` into `prevRaw` so an asynchronous `local.status` reply never
+ * overwrites fresher fields delivered by `local.follow` (such as `left_lines` or `ending_lines`).
+ * @param {Record<string, unknown> | null | undefined} prevRaw
+ * @param {unknown} nextNotDelivered
+ * @returns {Record<string, unknown>}
+ */
+export function mergeLocalNotDelivered(prevRaw, nextNotDelivered) {
+  const base =
+    prevRaw !== null && prevRaw !== undefined && typeof prevRaw === "object" ? { ...prevRaw } : {};
+  if (nextNotDelivered === undefined) {
+    delete base["not_delivered"];
+  } else {
+    base["not_delivered"] = nextNotDelivered;
+  }
+  return base;
+}
 
 /**
  * @typedef {{
@@ -471,13 +636,16 @@ export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
  *   maxWaitingPages?: number,
  *   sentPollMs?: number,
  *   sentPollMaxMs?: number,
+ *   now?: () => number,
  *   onNotifyQuestion?: (item: ForYouItem) => void,
+ *   onNotDelivered?: (nextNotDelivered: unknown) => void,
  *   draw: () => void,
  * }} deps
  */
 export function createForYouController(deps) {
   const doc = deps.doc ?? document;
   const { page, drawerCtrl } = deps;
+  const nowFn = deps.now ?? Date.now;
   const maxWaitingPages = Math.max(1, deps.maxWaitingPages ?? 20);
   const SENT_POLL_MIN_MS = Math.max(10, deps.sentPollMs ?? 1500);
   const SENT_POLL_MAX_MS = Math.max(SENT_POLL_MIN_MS, deps.sentPollMaxMs ?? 30_000);
@@ -625,6 +793,14 @@ export function createForYouController(deps) {
   const expandedFolds = new Set();
   /** @type {Set<string>} */
   const expandedItems = new Set();
+  let ndExpanded = false;
+  let ndRefreshing = false;
+  let ndRefreshQueued = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let ndRefreshTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let ndExpiryTimer = null;
+  let ndExpiryTargetMs = 0;
   /** @type {Set<string>} */
   const seenQuestionIds = new Set();
   let questionsSeeded = false;
@@ -1025,6 +1201,122 @@ export function createForYouController(deps) {
       render({ force: true });
       deps.draw();
     }
+  }
+
+  function clearNotDeliveredExpiryTimer() {
+    if (ndExpiryTimer !== null) {
+      clearTimeout(ndExpiryTimer);
+      ndExpiryTimer = null;
+    }
+    ndExpiryTargetMs = 0;
+  }
+
+  /**
+   * Computes the current active (<=24h by `at`) `not_delivered` count and arms a single timer for
+   * the soonest item expiry so an idle page drops expired rows and lowers counts automatically.
+   * @param {number} [nowMs]
+   * @returns {number}
+   */
+  function syncNotDeliveredExpiry(nowMs = nowFn()) {
+    if (!page.forYouSupported) {
+      clearNotDeliveredExpiryTimer();
+      return 0;
+    }
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
+    if (nd.count === 0 || nd.messages.length === 0) {
+      clearNotDeliveredExpiryTimer();
+      return 0;
+    }
+    let soonest = Number.POSITIVE_INFINITY;
+    for (const item of nd.messages) {
+      if (item.atMs !== null) {
+        const exp = item.atMs + NOT_DELIVERED_WINDOW_MS;
+        if (exp < soonest) soonest = exp;
+      }
+    }
+    if (!Number.isFinite(soonest)) {
+      clearNotDeliveredExpiryTimer();
+      return nd.count;
+    }
+    if (ndExpiryTimer === null || soonest !== ndExpiryTargetMs) {
+      clearNotDeliveredExpiryTimer();
+      ndExpiryTargetMs = soonest;
+      const delay = Math.min(60_000, Math.max(20, soonest - nowMs + 25));
+      ndExpiryTimer = setTimeout(() => {
+        ndExpiryTimer = null;
+        ndExpiryTargetMs = 0;
+        const currentNow = nowFn();
+        const latest = normalizeLocalNotDelivered(
+          page.localRawStatus?.["not_delivered"],
+          currentNow,
+        );
+        if (latest.count > latest.messages.length && page.connected !== false) {
+          void refreshNotDelivered();
+        }
+        render();
+        deps.draw();
+      }, delay);
+      /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (ndExpiryTimer))?.unref?.();
+    }
+    return nd.count;
+  }
+
+  /**
+   * Re-queries `local.status` to refresh `not_delivered` (`local.follow` does not push it, #996).
+   * Single in-flight coalescing ensures bursts of seat/log events issue at most one follow-up call,
+   * and only `not_delivered` is merged so newer `local.follow` fields are never overwritten.
+   */
+  async function refreshNotDelivered() {
+    if (!page.forYouSupported || page.connected === false) return;
+    if (ndRefreshing) {
+      ndRefreshQueued = true;
+      return;
+    }
+    ndRefreshing = true;
+    try {
+      do {
+        ndRefreshQueued = false;
+        let res = null;
+        try {
+          res = await deps.ask("local.status");
+        } catch {
+          res = null;
+        }
+        if (res?.ok && res.result !== null && typeof res.result === "object") {
+          const reply = /** @type {Record<string, unknown>} */ (res.result);
+          const nextNotDelivered = Object.hasOwn(reply, "not_delivered")
+            ? reply["not_delivered"]
+            : undefined;
+          if (typeof deps.onNotDelivered === "function") {
+            deps.onNotDelivered(nextNotDelivered);
+          } else {
+            page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+            syncNotDeliveredExpiry();
+            render();
+            deps.draw();
+          }
+        }
+      } while (ndRefreshQueued);
+    } finally {
+      ndRefreshing = false;
+    }
+  }
+
+  /**
+   * Schedules a coalesced `local.status` refresh after a seat disappearance or non-delivery log event.
+   * @param {number} [delayMs]
+   */
+  function scheduleNotDeliveredRefresh(delayMs = 250) {
+    if (!page.forYouSupported || page.connected === false) return;
+    if (ndRefreshTimer !== null) clearTimeout(ndRefreshTimer);
+    ndRefreshTimer = setTimeout(
+      () => {
+        ndRefreshTimer = null;
+        void refreshNotDelivered();
+      },
+      Math.max(0, delayMs),
+    );
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (ndRefreshTimer))?.unref?.();
   }
 
   /** @param {{ initial?: boolean }} [opts] */
@@ -1595,6 +1887,10 @@ export function createForYouController(deps) {
           .join(";"),
       )
       .join("|");
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
+    const ndSig = `${nd.count}:${ndExpanded ? 1 : 0}:${nd.messages
+      .map((m) => `${m.messageId}:${m.line}:${m.seat}:${m.written}:${m.at}:${m.why}:${m.snippet}`)
+      .join(",")}`;
     return [
       page.line ?? "",
       counts.unread,
@@ -1618,6 +1914,7 @@ export function createForYouController(deps) {
       [...expandedItems].sort().join(","),
       ageBucket,
       ownedSig,
+      ndSig,
       groupSig,
     ].join("§");
   }
@@ -1626,6 +1923,7 @@ export function createForYouController(deps) {
   function render(opts = {}) {
     if (!page.forYouSupported) {
       stopOutcomePoll();
+      clearNotDeliveredExpiryTimer();
       mountedSentNotes.clear();
       rootEl.hidden = true;
       rootEl.replaceChildren();
@@ -1648,7 +1946,8 @@ export function createForYouController(deps) {
       }
     }
 
-    const nowMs = Date.now();
+    const nowMs = nowFn();
+    syncNotDeliveredExpiry(nowMs);
     const groups = sortAndFoldForYouItems(itemsById.values(), { waitingOnly });
     const owned = newMsgOpen
       ? collectOwnedSeatsAcrossLines(
@@ -1737,6 +2036,23 @@ export function createForYouController(deps) {
       });
       headActs.append(markAllBtn);
     }
+
+    const refreshBtn = doc.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.id = "fy-refresh-btn";
+    refreshBtn.className = "btn-subtle sm";
+    refreshBtn.title = "Refresh For you and delivery status";
+    refreshBtn.setAttribute("aria-label", "Refresh For you");
+    refreshBtn.append(iconEl(doc, "refresh", { size: 10 }));
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      try {
+        await Promise.all([refreshInbox(), refreshNotDelivered()]);
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    });
+    headActs.append(refreshBtn);
 
     const newMsgBtn = doc.createElement("button");
     newMsgBtn.type = "button";
@@ -1900,6 +2216,96 @@ export function createForYouController(deps) {
         }
       }
       rootEl.append(box);
+    }
+
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
+    if (nd.count > 0 && nd.messages.length > 0) {
+      const ndSec = doc.createElement("div");
+      ndSec.id = "fy-not-delivered";
+      ndSec.className = "fy-nd-box";
+      ndSec.setAttribute("data-fy-not-delivered", String(nd.count));
+
+      const ndHead = doc.createElement("div");
+      ndHead.className = "fy-nd-head";
+      const ndHeadLeft = doc.createElement("div");
+      ndHeadLeft.className = "fy-nd-head-left";
+      ndHeadLeft.append(
+        iconEl(doc, "alert", { size: 12 }),
+        textElement(
+          doc,
+          "strong",
+          nd.count === 1
+            ? "In the last 24 hours, 1 message you wrote did not get there:"
+            : `In the last 24 hours, ${nd.count} messages you wrote did not get there:`,
+          { className: "fy-nd-title" },
+        ),
+      );
+      ndHead.append(ndHeadLeft);
+
+      if (nd.messages.length > NOT_DELIVERED_SHOWN_DEFAULT) {
+        const toggleBtn = doc.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.id = "fy-nd-toggle-btn";
+        toggleBtn.className = "btn-subtle sm fy-nd-toggle";
+        toggleBtn.setAttribute("aria-expanded", String(ndExpanded));
+        const hiddenCount = nd.messages.length - NOT_DELIVERED_SHOWN_DEFAULT;
+        toggleBtn.textContent = ndExpanded ? "Show fewer" : `Show ${hiddenCount} more`;
+        toggleBtn.addEventListener("click", () => {
+          ndExpanded = !ndExpanded;
+          render({ force: true });
+        });
+        ndHead.append(toggleBtn);
+      }
+      ndSec.append(ndHead);
+
+      const shownMessages = ndExpanded
+        ? nd.messages
+        : nd.messages.slice(0, NOT_DELIVERED_SHOWN_DEFAULT);
+      const ndList = doc.createElement("div");
+      ndList.className = "fy-nd-list";
+      for (const item of shownMessages) {
+        const row = doc.createElement("div");
+        row.className = "fy-nd-row";
+        if (item.messageId !== "") row.setAttribute("data-nd-id", item.messageId);
+        row.setAttribute("data-nd-target", `${item.line}:${item.seat}`);
+
+        const rowMeta = doc.createElement("div");
+        rowMeta.className = "fy-nd-meta";
+        const targetChip = textElement(doc, "span", `${item.line}:${item.seat}`, {
+          className: "fy-nd-target",
+        });
+        const ageStr = formatNotDeliveredAge(item.written, nowMs);
+        const ageChip = textElement(
+          doc,
+          "span",
+          ageStr !== "" ? `written ${ageStr} ago` : "written earlier",
+          { className: "fy-nd-age" },
+        );
+        ageChip.title =
+          item.at !== ""
+            ? visible(`Written ${item.written} · given up ${item.at}`)
+            : visible(`Written ${item.written}`);
+        rowMeta.append(targetChip, ageChip);
+        if (item.whyText !== null) {
+          const whyEl = textElement(doc, "span", item.whyText, { className: "fy-nd-why" });
+          whyEl.setAttribute("data-nd-why", item.why);
+          rowMeta.append(whyEl);
+        }
+
+        const snippetEl = textElement(doc, "p", item.snippet, { className: "fy-nd-text" });
+        row.append(rowMeta, snippetEl);
+        ndList.append(row);
+      }
+      ndSec.append(ndList);
+
+      if (nd.count > nd.messages.length) {
+        ndSec.append(
+          textElement(doc, "p", `and ${nd.count - nd.messages.length} more: batolin log`, {
+            className: "fy-nd-more hint",
+          }),
+        );
+      }
+      rootEl.append(ndSec);
     }
 
     if (groups.length === 0) {
@@ -2223,6 +2629,9 @@ export function createForYouController(deps) {
   return {
     element: rootEl,
     refreshInbox,
+    refreshNotDelivered,
+    scheduleNotDeliveredRefresh,
+    syncNotDeliveredExpiry,
     loadMore,
     markMessages,
     openNewMessage,

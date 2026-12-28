@@ -7,6 +7,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { REFUSAL_MS } from "../src/local/adapters.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { byLine } from "./by-line.ts";
 import {
   assertNotRoot,
   identity,
@@ -68,7 +69,10 @@ async function serve(t: TestContext) {
         return { id: "1", ok: true, result: { holder: control.holder++ } };
       },
     });
-    return { ...localParts(sb.paths, s, () => {}), cloudNames: names };
+    return {
+      ...localParts(sb.paths, s, () => {}),
+      cloudNames: byLine(names, s.cloudLines, () => device),
+    };
   });
   await local.start(identity(sb.home));
   // After the start, which takes a cloud.json it has not seen for a new cloud (its cache anew).

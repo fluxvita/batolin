@@ -10,7 +10,7 @@ import {
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { runsHeadless, HOST as WINDOW_HOST } from "../adapters/antigravity/declaration.ts";
 import type { Upstream } from "../cloud/deployment.ts";
-import { type CloudNames, NameLocks } from "../cloud/names.ts";
+import { NameLocks } from "../cloud/names.ts";
 import { quoted } from "../names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
@@ -44,6 +44,7 @@ import {
 import type { ClaimedHow } from "./format.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
+import type { NamesPort } from "./hubs.ts";
 import type { JoinRefusal } from "./joined-sessions.ts";
 import type { LineGoneTold } from "./line-gone.ts";
 import { HookTurns, LOOK_WAIT_MS, type LookFor } from "./look-for.ts";
@@ -211,7 +212,7 @@ export interface CallersOptions {
    */
   currentLine?: () => string;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
-  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "unregister" | "locks">;
+  cloudNames?: Pick<NamesPort, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
    * After a seat is unregistered here (seat.unregister): what it leaves in the store goes (its
    * subscriptions, caps and unfinished messages, each with an `expired` run log entry). Called
@@ -392,7 +393,7 @@ export class Callers {
   /** The name locks when there is no cloud (CloudNames.locks otherwise, shared). */
   private readonly ownLocks = new NameLocks();
 
-  private locks(): NameLocks {
+  private locks(): Pick<NameLocks, "run"> {
     return this.o.cloudNames?.locks ?? this.ownLocks;
   }
 

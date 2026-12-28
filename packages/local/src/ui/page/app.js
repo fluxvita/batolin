@@ -26,6 +26,7 @@ import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
+  mergeLocalNotDelivered,
   parseForYouCounts,
 } from "./for-you.js";
 import {
@@ -101,6 +102,7 @@ import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
 import { createSeatRebindController } from "./seat-rebind.js";
+import { createDrawerStatsBlock, createOpsStatsController } from "./stats-view.js";
 import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -550,6 +552,7 @@ export async function backfillLineState(ctx, line) {
  *   backfillLine: (line: string) => Promise<void> | void,
  *   openSeatDrawer: (seat: string, opts?: { line?: string }) => void,
  *   closeDrawer: () => void,
+ *   onAfterSeatRemoved?: (() => void) | undefined,
  *   draw: () => void,
  * }} ctx
  * @returns {Parameters<typeof createSeatFormController>[0]}
@@ -582,6 +585,7 @@ export function createAppSeatFormOptions(ctx) {
         const snap = ctx.page.allLines.get(line);
         if (snap !== undefined) snap.objRev = (snap.objRev ?? 0) + 1;
       }
+      ctx.onAfterSeatRemoved?.();
       if (line !== ctx.page.line) void ctx.backfillLine(line);
       ctx.draw();
     },
@@ -1168,6 +1172,46 @@ function startBrowserApp() {
     open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
   });
 
+  const opsStatsCtrl = createOpsStatsController({
+    page,
+    el: (id) => document.getElementById(id),
+    ask,
+    onOpenSeat: (seat, line) => {
+      drawerCtrl.openSeatDrawer(seat, { line });
+    },
+  });
+
+  const drawerStatsBlock = createDrawerStatsBlock({
+    ask,
+    box: document.getElementById("drawer-stats-sec"),
+    open: () => {
+      const line = page.queueLine ?? page.line;
+      const seat = page.queueSeat;
+      const seatObj =
+        seat === null || line === null
+          ? undefined
+          : line === page.line
+            ? page.status.objects.get(seat)
+            : page.allLines.get(line)?.objects.get(seat);
+      return {
+        line,
+        seat,
+        seatObj,
+        localDevice: page.localDevice,
+        me: page.me,
+        connected: page.connected,
+      };
+    },
+    onOpenOpsStats: (targetLine) => {
+      drawerCtrl.closeDrawer();
+      if (targetLine && targetLine !== page.line) {
+        selectLine(targetLine);
+      }
+      showView("dev");
+      opsStatsCtrl.focusPanel();
+    },
+  });
+
   const wakesNote = createWakesNote({
     ask,
     box: el("wakes-note"),
@@ -1178,7 +1222,10 @@ function startBrowserApp() {
   const drawerCtrl = createSeatDrawerController({
     page,
     whyGone: (seat) => refusedNote.whyGone(seat),
-    onSubject: () => lostBlock.changed(),
+    onSubject: () => {
+      lostBlock.changed();
+      drawerStatsBlock.changed();
+    },
     el,
     ask,
     sendWs,
@@ -1203,6 +1250,12 @@ function startBrowserApp() {
     page,
     ask,
     drawerCtrl,
+    onNotDelivered: (nextNotDelivered) => {
+      page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+      forYouCtrl.syncNotDeliveredExpiry();
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    },
     onNotifyQuestion: (item) => {
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
@@ -1218,6 +1271,7 @@ function startBrowserApp() {
           page.triageOpen = true;
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
+          void forYouCtrl.refreshNotDelivered();
           draw();
         },
       });
@@ -1238,6 +1292,7 @@ function startBrowserApp() {
       backfillLine,
       openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
       closeDrawer: () => drawerCtrl.closeDrawer(),
+      onAfterSeatRemoved: () => forYouCtrl.scheduleNotDeliveredRefresh(),
       draw,
     }),
   );
@@ -1526,6 +1581,7 @@ function startBrowserApp() {
     if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
     void opsCtrl.loadRules();
+    void opsStatsCtrl.refresh();
     wakesNote.lineChanged();
     void refusedNote.refresh();
     void backfillLine(line);
@@ -1593,6 +1649,8 @@ function startBrowserApp() {
       if (line === page.line) wakesNote.onRecord(record);
       refusedNote.onRecord(line, record);
       lostBlock.onRecord(line, record);
+      drawerStatsBlock.onRecord(line, record);
+      opsStatsCtrl.onRecord(line, record);
       void refreshFailedCount(line, record);
     }
     applyLogRecord(record, line, live, {
@@ -1627,6 +1685,16 @@ function startBrowserApp() {
       },
       refreshQueue: () => page.queueRefresh?.soon(),
     });
+    if (live) {
+      const recType = record["type"];
+      if (
+        ((recType === "rejected" || recType === "expired" || recType === "not_sent") &&
+          record["reason"] !== "dropped") ||
+        (recType === "line" && record["action"] === "removed")
+      ) {
+        forYouCtrl.scheduleNotDeliveredRefresh();
+      }
+    }
   }
 
   function followLineLog() {
@@ -1745,6 +1813,7 @@ function startBrowserApp() {
         // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
         // another session's by then.
         forYouCtrl.lookAtSeats();
+        forYouCtrl.scheduleNotDeliveredRefresh();
         if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
           drawerCtrl.renderSeatDrawer();
         }
@@ -1838,9 +1907,11 @@ function startBrowserApp() {
     draw();
   }
 
-  /** The lines this computer is about to clear, at the top of the page. */
+  /** The lines this computer is about to clear or no longer takes part in, at the top of the page. */
   function drawEndingLines() {
     renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+      left: page.localRawStatus?.["left_lines"],
+      cloud: page.localRawStatus?.["cloud"],
       now: Date.now(),
       copyText,
     });
@@ -1890,6 +1961,8 @@ function startBrowserApp() {
     void wakesNote.refresh();
     void refusedNote.refresh();
     void lostBlock.refresh();
+    void drawerStatsBlock.refresh();
+    void opsStatsCtrl.refresh();
     drawerCtrl.connected();
     void loadPrimarySeats();
     void refreshInbox().then(() => draw());
@@ -2339,6 +2412,7 @@ function startBrowserApp() {
       inbox: gov,
       forYouSupported: page.forYouSupported,
       forYouCounts: page.forYouCounts,
+      notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
       priorityOverrides: page.priorityOverrides,
@@ -2349,6 +2423,7 @@ function startBrowserApp() {
       onToggleOpen: () => {
         page.triageOpen = !page.triageOpen;
         if (!page.triageOpen) page.triageFocusForYou = false;
+        else void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -2391,9 +2466,6 @@ function startBrowserApp() {
       pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
       syncSelectionBadge();
       renderEntryDesk();
-      if (page.entryMode || page.constellationMode) {
-        el("attention-swimlane").hidden = true;
-      }
 
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
@@ -2478,8 +2550,6 @@ function startBrowserApp() {
           metaEl: el("canvas-meta"),
           accountRailEl: el("account-rail"),
           lineBadgesEl: el("line-badges"),
-          swimlaneEl: el("attention-swimlane"),
-          stageEl: el("canvas-stage"),
           clearFocusBtn: /** @type {HTMLButtonElement} */ (el("ctrl-clear-focus")),
           resetPosBtn: /** @type {HTMLButtonElement} */ (el("ctrl-reset-pos")),
           objects: page.status.objects,
@@ -2704,6 +2774,7 @@ function startBrowserApp() {
       updateSegmentedSlider("nav-slider", `nav.views button[data-view="${view}"]`, ""),
     );
     if (view === "now") ambient?.redraw();
+    if (view === "dev") void opsStatsCtrl.refresh();
     draw();
   }
 
@@ -2907,6 +2978,7 @@ function startBrowserApp() {
       } else {
         page.triageOpen = true;
         page.triageFocusForYou = true;
+        void forYouCtrl.refreshNotDelivered();
       }
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -2921,6 +2993,7 @@ function startBrowserApp() {
       setConstellationMode(false);
       page.triageOpen = !page.triageOpen;
       page.triageFocusForYou = false;
+      if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
@@ -3207,6 +3280,17 @@ function startBrowserApp() {
       }
     });
     el("doctor-again").addEventListener("click", () => void opsCtrl.loadDoctor());
+    document.getElementById("stats-again")?.addEventListener("click", () => {
+      void opsStatsCtrl.refresh({ force: true });
+    });
+    for (const btn of document.querySelectorAll("#stats-windows button[data-stats-win]")) {
+      btn.addEventListener("click", () => {
+        const win = btn.getAttribute("data-stats-win");
+        if (win === "1h" || win === "24h" || win === "7d") {
+          opsStatsCtrl.setWindow(win);
+        }
+      });
+    }
 
     // Outside-click dismissal for top popovers
     document.addEventListener("pointerdown", (e) => {
@@ -3223,6 +3307,12 @@ function startBrowserApp() {
         target.closest("#drawer-ref-popover, #drawer-compose-at, #drawer-compose-input") === null
       ) {
         drawerCtrl.closeRefPopover();
+      }
+      if (page.triageOpen && popoversCtrl.shouldDismissTriageOutside(target)) {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
       }
     });
 
@@ -3270,6 +3360,12 @@ function startBrowserApp() {
         } else if (page.queueSeat !== null) {
           e.preventDefault();
           drawerCtrl.closeDrawer();
+        } else if (page.triageOpen) {
+          e.preventDefault();
+          page.triageOpen = false;
+          page.triageFocusForYou = false;
+          el("triage-dock").removeAttribute("data-sig");
+          draw();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();
@@ -3290,6 +3386,7 @@ function startBrowserApp() {
       else if (k === "v") setCanvasTool("select");
       else if (k === "t") {
         page.triageOpen = !page.triageOpen;
+        if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }

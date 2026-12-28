@@ -8,6 +8,7 @@ import { ConnectionLost } from "../src/cloud/connection.ts";
 import { CloudNames } from "../src/cloud/names.ts";
 import { localParts } from "../src/local/process.ts";
 import { Store } from "../src/local/store/store.ts";
+import { byLine } from "./by-line.ts";
 import {
   identity,
   inProcessWithStore,
@@ -368,7 +369,7 @@ describe("seat.register and source.register on a line on the cloud", () => {
       const request = o.request;
       if (request === undefined) return parts;
       names = new CloudNames({ lines: s.cloudLines, deviceId: () => ME, request });
-      return { ...parts, cloudNames: names };
+      return { ...parts, cloudNames: byLine(names, s.cloudLines, () => ME) };
     });
     await local.start(identity(sb.home));
     store.cloudLines.setJoined(["ops"]);

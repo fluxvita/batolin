@@ -39,6 +39,7 @@ const SCRIPTS = [
   "seat-drawer.js",
   "seat-form.js",
   "seat-rebind.js",
+  "stats-view.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -148,9 +149,6 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 
-<!-- Needs-Attention Swimlane -->
-<div id="attention-swimlane" class="attn-swimlane" role="region" aria-label="Seats and proposals needing attention" hidden></div>
-
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom">
 <div id="territory-world" class="territory-world">
@@ -257,6 +255,7 @@ const SHELL = `<!doctype html>
 
 <div id="view-dev" class="room dev" hidden>
 <section class="panel dev-prefs"><div class="dev-prefs-left"><h3>Session prefs</h3><span class="btn-ic dev-info-ic" data-icon="info" title="Stored in this tab session only; never modifies local config or rules"></span></div><button type="button" id="default-view-btn" class="btn-subtle sm">Default view: Board</button></section>
+<section id="stats-panel" class="screen stats-panel" aria-label="Message delivery statistics"><div class="screen-head stats-head"><div class="stats-head-left"><h2>Stats</h2><span id="stats-scope" class="hint stats-scope"></span></div><div class="stats-actions"><div id="stats-windows" class="stats-windows" role="tablist" aria-label="Stats time window"><button type="button" class="btn-subtle sm stats-win-btn" data-stats-win="1h" role="tab" aria-selected="false">1h</button><button type="button" class="btn-subtle sm stats-win-btn is-on" data-stats-win="24h" role="tab" aria-selected="true">24h</button><button type="button" class="btn-subtle sm stats-win-btn" data-stats-win="7d" role="tab" aria-selected="false">7d</button></div><button id="stats-again" type="button" class="ic-btn sm" title="Refresh stats (log.stats)" aria-label="Refresh stats"><span class="btn-ic" data-icon="refresh"></span></button></div></div><div id="stats-body" class="stats-body"></div></section>
 <section class="screen log-panel"><div class="screen-head"><h2>Run log</h2>
 <form id="log-filter"><input name="seat" autocomplete="off" placeholder="seat" aria-label="seat"><input name="subject" autocomplete="off" placeholder="subject" aria-label="subject"><button type="submit" title="Filter logs" aria-label="Filter"><span class="btn-ic" data-icon="filter"></span></button></form></div>
 <ul id="log" class="log"></ul><div id="message" class="message"></div></section>
@@ -325,6 +324,7 @@ const SHELL = `<!doctype html>
 <div class="drawer-sec-head"><span class="drawer-subhead">Current steps</span></div>
 <div id="drawer-steps" class="drawer-steps"></div>
 </section>
+<section id="drawer-stats-sec" class="drawer-sec drawer-stats-sec" hidden></section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
 <section id="drawer-lost" class="drawer-sec" hidden></section>

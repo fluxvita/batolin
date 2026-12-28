@@ -76,7 +76,7 @@ function rig(t: TestContext) {
     ...{ home: sb.home, version: "0.0.0-test", now: () => now, timers },
     log: (l) => logs.push(l),
     addresses: () => "192.0.2.2",
-    follows: store.hubFollows,
+    follows: store.hubSettings("").follows,
     makeLink: (p) => {
       last = p;
       return {
@@ -276,9 +276,9 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
 
     // That the hub was restored is recorded of the one left: it goes. Another network's stays.
     const mine = `lan:${NETWORK}`;
-    r.store.setHubWentBackAt(mine, r.now());
+    r.store.hubSettings("").setWentBackAt(mine, r.now());
     assert.equal(r.link.goBack()?.origin, HERE);
-    assert.equal(r.store.hubWentBackAt(mine), null);
+    assert.equal(r.store.hubSettings("").wentBackAt(mine), null);
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(r.link.status().hub_followed, null);
     await r.offline(3);
@@ -292,9 +292,9 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(await r.link.follow(code), "followed");
     await tick();
-    r.store.setHubWentBackAt("lan:another", 7);
+    r.store.hubSettings("").setWentBackAt("lan:another", 7);
     assert.equal(r.link.goBack()?.origin, HERE);
-    assert.equal(r.store.hubWentBackAt("lan:another"), 7);
+    assert.equal(r.store.hubSettings("").wentBackAt("lan:another"), 7);
   });
 
   // Fails if the hub gone over to can take the way back away by leading the device on to a third.
@@ -312,7 +312,7 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.equal(r.link.goBack()?.origin, HERE);
     const link = `lan:${NETWORK}`;
     for (const f of [r.content.fingerprint, fingerprint]) {
-      assert.ok(r.store.hubFollows.isUnwanted(link, f));
+      assert.ok(r.store.hubSettings("").follows.isUnwanted(link, f));
     }
   });
 

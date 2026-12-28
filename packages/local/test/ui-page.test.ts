@@ -7,19 +7,25 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { MessageFields } from "@fluxvita/batolin-protocol/message.ts";
 import type { AskedPart } from "@fluxvita/batolin-protocol/parts.ts";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { SentResult } from "../src/cli/commands/send.ts";
+import { took as cliStatsTook } from "../src/cli/commands/stats.ts";
+import { statsWords } from "../src/cli/words/stats.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import { unknownUser } from "../src/cloud/parties.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
+import { Cleanup } from "../src/local/cleanup.ts";
 import { MARK_MAX } from "../src/local/person-inbox.ts";
 import { envelope as envelopeOnly } from "../src/local/queries.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import { type Stats, statsOf } from "../src/local/stats.ts";
 import type { InboxState } from "../src/local/store/for-person.ts";
-import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
+import type { RunEvent, Store, StoredMessage } from "../src/local/store/store.ts";
 import { CountedUsage } from "../src/local/usage.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { describeProblem } from "../src/protocol/description.ts";
@@ -136,6 +142,13 @@ import {
   FOR_YOU_DISCLAIMER,
   FOR_YOU_MARK_MAX,
   formatForYouQuestionNotification,
+  formatNotDeliveredAge,
+  formatNotDeliveredFirstLine,
+  mergeLocalNotDelivered,
+  NOT_DELIVERED_REASONS,
+  NOT_DELIVERED_SHOWN_DEFAULT,
+  NOT_DELIVERED_WINDOW_MS,
+  normalizeLocalNotDelivered,
   normalizePersonInboxPage,
   parseForYouCounts,
   renderForYouMessageBody,
@@ -194,7 +207,11 @@ import {
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
-import { createPopoversController } from "../src/ui/page/popovers.js";
+import {
+  computeUiTooltipPosition,
+  createPopoversController,
+  shouldDismissTriageOutside,
+} from "../src/ui/page/popovers.js";
 import {
   createSeatDrawerController,
   NO_TRANSCRIPT_HOST_NOTE,
@@ -217,6 +234,22 @@ import {
   normalizeSessionListResult,
   normalizeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
+import {
+  createDrawerStatsBlock,
+  createOpsStatsController,
+  formatDrawerSeatStatsSummary,
+  formatNotDeliveredSummary,
+  formatSeatUntimedNote,
+  formatStatsLocalMoment,
+  formatStatsParty,
+  formatStatsTook,
+  isStatsLogClamped,
+  normalizeLogStats,
+  renderOpsStatsView,
+  STATS_LIVE_PAUSE_MS,
+  STATS_MAX_AGE_MS,
+  STATS_UNSUPPORTED_NOTE,
+} from "../src/ui/page/stats-view.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   attentionItems,
@@ -239,6 +272,7 @@ import {
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
 import { rebindParams } from "../src/ui/seats.ts";
+import { ulid } from "../src/ulid.ts";
 import { ok as okRes, world } from "./world.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
@@ -277,6 +311,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "seat-drawer.js",
   "seat-form.js",
   "seat-rebind.js",
+  "stats-view.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -4645,6 +4680,214 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("positions global hover tooltips visibly without child-node flicker, flips above bottom controls, and distinguishes triage outside clicks", () => {
+    // 1. Positioning: centers below top-bar controls, clamps horizontally, and flips above bottom controls
+    const topPos = computeUiTooltipPosition(
+      { left: 1230, top: 8, right: 1260, bottom: 36, width: 30, height: 28 },
+      { width: 180, height: 26 },
+      { width: 1280, height: 800 },
+    );
+    assert.equal(topPos.above, false);
+    assert.equal(topPos.top, 42);
+    assert.equal(topPos.left, 1092, "clamped inside right viewport edge with 8px margin");
+
+    const bottomPos = computeUiTooltipPosition(
+      { left: 1120, top: 762, right: 1148, bottom: 790, width: 28, height: 28 },
+      { width: 150, height: 28 },
+      { width: 1280, height: 800 },
+    );
+    assert.equal(bottomPos.above, true, "bottom-edge control flips tooltip above");
+    assert.equal(bottomPos.top, 728);
+    assert.equal(bottomPos.left, 1059);
+
+    // 2. Outside-click triage dismissal boundary rules
+    const makeClosest = (matched: string | null) =>
+      ({
+        closest: (sel: string) =>
+          matched !== null && sel.split(",").some((s) => s.trim() === matched) ? {} : null,
+      }) as never;
+    assert.equal(shouldDismissTriageOutside(null), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest(null)), true, "blank canvas dismisses");
+    assert.equal(shouldDismissTriageOutside(makeClosest("#triage-dock")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#for-you-pill")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#needs-pill")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#link-confirm-sheet")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#link-confirm-backdrop")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#proposal-sheet")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#proposal-backdrop")), false);
+
+    // 3. wireGlobalTooltips lifecycle: adds .is-visible, ignores child pointerout, updates on live title change, restores on leave/click
+    const dom = installFakeDom(["ui-tooltip"]);
+    const g = globalThis as Record<string, unknown>;
+    const prevWin = g["window"];
+    const prevNode = g["Node"];
+    const prevEl = g["Element"];
+    const prevHtml = g["HTMLElement"];
+    try {
+      class StubNode {
+        parentNode: StubNode | null = null;
+        children: StubNode[] = [];
+        contains(other: unknown): boolean {
+          let cur = other as StubNode | null;
+          while (cur !== null && cur !== undefined) {
+            if (cur === this) return true;
+            cur = cur.parentNode ?? null;
+          }
+          return false;
+        }
+      }
+      class StubElement extends StubNode {
+        attrs: Record<string, string> = {};
+        dataset: Record<string, string | undefined> = {};
+        rect = { left: 100, top: 10, right: 130, bottom: 38, width: 30, height: 28 };
+        getAttribute(k: string) {
+          return this.attrs[k] ?? null;
+        }
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        }
+        removeAttribute(k: string) {
+          delete this.attrs[k];
+        }
+        getBoundingClientRect() {
+          return this.rect;
+        }
+        closest(sel: string): StubElement | null {
+          const wantTitle = sel.includes("[title]");
+          const wantTip = sel.includes("[data-ui-tip]");
+          let cur: StubNode | null = this;
+          while (cur !== null) {
+            if (cur instanceof StubElement) {
+              if (
+                (wantTitle && cur.getAttribute("title") !== null) ||
+                (wantTip && cur.dataset["uiTip"] !== undefined)
+              ) {
+                return cur;
+              }
+            }
+            cur = cur.parentNode;
+          }
+          return null;
+        }
+      }
+      class StubHtmlElement extends StubElement {}
+
+      const docListeners: Record<string, ((e: Record<string, unknown>) => void)[]> = {};
+      const winListeners: Record<string, ((e: Record<string, unknown>) => void)[]> = {};
+      (dom.doc as unknown as Record<string, unknown>)["addEventListener"] = (
+        ev: string,
+        fn: (e: Record<string, unknown>) => void,
+      ) => {
+        const list = docListeners[ev] ?? [];
+        list.push(fn);
+        docListeners[ev] = list;
+      };
+      const tip = dom.el("ui-tooltip") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        textContent: string;
+        style: Record<string, string>;
+        classList: { contains: (c: string) => boolean };
+      };
+      tip.hidden = true;
+      tip["getBoundingClientRect"] = () => ({ width: 160, height: 28 });
+
+      g["Node"] = StubNode;
+      g["Element"] = StubElement;
+      g["HTMLElement"] = StubHtmlElement;
+      g["window"] = {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          const list = winListeners[ev] ?? [];
+          list.push(fn);
+          winListeners[ev] = list;
+        },
+      };
+
+      const ctrl = createPopoversController({
+        page: {},
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+      ctrl.wireGlobalTooltips();
+
+      const btn = new StubHtmlElement();
+      btn.setAttribute("title", "Quiet mode (P0 alerts only)");
+      const iconChild = new StubElement();
+      iconChild.parentNode = btn;
+      btn.children.push(iconChild);
+      const canvasEl = new StubHtmlElement();
+
+      const fireDoc = (ev: string, payload: Record<string, unknown>) => {
+        for (const fn of docListeners[ev] ?? []) fn(payload);
+      };
+
+      // Touch pointerover stays silent
+      fireDoc("pointerover", { pointerType: "touch", target: btn });
+      assert.equal(tip.hidden, true);
+
+      // Mouse pointerover onto child SVG icon shows tooltip with .is-visible and strips native title
+      fireDoc("pointerover", { pointerType: "mouse", target: iconChild });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+      assert.equal(tip.classList.contains("is-above"), false);
+      assert.equal(tip.textContent, "Quiet mode (P0 alerts only)");
+      assert.equal(btn.getAttribute("title"), null);
+      assert.equal(btn.dataset["uiTip"], "Quiet mode (P0 alerts only)");
+
+      // Moving from button edge onto child SVG inside same button must NOT dismiss tooltip
+      fireDoc("pointerout", { target: btn, relatedTarget: iconChild });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+
+      // Live re-render mutating title while hovered syncs tooltip text on next pointerover
+      btn.setAttribute("title", "Quiet mode enabled");
+      fireDoc("pointerover", { pointerType: "mouse", target: iconChild });
+      assert.equal(tip.textContent, "Quiet mode enabled");
+
+      // Leaving button to blank canvas hides tooltip and restores latest title
+      fireDoc("pointerout", { target: btn, relatedTarget: canvasEl });
+      assert.equal(tip.hidden, true);
+      assert.equal(tip.classList.contains("is-visible"), false);
+      assert.equal(btn.getAttribute("title"), "Quiet mode enabled");
+      assert.equal(btn.dataset["uiTip"], undefined);
+
+      // Bottom-edge button flips tooltip above with .is-above and pointerdown dismisses immediately
+      const zoomBtn = new StubHtmlElement();
+      zoomBtn.rect = { left: 1120, top: 764, right: 1148, bottom: 792, width: 28, height: 28 };
+      zoomBtn.setAttribute("title", "Fit to viewport (F)");
+      fireDoc("pointerover", { pointerType: "mouse", target: zoomBtn });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+      assert.equal(tip.classList.contains("is-above"), true);
+      assert.equal(tip.style["top"], "730px");
+
+      fireDoc("pointerdown", { target: zoomBtn });
+      assert.equal(tip.hidden, true);
+      assert.equal(tip.classList.contains("is-visible"), false);
+      assert.equal(zoomBtn.getAttribute("title"), "Fit to viewport (F)");
+    } finally {
+      if (prevWin === undefined) delete g["window"];
+      else g["window"] = prevWin;
+      if (prevNode === undefined) delete g["Node"];
+      else g["Node"] = prevNode;
+      if (prevEl === undefined) delete g["Element"];
+      else g["Element"] = prevEl;
+      if (prevHtml === undefined) delete g["HTMLElement"];
+      else g["HTMLElement"] = prevHtml;
+      dom.restore();
+    }
+  });
+
   it("treats in-flight rules.check during Save as saving until text changes or finishes", async () => {
     const dom = installFakeDom([
       "rules",
@@ -5913,7 +6156,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6045,8 +6287,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6115,9 +6355,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "overview rail must not fabricate ~/.codex for unknown account",
       );
 
-      // Left attention swimlane stays hidden; unprioritized blocked seat stays in place without a P1 tag
-      const lane = dom.el("attention-swimlane");
-      assert.equal(lane.hidden, true);
+      // Unprioritized blocked seat stays in place on the board without a P1 tag
       const graphTexts = dom
         .findAll(dom.el("territory-graph"), (n) => n.tag === "text")
         .map((n) => n.textContent);
@@ -6332,8 +6570,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6469,7 +6705,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6559,8 +6794,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6747,7 +6980,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6940,7 +7172,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ]);
 
       // 1. Overview #account-rail distinguishes "work · laptop" (81%) from local "work" (42%) & "personal" (18%)
-      //    and #attention-swimlane displays 99% (never 100%) for 99.6% context
+      //    and in-place board card displays 99% (never 100%) for 99.6% context
       renderTerritoryCanvas({
         doc: (globalThis as Record<string, unknown>)["document"] as never,
         viewportEl: tvp as never,
@@ -6950,8 +7182,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -7007,7 +7237,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(chipMap.get("personal")?.quota.includes("18%"));
       assert.ok(chipMap.get("personal")?.title.includes(personalPath));
 
-      assert.equal(dom.el("attention-swimlane").hidden, true);
       const ctxNode = dom.findAll(
         dom.el("territory-graph"),
         (n) => n.attrs["data-seat"] === "s-near-full",
@@ -10981,7 +11210,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             outerRect: { left: 250, top: 88, right: 462, bottom: 192, width: 212, height: 104 },
           }),
           makeNode({
-            attrs: { "data-ghost-seat": "ui" },
+            attrs: { "data-drag-key": "pool:mac:worker-" },
             boxRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
             outerRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
           }),
@@ -10993,7 +11222,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ],
       };
 
-      // Marquee encloses architect + ui + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
+      // Marquee encloses architect + pool:mac:worker- + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
       const selected = collectMarqueeContainedKeys(
         host as unknown as Parameters<typeof collectMarqueeContainedKeys>[0],
         {
@@ -11003,7 +11232,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           bottom: 322,
         },
       );
-      assert.deepEqual(selected, ["architect", "ui", "src:github"]);
+      assert.deepEqual(selected, ["architect", "pool:mac:worker-", "src:github"]);
     });
 
     it("syncToolMode toggles .is-select-mode on the board viewport when switching pan/select tools", () => {
@@ -12879,6 +13108,639 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+
+    it("normalizes local.status.not_delivered, escapes control/bidi/quotes, and preserves unknown future reasons (#996)", () => {
+      assert.deepEqual(normalizeLocalNotDelivered(undefined), { count: 0, messages: [] });
+      assert.deepEqual(normalizeLocalNotDelivered(null), { count: 0, messages: [] });
+      assert.deepEqual(normalizeLocalNotDelivered({ count: 0, messages: [] }), {
+        count: 0,
+        messages: [],
+      });
+      assert.deepEqual(normalizeLocalNotDelivered({ count: -1, messages: [] }), {
+        count: 0,
+        messages: [],
+      });
+
+      const snippet = formatNotDeliveredFirstLine('  first "quoted"\u202e\x07 line\nsecond line  ');
+      assert.equal(snippet, '"first \\"quoted\\"⟨U+202E⟩␇ line"');
+
+      const longLine = "a".repeat(75);
+      const clipped = formatNotDeliveredFirstLine(longLine);
+      assert.equal(clipped, `"${"a".repeat(59)}…"`);
+
+      const baseNow = Date.parse("2026-12-27T12:00:00.000Z");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:59:58.500Z", baseNow), "1.5 s");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:59:48.000Z", baseNow), "12 s");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:57:00.000Z", baseNow), "3 min");
+      assert.equal(formatNotDeliveredAge("2026-12-27T10:00:00.000Z", baseNow), "2 h");
+      assert.equal(formatNotDeliveredAge("2026-12-24T12:00:00.000Z", baseNow), "3 d");
+
+      const parsed = normalizeLocalNotDelivered(
+        {
+          count: 3,
+          messages: [
+            {
+              message_id: "01JFND1",
+              line: "my-fleet",
+              seat: "gone-seat",
+              written: "2026-12-27T11:45:00.000Z",
+              at: "2026-12-27T11:50:00.000Z",
+              why: "seat_gone",
+              body: "hello\nworld",
+            },
+            {
+              message_id: "01JFND2",
+              line: "team-line",
+              seat: "future-seat",
+              written: "2026-12-27T11:30:00.000Z",
+              at: "2026-12-27T11:31:00.000Z",
+              why: "future_reason_v9",
+              body: "still shown without reason",
+            },
+            {
+              message_id: "01JFBAD",
+              line: "BAD LINE!",
+              seat: "ok",
+              written: "2026-12-27T11:00:00.000Z",
+              at: "2026-12-27T11:01:00.000Z",
+              why: "refused",
+              body: "rejected invalid wire name",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.equal(parsed.count, 3);
+      assert.equal(parsed.messages.length, 2);
+      assert.equal(parsed.messages[0]?.whyText, NOT_DELIVERED_REASONS.seat_gone);
+      assert.equal(parsed.messages[0]?.snippet, '"hello"');
+      assert.equal(
+        parsed.messages[1]?.whyText,
+        null,
+        "unknown future why omits reason text while keeping the row",
+      );
+
+      // Entries whose `at` is older than 24h are dropped and lower `count` with them
+      const aged = normalizeLocalNotDelivered(
+        {
+          count: 5,
+          messages: [
+            {
+              message_id: "01JFFRESH",
+              line: "my-fleet",
+              seat: "fresh",
+              written: new Date(baseNow - 25 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS + 60_000).toISOString(),
+              why: "too_long",
+              body: "given up 23h59m ago",
+            },
+            {
+              message_id: "01JFOLD",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1_000).toISOString(),
+              why: "seat_gone",
+              body: "given up 24h01s ago",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.equal(aged.count, 1, "expired item and older overflow drop out of count");
+      assert.equal(aged.messages.length, 1);
+      assert.equal(aged.messages[0]?.messageId, "01JFFRESH");
+
+      const allExpired = normalizeLocalNotDelivered(
+        {
+          count: 1,
+          messages: [
+            {
+              message_id: "01JFOLD2",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1).toISOString(),
+              why: "seat_gone",
+              body: "expired",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.deepEqual(allExpired, { count: 0, messages: [] });
+
+      // mergeLocalNotDelivered updates only `not_delivered` without overwriting other fields
+      const merged = mergeLocalNotDelivered(
+        {
+          current_line: "my-fleet",
+          left_lines: [{ line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" }],
+          ending_lines: [{ line: "old-line", at: "2026-12-27T11:50:00.000Z" }],
+          not_delivered: { count: 0, messages: [] },
+        },
+        { count: 1, messages: [] },
+      );
+      assert.equal(merged["current_line"], "my-fleet");
+      assert.deepEqual(merged["left_lines"], [
+        { line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" },
+      ]);
+      assert.deepEqual(merged["ending_lines"], [
+        { line: "old-line", at: "2026-12-27T11:50:00.000Z" },
+      ]);
+      assert.deepEqual(merged["not_delivered"], { count: 1, messages: [] });
+
+      const removedField = mergeLocalNotDelivered(merged, undefined);
+      assert.equal(Object.hasOwn(removedField, "not_delivered"), false);
+      assert.equal(removedField["current_line"], "my-fleet");
+    });
+
+    it("renders real SQLite local.status.not_delivered inside For you (even with empty inbox), folds >3, shows log overflow, and refreshes on demand (#996)", async (t) => {
+      const w = await world(t);
+      const op = await w.open();
+      const rawDb = (s: Store) =>
+        (
+          s as unknown as {
+            db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } };
+          }
+        ).db;
+      const write = async (seat: string, body: string) =>
+        okRes(await op.request("msg.publish", { subject: `seat.${seat}`, body }))["id"] as string;
+
+      const dev = await w.seat("dev");
+      for (const s of ["ops", "shut", "gone", "old", "bulk"]) await w.seat(s);
+
+      const dom = installFakeDom([
+        "triage-dock",
+        "needs-pill",
+        "for-you-pill",
+        "seat-drawer",
+        "drawer-backdrop",
+      ]);
+      try {
+        let localStatusCalls = 0;
+        let openDrawerCalls = 0;
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "default",
+          current: "default",
+          me: "alice",
+          localDevice: "this",
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          localRawStatus: okRes(await op.request("local.status")),
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          allLines: new Map(),
+          lineOrder: ["default"],
+        };
+
+        const ask = async (opName: string) => {
+          if (opName === "local.status") {
+            localStatusCalls += 1;
+            return await op.request("local.status");
+          }
+          if (opName === "person.inbox") {
+            return { ok: true, result: { messages: [], next: null } };
+          }
+          return { ok: true, result: {} };
+        };
+
+        const textInside = (node: unknown) =>
+          dom
+            .findAll(node as never, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .trim();
+
+        const fyCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: ask as never,
+          onNotDelivered: (nextNotDelivered) => {
+            pageState["localRawStatus"] = mergeLocalNotDelivered(
+              pageState["localRawStatus"] as Record<string, unknown>,
+              nextNotDelivered,
+            );
+            fyCtrl.syncNotDeliveredExpiry();
+            fyCtrl.render();
+          },
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "queued", text: "" }),
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: null,
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {
+              openDrawerCalls += 1;
+            },
+            enterSeatAction: () => {},
+          },
+          draw: () => {},
+        });
+
+        await fyCtrl.refreshInbox({ initial: true });
+        fyCtrl.render();
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+          "Not delivered stays hidden when count is 0",
+        );
+
+        // Older local process omitting `not_delivered`: hidden cleanly
+        pageState["localRawStatus"] = { current_line: "default" };
+        fyCtrl.render({ force: true });
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+        );
+
+        // Produce excluded outcomes (`queue.drop`, `handed`, and seat-authored) + all 5 real `why` reasons
+        const droppedId = await write("ops", "taken out by queue.drop");
+        okRes(await op.request("queue.drop", { seat: "ops", message_ids: [droppedId] }));
+        const handedId = await write("gone", "already handed into session");
+        w.store.appendEvent({
+          ts: new Date().toISOString(),
+          type: "handed",
+          line: "default",
+          seat: "gone",
+          subject: "seat.gone",
+          message_id: handedId,
+        });
+        okRes(
+          await dev.request("msg.publish", { subject: "seat.gone", body: "from another seat" }),
+        );
+
+        const oldId = await write("old", "expired in queue");
+        rawDb(w.store)
+          .prepare("UPDATE messages SET ts = ? WHERE id = ?")
+          .run(new Date(Date.now() - 15 * 24 * 3600_000).toISOString(), oldId);
+        assert.ok(w.local.messages);
+        new Cleanup({
+          store: w.store,
+          messages: w.local.messages,
+          now: Date.now,
+          retention: () => ({
+            dedup_days: 14,
+            log_days: 14,
+            history_messages: 200,
+            history_days: 30,
+          }),
+        }).run();
+
+        const disallowedId = await write("shut", "blocked by updated rules");
+        w.store.appendEvent({
+          ts: new Date().toISOString(),
+          type: "rejected",
+          line: "default",
+          seat: "shut",
+          subject: "seat.shut",
+          message_id: disallowedId,
+          reason: "the rules no longer allow this seat to receive it",
+        });
+
+        const putRelay = (body: string) => {
+          const message = {
+            id: ulid(),
+            line: "default",
+            ts: new Date().toISOString(),
+            body,
+            subject: "seat.remote",
+            from: { kind: "person", user: null },
+            origin: "person",
+            deliver: "turn",
+            reply_to: null,
+            refs: [],
+            sig: null,
+          } as never as NonNullable<ReturnType<Store["getMessage"]>>;
+          w.store.accept(message, []);
+          return message;
+        };
+        w.local.messages.relayOutcome({
+          kind: "left",
+          message: putRelay("left line before relay"),
+          why: "left_line",
+        });
+        w.local.messages.relayOutcome({
+          kind: "rejected",
+          message: putRelay("refused by remote hub"),
+          reason: "queue_full",
+        });
+
+        await write("gone", 'gone target "quote"\u202e\nignored second line');
+        okRes(await op.request("seat.unregister", { seat: "gone" }));
+
+        // Coalesced refresh via `refreshNotDelivered()` picks up all 5 undelivered messages
+        // even though `person.inbox` has 0 items (5 concurrent calls coalesce to 1 in-flight + 1 trailing).
+        await Promise.all([
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+        ]);
+        assert.equal(
+          localStatusCalls,
+          2,
+          "5 concurrent refreshNotDelivered calls coalesce to 1 active + 1 trailing",
+        );
+
+        const ndBox = dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered")[0];
+        assert.ok(ndBox !== undefined, "Not delivered renders even when person.inbox is empty");
+        const titleText =
+          dom.findAll(ndBox, (n) => n.className === "fy-nd-title")[0]?.textContent ?? "";
+        assert.equal(titleText, "In the last 24 hours, 5 messages you wrote did not get there:");
+
+        const initialRows = dom.findAll(ndBox, (n) => n.className === "fy-nd-row");
+        assert.equal(initialRows.length, NOT_DELIVERED_SHOWN_DEFAULT);
+        assert.equal(
+          dom.findAll(
+            ndBox,
+            (n) =>
+              n.className === "fy-nd-row" && dom.findAll(n, (c) => c.tag === "button").length > 0,
+          ).length,
+          0,
+          "target rows must be read-only with zero dead drawer buttons",
+        );
+        assert.equal(openDrawerCalls, 0);
+
+        const toggleBtn = dom.findAll(ndBox, (n) => n.id === "fy-nd-toggle-btn")[0];
+        assert.equal(toggleBtn?.textContent, "Show 2 more");
+        toggleBtn?.dispatch("click");
+
+        const expandedBox = dom.findAll(
+          fyCtrl.element as never,
+          (n) => n.id === "fy-not-delivered",
+        )[0];
+        assert.ok(expandedBox !== undefined);
+        const allRows = dom.findAll(expandedBox, (n) => n.className === "fy-nd-row");
+        assert.equal(allRows.length, 5);
+        const allText = textInside(expandedBox);
+        assert.ok(!allText.includes("taken out by queue.drop"), "queue.drop excluded");
+        assert.ok(!allText.includes("already handed into session"), "handed excluded");
+        assert.ok(!allText.includes("from another seat"), "seat-authored excluded");
+        assert.ok(!allText.includes("ignored second line"), "second line omitted");
+        assert.ok(allText.includes("default:gone"));
+        assert.ok(allText.includes('"gone target \\"quote\\"⟨U+202E⟩"'));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.seat_gone));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.not_allowed));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.too_long));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.left));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.refused));
+
+        // Top-bar `#for-you-pill` vs `#needs-pill`: quiet `.has-not-delivered` when 0 inbox items,
+        // and zero inflation of `#needs-pill` decision count!
+        const dockZero = renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: new Map(),
+          threads: new Map(),
+          localDevice: "this",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          notDeliveredCount: 5,
+          forYouElement: fyCtrl.element as never,
+          triageOpen: false,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(dockZero.totalAllLines, 0, "not_delivered must never inflate needs-pill");
+        assert.equal(dom.el("needs-pill").hidden, true);
+        assert.equal(textInside(dom.el("for-you-pill")), "For you · 5 not delivered");
+        assert.equal(dom.el("for-you-pill").classList.contains("has-not-delivered"), true);
+        assert.equal(dom.el("for-you-pill").classList.contains("has-waiting"), false);
+
+        // When waiting questions exist, `#for-you-pill` preserves `For you · N` and notes undelivered in title
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: new Map(),
+          threads: new Map(),
+          localDevice: "this",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 2 },
+          notDeliveredCount: 5,
+          forYouElement: fyCtrl.element as never,
+          triageOpen: false,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(textInside(dom.el("for-you-pill")), "For you · 2");
+        assert.equal(dom.el("for-you-pill").classList.contains("has-waiting"), true);
+        assert.equal(dom.el("for-you-pill").classList.contains("has-not-delivered"), false);
+        assert.match(dom.el("for-you-pill").title, /5 not delivered/);
+
+        // >20 undelivered messages: `local.status` caps `messages` at 20 while `count` is 25,
+        // rendering `and 5 more: batolin log` after scheduled refresh!
+        for (let i = 0; i < 20; i++) await write("bulk", `bulk message ${i}`);
+        okRes(await op.request("seat.unregister", { seat: "bulk" }));
+        fyCtrl.scheduleNotDeliveredRefresh(5);
+        await new Promise((r) => setTimeout(r, 30));
+
+        const overflowBox = dom.findAll(
+          fyCtrl.element as never,
+          (n) => n.id === "fy-not-delivered",
+        )[0];
+        assert.ok(overflowBox !== undefined);
+        const overflowRows = dom.findAll(overflowBox, (n) => n.className === "fy-nd-row");
+        assert.equal(overflowRows.length, 20);
+        const moreNote = dom.findAll(overflowBox, (n) => n.className.includes("fy-nd-more"))[0];
+        assert.equal(moreNote?.textContent, "and 5 more: batolin log");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("expires not_delivered entries automatically after 24h by `at` and preserves newer local.follow fields across refreshNotDelivered (#996)", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
+      try {
+        let fakeNow = Date.parse("2026-12-28T12:00:00.000Z");
+        let drawCalls = 0;
+        let releaseLocalStatus!: (v: unknown) => void;
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "default",
+          current: "default",
+          me: "alice",
+          localDevice: "this",
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          localRawStatus: {
+            current_line: "default",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 2,
+              messages: [
+                {
+                  message_id: "01JFSTAY",
+                  line: "my-fleet",
+                  seat: "fresh",
+                  written: new Date(fakeNow - 3600_000).toISOString(),
+                  at: new Date(fakeNow - 1800_000).toISOString(),
+                  why: "seat_gone",
+                  body: "stays within 24h",
+                },
+                {
+                  message_id: "01JFSOON",
+                  line: "my-fleet",
+                  seat: "expiring",
+                  written: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS - 60_000).toISOString(),
+                  at: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS + 15).toISOString(),
+                  why: "too_long",
+                  body: "expires in 15ms",
+                },
+              ],
+            },
+          },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          allLines: new Map(),
+          lineOrder: ["default"],
+        };
+
+        const fyCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          now: () => fakeNow,
+          ask: (async (opName: string) => {
+            if (opName === "local.status") {
+              return await new Promise((resolve) => {
+                releaseLocalStatus = resolve;
+              });
+            }
+            return { ok: true, result: { messages: [], next: null } };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "queued", text: "" }),
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: null,
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          draw: () => {
+            drawCalls += 1;
+          },
+        });
+
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 2);
+        const beforeTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(beforeTitle, "In the last 24 hours, 2 messages you wrote did not get there:");
+
+        // Advance clock past 24h for `01JFSOON` and let the scheduled expiry timer fire
+        fakeNow += 50;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.ok(drawCalls >= 1, "expiry timer triggers redraw to update top-bar pill too");
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
+        const afterOneTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(afterOneTitle, "In the last 24 hours, 1 message you wrote did not get there:");
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-row").length,
+          1,
+        );
+
+        // Advance clock past 24h for the remaining entry -> count drops to 0 and section disappears
+        fakeNow += NOT_DELIVERED_WINDOW_MS;
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 0);
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+          "not_delivered section disappears once all items age past 24h",
+        );
+
+        // Start refreshNotDelivered(), then receive a fresher local.follow update while in flight:
+        // resolving the older local.status reply must merge ONLY `not_delivered`!
+        const refreshTask = fyCtrl.refreshNotDelivered();
+        pageState["localRawStatus"] = {
+          ...(pageState["localRawStatus"] as Record<string, unknown>),
+          current_line: "team-line",
+          left_lines: [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          ending_lines: [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+        };
+        releaseLocalStatus({
+          ok: true,
+          result: {
+            current_line: "stale-line",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 1,
+              messages: [
+                {
+                  message_id: "01JFMERGED",
+                  line: "my-fleet",
+                  seat: "gone",
+                  written: new Date(fakeNow - 5_000).toISOString(),
+                  at: new Date(fakeNow - 1_000).toISOString(),
+                  why: "seat_gone",
+                  body: "merged safely",
+                },
+              ],
+            },
+          },
+        });
+        await refreshTask;
+
+        const finalLocal = pageState["localRawStatus"] as Record<string, unknown>;
+        assert.equal(finalLocal["current_line"], "team-line", "fresher current_line preserved");
+        assert.deepEqual(
+          finalLocal["left_lines"],
+          [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow left_lines must not be clobbered by stale local.status reply",
+        );
+        assert.deepEqual(
+          finalLocal["ending_lines"],
+          [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow ending_lines must not be clobbered by stale local.status reply",
+        );
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
+      } finally {
+        dom.restore();
+      }
+    });
   });
 
   it("renders recognizable grey Needs-you placeholders with bidirectional hover/click jump and Sources heading/explanation (#732)", () => {
@@ -12890,7 +13752,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -12933,8 +13794,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -12975,17 +13834,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
       drawOnce("r1");
-      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane remains hidden
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; seats stay in place
       drawOnce("r1");
 
       const graph = dom.el("territory-graph");
-      const swim = dom.el("attention-swimlane");
-      assert.equal(swim.hidden, true, "left Needs-you swimlane must stay hidden");
-      assert.equal(
-        dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] !== undefined).length,
-        0,
-        "no grey ghost placeholders should replace seats on the board",
-      );
       const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
       assert.ok(apiNode !== undefined, "@api must render in place on the board");
       assert.ok(
@@ -13116,8 +13968,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -14145,7 +14995,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -14208,8 +15057,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -14503,7 +15350,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -14664,8 +15510,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects,
@@ -14952,8 +15796,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects,
@@ -15635,8 +16477,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -15676,8 +16516,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           onClickAccount: () => {},
         });
 
-        const lane = dom.el("attention-swimlane");
-        assert.equal(lane.hidden, true, "Needs-you seats stay in place on the board");
         const graph = dom.el("territory-graph");
         const nodeOf = (seat: string) =>
           dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
@@ -15814,8 +16652,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -15978,8 +16814,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -18207,6 +19041,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     it("renders focusable overview islands with keyboard Enter/Space actions, 'need you' labels, touch CSS, and no dead .c-seat-overflow rule", () => {
       const css = readFileSync(new URL("app.css", PAGE), "utf8");
       assert.equal(css.includes(".c-seat-overflow"), false, "dead .c-seat-overflow rule removed");
+      assert.equal(css.includes(".attn-swimlane"), false, "retired .attn-swimlane rules removed");
+      assert.equal(css.includes(".t-ghost-slot"), false, "retired .t-ghost-slot rules removed");
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.equal(
+        html.includes("attention-swimlane"),
+        false,
+        "retired #attention-swimlane slot removed from index HTML",
+      );
       assert.ok(
         css.includes("@media (hover: none), (pointer: coarse)"),
         "touch screens reveal .c-isl-actions without hover",
@@ -18313,13 +19155,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(fleetMetaText, "9 seats · 3 busy 4 need you");
         assert.equal(fleetMetaText.includes("…"), false);
 
-        // Focusable with accessible names and unambiguous "1 needs you" / "2 need you" text
+        // Focusable with accessible names, Enter-to-open hint, and unambiguous "1 needs you" / "2 need you" text
         assert.equal(oneIsl.attrs["tabindex"], "0");
         assert.ok((oneIsl.attrs["aria-label"] ?? "").includes("1 needs you"));
+        assert.ok((oneIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
         assert.equal((oneIsl.attrs["aria-label"] ?? "").includes("1 wait"), false);
         assert.equal(twoIsl.attrs["tabindex"], "0");
         assert.ok((twoIsl.attrs["aria-label"] ?? "").includes("2 need you"));
+        assert.ok((twoIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
         assert.equal((twoIsl.attrs["aria-label"] ?? "").includes("2 wait"), false);
+        assert.ok((fleetIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
 
         // Keyboard Enter on island selects line; Enter on Jump / Edit / New line triggers each action
         const fireKey = (el: FakeEl, key: string) => {
@@ -19574,6 +20419,667 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(devDroppedBanner !== undefined);
         ctrl.closeDrawer();
         await new Promise((r) => setTimeout(r, 10));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("message delivery and work-time statistics on the page (log.stats, #897)", () => {
+    it("formats durations identically to cli/commands/stats.ts took() and shows '-' for null or n < 10 P90", () => {
+      const say = statsWords("en");
+      const samples = [
+        0,
+        40,
+        1_500,
+        1_620,
+        9_960,
+        48_400,
+        59_600,
+        600_000,
+        3_600_000,
+        40 * 3_600_000,
+        3 * 86_400_000,
+      ];
+      assert.deepEqual(
+        samples.map((ms) => formatStatsTook(ms)),
+        samples.map((ms) => cliStatsTook(ms, say)),
+      );
+      assert.equal(formatStatsTook(null), "-");
+      assert.equal(formatStatsTook(undefined), "-");
+      assert.equal(formatStatsTook(Number.NaN), "-");
+    });
+
+    it("round-trips real statsOf() from Store: separates while free vs waited for a turn vs answered in, hides foreign seat names under others, notes clamped from horizon, and never leaks message text", async (t) => {
+      const w = await world(t);
+      for (const s of ["fe", "ops"]) await w.seat(s);
+      const db = (w.store as unknown as { db: DatabaseSync }).db;
+      const baseT = Date.parse("2026-12-27T08:00:00.000Z");
+      const at = (ms: number) => new Date(baseT + ms).toISOString();
+      const dayMs = 86_400_000;
+      let seq = 0;
+
+      const putEvent = (ms: number, type: string, more: Record<string, string | number>) => {
+        const row = { ts: at(ms), type, line: "team", ...more };
+        const keys = Object.keys(row);
+        db.prepare(
+          `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
+        ).run(...(Object.values(row) as (string | number)[]));
+      };
+      const putState = (ms: number, seat: string, reason: string) =>
+        putEvent(ms, "state", { seat, reason });
+      const fromJson = (seat: string) =>
+        JSON.stringify({ kind: "seat", name: seat, instance: "1.1" });
+      const putSent = (
+        by: string,
+        to: string,
+        [accepted, queued, handed]: [number, number | null, number | null],
+        more: { mode?: string; urgent?: true; reply_to?: string } = {},
+      ) => {
+        const id = `01UISTAT${String(++seq).padStart(18, "0")}`;
+        const subject = `seat.${to}`;
+        const urgent = more.urgent === true ? { urgent: 1 } : {};
+        putEvent(accepted, "accepted", {
+          message_id: id,
+          subject,
+          from_json: fromJson(by),
+          ...urgent,
+        });
+        db.prepare(
+          `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, origin, deliver, reply_to, refs, body)
+           VALUES (?, 'team', ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'TOP_SECRET_MESSAGE_BODY_897')`,
+        ).run(id, at(accepted), subject, by, more.reply_to ?? null);
+        if (queued !== null) {
+          db.prepare(
+            `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+             VALUES (?, 'team', ?, ?, 1, 'now', 'handed', ?, ?)`,
+          ).run(id, to, `seat:${by}`, at(accepted), at(queued));
+        }
+        if (handed !== null) {
+          putEvent(handed, "handed", {
+            message_id: id,
+            seat: to,
+            subject,
+            from_json: fromJson(by),
+            mode: more.mode ?? "now",
+            ...urgent,
+          });
+        }
+        return id;
+      };
+
+      putState(-dayMs * 2, "fe", "idle");
+      putState(-dayMs * 2, "ops", "idle");
+      // 11 free deliveries to `fe` (`n >= 10`, so `most` 90th percentile is present)
+      for (let i = 0; i < 11; i++) {
+        const q = i * 4_000;
+        const msgId = putSent("ops", "fe", [q, q, q + 1_500 + i * 50]);
+        if (i < 3) {
+          putSent("fe", "ops", [q + 180_000, q + 180_000, q + 181_500], { reply_to: msgId });
+        }
+      }
+      // 2 intentional turn-hold deliveries to `fe` (`n < 10`, so `turn.most === null` -> '-')
+      putState(60_000, "fe", "working");
+      putSent("ops", "fe", [62_000, 62_000, 110_000]);
+      putSent("ops", "fe", [65_000, 65_000, 110_000]);
+      putState(109_900, "fe", "idle");
+      // Untimed urgent + passive along + rejected & queue-dropped non-deliveries
+      putSent("ops", "fe", [130_000, 130_000, 130_040], { urgent: true });
+      putSent("ops", "fe", [140_000, 140_000, 200_000], { mode: "passive" });
+      putEvent(210_000, "rejected", {
+        subject: "seat.fe",
+        from_json: fromJson("ops"),
+      });
+      putEvent(215_000, "expired", {
+        seat: "fe",
+        subject: "seat.fe",
+        reason: "dropped",
+        from_json: fromJson("ops"),
+      });
+      // Foreign collaborators on shared line (`bob-secret`, `carol-hidden`, and unknown `mystery-peer`)
+      putSent("bob-secret", "fe", [220_000, null, null]);
+      putSent("fe", "carol-hidden", [225_000, null, null]);
+      putSent("mystery-peer", "bob-secret", [230_000, null, null]);
+
+      const collaborators = [
+        { user: "lan:bob", prefix: "bob-" },
+        { user: "lan:carol", prefix: "carol-" },
+      ];
+      const ownerOf = (name: string) =>
+        name === "mystery-peer"
+          ? unknownUser(name)
+          : (collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null);
+
+      // Simulate `7d` requested while this computer's run log only goes back 24h (`baseT - dayMs`).
+      const realWireStats: Stats = await statsOf(
+        {
+          store: w.store,
+          parties: () => ({ collaborators, ownerOf }),
+          self: () => null,
+          seatNames: () => ["fe", "ops"],
+          gatherMs: 1_500,
+          now: () => baseT + 300_000,
+        },
+        "team",
+        baseT - dayMs,
+      );
+
+      const normalized = normalizeLogStats(realWireStats);
+      assert.ok(normalized !== null, "real statsOf() output must normalize cleanly");
+      assert.equal(isStatsLogClamped(normalized, 7 * dayMs), true);
+      assert.equal(isStatsLogClamped(normalized, dayMs + 300_000), false);
+
+      // Even if a buggy caller passed a name on `kind: "others"`, normalizeLogStats strips it to null.
+      const forged = normalizeLogStats({
+        ...realWireStats,
+        pairs: [
+          {
+            from: { kind: "others", name: "leaked-foreign-seat" },
+            to: { kind: "seat", name: "fe" },
+            n: 5,
+          },
+        ],
+      });
+      assert.equal(forged?.pairs[0]?.from.name, null);
+      assert.equal(
+        formatStatsParty({ kind: "others", name: "leaked" as never }),
+        "other people's seats",
+      );
+
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-body"]);
+      try {
+        const openedSeats: Array<{ seat: string; line: string }> = [];
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "7d",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: normalized,
+          },
+          {
+            onOpenSeat: (seat, ln) => openedSeats.push({ seat, line: ln }),
+          },
+        );
+
+        const scopeText = dom.el("stats-scope").textContent;
+        const fromLabel = formatStatsLocalMoment(realWireStats.from);
+        assert.ok(scopeText.includes("line team, the last 7 days, seats on this computer"));
+        assert.ok(scopeText.includes(`from ${fromLabel}`));
+
+        const allText = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+
+        // 1. Clamped horizon warning when 7d is requested on a 1-day log
+        assert.ok(
+          allText.includes(`The log goes back to ${fromLabel} only: no more is counted.`),
+          allText,
+        );
+
+        // 2. While free (with gather_ms note) vs Waited for a turn vs Answered in kept strictly apart
+        assert.ok(allText.includes("While free"));
+        assert.ok(allText.includes("Waited for a turn"));
+        assert.ok(allText.includes("Answered in"));
+        assert.ok(
+          allText.includes(
+            "while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along.",
+          ),
+        );
+        assert.ok(allText.includes("-: too few messages to say."));
+        assert.ok(
+          allText.includes("@fe: 2 more were not timed: 1 urgent, 1 went along with others."),
+        );
+        assert.ok(allText.includes("not delivered: 2 (1 refused, 1 taken out by you)"), allText);
+
+        // `fe` has n=11 free (`data-most-ms` present) and n=2 turn (`data-most-ms` absent, cell text '-')
+        const feRow = dom.findAll(
+          dom.el("stats-body"),
+          (n) => n.getAttribute("data-stats-seat") === "fe",
+        )[0];
+        assert.ok(feRow);
+        const freeSvg = dom.findAll(feRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-range-svg is-free"),
+        )[0];
+        const turnSvg = dom.findAll(feRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-range-svg is-turn"),
+        )[0];
+        assert.ok(freeSvg?.getAttribute("data-most-ms"), "n >= 10 draws 9 in 10 range bar");
+        assert.equal(turnSvg?.getAttribute("data-most-ms"), null, "n < 10 omits 9 in 10 range bar");
+        const turnMostCell = dom.findAll(
+          feRow,
+          (n) => n.getAttribute("data-stat-kind") === "turn-most",
+        )[0];
+        assert.equal(turnMostCell?.textContent, "-");
+
+        // `ops` has 0 turn waits (`turn.half === null`) -> zero SVG range bar drawn for turn
+        const opsRow = dom.findAll(
+          dom.el("stats-body"),
+          (n) => n.getAttribute("data-stats-seat") === "ops",
+        )[0];
+        assert.ok(opsRow);
+        assert.equal(
+          dom.findAll(opsRow, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-range-svg is-turn"),
+          ).length,
+          0,
+          "null duration must never render a fake progress bar",
+        );
+
+        // Clicking `@fe` opens Seat Drawer for `fe` on `team`
+        dom.findAll(feRow, (n) => n.className.includes("stats-seat-btn"))[0]?.dispatch("click");
+        assert.deepEqual(openedSeats, [{ seat: "fe", line: "team" }]);
+
+        // 3. Privacy redlines: `other people's seats` shown, zero foreign seat names, zero message text
+        assert.ok(allText.includes("other people's seats"), allText);
+        assert.equal(allText.includes("bob-secret"), false, "must never name collaborator seat");
+        assert.equal(allText.includes("carol-hidden"), false, "must never name collaborator seat");
+        assert.equal(allText.includes("mystery-peer"), false, "must never name unknown owner seat");
+        assert.equal(
+          allText.includes("TOP_SECRET_MESSAGE_BODY_897"),
+          false,
+          "must never contain message text",
+        );
+      } finally {
+        dom.restore();
+      }
+
+      // Format helpers edge checks
+      assert.equal(
+        formatSeatUntimedNote({
+          seat: "quiet",
+          received: 1,
+          sent: 0,
+          free: { n: 1, half: 1500, most: null },
+          turn: { n: 0, half: null, most: null },
+          otherwise: { not_open: 0, failed: 0, limited: 0 },
+          urgent: 0,
+          along: 0,
+          unclear: 0,
+          answered: { n: 0, half: null, most: null },
+        }),
+        null,
+      );
+      assert.equal(
+        formatNotDeliveredSummary({ rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 }),
+        null,
+      );
+      assert.ok(formatDrawerSeatStatsSummary(normalized, "fe") !== null);
+    });
+
+    it("handles Ops window switching, Seat Drawer 24h local-seat summary & jump to Ops, remote/foreign seat hiding, and older-process not_listed fallback", async () => {
+      const dom = installFakeDom([
+        "stats-panel",
+        "stats-scope",
+        "stats-windows",
+        "stats-body",
+        "drawer-stats-sec",
+      ]);
+      try {
+        const nowFixed = Date.parse("2026-12-27T12:00:00.000Z");
+        const pageState = {
+          line: "my-fleet" as string | null,
+          view: "now",
+          connected: true,
+        };
+        const askedCalls: Array<{ line: string | null; from: string }> = [];
+        let mode: "ok" | "not_listed" = "ok";
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          assert.equal(op, "log.stats");
+          askedCalls.push({ line: line ?? null, from: String(params["from"] ?? "") });
+          if (mode === "not_listed") {
+            return { ok: false, status: 403, error: { code: "not_listed" } };
+          }
+          const sample: Stats = {
+            line: line ?? "my-fleet",
+            from: String(params["from"]),
+            to: new Date(nowFixed).toISOString(),
+            gather_ms: 1_500,
+            seats: [
+              {
+                seat: "ui",
+                received: 14,
+                sent: 11,
+                free: { n: 12, half: 1_540, most: 2_100 },
+                turn: { n: 2, half: 42_000, most: null },
+                otherwise: { not_open: 0, failed: 0, limited: 0 },
+                urgent: 0,
+                along: 0,
+                unclear: 0,
+                answered: { n: 10, half: 180_000, most: 420_000 },
+              },
+              {
+                seat: "idle-local",
+                received: 0,
+                sent: 0,
+                free: { n: 0, half: null, most: null },
+                turn: { n: 0, half: null, most: null },
+                otherwise: { not_open: 0, failed: 0, limited: 0 },
+                urgent: 0,
+                along: 0,
+                unclear: 0,
+                answered: { n: 0, half: null, most: null },
+              },
+            ],
+            pairs: [
+              { from: { kind: "person", name: null }, to: { kind: "seat", name: "ui" }, n: 8 },
+            ],
+            pairs_more: 0,
+            not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+          };
+          return { ok: true, result: sample };
+        };
+
+        const opsStats = createOpsStatsController({
+          doc: dom.doc as never,
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: ask as never,
+          now: () => nowFixed,
+        });
+
+        // 1. Does not poll log.stats in the background while viewing Board (`view === "now"`)
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 0);
+
+        // 2. Loads 24h stats on entering Ops (`view === "dev"`), and switches cleanly to `1h`
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+        assert.equal(
+          Date.parse(new Date(nowFixed).toISOString()) - Date.parse(askedCalls[0]?.from ?? ""),
+          86_400_000,
+        );
+        opsStats.setWindow("1h");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(askedCalls.length, 2);
+        assert.equal(
+          Date.parse(new Date(nowFixed).toISOString()) - Date.parse(askedCalls[1]?.from ?? ""),
+          3_600_000,
+        );
+
+        // 3. Seat Drawer 24h summary: shows for active local seat, hides for remote / foreign / zero-activity seats, and jumps to Ops -> Stats
+        let openTarget: {
+          line: string | null;
+          seat: string | null;
+          seatObj: Record<string, unknown> | undefined;
+          localDevice: string;
+          me: string;
+          connected: boolean;
+        } = {
+          line: "my-fleet",
+          seat: "ui",
+          seatObj: {
+            seat: "ui",
+            user: "alice",
+            device_name: "alice-laptop",
+            host: "antigravity",
+            state: "working",
+            instance: "inst-ui",
+          },
+          localDevice: "alice-laptop",
+          me: "alice",
+          connected: true,
+        };
+        const jumpedLines: string[] = [];
+        const drawerStats = createDrawerStatsBlock({
+          doc: dom.doc as never,
+          ask: ask as never,
+          box: dom.el("drawer-stats-sec") as never,
+          open: () => openTarget,
+          onOpenOpsStats: (ln) => {
+            jumpedLines.push(ln);
+            opsStats.focusPanel();
+          },
+          now: () => nowFixed,
+        });
+
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, false);
+        const drawerText = dom
+          .findAll(dom.el("drawer-stats-sec"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(drawerText, /Last 24h/);
+        assert.match(drawerText, /14 received · 11 sent/);
+        assert.match(drawerText, /while free 1\.5 s \(9 in 10: 2\.1 s\)/);
+        assert.match(drawerText, /answered in 3 min \(9 in 10: 7 min\)/);
+
+        dom
+          .findAll(dom.el("drawer-stats-sec"), (n) => n.id === "drawer-open-stats-btn")[0]
+          ?.dispatch("click");
+        assert.deepEqual(jumpedLines, ["my-fleet"]);
+
+        // Remote seat on another computer -> hidden without asking log.stats
+        const beforeRemoteCalls = askedCalls.length;
+        openTarget = {
+          ...openTarget,
+          seat: "bench",
+          seatObj: {
+            seat: "bench",
+            user: "alice",
+            device_name: "linux-box",
+            host: "claude-code",
+            state: "idle",
+            instance: "inst-bench",
+          },
+        };
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, true);
+        assert.equal(
+          askedCalls.length,
+          beforeRemoteCalls,
+          "never queries local log.stats for remote seat",
+        );
+
+        // Zero-activity local seat -> hidden
+        openTarget = {
+          ...openTarget,
+          seat: "idle-local",
+          seatObj: {
+            seat: "idle-local",
+            user: "alice",
+            device_name: "alice-laptop",
+            host: "claude-code",
+            state: "idle",
+            instance: "inst-idle",
+          },
+        };
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, true);
+
+        // 4. Older local process (`not_listed`) degrades gracefully in Ops and hides in Seat Drawer
+        mode = "not_listed";
+        await opsStats.refresh({ force: true });
+        const unsupportedText = dom
+          .findAll(dom.el("stats-body"), (n) => n.tag === "p")
+          .map((n) => n.textContent)
+          .join(" ")
+          .trim();
+        assert.equal(unsupportedText, STATS_UNSUPPORTED_NOTE);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("refetches stale figures when returning to Ops (clock + hidden records), clears old 24h figures while 7d is in flight, and uses longer live pauses for 24h/7d (#897)", async (t) => {
+      t.mock.timers.enable({
+        apis: ["Date", "setTimeout"],
+        now: Date.parse("2026-12-27T12:00:00.000Z"),
+      });
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-windows", "stats-body"]);
+      try {
+        let clockMs = Date.parse("2026-12-27T12:00:00.000Z");
+        const pageState = {
+          line: "my-fleet" as string | null,
+          view: "dev",
+          connected: true,
+        };
+        const askedCalls: Array<{ line: string | null; from: string }> = [];
+        let holdNextResponse = false;
+        let resolveHeld: ((res: unknown) => void) | null = null;
+
+        const makeStats = (fromIso: string, recvCount: number): Stats => ({
+          line: "my-fleet",
+          from: fromIso,
+          to: new Date(clockMs).toISOString(),
+          gather_ms: 1_500,
+          seats: [
+            {
+              seat: "ui",
+              received: recvCount,
+              sent: 4,
+              free: { n: 6, half: 1_200, most: null },
+              turn: { n: 0, half: null, most: null },
+              otherwise: { not_open: 0, failed: 0, limited: 0 },
+              urgent: 0,
+              along: 0,
+              unclear: 0,
+              answered: { n: 4, half: 90_000, most: null },
+            },
+          ],
+          pairs: [],
+          pairs_more: 0,
+          not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+        });
+
+        const ask = async (
+          _op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          const from = String(params["from"] ?? "");
+          askedCalls.push({ line: line ?? null, from });
+          if (holdNextResponse) {
+            return await new Promise((resolve) => {
+              resolveHeld = resolve;
+            });
+          }
+          return { ok: true, result: makeStats(from, askedCalls.length * 10) };
+        };
+
+        const opsStats = createOpsStatsController({
+          doc: dom.doc as never,
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: ask as never,
+          now: () => clockMs,
+        });
+
+        // 1. Initial load in Ops (`24h`)
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+        assert.match(dom.el("stats-scope").textContent, /the last 24 hours/);
+
+        // Leaving Ops and coming back within 20s (< STATS_MAX_AGE_MS) with no events reuses fresh cache
+        pageState.view = "now";
+        clockMs += 20_000;
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+
+        // Leaving Ops and coming back 6 hours later (>= STATS_MAX_AGE_MS) refetches log.stats with new horizon
+        pageState.view = "now";
+        clockMs += 6 * 3_600_000;
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(
+          askedCalls.length,
+          2,
+          "returning to Ops after figures go stale must refetch log.stats",
+        );
+        assert.equal(
+          clockMs - Date.parse(askedCalls[1]?.from ?? ""),
+          86_400_000,
+          "refetched 24h window uses current clock",
+        );
+
+        // Receiving a live event while Ops is hidden does NOT poll in background, and refetches immediately on return
+        pageState.view = "now";
+        clockMs += 5_000;
+        opsStats.onRecord("my-fleet", { type: "handed" });
+        assert.equal(askedCalls.length, 2, "no background fetch while Ops is hidden");
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(
+          askedCalls.length,
+          3,
+          "dirty hidden event triggers immediate refresh when Ops is shown",
+        );
+
+        // 2. Choosing `7d` while `24h` figures were shown: never paints `"the last 7 days"` or a false
+        //    `"The log goes back to … only"` clamping banner over the old `24h` figures while waiting
+        holdNextResponse = true;
+        opsStats.setWindow("7d");
+        const scopeWhilePending = dom.el("stats-scope").textContent;
+        const bodyWhilePending = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.doesNotMatch(
+          scopeWhilePending,
+          /the last 7 days/,
+          "must not name 7 days over unloaded/old 24h figures",
+        );
+        assert.doesNotMatch(
+          bodyWhilePending,
+          /The log goes back to/,
+          "must not show false log-clamped banner from old 24h horizon",
+        );
+        assert.match(bodyWhilePending, /Loading statistics/);
+        assert.equal(
+          dom.findAll(dom.el("stats-body"), (n) => n.className === "stats-seat-row").length,
+          0,
+          "old 24h seat figures are cleared while 7d is loading",
+        );
+
+        holdNextResponse = false;
+        const sevenDaysFrom = askedCalls[3]?.from ?? "";
+        const finish7d: (res: unknown) => void = resolveHeld ?? (() => {});
+        finish7d({ ok: true, result: makeStats(sevenDaysFrom, 77) });
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.match(dom.el("stats-scope").textContent, /the last 7 days/);
+        const bodyAfter7d = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.doesNotMatch(bodyAfter7d, /The log goes back to/);
+        assert.ok(bodyAfter7d.includes("77"));
+
+        // 3. Busy-line live refresh pause scales by window (`1h` < `24h` < `7d`)
+        assert.ok(STATS_MAX_AGE_MS >= 30_000 && STATS_MAX_AGE_MS <= 120_000);
+        assert.ok(
+          STATS_LIVE_PAUSE_MS["1h"] < STATS_LIVE_PAUSE_MS["24h"] &&
+            STATS_LIVE_PAUSE_MS["24h"] < STATS_LIVE_PAUSE_MS["7d"],
+        );
+        const beforeLiveBurst = askedCalls.length;
+        opsStats.onRecord("my-fleet", { type: "accepted" });
+        opsStats.onRecord("my-fleet", { type: "handed" });
+        t.mock.timers.tick(STATS_LIVE_PAUSE_MS["7d"] - 100);
+        assert.equal(
+          askedCalls.length,
+          beforeLiveBurst,
+          "7d window waits full cooldown on busy line",
+        );
+        clockMs += STATS_LIVE_PAUSE_MS["7d"];
+        t.mock.timers.tick(200);
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(
+          askedCalls.length,
+          beforeLiveBurst + 1,
+          "coalesced 7d refresh fires once after pause",
+        );
       } finally {
         dom.restore();
       }

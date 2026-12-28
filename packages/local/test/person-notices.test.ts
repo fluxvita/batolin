@@ -10,9 +10,10 @@ import { thumbprint } from "../src/hub/jws.ts";
 import { DISMISS_MAX, type ListedNotice, NOTICES_MAX } from "../src/local/person-notices.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { NOTICE_RETENTION_MS, type Notice } from "../src/local/store/cloud-notices.ts";
-import { NOTICE_IDS_INDEX } from "../src/local/store/schema.ts";
+import { MIGRATIONS, START_VALUES_INDEX } from "../src/local/store/schema.ts";
 import { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
+import { openDatabase } from "../src/sqlite.ts";
 import { assertNotRoot, Sandbox, until } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
 
@@ -436,13 +437,10 @@ describe("the store that has them", () => {
   // another's.
   it("upgraded: said stays said, and each has an id", (t) => {
     const sb = new Sandbox(t);
-    Store.open(sb.paths.store, { fullfsync: false }).close();
-    const db = new DatabaseSync(sb.paths.store);
-    // As it was before that step.
-    db.exec(`DROP INDEX cloud_notices_id;
-             ALTER TABLE cloud_notices DROP COLUMN id;
-             ALTER TABLE cloud_notices DROP COLUMN put_away_at;
-             PRAGMA user_version = ${NOTICE_IDS_INDEX}`);
+    // As it was before that step, and before the one that has more put in than its SQL.
+    const db = openDatabase(sb.paths.store, {
+      migrations: MIGRATIONS.slice(0, START_VALUES_INDEX),
+    });
     const add = db.prepare(
       `INSERT INTO cloud_notices (device_id, seq, event, at, received_at, shown_at)
        VALUES (?, ?, 'passkey.added', 1, ?, ?)`,
