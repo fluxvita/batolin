@@ -347,6 +347,14 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         ...MINE,
       ],
     });
+    // Under each of the two questions, and on the page (8.2).
+    for (const said of [
+      /The session of a seat you open may do/,
+      /"No" only means later: the messages/,
+      /NOTE: what lan:alice writes there, the/,
+    ]) {
+      assert.match(made.all, said);
+    }
     assert.match(
       made.stderr,
       /this is opened only once you have confirmed which computer is theirs/,
