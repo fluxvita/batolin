@@ -136,6 +136,8 @@ claude-code 的常驻进程 4242 还带着：dev（在 macOS 上用 ps 尽量读
 正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 0.4.0
 # plugin_not_reloaded
 dsh（profile work）用的还是 batolin 的旧插件 0.3.0：重启它才会用上 0.4.0
+# asked_by_session
+在会话里执行的 batolin doctor 看不到只告诉你本人的几项，例如哪个开着的 dsh 还在用旧插件、哪个会话没有当上它加入的席位：要看这些，在你自己的终端里执行它
 # not_taken_in
 line team 上的席位 dev 没有启动：它用的是 /Users/alice/.claude-work，batolin 还没有在用（已经在用的：/Users/alice/.claude）。执行 batolin account add --host codex；或者在 config.json 里这个席位的 start.env 里，用 CLAUDE_CONFIG_DIR 写一个已经在用的账号
 line team 上的席位 dev 没有启动：它用的是 claude-code 的默认账号（start.env 里没有写 CLAUDE_CONFIG_DIR），batolin 还没有在用（现在一个都没有）。执行 batolin account add --host codex；或者在 config.json 里这个席位的 start.env 里，用 CLAUDE_CONFIG_DIR 写一个已经在用的账号

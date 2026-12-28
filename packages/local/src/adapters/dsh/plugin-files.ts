@@ -13,6 +13,7 @@
 // in the inbox (research/dsh-probes §8). A guardrail, with a test that every message sent has it.
 
 import { UNSEEN } from "../../seen.ts";
+import { compareVersions } from "../../semver.ts";
 import { PARAMETERS, TOOL_TIMEOUT_MS } from "../../tool/words.ts";
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
@@ -21,6 +22,28 @@ export const DSH_RANGE = ">=0.3.0-0 <0.4.0";
 
 /** The plugin's package name, as dsh records it in the profile's package.json. */
 export const PLUGIN_PACKAGE = "batolin-dsh-plugin";
+
+/**
+ * The first batolin whose plugin is this one but for the version written in it: raised, to the
+ * version that comes next, when what pluginFiles() gives changes. e2e/dsh-plugin-since.test.ts
+ * compares it with the releases'. A plugin tells its version only, so this is what says whether
+ * restarting a dsh would load anything new.
+ *
+ * A change that goes out in a patch release first has that release's version, on main too. Until it
+ * is brought back, main takes that release's plugin for its own; the test goes red once the release
+ * is in its list.
+ */
+export const PLUGIN_SINCE = "0.4.0";
+
+/**
+ * Whether the plugin of batolin `theirs` is the one of `ours`, this batolin. Of a newer one it
+ * cannot be told: no.
+ */
+export function isSamePlugin(theirs: string, ours: string): boolean {
+  if (theirs === ours) return true;
+  const [since, now] = [compareVersions(theirs, PLUGIN_SINCE), compareVersions(theirs, ours)];
+  return since !== null && now !== null && since >= 0 && now < 0;
+}
 
 /** The plugin's files by name, for batolin `version`. */
 export function pluginFiles(version: string): Record<string, string> {

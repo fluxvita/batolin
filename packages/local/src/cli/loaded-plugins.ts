@@ -1,7 +1,9 @@
 // batolin's plugin as an open dsh has it loaded, when that is not this batolin's (4.13 doctor, start;
-// 4.14 local.status `host_plugins`). dsh goes on with the one it has loaded until it is restarted,
-// or loads its plugins anew: which it does by itself only when something in its profile changes.
+// 4.14 local.status `host_plugins`): another plugin, not only one of another version. dsh goes on
+// with the one it has loaded until it is restarted, or loads its plugins anew: which it does by
+// itself only when something in its profile changes.
 
+import { isSamePlugin } from "../adapters/dsh/plugin-files.ts";
 import type { HostPlugin } from "../local/adapters.ts";
 import { type CommandTable, looksLikeHostProcess } from "../local/proctree.ts";
 import type { Language } from "./words/catalogue.ts";
@@ -21,7 +23,7 @@ export interface LoadedPluginNote {
   message: string;
 }
 
-/** One for each dsh that runs with another version than `version`; the same said once. */
+/** One for each dsh that runs with another plugin than that of `version`; the same said once. */
 export function otherPlugins(
   language: Language,
   local: Loaded,
@@ -29,7 +31,7 @@ export function otherPlugins(
 ): LoadedPluginNote[] {
   const say = doctorWords(language);
   const notes = (local.host_plugins ?? [])
-    .filter((p) => p.version !== version)
+    .filter((p) => p.refused || !isSamePlugin(p.version, version))
     .map((p) => {
       const which =
         p.profile === null
@@ -61,6 +63,8 @@ export function openDshs(
  * profile, or the local process, was replaced in this run. The `open` ones are connecting again
  * then, so they are waited for, until `until`; if not all have come back and none of those that did
  * is old, that one may be is said all the same: silence would pass for the new one being in use.
+ * Not when the plugins replaced were the same as the new (`replacedSame`): a restart loads nothing
+ * new then.
  */
 export async function pluginsAtEnd(
   language: Language,
@@ -68,6 +72,7 @@ export async function pluginsAtEnd(
     ask: () => Promise<Loaded>;
     version: string;
     upgraded: boolean;
+    replacedSame: boolean;
     open: number;
     until: number;
   },
@@ -80,6 +85,6 @@ export async function pluginsAtEnd(
     local = await o.ask();
   }
   const said = otherPlugins(language, local, o.version).map((n) => n.message);
-  if (said.length > 0 || !missing()) return said;
+  if (said.length > 0 || o.replacedSame || !missing()) return said;
   return [doctorWords(language)("plugin_may_be_old", { version: o.version })];
 }
