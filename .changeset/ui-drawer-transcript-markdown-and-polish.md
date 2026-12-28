@@ -2,9 +2,4 @@
 "@fluxvita/batolin": minor
 ---
 
-Seat details transcripts now render Markdown replies, surface structured agent questions outside step folds, add a right-edge turn jump rail, fix header tab wrapping and composer footer alignment, and support trackpad pinch-to-collapse on drawers.
-
-- Replies in the Seat details transcript render headings, emphasis, lists, blockquotes, tables, fenced code blocks with copy buttons, copy-only file and session chips, and confirmation-guarded external links, with long replies folded until expanded.
-- Multi-step turns keep intermediate notes inside collapsible step folds when a full final reply is present, while structured agent question prompts stay visible and fill the message box on click without sending until you press Send.
-- Narrow and wide Seat details headers keep the Overview / Transcript tabs on one line with the close button pinned at the top right, and place composer status hints on their own row so Send stays aligned.
-- Pinching in on a trackpad closes Seat details (and steps the Board threads drawer from expanded to docked to closed) without leaking zoom onto the canvas behind it.
+In a seat's details, replies now format headings, lists, tables, and code blocks with a copy button, fold long replies until you open them, and keep questions from the agent visible so clicking an option fills the message box without sending it. File and session links appear as compact copy buttons, external links still ask before opening, and intermediate work stays tucked away when a full reply is ready. A slim jump rail on the right steps between turns, the tabs, close button, and Send button stay on one line, and pinching on a trackpad closes the drawer (or steps the board's threads drawer down) without zooming the board behind it.
