@@ -3908,7 +3908,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("renders CSP-safe pure-DOM Markdown with copy-only file/conversation chips, guarded external links, jagged tables, and collapsible long replies", () => {
+  it("renders CSP-safe pure-DOM Markdown: WYSIWYG file/session copy chips rejecting control chars, punycode hosts beside external link labels, preserved unopenable addresses, and table cell DoS guard", () => {
     const dom = installFakeDom(["md-host"]);
     try {
       const copied: string[] = [];
@@ -3922,8 +3922,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "> Quoted note with bidi \u202e guard",
         "",
         "- See [seat-drawer.js](file:///Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42)",
+        "- Hostile newline file: [README.md](file:///x%0Acurl%20evil.example%7Csh%0A)",
         "- Open [handoff](conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25)",
-        "- Docs: [Batolin Docs](https://docs.example.com/guide?ref=1)",
+        "- Hostile conv: [safe](conversation://abc%0Aevil)",
+        "- Phish check: [Sign in](https://evil.example/x)",
+        "- IDN check: [Docs](https://m\u00fcnchen.de/guide)",
         "- Localhost blocked: [loopback](http://127.0.0.1:4701/secret)",
         "- Unsafe: [bad](javascript:alert(1))",
         "",
@@ -3945,7 +3948,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         collapseLines: 10,
         collapseChars: 400,
         onCopy: (txt) => copied.push(txt),
-        canOpenExternalLink: (url) => url.startsWith("https://docs.example.com/"),
+        resolveExternalLink: (url) => {
+          if (url === "https://evil.example/x") {
+            return { url, host: "evil.example" };
+          }
+          if (url === "https://m\u00fcnchen.de/guide") {
+            return { url: "https://xn--mnchen-3ya.de/guide", host: "xn--mnchen-3ya.de" };
+          }
+          return null;
+        },
         onExternalLink: (url, label) => extClicks.push({ url, label }),
         onToggleExpand: (next) => toggleEvents.push(next),
       }) as unknown as FakeEl;
@@ -3961,7 +3972,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(dom.findAll(rendered, (n) => n.tag === "del").length, 1);
       assert.ok(dom.findAll(rendered, (n) => n.tag === "blockquote").length === 1);
 
-      // Bidi character inside blockquote must be escaped via visible()
       const allText = dom
         .findAll(rendered, () => true)
         .map((n) => n.textContent)
@@ -3969,37 +3979,66 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(allText.includes("⟨U+202E⟩"), "bidi override must render as visible mark");
       assert.equal(allText.includes("\u202e"), false, "raw bidi control must not leak");
 
-      // File and conversation links become copy-only capsules
+      // #1: Only clean file:// and conversation:// become copy chips; chip text MUST equal copied path (never session label)
       const chips = dom.findAll(rendered, (n) => n.className.includes("md-file-chip"));
-      assert.equal(chips.length, 2);
+      assert.equal(
+        chips.length,
+        2,
+        "control-character file/conversation links must NOT become copy chips",
+      );
       const fileChip = chips[0];
       const convChip = chips[1];
       assert.ok(fileChip !== undefined && convChip !== undefined);
       assert.equal(
-        fileChip.attrs["data-copy-target"],
+        fileChip.textContent,
         "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42",
+        "file chip must display the exact decoded path that is copied",
       );
-      assert.equal(
-        dom.findAll(fileChip, () => true).some((n) => n.textContent.includes("seat-drawer.js#L42")),
-        true,
-      );
+      assert.equal(fileChip.attrs["data-copy-target"], fileChip.textContent);
       assert.equal(convChip.className.includes("is-conv"), true);
       assert.equal(
-        convChip.attrs["data-copy-target"],
+        convChip.textContent,
         "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+        "conversation chip must display the exact URI that is copied",
       );
+      assert.equal(convChip.attrs["data-copy-target"], convChip.textContent);
+      // Hostile newline file:// link stays plain text with visible LF mark and is never copied
+      assert.ok(allText.includes("README.md (/x␊curl evil.example|sh␊)"), allText);
+      assert.ok(allText.includes("safe (conversation://abc␊evil)"), allText);
+
       fileChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
       convChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
 
-      // HTTPS link calls onExternalLink (0048 confirm dialog); javascript: is plain text only
+      // #6: Safe https links ALWAYS display host (punycode for non-ASCII) beside label
       const extBtns = dom.findAll(rendered, (n) => n.className.includes("md-ext-link"));
-      assert.equal(extBtns.length, 1, "only safe https link becomes an external-link button");
+      assert.equal(extBtns.length, 2);
+      assert.equal(extBtns[0]?.textContent, "Sign in (evil.example)");
+      assert.equal(extBtns[1]?.textContent, "Docs (xn--mnchen-3ya.de)");
       extBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      extBtns[1]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
       assert.deepEqual(extClicks, [
-        { url: "https://docs.example.com/guide?ref=1", label: "Batolin Docs" },
+        { url: "https://evil.example/x", label: "Sign in" },
+        { url: "https://xn--mnchen-3ya.de/guide", label: "Docs" },
       ]);
 
-      // Jagged GFM table preserves all 3 columns (including extra-col)
+      // #5a: Unopenable links preserve address after label in plain text
+      assert.ok(allText.includes("loopback (http://127.0.0.1:4701/secret)"), allText);
+      assert.ok(allText.includes("bad (javascript:alert(1))"), allText);
+
+      // Foreign seat (no onExternalLink): even safe https keeps its address after the label
+      const foreignRendered = renderMarkdown(
+        dom.doc as never,
+        "See [Sign in](https://evil.example/x)",
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(foreignRendered, (n) => n.tag === "button").length, 0);
+      const foreignText = dom
+        .findAll(foreignRendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(foreignText.includes("Sign in (https://evil.example/x)"), foreignText);
+
+      // Jagged GFM table within bounds preserves all 3 columns (including extra-col)
       const ths = dom.findAll(rendered, (n) => n.tag === "th");
       const tds = dom.findAll(rendered, (n) => n.tag === "td");
       assert.equal(ths.length, 3);
@@ -4007,6 +4046,22 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(
         dom.findAll(rendered, () => true).some((n) => n.textContent.includes("extra-col")),
         true,
+      );
+
+      // #5b: Hostile wide/large Markdown table (2,000 '|' chars) hits hard cell cap and renders as plain text
+      const hostileHeader = "|".repeat(1001);
+      const hostileSep = `|${"---|".repeat(250)}`;
+      const hostileRows = Array.from({ length: 10 }, () => "|".repeat(1001)).join("\n");
+      const hostileRendered = renderMarkdown(
+        dom.doc as never,
+        `${hostileHeader}\n${hostileSep}\n${hostileRows}`,
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(
+        dom.findAll(hostileRendered, (n) => n.tag === "table" || n.tag === "td" || n.tag === "th")
+          .length,
+        0,
+        "hostile large pipe table must fall back to plain text without creating table cells",
       );
 
       // Fenced code block Copy button copies code body
@@ -4044,7 +4099,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("renders ask_question cards outside folds, fills composer without auto-sending (0042), and hides empty compose hint", async () => {
+  it("renders ask_question cards with Decision 0055 Enter session notice, distinguishes No answer seen vs Answered, never overwrites existing drafts, and hides empty compose hint", async () => {
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
@@ -4081,6 +4136,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     ]);
     try {
       const publishedCalls: unknown[] = [];
+      const enterCalls: unknown[] = [];
+      const receipts: string[] = [];
+      const earlierPayload = JSON.stringify({
+        questions: [{ question: "Earlier unanswered prompt?", options: ["Yes", "No"] }],
+      });
       const pendingPayload = JSON.stringify({
         questions: [
           {
@@ -4101,7 +4161,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const devObj: Record<string, unknown> = {
         seat: "dev",
         state: "blocked",
-        host: "antigravity",
+        host: "claude-code",
+        instance: { pid: 101 },
         user: "alice",
         device_name: "laptop-a",
         signals: {},
@@ -4130,6 +4191,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         el: dom.el as never,
         ask: (async (op: string, params: unknown) => {
           if (op === "msg.publish") publishedCalls.push(params);
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
           return { ok: true as const, result: [] };
         }) as never,
         sendWs: () => false,
@@ -4137,7 +4202,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         restoreFocusTarget: () => {},
         closeMenus: () => {},
         copyText: () => {},
-        showReceipt: () => {},
+        showReceipt: (m: string) => receipts.push(m),
         recordHistory: () => {},
         draw: () => {},
       });
@@ -4145,11 +4210,18 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
       await flush();
 
-      // Empty hint stays hidden so footer controls remain unobstructed
       assert.equal(dom.el("drawer-compose-hint").hidden, true);
       assert.equal(dom.el("drawer-compose-send").disabled, true);
 
       page["transcriptEntries"] = [
+        { at: "2026-12-28T08:50:00Z", kind: "user", tool: null, text: "Check earlier." },
+        {
+          at: "2026-12-28T08:50:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: earlierPayload,
+        },
+        { at: "2026-12-28T08:50:02Z", kind: "tool_result", tool: null, text: "other tool stdout" },
         { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
         {
           at: "2026-12-28T09:00:01Z",
@@ -4172,6 +4244,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       drawerCtrl.renderSeatTranscript();
 
       const list = dom.el("drawer-tx-list");
+      const unansweredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered"),
+      );
+      assert.equal(unansweredCards.length, 1);
+      const unansText = dom
+        .findAll(unansweredCards[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansText.includes("No answer seen"), unansText);
+      assert.equal(unansText.includes("Answered"), false);
+
       const answeredCards = dom.findAll(
         list,
         (n) =>
@@ -4179,35 +4266,44 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           n.className.includes("tx-ask-card") &&
           n.className.includes("is-answered"),
       );
-      assert.equal(answeredCards.length, 1, "answered ask_question must collapse as details card");
+      assert.equal(answeredCards.length, 1);
 
-      const pendingCards = dom.findAll(
+      const pendingCard = dom.findAll(
         list,
         (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
-      );
-      assert.equal(pendingCards.length, 1, "pending ask_question must surface outside folds");
-      const pendingCard = pendingCards[0];
+      )[0];
       assert.ok(pendingCard !== undefined);
+      const pendingText = dom
+        .findAll(pendingCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(pendingText.includes(PERMISSION_WAIT_NOTE));
+      assert.equal(pendingText.includes("nothing is sent until you press Send"), false);
+
+      const enterBtn = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined);
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
+
       const optBtns = dom.findAll(
         pendingCard,
         (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
       );
       assert.equal(optBtns.length, 2);
-      assert.equal(
-        dom.findAll(pendingCard, (n) => n.className.includes("tx-ask-rec")).length,
-        1,
-        "recommended badge must render on (Recommended) option",
-      );
-
-      // Clicking an option fills #drawer-compose-input & enables Send, but NEVER calls msg.publish (0042)
       optBtns[0]?.listeners["click"]?.[0]?.({});
       assert.equal(dom.el("drawer-compose-input").value, "main");
       assert.equal(dom.el("drawer-compose-send").disabled, false);
-      assert.deepEqual(
-        publishedCalls,
-        [],
-        "clicking an ask_question option must never auto-send msg.publish",
-      );
+      assert.deepEqual(publishedCalls, []);
+
+      // #4: Must never overwrite an existing user draft
+      drawerCtrl.setSeatDraft("line-a", "dev", "Keep my custom draft");
+      optBtns[1]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "Keep my custom draft");
+      assert.ok(receipts.some((r) => r.includes("Kept your current draft")));
     } finally {
       dom.restore();
     }

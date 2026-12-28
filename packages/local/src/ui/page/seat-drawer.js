@@ -247,6 +247,12 @@ export function createSeatDrawerController(deps) {
   let linkConfirmKeyHandler = null;
   /** @type {Map<string, string>} */
   const draftsBySeat = new Map();
+  /**
+   * Last draft string filled by clicking an `ask_question` card option per seat, so subsequent
+   * option clicks never overwrite a draft typed or edited by the person.
+   * @type {Map<string, string>}
+   */
+  const lastAskFilledBySeat = new Map();
   /** @type {Set<string>} */
   const expandedReplyKeys = new Set();
   /** @type {Map<string, Map<number, Set<string>>>} */
@@ -267,6 +273,7 @@ export function createSeatDrawerController(deps) {
   /** @param {string} key */
   function clearComposerExtras(key) {
     partsBySeat.delete(key);
+    lastAskFilledBySeat.delete(key);
     pendingSecretsBySeat.delete(key);
     confirmedSecretsBySeat.delete(key);
     extraRecipientsBySeat.delete(key);
@@ -1585,6 +1592,9 @@ export function createSeatDrawerController(deps) {
     }
     if (value === "") draftsBySeat.delete(key);
     else draftsBySeat.set(key, value);
+    if (lastAskFilledBySeat.get(key) !== value) {
+      lastAskFilledBySeat.delete(key);
+    }
     if (page.queueSeat === seat && drawerLine() === line) {
       if (composeStatus?.kind === "error") composeStatus = null;
       syncComposer();
@@ -3488,6 +3498,8 @@ export function createSeatDrawerController(deps) {
     const renderGen = ++txRenderGen;
 
     const turns = groupTranscriptTurns(rawEntries, { isWorking });
+    const gone = isGone(line, seat);
+    const canEnterSession = caps.canAttach && o?.["instance"] !== null && !isForeign && !gone;
     const kindLabel = {
       batolin: "Message via batolin",
       user: "You",
@@ -3498,16 +3510,30 @@ export function createSeatDrawerController(deps) {
       unknown: "Skipped",
     };
 
+    const canFillComposerFromAsk = () => {
+      const curLine = drawerLine();
+      if (curLine === null) return false;
+      const key = seatKey(curLine, seat);
+      const cur = draftsBySeat.get(key) ?? "";
+      const prevFill = lastAskFilledBySeat.get(key);
+      return cur.trim() === "" || (prevFill !== undefined && cur === prevFill);
+    };
+
     /**
      * Fills `#drawer-compose-input` with the user's selected option(s) from a structured
-     * `ask_question` card without ever sending automatically (Decision 0042).
+     * `ask_question` card without ever sending automatically (Decision 0042) and without
+     * overwriting an existing user draft.
      * @param {import("./graph.js").AskQuestionItem[]} questions
      * @param {Map<number, Set<string>>} selMap
      */
     const fillComposerFromAsk = (questions, selMap) => {
-      if (isForeign || page.queueSeat !== seat) return;
+      if (isForeign || page.queueSeat !== seat) return false;
       const curLine = drawerLine();
-      if (curLine === null) return;
+      if (curLine === null) return false;
+      if (!canFillComposerFromAsk()) {
+        deps.showReceipt("Kept your current draft in the message box");
+        return false;
+      }
       const key = seatKey(curLine, seat);
       /** @type {string[]} */
       const linesOut = [];
@@ -3518,14 +3544,14 @@ export function createSeatDrawerController(deps) {
         linesOut.push(questions.length > 1 ? `${qi + 1}. ${joined}` : joined);
       }
       const nextText = linesOut.join("\n");
-      draftsBySeat.set(key, nextText);
-      if (composeStatus?.kind === "error") composeStatus = null;
+      if (nextText === "") lastAskFilledBySeat.delete(key);
+      else lastAskFilledBySeat.set(key, nextText);
+      setComposeDraft(nextText);
       const inp = /** @type {HTMLTextAreaElement | null} */ (
         document.getElementById("drawer-compose-input")
       );
-      if (inp !== null) inp.value = nextText;
-      syncComposer();
       if (inp !== null && !inp.disabled && typeof inp.focus === "function") inp.focus();
+      return true;
     };
 
     /**
@@ -3536,13 +3562,18 @@ export function createSeatDrawerController(deps) {
       const parsed = parseAskQuestionPayload(seg.entry.text);
       const timeStr = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
 
-      if (seg.answered) {
+      if (seg.status !== "pending") {
+        const isAnswered = seg.status === "answered";
         const det = document.createElement("details");
-        det.className = "tx-ask-card is-answered";
+        det.className = `tx-ask-card ${isAnswered ? "is-answered" : "is-unanswered"}`;
         det.setAttribute("data-ask-id", seg.id);
         const sum = document.createElement("summary");
         sum.className = "tx-ask-answered-sum";
-        sum.append(t("span", "Answered", { className: "tx-ask-badge is-answered mono" }));
+        sum.append(
+          t("span", isAnswered ? "Answered" : "No answer seen", {
+            className: `tx-ask-badge ${isAnswered ? "is-answered" : "is-unanswered"} mono`,
+          }),
+        );
         const firstQ = parsed?.[0]?.question ?? seg.entry.text.trim();
         const snip = firstQ.length > 72 ? `${firstQ.slice(0, 71)}…` : firstQ;
         sum.append(t("span", snip || "Question", { className: "tx-ask-answered-q" }));
@@ -3589,7 +3620,7 @@ export function createSeatDrawerController(deps) {
         } else {
           body.append(renderPlainText(document, seg.entry.text, { className: "tx-ask-fallback" }));
         }
-        if (seg.answerText !== null && seg.answerText !== "") {
+        if (isAnswered && seg.answerText !== null && seg.answerText !== "") {
           const ans = document.createElement("div");
           ans.className = "tx-ask-answer-row";
           ans.append(
@@ -3688,6 +3719,10 @@ export function createSeatDrawerController(deps) {
             btn.append(main);
             btn.addEventListener("click", () => {
               if (isForeign) return;
+              if (!canFillComposerFromAsk()) {
+                deps.showReceipt("Kept your current draft in the message box");
+                return;
+              }
               let cur = selMap.get(qi);
               if (cur === undefined) {
                 cur = new Set();
@@ -3714,15 +3749,20 @@ export function createSeatDrawerController(deps) {
       });
 
       if (!isForeign) {
-        card.append(
-          t(
-            "p",
-            "Click an option to fill the message box — nothing is sent until you press Send.",
-            {
-              className: "tx-ask-foot",
-            },
-          ),
-        );
+        const footRow = document.createElement("div");
+        footRow.className = "tx-ask-foot-row";
+        footRow.append(t("p", PERMISSION_WAIT_NOTE, { className: "tx-ask-foot" }));
+        if (canEnterSession) {
+          const enterBtn = document.createElement("button");
+          enterBtn.type = "button";
+          enterBtn.className = "btn-gold sm tx-ask-enter-btn";
+          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.addEventListener("click", () => {
+            void enterSeatAction(seat, line ?? "", enterBtn);
+          });
+          footRow.append(enterBtn);
+        }
+        card.append(footRow);
       }
       return card;
     };
@@ -3828,7 +3868,7 @@ export function createSeatDrawerController(deps) {
             onCopy: (txt, btn) => deps.copyText(txt, btn),
             ...(!isForeign
               ? {
-                  canOpenExternalLink: (url) => parseSafeLinkUrl(url) !== null,
+                  resolveExternalLink: (url) => parseSafeLinkUrl(url),
                   onExternalLink: (url, label) => {
                     const safe = parseSafeLinkUrl(url);
                     if (safe === null) return;
@@ -3976,7 +4016,7 @@ export function createSeatDrawerController(deps) {
           isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
-          turn.askQuestions.every((a) => a.answered) &&
+          turn.askQuestions.every((a) => a.status !== "pending") &&
           waitingFor !== ""
         ) {
           turnLi.append(buildWaitingRow(waitingFor));
@@ -3997,7 +4037,7 @@ export function createSeatDrawerController(deps) {
             time: formatTranscriptTime(
               turn.prompt?.at || turn.finalReply?.at || turn.raw[0]?.at || "",
             ),
-            isAsk: turn.askQuestions.some((a) => !a.answered),
+            isAsk: turn.askQuestions.some((a) => a.status === "pending"),
           });
         }
       }
@@ -4058,7 +4098,7 @@ export function createSeatDrawerController(deps) {
           isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
-          turn.askQuestions.every((a) => a.answered) &&
+          turn.askQuestions.every((a) => a.status !== "pending") &&
           waitingFor !== ""
         ) {
           turnLi.append(buildWaitingRow(waitingFor));
@@ -4075,7 +4115,7 @@ export function createSeatDrawerController(deps) {
             time: formatTranscriptTime(
               turn.prompt?.at || turn.finalReply?.at || turn.raw[0]?.at || "",
             ),
-            isAsk: turn.askQuestions.some((a) => !a.answered),
+            isAsk: turn.askQuestions.some((a) => a.status === "pending"),
           });
         }
       }

@@ -13670,6 +13670,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .md-file-chip {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   border: 0;
   padding: 1px 6px;
   margin: 0 1px;
@@ -13677,6 +13678,9 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: rgba(14, 165, 233, 0.1);
   color: #0369a1;
   font: 500 11px / 1.35 var(--mono);
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
   cursor: pointer;
   vertical-align: baseline;
 }
@@ -13700,6 +13704,9 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   border: 0;
   background: transparent;
   font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -13716,7 +13723,8 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
     inset 0 0 0 1px rgba(229, 161, 25, 0.22),
     0 2px 8px -4px rgba(17, 19, 24, 0.08);
 }
-.tx-ask-card.is-answered {
+.tx-ask-card.is-answered,
+.tx-ask-card.is-unanswered {
   gap: 8px;
   padding: 7px 11px;
   border-left-color: rgba(17, 19, 24, 0.24);
@@ -13767,7 +13775,8 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   font: 700 9.5px / 1.4 var(--mono);
   letter-spacing: 0.08em;
 }
-.tx-ask-badge.is-answered {
+.tx-ask-badge.is-answered,
+.tx-ask-badge.is-unanswered {
   background: rgba(17, 19, 24, 0.07);
   color: var(--ink-3);
 }
@@ -13902,10 +13911,24 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   font: 500 11.5px / 1.4 var(--sans);
   color: var(--ink);
 }
+.tx-ask-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(229, 161, 25, 0.18);
+}
 .tx-ask-foot {
   margin: 0;
-  font: 400 10.5px / 1.35 var(--sans);
-  color: var(--ink-3);
+  flex: 1 1 200px;
+  font: 400 11px / 1.4 var(--sans);
+  color: var(--gold-ink);
+}
+.tx-ask-enter-btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .ov-inline-detail {

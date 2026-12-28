@@ -1700,28 +1700,44 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.equal(parsedCc[0]?.options[1]?.label, "Chromium E2E");
     assert.equal(parsedCc[0]?.options[1]?.recommended, true);
 
-    // Pending ask_question surfaces outside folds even while turn is active or has a trailing reply
+    // Pending ask_question surfaces outside folds; an unnamed tool_result must NOT mark it answered
     const pendingEntries = normalizeTranscript([
       { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
       { at: "2026-12-28T09:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
       { at: "2026-12-28T09:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
       { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
+      { at: "2026-12-28T09:10:05Z", kind: "tool_result", text: "unrelated unnamed output" },
     ]);
     const liveTurns = groupTranscriptTurns(pendingEntries, { isWorking: true });
     assert.equal(liveTurns.length, 1);
-    assert.deepEqual(
-      liveTurns[0]?.segments.map((s) => s.type),
-      ["fold", "ask_question"],
-      "ask_question must surface outside folds even when working",
-    );
     const askSeg = liveTurns[0]?.segments[1];
     assert.ok(askSeg?.type === "ask_question");
+    assert.equal(askSeg.status, "pending");
     assert.equal(askSeg.answered, false);
+    assert.equal(askSeg.answerText, null);
     assert.equal(parseAskQuestionPayload(askSeg.entry.text)?.length, 1);
 
-    // Answered ask_question records answerText from matching tool_result
+    // Earlier turn with no matching tool_result is marked "unanswered", NOT "answered"
+    const earlierUnanswered = normalizeTranscript([
+      { at: "2026-12-28T09:00:00Z", kind: "user", text: "Turn 1" },
+      { at: "2026-12-28T09:00:02Z", kind: "tool_call", tool: "ask_question", text: agPayload },
+      { at: "2026-12-28T09:00:03Z", kind: "tool_result", text: "unnamed tool stdout" },
+      { at: "2026-12-28T09:05:00Z", kind: "user", text: "Turn 2" },
+      { at: "2026-12-28T09:05:02Z", kind: "assistant", text: "Moved on." },
+    ]);
+    const multiTurns = groupTranscriptTurns(earlierUnanswered, { isWorking: false });
+    const earlierAsk = multiTurns[0]?.askQuestions[0];
+    assert.ok(earlierAsk !== undefined);
+    assert.equal(earlierAsk.status, "unanswered");
+    assert.equal(earlierAsk.answered, false);
+    assert.equal(earlierAsk.answerText, null);
+
+    // Answered ask_question records answerText only from matching named tool_result
     const answeredEntries = normalizeTranscript([
-      ...pendingEntries,
+      { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
+      { at: "2026-12-28T09:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+      { at: "2026-12-28T09:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
+      { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
       {
         at: "2026-12-28T09:10:30Z",
         kind: "tool_result",

@@ -1409,6 +1409,7 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  *   type: "ask_question",
  *   id: string,
  *   entry: TranscriptItem,
+ *   status: "pending" | "answered" | "unanswered",
  *   answered: boolean,
  *   answerText: string | null,
  * }} TranscriptAskSegment
@@ -1622,29 +1623,32 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
     }
 
-    // Match each ask_question tool_call with its corresponding tool_result (if already answered).
-    /** @type {Map<number, { answered: boolean, answerText: string | null }>} */
+    // Match each ask_question tool_call only with a tool_result that explicitly names the question
+    // tool (never a tool-less result, which could belong to another tool). Earlier turns without a
+    // seen result are marked "unanswered" rather than "answered".
+    /** @type {Map<number, { status: "pending" | "answered" | "unanswered", answered: boolean, answerText: string | null }>} */
     const askMetaByIdx = new Map();
     /** @type {Set<number>} */
     const consumedAskResultIdx = new Set();
     for (let i = 0; i < b.raw.length; i++) {
       const it = /** @type {TranscriptItem} */ (b.raw[i]);
       if (it.kind !== "tool_call" || !isAskQuestionTool(it.tool)) continue;
-      let answered = !isLastTurn;
+      /** @type {"pending" | "answered" | "unanswered"} */
+      let status = isLastTurn ? "pending" : "unanswered";
       /** @type {string | null} */
       let answerText = null;
       for (let j = i + 1; j < b.raw.length; j++) {
         const nxt = /** @type {TranscriptItem} */ (b.raw[j]);
         if (nxt.kind === "tool_call" && isAskQuestionTool(nxt.tool)) break;
-        if (nxt.kind === "tool_result" && (isAskQuestionTool(nxt.tool) || nxt.tool === null)) {
-          answered = true;
+        if (nxt.kind === "tool_result" && isAskQuestionTool(nxt.tool)) {
+          status = "answered";
           const cleanAns = nxt.text.trim();
           answerText = cleanAns !== "" ? cleanAns : null;
           consumedAskResultIdx.add(j);
           break;
         }
       }
-      askMetaByIdx.set(i, { answered, answerText });
+      askMetaByIdx.set(i, { status, answered: status === "answered", answerText });
     }
 
     /** @type {TranscriptSegment[]} */
@@ -1711,6 +1715,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
           type: "ask_question",
           id: `${turnId}:ask-${askOrdinal++}`,
           entry: it,
+          status: askMeta.status,
           answered: askMeta.answered,
           answerText: askMeta.answerText,
         };
@@ -1733,7 +1738,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
     }
 
-    const hasPendingAsk = askQuestions.some((a) => !a.answered);
+    const hasPendingAsk = askQuestions.some((a) => a.status === "pending");
     if (pendingSteps.length > 0 || (turnActive && finalIdx < 0 && !hasPendingAsk)) {
       flushFold(turnActive && finalIdx < 0 && !hasPendingAsk);
     }

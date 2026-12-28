@@ -6122,11 +6122,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         codeBlockCount: number;
         tableCount: number;
         fileChipTexts: string[];
+        extLinkTexts: string[];
         clampedCount: number;
         expandLabel: string;
         answeredAskCount: number;
         pendingAskCount: number;
         pendingInsideFold: boolean;
+        pendingFootText: string;
+        hasEnterBtn: boolean;
         railHidden: boolean;
         railDotCount: number;
         railAskDotCount: number;
@@ -6137,17 +6140,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const railRect = rail.getBoundingClientRect();
         const copyBtn = list.querySelector(".tx-copy-btn");
         const copyRect = copyBtn ? copyBtn.getBoundingClientRect() : null;
+        const pending = list.querySelector(".tx-ask-card.is-pending");
         return {
           anchorCount: list.querySelectorAll("a").length,
           headingCount: list.querySelectorAll(".md-h").length,
           codeBlockCount: list.querySelectorAll(".md-code-wrap").length,
           tableCount: list.querySelectorAll("table.md-table").length,
           fileChipTexts: Array.from(list.querySelectorAll(".md-file-chip")).map((b) => b.textContent ?? ""),
+          extLinkTexts: Array.from(list.querySelectorAll(".md-ext-link")).map((b) => b.textContent ?? ""),
           clampedCount: list.querySelectorAll(".md-content.is-clamped").length,
           expandLabel: list.querySelector(".md-expand-btn")?.textContent ?? "",
           answeredAskCount: list.querySelectorAll("details.tx-ask-card.is-answered").length,
           pendingAskCount: list.querySelectorAll(".tx-ask-card.is-pending").length,
           pendingInsideFold: list.querySelector("details.tx-fold .tx-ask-card.is-pending") !== null,
+          pendingFootText: pending?.querySelector(".tx-ask-foot")?.textContent ?? "",
+          hasEnterBtn: pending?.querySelector("button.tx-ask-enter-btn") !== null,
           railHidden: rail.hidden,
           railDotCount: rail.querySelectorAll(".tx-rail-dot").length,
           railAskDotCount: rail.querySelectorAll(".tx-rail-dot.is-ask").length,
@@ -6158,7 +6165,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(mdAudit.headingCount, 1);
       assert.equal(mdAudit.codeBlockCount, 1);
       assert.equal(mdAudit.tableCount, 1);
-      assert.deepEqual(mdAudit.fileChipTexts, ["seat-drawer.js#L120", "text.js#L290", "session"]);
+      assert.deepEqual(mdAudit.fileChipTexts, [
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L120",
+        "/Users/admin/repo/packages/local/src/ui/page/text.js#L290",
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+      ]);
+      assert.deepEqual(mdAudit.extLinkTexts, ["Batolin Release Guide (docs.example.com)"]);
       assert.equal(mdAudit.clampedCount, 1, "older long reply must clamp initially");
       assert.match(mdAudit.expandLabel, /^Show full reply \(\d+ lines\)$/);
       assert.equal(mdAudit.answeredAskCount, 1);
@@ -6168,6 +6180,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         false,
         "pending ask_question must never be buried inside fold",
       );
+      assert.equal(
+        mdAudit.pendingFootText,
+        "This does not answer the question it is waiting for: enter the session for that.",
+      );
+      assert.equal(mdAudit.hasEnterBtn, true);
       assert.equal(
         mdAudit.railHidden,
         false,
@@ -6235,6 +6252,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         askFillAudit.publishCalls,
         0,
         "Decision 0042: clicking ask_question options must never auto-send",
+      );
+
+      // Review fix #4: manually editing the draft protects it from being overwritten by option clicks
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "My handwritten draft";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="1"]',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("drawer-compose-input").value'),
+        "My handwritten draft",
+        "option clicks must not overwrite an existing user draft",
       );
 
       // 4. Trigger a long real #drawer-compose-hint and verify it sits on its own row without wrapping Send

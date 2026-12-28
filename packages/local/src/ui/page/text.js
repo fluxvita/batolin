@@ -198,6 +198,21 @@ function copyWithFeedback(text, btn, onCopy) {
   }, 1100);
 }
 
+/** Hard upper bounds for Markdown tables so hostile `|` payloads cannot trigger DOM DoS. */
+export const MD_TABLE_MAX_COLS = 16;
+export const MD_TABLE_MAX_ROWS = 50;
+export const MD_TABLE_MAX_CELLS = 500;
+
+/**
+ * Returns `true` when `str` contains any C0/C1 control character (including LF, CR, TAB), DEL,
+ * line/paragraph separator, or bidirectional formatting character.
+ * @param {string} str
+ * @returns {boolean}
+ */
+function hasControlOrDirectionChar(str) {
+  return visible(str) !== str;
+}
+
 /**
  * Safely decodes a `file://` URL into a local path string (keeping `#L...` anchor if present).
  * @param {string} href
@@ -213,37 +228,29 @@ function decodeFileHref(href) {
 }
 
 /**
- * Derives a compact display label for a `file://` capsule (basename + optional line suffix).
- * @param {string} localPath
- * @param {string | null} [rawLabel]
+ * Safely decodes percent-escapes in a `conversation://` URL so embedded control characters are
+ * caught before any copy button is offered.
+ * @param {string} href
  * @returns {string}
  */
-function shortFileChipLabel(localPath, rawLabel = null) {
-  const hashIdx = localPath.indexOf("#");
-  const pathOnly = hashIdx >= 0 ? localPath.slice(0, hashIdx) : localPath;
-  const anchor = hashIdx >= 0 ? localPath.slice(hashIdx) : "";
-  const lbl = rawLabel !== null ? rawLabel.trim() : "";
-  if (lbl !== "" && !lbl.includes("/") && !lbl.includes("\\") && !/^file:/i.test(lbl)) {
-    return visible(anchor !== "" && !lbl.includes("#") ? `${lbl}${anchor}` : lbl);
+function decodeConversationHref(href) {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
   }
-  const trimmed = pathOnly.replace(/[\\/]+$/, "");
-  const parts = trimmed.split(/[\\/]/).filter((p) => p !== "");
-  const base = parts[parts.length - 1] ?? (trimmed || localPath);
-  return visible(`${base}${anchor}`);
 }
 
 /**
- * Derives a compact display label for a `conversation://` capsule.
- * @param {string} href
- * @param {string | null} [rawLabel]
+ * Formats an unopenable link as literal plain text keeping its address visible after the label.
+ * @param {string | null} label
+ * @param {string} address
  * @returns {string}
  */
-function shortConversationLabel(href, rawLabel = null) {
-  const lbl = rawLabel !== null ? rawLabel.trim() : "";
-  if (lbl !== "" && !/^conversation:\/\//i.test(lbl)) return visible(lbl);
-  const id = href.replace(/^conversation:\/\//i, "").trim();
-  const shortId = id.length > 10 ? id.slice(0, 8) : id;
-  return visible(shortId !== "" ? `session ${shortId}` : "session");
+function formatUnopenableLink(label, address) {
+  const cleanLabel = label !== null ? label.trim() : "";
+  if (cleanLabel === "" || cleanLabel === address.trim()) return visible(address);
+  return visible(`${cleanLabel} (${address})`);
 }
 
 /**
@@ -276,15 +283,18 @@ function isTableSepLine(line) {
  *   collapseChars?: number,
  *   collapseLines?: number,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
- *   canOpenExternalLink?: (url: string) => boolean,
+ *   resolveExternalLink?: (url: string) => { url: string, host: string } | null,
  *   onExternalLink?: (url: string, label: string, btn: HTMLButtonElement) => void,
  * }} RenderMarkdownOptions
  */
 
 /**
  * Appends inline Markdown nodes using pure DOM calls only (zero HTML parsing, every character
- * routed through `visible()`). `file://` and `conversation://` become copy-only capsules; `http(s)`
- * links route through `onExternalLink` (0048 confirmation dialog) and never open directly.
+ * routed through `visible()`). `file://` and `conversation://` become copy-only chips showing the
+ * exact decoded address copied (never a session-chosen label, and never offered when control
+ * characters are present). Safe `https://` links always display their punycode host beside the
+ * label and route through `onExternalLink` (0048 confirmation dialog); unopenable links keep their
+ * address in plain text after the label.
  * @param {Document} doc
  * @param {Node} parent
  * @param {string} line
@@ -292,18 +302,22 @@ function isTableSepLine(line) {
  */
 function appendInlineMarkdown(doc, parent, line, opts = {}) {
   const tokenRe =
-    /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(file:\/\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(conversation:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])/gi;
+    /`([^`\n]+)`|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(file:\/\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(conversation:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])/gi;
   let last = 0;
 
   /** @param {string} href @param {string | null} label */
   const appendFileCapsule = (href, label) => {
     const localPath = decodeFileHref(href);
+    if (localPath === "" || hasControlOrDirectionChar(localPath)) {
+      parent.appendChild(doc.createTextNode(formatUnopenableLink(label, localPath || href)));
+      return;
+    }
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "md-file-chip";
-    btn.title = `Copy path: ${visible(localPath)}`;
+    btn.title = `Copy path: ${localPath}`;
     btn.setAttribute("data-copy-target", localPath);
-    btn.textContent = shortFileChipLabel(localPath, label);
+    btn.textContent = localPath;
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       copyWithFeedback(localPath, btn, opts.onCopy);
@@ -313,38 +327,48 @@ function appendInlineMarkdown(doc, parent, line, opts = {}) {
 
   /** @param {string} href @param {string | null} label */
   const appendConvCapsule = (href, label) => {
+    const decoded = decodeConversationHref(href);
+    if (decoded === "" || hasControlOrDirectionChar(decoded)) {
+      parent.appendChild(doc.createTextNode(formatUnopenableLink(label, decoded || href)));
+      return;
+    }
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "md-file-chip is-conv";
-    btn.title = `Copy conversation link: ${visible(href)}`;
-    btn.setAttribute("data-copy-target", href);
-    btn.textContent = shortConversationLabel(href, label);
+    btn.title = `Copy conversation link: ${decoded}`;
+    btn.setAttribute("data-copy-target", decoded);
+    btn.textContent = decoded;
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      copyWithFeedback(href, btn, opts.onCopy);
+      copyWithFeedback(decoded, btn, opts.onCopy);
     });
     parent.appendChild(btn);
   };
 
   /** @param {string} url @param {string} label */
   const appendExternalLink = (url, label) => {
-    const allowed =
-      typeof opts.onExternalLink === "function" &&
-      (typeof opts.canOpenExternalLink !== "function" || opts.canOpenExternalLink(url));
-    if (allowed) {
+    const resolved =
+      typeof opts.onExternalLink === "function" && typeof opts.resolveExternalLink === "function"
+        ? opts.resolveExternalLink(url)
+        : null;
+    if (resolved !== null) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "md-link md-ext-link";
-      btn.title = `Open external link (requires confirmation): ${visible(url)}`;
-      btn.setAttribute("data-ext-url", url);
-      btn.textContent = visible(label);
+      btn.title = `Open external link (requires confirmation): ${visible(resolved.url)}`;
+      btn.setAttribute("data-ext-url", resolved.url);
+      const cleanLabel = label.trim();
+      btn.textContent =
+        cleanLabel === "" || cleanLabel.toLowerCase() === resolved.host.toLowerCase()
+          ? visible(resolved.host)
+          : `${visible(cleanLabel)} (${visible(resolved.host)})`;
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        opts.onExternalLink?.(url, label, btn);
+        opts.onExternalLink?.(resolved.url, cleanLabel || resolved.host, btn);
       });
       parent.appendChild(btn);
     } else {
-      parent.appendChild(doc.createTextNode(visible(label)));
+      parent.appendChild(doc.createTextNode(formatUnopenableLink(label, url)));
     }
   };
 
@@ -368,7 +392,7 @@ function appendInlineMarkdown(doc, parent, line, opts = {}) {
       } else if (/^https?:\/\//i.test(href)) {
         appendExternalLink(href, label);
       } else {
-        parent.appendChild(doc.createTextNode(visible(label)));
+        parent.appendChild(doc.createTextNode(formatUnopenableLink(label, href)));
       }
     } else if (m[4] !== undefined) {
       const strong = doc.createElement("strong");
@@ -494,19 +518,44 @@ export function renderMarkdown(doc, rawText, options = {}) {
       continue;
     }
 
-    // 4. GFM Table (preserves extra columns on jagged rows)
+    // 4. GFM Table (preserves extra columns on jagged rows, capped to prevent DOM DoS)
     if (trimmed.includes("|") && i + 1 < lines.length && isTableSepLine(lines[i + 1] ?? "")) {
+      /** @type {string[]} */
+      const rawTableLines = [lines[i] ?? "", lines[i + 1] ?? ""];
       const headers = splitTableRow(trimmed);
+      let colCount = headers.length;
       i += 2;
       /** @type {string[][]} */
       const bodyRows = [];
+      let exceededLimit = colCount > MD_TABLE_MAX_COLS;
       while (i < lines.length) {
-        const rowLine = (lines[i] ?? "").trim();
+        const curRaw = lines[i] ?? "";
+        const rowLine = curRaw.trim();
         if (rowLine === "" || !rowLine.includes("|")) break;
-        bodyRows.push(splitTableRow(rowLine));
+        rawTableLines.push(curRaw);
+        if (!exceededLimit) {
+          const cells = splitTableRow(rowLine);
+          if (cells.length > colCount) colCount = cells.length;
+          bodyRows.push(cells);
+          if (
+            colCount > MD_TABLE_MAX_COLS ||
+            bodyRows.length > MD_TABLE_MAX_ROWS ||
+            (bodyRows.length + 1) * colCount > MD_TABLE_MAX_CELLS
+          ) {
+            exceededLimit = true;
+          }
+        }
         i += 1;
       }
-      const colCount = Math.max(headers.length, ...bodyRows.map((r) => r.length));
+      if (exceededLimit) {
+        content.appendChild(
+          textElement(doc, "p", rawTableLines.join("\n"), {
+            multiline: true,
+            className: "md-p",
+          }),
+        );
+        continue;
+      }
       const tw = doc.createElement("div");
       tw.className = "md-table-wrap";
       const tbl = doc.createElement("table");
