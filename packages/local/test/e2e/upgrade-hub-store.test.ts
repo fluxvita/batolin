@@ -17,7 +17,7 @@ import {
 } from "./steps.ts";
 
 // What a device keeps of its hub, taken over from a released batolin (#529: it is kept by hub from
-// here on, for every device, also one in a single hub). The released version itself makes it, run
+// 0.5.0 on, for every device, also one in a single hub). The released version itself makes it, run
 // from its tag; the hub on the other computer stays the released one's all along.
 
 const queued = async (d: Device, to: string) =>
@@ -32,7 +32,8 @@ const queued = async (d: Device, to: string) =>
     .filter((e) => e.message.from.kind === "seat")
     .map((e) => e.message.body);
 
-for (const tag of [LATEST]) {
+// The release before this; and v0.4.2, the last to keep it for one hub alone.
+for (const tag of [...new Set([LATEST, "v0.4.2"])]) {
   // Fails if a message written while the hub was away, and not sent before the update, is lost by it
   // or goes twice; if the line, the seats of either computer or who this is are; or if a line this
   // computer had left, or one removed for all, is taken part in again.
