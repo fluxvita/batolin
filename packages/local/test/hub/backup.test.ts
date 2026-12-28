@@ -100,6 +100,25 @@ describe("a hub's backup", () => {
     assert.ok(!b.control.includes("only-for-now-"));
   });
 
+  // Fails if a code comes back with a restore, carrying the certificate there was; or if what is left
+  // of one can be read in the backup.
+  for (const table of ["lan_pair_codes", "lan_reset_codes"]) {
+    it(`leaves out the codes given to people: ${table}`, async (t) => {
+      const { dir } = await rig(t);
+      const hash = "hash-of-a-code-".repeat(20);
+      onControl(dir, (db) => {
+        db.prepare(
+          `INSERT INTO ${table} (key_hash, user_id, created, expires, fingerprint)
+           SELECT ?, id, 0, ?, 'f' FROM users LIMIT 1`,
+        ).run(hash, Date.now() + 600_000);
+        assert.equal(db.prepare(`SELECT 1 FROM ${table}`).all().length, 1, "one is open here");
+      });
+      const b = openBackup(makeBackup(dir, PASS, null), PASS);
+      assert.equal(rowsOf(b, table).length, 0);
+      assert.ok(!b.control.includes("hash-of-a-code-"));
+    });
+  }
+
   it("puts every table of control.db in one list or the other", async (t) => {
     const { dir } = await rig(t);
     const there = onControl(dir, (db) =>
