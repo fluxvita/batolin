@@ -17107,6 +17107,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
                   instance: "1.1",
                 },
               ],
+              [
+                "ops",
+                {
+                  seat: "ops",
+                  user: "alice",
+                  device_name: "alice-laptop",
+                  host: "claude-code",
+                  state: "working",
+                  instance: "1.2",
+                },
+              ],
             ]),
           },
           messages: new Map(),
@@ -17182,18 +17193,51 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           },
         ];
 
+        const ID_OPS_QUEUED = "01JQ0000000000000000000009";
+        const opsQueueItems = [
+          {
+            message: {
+              id: ID_OPS_QUEUED,
+              ts: new Date(Date.now() - 45_000).toISOString(),
+              subject: "seat.ops",
+              from: { kind: "seat", name: "orch" },
+              body: "Rotate staging token",
+            },
+            stage: "queued",
+            mode: "turn",
+          },
+        ];
+
         const dropCalls: Array<{ params: Record<string, unknown>; line: string | null }> = [];
-        let dropBehavior: "remote_not_told" | "kept_handed" | "not_listed" = "remote_not_told";
+        let dropBehavior: "remote_not_told" | "kept_handed" | "not_listed" | "deferred_dev_failed" =
+          "remote_not_told";
+        let resolveDeferredDrop: (() => void) | null = null;
 
         const ctrl = createSeatDrawerController({
           page: pageState,
           el: (id) => dom.el(id) as never,
           ask: (async (op: string, params: Record<string, unknown> = {}, line?: string | null) => {
             if (op === "queue.list") {
-              return { ok: true, result: [...queueItems] };
+              return {
+                ok: true,
+                result: params["seat"] === "ops" ? [...opsQueueItems] : [...queueItems],
+              };
             }
             if (op === "queue.drop") {
               dropCalls.push({ params, line: line ?? null });
+              if (dropBehavior === "deferred_dev_failed") {
+                await new Promise<void>((resolve) => {
+                  resolveDeferredDrop = resolve;
+                });
+                queueItems = queueItems.filter((x) => x.message.id !== ID_FAILED);
+                return {
+                  ok: true,
+                  result: {
+                    dropped: [{ id: ID_FAILED, sender: null, told: false }],
+                    kept: [],
+                  },
+                };
+              }
               if (dropBehavior === "not_listed") {
                 return { ok: false, status: 403, error: { code: "not_listed" } };
               }
@@ -17389,6 +17433,68 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             .join("")
             .includes(QUEUE_DROP_UNSUPPORTED_NOTE),
         );
+
+        // 6. In-flight `queue.drop` on `@dev` survives close/reopen of `@dev` and never clears an
+        //    open confirmation prompt on `@ops` when `@dev`'s delayed answer arrives
+        dropBehavior = "deferred_dev_failed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 5));
+        assert.ok(resolveDeferredDrop !== null, "dev queue.drop is in flight");
+
+        // Closing and reopening `@dev` while in flight keeps its Taking out… state intact
+        ctrl.closeDrawer();
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const inFlightYes = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-yes"] === ID_FAILED,
+        )[0];
+        assert.equal(inFlightYes?.textContent, "Taking out…");
+        assert.equal(inFlightYes?.disabled, true);
+
+        // Switch to `@ops` and open a confirmation prompt on `ID_OPS_QUEUED`
+        ctrl.openSeatDrawer("ops", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_OPS_QUEUED)[0]
+          ?.dispatch("click");
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "confirmation prompt is open on @ops",
+        );
+
+        // Resolve `@dev`'s in-flight `queue.drop` while `@ops` is open: `@ops`'s confirmation stays open!
+        const finishDevDrop: () => void = resolveDeferredDrop ?? (() => {});
+        finishDevDrop();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "late queue.drop completion from @dev must never wipe @ops's open confirmation",
+        );
+
+        // Reopening `@dev` shows `@dev`'s completed `"Taken out by you."` banner
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const devDroppedBanner = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
+        )[0];
+        assert.ok(devDroppedBanner !== undefined);
+        ctrl.closeDrawer();
+        await new Promise((r) => setTimeout(r, 10));
       } finally {
         dom.restore();
       }

@@ -2584,8 +2584,13 @@ export function createSeatDrawerController(deps) {
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
     if (page.queueSeat === null || page.queueSeat !== seat || drawerLine() !== targetLine) {
       drawerOpenGen += 1;
-      confirmingQueueDrop = null;
-      queueDropInFlightId = null;
+      if (
+        confirmingQueueDrop !== null &&
+        queueDropInFlightBySeat.get(`${confirmingQueueDrop.line}/${confirmingQueueDrop.seat}`) !==
+          confirmingQueueDrop.id
+      ) {
+        confirmingQueueDrop = null;
+      }
     }
     if (page.queueSeat !== null && (page.queueSeat !== seat || drawerLine() !== targetLine)) {
       markActiveRetryClosed();
@@ -2614,8 +2619,13 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     drawerOpenGen += 1;
-    confirmingQueueDrop = null;
-    queueDropInFlightId = null;
+    if (
+      confirmingQueueDrop !== null &&
+      queueDropInFlightBySeat.get(`${confirmingQueueDrop.line}/${confirmingQueueDrop.seat}`) !==
+        confirmingQueueDrop.id
+    ) {
+      confirmingQueueDrop = null;
+    }
     markActiveRetryClosed();
     closeLinkConfirm(false);
     closeRefPopover();
@@ -2636,12 +2646,28 @@ export function createSeatDrawerController(deps) {
 
   /** @type {{ line: string, seat: string, id: string } | null} */
   let confirmingQueueDrop = null;
-  /** @type {string | null} */
-  let queueDropInFlightId = null;
+  /** @type {Map<string, string>} in-flight `queue.drop` message ID keyed by `${line}/${seat}` */
+  const queueDropInFlightBySeat = new Map();
   /** @type {Map<string, { kind: "dropped" | "kept" | "error", text: string }>} */
   const queueDropOutcomeBySeat = new Map();
   /** @type {{ line: string, seat: string, raw: Record<string, unknown>[] } | null} */
   let cachedQueueSnapshot = null;
+
+  /** @param {string} line @param {string} seat @param {string} msgId */
+  function clearFinishedQueueDropState(line, seat, msgId) {
+    const seatKeyStr = `${line}/${seat}`;
+    if (queueDropInFlightBySeat.get(seatKeyStr) === msgId) {
+      queueDropInFlightBySeat.delete(seatKeyStr);
+    }
+    if (
+      confirmingQueueDrop !== null &&
+      confirmingQueueDrop.line === line &&
+      confirmingQueueDrop.seat === seat &&
+      confirmingQueueDrop.id === msgId
+    ) {
+      confirmingQueueDrop = null;
+    }
+  }
 
   /**
    * Renders `#drawer-queue` from `rawList` (`queue.list` entries) plus any open confirmation or
@@ -2666,6 +2692,7 @@ export function createSeatDrawerController(deps) {
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
+    const inFlightIdForSeat = queueDropInFlightBySeat.get(seatKeyStr) ?? null;
 
     // If a background `queue.list` refresh removed or advanced the message currently being confirmed,
     // drop the stale confirmation prompt cleanly unless its `queue.drop` request is already in flight.
@@ -2673,7 +2700,7 @@ export function createSeatDrawerController(deps) {
       confirmingQueueDrop !== null &&
       confirmingQueueDrop.line === line &&
       confirmingQueueDrop.seat === seat &&
-      queueDropInFlightId === null
+      inFlightIdForSeat === null
     ) {
       const stillDroppable = rawList.some((entry) => {
         const msg =
@@ -2762,10 +2789,12 @@ export function createSeatDrawerController(deps) {
         canDropOnSeat && canDropQueueStage(entry["stage"]) && isCanonicalMessageUlid(msgId);
       const isConfirming =
         isDroppable &&
-        confirmingQueueDrop !== null &&
-        confirmingQueueDrop.line === line &&
-        confirmingQueueDrop.seat === seat &&
-        confirmingQueueDrop.id === msgId;
+        msgId !== null &&
+        ((confirmingQueueDrop !== null &&
+          confirmingQueueDrop.line === line &&
+          confirmingQueueDrop.seat === seat &&
+          confirmingQueueDrop.id === msgId) ||
+          inFlightIdForSeat === msgId);
 
       const li = document.createElement("li");
       li.className = `q-row${isConfirming ? " is-confirming" : ""}`;
@@ -2798,8 +2827,9 @@ export function createSeatDrawerController(deps) {
         askBtn.className = "btn-subtle sm q-drop-btn";
         askBtn.setAttribute("data-q-drop-ask", msgId);
         askBtn.textContent = "Take out";
-        askBtn.disabled = queueDropInFlightId !== null;
+        askBtn.disabled = inFlightIdForSeat !== null;
         askBtn.addEventListener("click", () => {
+          if (queueDropInFlightBySeat.has(seatKeyStr)) return;
           confirmingQueueDrop = { line, seat, id: msgId };
           renderQueueItems(line, seat, rawList, { focusDefaultNoId: msgId });
         });
@@ -2811,7 +2841,7 @@ export function createSeatDrawerController(deps) {
       li.append(top);
 
       if (isConfirming && msgId !== null) {
-        const inFlight = queueDropInFlightId === msgId;
+        const inFlight = inFlightIdForSeat === msgId;
         const confirmBox = document.createElement("div");
         confirmBox.className = "q-drop-confirm";
         confirmBox.setAttribute("role", "group");
@@ -2849,7 +2879,7 @@ export function createSeatDrawerController(deps) {
         noBtn.textContent = "No, keep";
         noBtn.disabled = inFlight;
         noBtn.addEventListener("click", () => {
-          if (queueDropInFlightId !== null) return;
+          if (queueDropInFlightBySeat.has(seatKeyStr)) return;
           confirmingQueueDrop = null;
           renderQueueItems(line, seat, rawList, { focusAskId: msgId });
         });
@@ -2865,7 +2895,7 @@ export function createSeatDrawerController(deps) {
         });
 
         confirmBox.addEventListener("keydown", (e) => {
-          if (e.key === "Escape" && queueDropInFlightId === null) {
+          if (e.key === "Escape" && !queueDropInFlightBySeat.has(seatKeyStr)) {
             e.preventDefault();
             e.stopPropagation();
             confirmingQueueDrop = null;
@@ -2897,14 +2927,13 @@ export function createSeatDrawerController(deps) {
    * @param {Record<string, unknown>[]} currentRaw
    */
   async function submitQueueDrop(line, seat, msgId, currentRaw) {
-    if (queueDropInFlightId !== null) return;
-    queueDropInFlightId = msgId;
-    renderQueueItems(line, seat, currentRaw);
     const seatKeyStr = `${line}/${seat}`;
+    if (queueDropInFlightBySeat.has(seatKeyStr)) return;
+    queueDropInFlightBySeat.set(seatKeyStr, msgId);
+    renderQueueItems(line, seat, currentRaw);
     try {
       const r = await deps.ask("queue.drop", { seat, message_ids: [msgId] }, line);
-      queueDropInFlightId = null;
-      confirmingQueueDrop = null;
+      clearFinishedQueueDropState(line, seat, msgId);
       if (!r.ok) {
         const code = String(r.error?.code ?? "");
         const text =
@@ -2942,8 +2971,7 @@ export function createSeatDrawerController(deps) {
         await loadQueue();
       }
     } catch {
-      queueDropInFlightId = null;
-      confirmingQueueDrop = null;
+      clearFinishedQueueDropState(line, seat, msgId);
       queueDropOutcomeBySeat.set(seatKeyStr, {
         kind: "error",
         text: "Could not take message out of queue.",
