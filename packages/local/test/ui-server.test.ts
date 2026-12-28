@@ -528,6 +528,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
   it("READ_ONLY, CHANGES and FOLLOWS, word for word", () => {
     assert.deepEqual([...READ_ONLY].sort(), [
       "account.list",
+      "collaborator.list",
       "doctor",
       "line.list",
       "local.status",

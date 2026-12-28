@@ -73,6 +73,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "msg.sent",
   // What seats wrote to the person (0055), over every line.
   "person.inbox",
+  // Who takes part in a line, with a seat or without (#705).
+  "collaborator.list",
   // What the hub or the cloud told the person (#1004).
   "notice.list",
   "log.query",
