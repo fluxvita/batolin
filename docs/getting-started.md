@@ -770,6 +770,7 @@ What they get, and do not get:
 - They see only those of your seats that you open to them, by name and state: not what such a seat says of itself, where it runs, or why it stopped.
 - Nothing is delivered between their seats and yours until you have checked that the computer is theirs.
 - Each of you pays for your own sessions.
+- **Whoever has the hub's computer can read what goes through it**: the messages on its lines, the names of seats and computers, and the names and usage of the agent accounts that the joined computers report. batolin shows none of the other person's accounts to you, but on your own computer nothing except trust keeps you from looking. Tell them so before they join.
 
 ### 9.1 Add them and invite them (on box)
 
