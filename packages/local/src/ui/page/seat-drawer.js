@@ -604,6 +604,7 @@ export function createSeatDrawerController(deps) {
       popEl.hidden = true;
       popEl.replaceChildren();
     }
+    document.getElementById("drawer-compose-at")?.setAttribute("aria-expanded", "false");
   }
 
   function isRefPopoverOpen() {
@@ -669,6 +670,13 @@ export function createSeatDrawerController(deps) {
     const popEl = document.getElementById("drawer-ref-popover");
     if (popEl === null) return;
     renderDrawerRefPopover(document, popEl, refPopState, (picked) => pickRefItem(picked));
+    const atBtn = document.getElementById("drawer-compose-at");
+    if (atBtn !== null) {
+      atBtn.setAttribute(
+        "aria-expanded",
+        String(refPopState.open && refPopState.pickerOnly && refPopState.items.length > 0),
+      );
+    }
   }
 
   /**

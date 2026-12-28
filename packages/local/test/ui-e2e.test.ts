@@ -6175,4 +6175,137 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  // Fails if a button's tooltip returns when moving the pointer inside it while its menu or panel
+  // is open (covering the first menu item), or fails to return once that menu or panel closes (#1094).
+  it("keeps tooltips hidden while a button's menu or panel is open across line menu, popovers, For you, and Threads (#1094)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+
+      const sweepButtonPoints = async (selector: string) => {
+        const pts = await cdp.eval<{ x: number; y: number }[]>(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return [];
+          const r = el.getBoundingClientRect();
+          const y = r.top + r.height / 2;
+          return [
+            { x: r.left + Math.min(6, r.width * 0.15), y },
+            { x: r.left + r.width * 0.5, y },
+            { x: r.right - Math.min(6, r.width * 0.15), y },
+          ];
+        })()`);
+        assert.ok(pts.length === 3, `expected visible button bounds for ${selector}`);
+        for (const p of pts) {
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+        }
+      };
+
+      // 1. Line menu (`#line-picker-btn`): hover shows tooltip -> open menu hides it -> moving pointer inside button keeps it hidden -> closing restores tooltip
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      await cdp.clickReal("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "true"',
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+        true,
+        "opening the line menu must hide its tooltip immediately",
+      );
+
+      // Move pointer across dot, label, and chevron inside #line-picker-btn while #ui-menu is open
+      await sweepButtonPoints("#line-picker-btn");
+      await new Promise((r) => setTimeout(r, 120));
+      const menuOpenAudit = await cdp.eval<{
+        tipHidden: boolean;
+        nativeTitle: string | null;
+        firstItemClickable: boolean;
+      }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        const btn = document.getElementById("line-picker-btn");
+        const first = document.querySelector("#ui-menu .ui-menu-item");
+        const fr = first ? first.getBoundingClientRect() : null;
+        const hit = fr ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) : null;
+        return {
+          tipHidden: Boolean(tip?.hidden),
+          nativeTitle: btn?.getAttribute("title") ?? null,
+          firstItemClickable: first !== null && hit !== null && first.contains(hit),
+        };
+      })()`);
+      assert.equal(
+        menuOpenAudit.tipHidden,
+        true,
+        "moving pointer inside #line-picker-btn must not re-show #ui-tooltip over #ui-menu",
+      );
+      assert.equal(
+        menuOpenAudit.nativeTitle,
+        null,
+        "native title attribute must stay suppressed while pointer rests on expanded button",
+      );
+      assert.equal(
+        menuOpenAudit.firstItemClickable,
+        true,
+        "first item of #ui-menu must remain unobstructed",
+      );
+
+      // Close #ui-menu via Escape, move away and back -> tooltip works again
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "false"',
+      );
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      // 2. Other buttons that open popovers / panels / drawers: #history-toggle-btn, #for-you-pill, #board-threads-btn
+      for (const spec of [
+        {
+          btn: "#history-toggle-btn",
+          openCond: '!document.getElementById("history-popover").hidden',
+          closeCond: 'document.getElementById("history-popover").hidden',
+        },
+        {
+          btn: "#for-you-pill",
+          openCond: 'document.querySelector("#triage-dock .triage-stack") !== null',
+          closeCond: 'document.querySelector("#triage-dock .triage-stack") === null',
+        },
+        {
+          btn: "#board-threads-btn",
+          openCond: '!document.getElementById("board-threads-drawer").hidden',
+          closeCond: 'document.getElementById("board-threads-drawer").hidden',
+        },
+      ]) {
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.openCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "true"`,
+        );
+        await sweepButtonPoints(spec.btn);
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+          true,
+          `tooltip must stay hidden while ${spec.btn} panel is open`,
+        );
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.closeCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "false"`,
+        );
+      }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

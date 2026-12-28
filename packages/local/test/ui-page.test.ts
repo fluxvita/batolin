@@ -216,6 +216,7 @@ import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
+  isExpandedControl,
   shouldDismissTriageOutside,
 } from "../src/ui/page/popovers.js";
 import {
@@ -4918,12 +4919,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         closest(sel: string): StubElement | null {
           const wantTitle = sel.includes("[title]");
           const wantTip = sel.includes("[data-ui-tip]");
+          const wantExpanded = sel.includes('[aria-expanded="true"]');
           let cur: StubNode | null = this;
           while (cur !== null) {
             if (cur instanceof StubElement) {
               if (
                 (wantTitle && cur.getAttribute("title") !== null) ||
-                (wantTip && cur.dataset["uiTip"] !== undefined)
+                (wantTip && cur.dataset["uiTip"] !== undefined) ||
+                (wantExpanded && cur.getAttribute("aria-expanded") === "true")
               ) {
                 return cur;
               }
@@ -5038,6 +5041,113 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(tip.hidden, true);
       assert.equal(tip.classList.contains("is-visible"), false);
       assert.equal(zoomBtn.getAttribute("title"), "Fit to viewport (F)");
+
+      // 4. Expanded controls (aria-expanded="true") hide active tooltips on open and stay silent on inner pointerover (#1094)
+      const menuBtn = new StubHtmlElement();
+      menuBtn.setAttribute("title", "Switch active line (my-fleet)");
+      menuBtn.setAttribute("aria-expanded", "false");
+      const menuLabel = new StubElement();
+      menuLabel.parentNode = menuBtn;
+      menuBtn.children.push(menuLabel);
+
+      assert.equal(isExpandedControl(menuBtn as never), false);
+      assert.equal(isExpandedControl(menuLabel as never), false);
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.textContent, "Switch active line (my-fleet)");
+
+      // Simulate opening menu via openPorcelainMenu (or any aria-expanded="true" panel)
+      const fakeMenu = dom.doc.createElement("div") as unknown as FakeEl & {
+        offsetWidth?: number;
+        offsetHeight?: number;
+      };
+      fakeMenu.id = "ui-menu";
+      fakeMenu.hidden = true;
+      fakeMenu.offsetWidth = 220;
+      fakeMenu.offsetHeight = 160;
+      fakeMenu.getBoundingClientRect = () => ({ width: 220, height: 160, top: 40, left: 100 });
+      const origGetById = dom.doc.getElementById;
+      (dom.doc as unknown as { getElementById: (id: string) => unknown }).getElementById = (
+        id: string,
+      ) => (id === "ui-menu" ? fakeMenu : origGetById(id));
+
+      ctrl.openPorcelainMenu(menuBtn as never, [
+        { value: "my-fleet", label: "my-fleet", selected: true, onSelect: () => {} },
+      ]);
+      assert.equal(menuBtn.getAttribute("aria-expanded"), "true");
+      assert.equal(isExpandedControl(menuBtn as never), true);
+      assert.equal(isExpandedControl(menuLabel as never), true);
+      assert.equal(tip.hidden, true, "opening menu must hide any visible tooltip immediately");
+
+      // Moving pointer across the trigger and its child span while menu is open keeps tooltip hidden
+      fireDoc("pointerover", { pointerType: "mouse", target: menuBtn });
+      assert.equal(tip.hidden, true);
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, true);
+      assert.equal(menuBtn.getAttribute("title"), null);
+
+      // Closing menu clears aria-expanded, restores title, and re-enables hover tooltip
+      ctrl.closePorcelainMenu();
+      assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
+      assert.equal(menuBtn.getAttribute("title"), "Switch active line (my-fleet)");
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.textContent, "Switch active line (my-fleet)");
+      fireDoc("pointerout", { target: menuBtn, relatedTarget: canvasEl });
+      assert.equal(tip.hidden, true);
+
+      // Avatar popover also manages aria-expanded and hides active tooltip on open
+      const avatarPop = dom.doc.createElement("div") as unknown as FakeEl & {
+        offsetWidth?: number;
+        offsetHeight?: number;
+      };
+      avatarPop.id = "avatar-popover";
+      avatarPop.hidden = true;
+      avatarPop.offsetWidth = 260;
+      avatarPop.offsetHeight = 200;
+      const historyPop = dom.doc.createElement("div") as unknown as FakeEl;
+      historyPop.id = "history-popover";
+      const historyBtn = dom.doc.createElement("button") as unknown as FakeEl;
+      historyBtn.id = "history-toggle-btn";
+      const notifyPop = dom.doc.createElement("div") as unknown as FakeEl;
+      notifyPop.id = "notify-popover";
+      const notifyBtn = dom.doc.createElement("button") as unknown as FakeEl;
+      notifyBtn.id = "notify-toggle-btn";
+      const bgPop = dom.doc.createElement("div") as unknown as FakeEl;
+      bgPop.id = "bg-popover";
+      const extraById = new Map<string, unknown>([
+        ["ui-menu", fakeMenu],
+        ["avatar-popover", avatarPop],
+        ["history-popover", historyPop],
+        ["history-toggle-btn", historyBtn],
+        ["notify-popover", notifyPop],
+        ["notify-toggle-btn", notifyBtn],
+        ["bg-popover", bgPop],
+      ]);
+      const avCtrl = createPopoversController({
+        page: { line: "my-fleet", snoozedUntil: new Map(), decisionHistory: [] },
+        el: ((id: string) => extraById.get(id) ?? dom.el(id)) as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+      (dom.doc as unknown as { getElementById: (id: string) => unknown }).getElementById = (
+        id: string,
+      ) => extraById.get(id) ?? origGetById(id);
+
+      const avTrigger = new StubHtmlElement();
+      avTrigger.setAttribute("title", "Customize avatar");
+      avCtrl.openAvatarPopover("orch", avTrigger as never);
+      assert.equal(avTrigger.getAttribute("aria-expanded"), "true");
+      avCtrl.closeAvatarPopover();
+      assert.equal(avTrigger.getAttribute("aria-expanded"), "false");
     } finally {
       if (prevWin === undefined) delete g["window"];
       else g["window"] = prevWin;
