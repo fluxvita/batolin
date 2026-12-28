@@ -27,7 +27,7 @@ import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, partOf, shortIds } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
-import { currentMode, type RulesSource } from "./messages.ts";
+import { type RulesSource, waitingMode } from "./messages.ts";
 import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
@@ -312,7 +312,7 @@ export class Queries {
       if (d.stage === "handed" && !d.awaitsAck && d.turnSeen) return [];
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
-      const mode = d.modeUsed ?? currentMode(caps, d.ceiling);
+      const mode = d.modeUsed ?? waitingMode(caps, d.ceiling);
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
       const shown = seen === "full" ? message : envelope(message);

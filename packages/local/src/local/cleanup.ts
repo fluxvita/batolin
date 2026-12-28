@@ -15,7 +15,7 @@
 
 import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
-import { currentMode, type Messages } from "./messages.ts";
+import { type Messages, waitingMode } from "./messages.ts";
 import { owesOutcome } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 
@@ -187,7 +187,7 @@ export class Cleanup {
   }): ExpiredStage {
     if (d.stage !== "queued") return d.stage as ExpiredStage;
     const caps = this.o.store.identities.seat(d.line, d.seat)?.instance?.capabilities;
-    return currentMode(caps, d.ceiling) === "hold" ? "hold" : "queued";
+    return waitingMode(caps, d.ceiling) === "hold" ? "hold" : "queued";
   }
 
   /** Removes finished messages past history_messages per subject or history_days. */
