@@ -1044,10 +1044,8 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     assert.equal(soloLay.zones.length, 0);
     assert.equal(soloLay.enclosures.length, 0);
     assert.equal(soloLay.mode, "star");
-    assert.equal(soloLay.attentionLane, null, "small healthy line renders zero attention lane");
-    assert.equal(soloLay.attentionGhosts.length, 0);
 
-    // 3b. Scheme 1 Attention Lane: elevates blocked & >=85% critical seats while preserving fixed ghost slots!
+    // 3b. Needs-you & >=85% critical seats stay in place on the spatial grid
     const sixObjs = [
       { seat: "router", state: "working", instance: {} },
       { seat: "a-healthy", state: "idle", instance: {} },
@@ -1076,14 +1074,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       me: "alice",
       width: 1100,
     });
-    assert.equal(attnLay.attentionLane, null, "Needs-you seats stay in place on the board");
-    assert.equal(attnLay.attentionGhosts.length, 0, "no ghost placeholders replace board seats");
     const fNode = attnLay.nodes.find((n) => n.name === "f-p1");
     const eNode = attnLay.nodes.find((n) => n.name === "e-crit");
     const aNode = attnLay.nodes.find((n) => n.name === "a-healthy");
     assert.ok(fNode !== undefined && eNode !== undefined && aNode !== undefined);
-    assert.equal(Boolean(fNode.elevated), false);
-    assert.equal(Boolean(eNode.elevated), false);
     assert.ok(fNode.y > aNode.y, "fixed spatial grid coordinates keep exact home slot in row 2");
 
     // 4. Mesh: zero fake hub bus
@@ -3067,7 +3061,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       formatQuotaObservedAt("2026-12-24T11:50:00Z", now),
     );
 
-    // 5. Blocked seat with no priority given has priority === null in attentionLane (never defaulted to P1)
+    // 5. Blocked seat with no priority given has priority === null (never defaulted to P1)
     const blockedNoPriority: SeatSignals = {
       question: {
         kind: "permission",
@@ -3094,9 +3088,8 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       me: "alice",
       width: 1100,
     });
-    assert.equal(lay.attentionLane, null, "blocked seat stays in place on the board");
     const blockedNode = lay.nodes.find((n) => n.name === "s1");
-    assert.ok(blockedNode !== undefined && !blockedNode.elevated);
+    assert.ok(blockedNode !== undefined);
     assert.equal(
       seatQuestion(blockedNode.obj)?.priority ?? null,
       null,
@@ -3538,9 +3531,8 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       me: "alice",
       width: 1100,
     });
-    assert.equal(lay.attentionLane, null, "Needs-you seats stay in place on the board");
     const ctx99Node = lay.nodes.find((n) => n.name === "ctx-99");
-    assert.ok(ctx99Node !== undefined && !ctx99Node.elevated);
+    assert.ok(ctx99Node !== undefined);
     assert.equal(
       contextHealth(ctx99Node.obj)?.pct,
       99,
@@ -3800,12 +3792,9 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       width: 1200,
     });
 
-    assert.equal(lay.attentionLane, null);
-    assert.equal(lay.attentionGhosts.length, 0);
     for (const s of ["ask-seat", "perm-seat", "fail-seat"]) {
       const node = lay.nodes.find((n) => n.name === s);
       assert.ok(node !== undefined, `${s} must remain in lay.nodes`);
-      assert.equal(Boolean(node.elevated), false, `${s} must stay in place on the board`);
     }
     assert.equal(lay.sources.length, 2);
     const minSrcY = Math.min(...lay.sources.map((s) => s.y));

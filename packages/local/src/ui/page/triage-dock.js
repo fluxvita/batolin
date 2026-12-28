@@ -26,6 +26,7 @@ const pillToggleHandlers = new WeakMap();
  *   inbox?: import("./threads.js").DecisionInbox,
  *   forYouSupported?: boolean,
  *   forYouCounts?: { unread: number, questions: number } | null,
+ *   notDeliveredCount?: number,
  *   forYouElement?: HTMLElement | null,
  *   focusForYou?: boolean,
  *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
@@ -64,6 +65,7 @@ export function renderTriageDock(ctx) {
   const govCount = proposals.length + joins.length;
   const fyQuestions = fySupported ? Math.max(0, ctx.forYouCounts?.questions ?? 0) : 0;
   const fyUnread = fySupported ? Math.max(0, ctx.forYouCounts?.unread ?? 0) : 0;
+  const ndCount = fySupported ? Math.max(0, Math.floor(ctx.notDeliveredCount ?? 0)) : 0;
   // Spec §4.13 (0055): only waiting questions count toward the decision number in the top bar.
   const totalAll = items.length + other.length + govCount + fyQuestions;
   const forYouPill = ctx.forYouPill ?? null;
@@ -72,19 +74,40 @@ export function renderTriageDock(ctx) {
     forYouPill.hidden = !fySupported;
     if (fySupported) {
       const fyCount = fyQuestions > 0 ? fyQuestions : fyUnread;
-      const fyLabel = fyCount > 0 ? `For you · ${fyCount}` : "For you";
+      const fyLabel =
+        fyCount > 0
+          ? `For you · ${fyCount}`
+          : ndCount > 0
+            ? `For you · ${ndCount} not delivered`
+            : "For you";
       forYouPill.classList.toggle("has-waiting", fyQuestions > 0);
       forYouPill.classList.toggle("has-unread", fyQuestions === 0 && fyUnread > 0);
+      forYouPill.classList.toggle(
+        "has-not-delivered",
+        fyQuestions === 0 && fyUnread === 0 && ndCount > 0,
+      );
+      if (ndCount > 0) {
+        forYouPill.setAttribute("data-not-delivered", String(ndCount));
+      } else {
+        forYouPill.removeAttribute("data-not-delivered");
+      }
       forYouPill.replaceChildren(
-        iconEl(doc, fyQuestions > 0 ? "question" : "threads", { size: 12 }),
+        iconEl(
+          doc,
+          fyQuestions > 0 ? "question" : fyCount === 0 && ndCount > 0 ? "alert" : "threads",
+          { size: 12 },
+        ),
         te(doc, "span", fyLabel),
       );
+      const ndSuffix = ndCount > 0 ? `, ${ndCount} not delivered in last 24h` : "";
       forYouPill.title =
         fyQuestions > 0
-          ? `For you (${fyQuestions} waiting for your answer)`
+          ? `For you (${fyQuestions} waiting for your answer${ndSuffix})`
           : fyUnread > 0
-            ? `For you (${fyUnread} unread from your sessions)`
-            : "For you — messages from your sessions and new message";
+            ? `For you (${fyUnread} unread from your sessions${ndSuffix})`
+            : ndCount > 0
+              ? `For you (${ndCount} not delivered in the last 24 hours)`
+              : "For you — messages from your sessions and new message";
     }
   }
 
@@ -107,12 +130,22 @@ export function renderTriageDock(ctx) {
   } else if (forYouPill === null && fySupported) {
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
-      te(doc, "span", fyUnread > 0 ? `For you · ${fyUnread}` : "For you"),
+      te(
+        doc,
+        "span",
+        fyUnread > 0
+          ? `For you · ${fyUnread}`
+          : ndCount > 0
+            ? `For you · ${ndCount} not delivered`
+            : "For you",
+      ),
     );
     needsPill.title =
       fyUnread > 0
         ? `For you (${fyUnread} unread messages from your sessions)`
-        : "For you — messages from your sessions and new message";
+        : ndCount > 0
+          ? `For you (${ndCount} not delivered in the last 24 hours)`
+          : "For you — messages from your sessions and new message";
   }
 
   const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
@@ -147,7 +180,7 @@ export function renderTriageDock(ctx) {
     })
     .join(
       ",",
-    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${ndCount}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {

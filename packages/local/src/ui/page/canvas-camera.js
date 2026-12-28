@@ -184,13 +184,10 @@ export function collectMarqueeContainedKeys(graphHost, rect, tolerance = 6) {
   /** @type {string[]} */
   const matched = [];
   const seen = new Set();
-  for (const item of graphHost.querySelectorAll(
-    "[data-drag-key], .t-ghost-slot[data-ghost-seat]",
-  )) {
-    const key = item.getAttribute("data-drag-key") ?? item.getAttribute("data-ghost-seat");
+  for (const item of graphHost.querySelectorAll("[data-drag-key]")) {
+    const key = item.getAttribute("data-drag-key");
     if (!key || seen.has(key)) continue;
-    const boxEl =
-      item.querySelector(".t-node-box, .t-ghost-box, .t-pool-box, .t-src-shape") ?? item;
+    const boxEl = item.querySelector(".t-node-box, .t-pool-box, .t-src-shape") ?? item;
     const b = boxEl.getBoundingClientRect();
     if (b.width <= 0 || b.height <= 0) continue;
     const contained =
@@ -967,17 +964,15 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     const st = stateClass(n.obj["state"]);
     const fill = n.isHub
       ? "#0ea5e9"
-      : n.elevated
-        ? "rgba(229, 161, 25, 0.35)"
-        : st === "working"
-          ? "#38bdf8"
-          : st === "blocked"
-            ? "#f5b82e"
-            : st === "failed"
-              ? "#ef4444"
-              : st === "idle"
-                ? "#10b981"
-                : "#cbd5e1";
+      : st === "working"
+        ? "#38bdf8"
+        : st === "blocked"
+          ? "#f5b82e"
+          : st === "failed"
+            ? "#ef4444"
+            : st === "idle"
+              ? "#10b981"
+              : "#cbd5e1";
     svg.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 14, fill }));
   }
 
