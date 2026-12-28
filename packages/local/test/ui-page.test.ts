@@ -4531,6 +4531,162 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     ]);
   });
 
+  it("toggles visible, trigger-open, selected, and bottom-edge above classes for #ui-menu", () => {
+    const dom = installFakeDom(["ui-menu", "line-picker-btn"]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("line-picker-btn") as unknown as Record<string, unknown> & {
+        classList: { contains: (c: string) => boolean };
+        getAttribute: (k: string) => string | null;
+      };
+      const menu = dom.el("ui-menu") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        style: Record<string, string>;
+        classList: { contains: (c: string) => boolean };
+        children: Record<string, unknown>[];
+      };
+      trigger["getBoundingClientRect"] = () => ({ left: 24, top: 18, bottom: 48 });
+      menu["getBoundingClientRect"] = () => ({ width: 210, height: 140 });
+      menu.hidden = true;
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet" },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      assert.equal(ctrl.isPorcelainMenuOpen(), false);
+      ctrl.openPorcelainMenu(trigger as never, [
+        {
+          value: "my-fleet",
+          label: "my-fleet",
+          meta: "current",
+          selected: true,
+          onSelect: () => {},
+        },
+        { value: "starter", label: "starter", selected: false, onSelect: () => {} },
+      ]);
+      assert.equal(ctrl.isPorcelainMenuOpen(), true);
+      assert.equal(menu.hidden, false);
+      assert.equal(menu.classList.contains("is-visible"), true);
+      assert.equal(menu.classList.contains("is-above"), false);
+      assert.equal(trigger.classList.contains("is-open"), true);
+      assert.equal(trigger.getAttribute("aria-expanded"), "true");
+      assert.equal(menu.children[0]?.["className"], "ui-menu-item is-selected");
+      assert.equal(menu.children[1]?.["className"], "ui-menu-item");
+
+      // Closing clears visibility, placement, and trigger open state
+      ctrl.closePorcelainMenu();
+      assert.equal(ctrl.isPorcelainMenuOpen(), false);
+      assert.equal(menu.hidden, true);
+      assert.equal(menu.classList.contains("is-visible"), false);
+      assert.equal(menu.classList.contains("is-above"), false);
+      assert.equal(trigger.classList.contains("is-open"), false);
+      assert.equal(trigger.getAttribute("aria-expanded"), "false");
+
+      // Opening near the bottom viewport edge flips the menu above the trigger
+      trigger["getBoundingClientRect"] = () => ({ left: 24, top: 730, bottom: 760 });
+      ctrl.openPorcelainMenu(trigger as never, [
+        { value: "my-fleet", label: "my-fleet", selected: true, onSelect: () => {} },
+      ]);
+      assert.equal(menu.classList.contains("is-visible"), true);
+      assert.equal(menu.classList.contains("is-above"), true);
+      assert.equal(menu.style["top"], "584px");
+      ctrl.closePorcelainMenu();
+      assert.equal(menu.classList.contains("is-above"), false);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("toggles visible, trigger-open, and above classes with styled .avp-* controls for #avatar-popover", () => {
+    const dom = installFakeDom([
+      "ui-menu",
+      "avatar-popover",
+      "avatar-trigger",
+      "history-popover",
+      "history-toggle-btn",
+      "notify-popover",
+      "notify-toggle-btn",
+      "bg-popover",
+    ]);
+    const prevWin = (globalThis as Record<string, unknown>)["window"];
+    try {
+      const trigger = dom.el("avatar-trigger") as unknown as Record<string, unknown> & {
+        classList: { contains: (c: string) => boolean };
+      };
+      const pop = dom.el("avatar-popover") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        style: Record<string, string>;
+        classList: { contains: (c: string) => boolean };
+      };
+      trigger["getBoundingClientRect"] = () => ({ left: 140, top: 120, bottom: 152 });
+      pop["getBoundingClientRect"] = () => ({ width: 284, height: 220 });
+      pop.hidden = true;
+      (globalThis as Record<string, unknown>)["window"] = { innerWidth: 1280, innerHeight: 800 };
+
+      const ctrl = createPopoversController({
+        page: { line: "my-fleet", queueSeat: null },
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+
+      assert.equal(ctrl.isAvatarPopoverOpen(), false);
+      ctrl.openAvatarPopover("orch", trigger as never);
+      assert.equal(ctrl.isAvatarPopoverOpen(), true);
+      assert.equal(pop.hidden, false);
+      assert.equal(pop.classList.contains("is-visible"), true);
+      assert.equal(pop.classList.contains("is-above"), false);
+      assert.equal(trigger.classList.contains("is-open"), true);
+      const nodes = dom.findAll(pop as never, () => true);
+      assert.ok(nodes.some((n) => n.className === "avp-skins"));
+      assert.ok(nodes.some((n) => n.className.startsWith("avp-skin")));
+      assert.ok(nodes.some((n) => n.className.startsWith("avp-chip")));
+
+      // Second activation on the same trigger toggles closed cleanly
+      ctrl.openAvatarPopover("orch", trigger as never);
+      assert.equal(ctrl.isAvatarPopoverOpen(), false);
+      assert.equal(pop.hidden, true);
+      assert.equal(pop.classList.contains("is-visible"), false);
+      assert.equal(trigger.classList.contains("is-open"), false);
+
+      // Opening near the bottom viewport edge flips above the trigger
+      trigger["getBoundingClientRect"] = () => ({ left: 140, top: 690, bottom: 722 });
+      ctrl.openAvatarPopover("orch", trigger as never);
+      assert.equal(pop.classList.contains("is-visible"), true);
+      assert.equal(pop.classList.contains("is-above"), true);
+      assert.equal(pop.style["top"], "462px");
+      ctrl.closeAvatarPopover();
+      assert.equal(pop.classList.contains("is-above"), false);
+      assert.equal(trigger.classList.contains("is-open"), false);
+    } finally {
+      if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
+      else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
   it("refreshes open porcelain menu in place without toggling it closed or reopening after close", () => {
     const dom = installFakeDom(["ui-menu", "line-picker-btn", "other-btn"]);
     const prevWin = (globalThis as Record<string, unknown>)["window"];
