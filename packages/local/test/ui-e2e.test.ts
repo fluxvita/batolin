@@ -4811,4 +4811,101 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("shows local-seat 24h summary in Seat Drawer, separates while free vs waited for a turn in Ops Stats, notes clamped 7d log horizon, and keeps collaborators unnamed (#897)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"orch\"]') !== null && document.querySelector('#territory-graph [data-seat=\"bench\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 1. Remote seat (`@bench` on `linux-box`) keeps `#drawer-stats-sec` hidden
+      await cdp.clickReal('#territory-graph [data-seat="bench"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await new Promise((r) => setTimeout(r, 120));
+      const remoteHidden = await cdp.eval<boolean>(
+        'document.getElementById("drawer-stats-sec")?.hidden ?? true',
+      );
+      assert.equal(remoteHidden, true, "remote seat must not show local-computer stats summary");
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 2. Local seat (`@copy` on `alice-laptop`) shows 1-row Last 24h summary and jumps to Ops -> Stats
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && !document.getElementById("drawer-stats-sec").hidden',
+      );
+      const drawerSummary = await cdp.eval<string>(
+        'document.getElementById("drawer-stats-sec")?.textContent ?? ""',
+      );
+      assert.ok(
+        drawerSummary.includes("Last 24h") &&
+          drawerSummary.includes("while free") &&
+          drawerSummary.includes("answered in"),
+        `expected 24h local-seat summary in drawer, got: ${drawerSummary}`,
+      );
+
+      await cdp.click("#drawer-open-stats-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-drawer").hidden && !document.getElementById("view-dev").hidden && document.querySelector("#stats-body .stats-table") !== null',
+      );
+      const fleetStats = await cdp.eval<{ scope: string; body: string }>(`(() => ({
+        scope: document.getElementById("stats-scope")?.textContent ?? "",
+        body: document.getElementById("stats-body")?.textContent ?? "",
+      }))()`);
+      assert.match(
+        fleetStats.scope,
+        /line my-fleet, the last 24 hours, seats on this computer · from /,
+      );
+      assert.ok(fleetStats.body.includes("While free"), fleetStats.body);
+      assert.ok(fleetStats.body.includes("Waited for a turn"), fleetStats.body);
+      assert.ok(fleetStats.body.includes("Answered in"), fleetStats.body);
+      assert.ok(
+        fleetStats.body.includes(
+          "while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along.",
+        ),
+        fleetStats.body,
+      );
+
+      // 3. Selecting 7d surfaces the clamped log retention horizon banner
+      await cdp.click('#stats-windows button[data-stats-win="7d"]');
+      await cdp.waitFor('document.querySelector("#stats-body .stats-kept-banner") !== null');
+      const keptBanner = await cdp.eval<string>(
+        'document.querySelector("#stats-body .stats-kept-banner")?.textContent ?? ""',
+      );
+      assert.match(keptBanner, /^The log goes back to .+ only: no more is counted\.$/);
+
+      // 4. Switching to shared `team-line` keeps collaborators' seats collapsed under `other people's seats`
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        '(document.getElementById("stats-scope")?.textContent ?? "").includes("line team-line") && document.querySelector(\'#stats-body [data-has-others="1"]\') !== null',
+      );
+      const teamBody = await cdp.eval<string>(
+        'document.getElementById("stats-body")?.textContent ?? ""',
+      );
+      assert.ok(teamBody.includes("other people's seats"), teamBody);
+      for (const foreignName of ["sam-core", "sam-review", "mia-web", "mia-qa", "mia-docs"]) {
+        assert.equal(
+          teamBody.includes(foreignName),
+          false,
+          `shared line Stats must never name foreign seat ${foreignName}`,
+        );
+      }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
