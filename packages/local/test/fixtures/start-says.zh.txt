@@ -124,12 +124,15 @@ several: 几台电脑一起用：batolin start --several
 
 # start --several
 ask: 要几台电脑一起用吗？
-ask_why: 中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+ask_why: 中枢把几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
 ask_later: 以后再设：batolin start --several
 not_now: 以后再说
 by_default: 默认
 start_hub: 在这台电脑上开一个中枢
 join_hub: 加入已经有的中枢
+your_own: 你自己的
+pair_hub: 别人给了我配对码
+join_theirs: 加入别人的
 which_shared: 你的几台电脑共享哪条 line？
 shared_why: line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
 on_hub: 已经在中枢上
@@ -144,6 +147,7 @@ no_keep: 不，还用 team
 type_address: 自己输入地址…
 address: 中枢的地址
 address_how: 照中枢那台电脑显示的写：<address>[:<port>]。下一步要比对核对码。
+code_tells: 配对码认得出是哪个中枢：选错了会拒绝，配对码不会发出去。
 which_line: 这台电脑参加哪条 line？
 which_lines: 这台电脑参加哪些 line？
 a_line: line 是一组互相发消息的会话，比如一个项目一条。
@@ -176,6 +180,7 @@ joined: 这台电脑已加入中枢
 part_in: 这台电脑参加了 team
 none_added: 没有加 line
 none_added_more: 没有再加：这台电脑参加着 team
+nothing_yet: 现在还没有可参加的 line。对方邀请你以后：batolin invite accept <line>
 any_time: 随时可以加：batolin device lines add <line>
 looking: 在局域网里找中枢…
 none_answered: 没有中枢回应
@@ -191,6 +196,7 @@ to_hub: 在这台电脑上开中枢
 to_share: 共享一条 line
 to_approve: 批准另一台电脑
 to_join: 让这台电脑加入中枢
+to_join_code: 用配对码加入
 to_take_part: 选要参加的 line
 no_hub: 中枢没有设好
 default_own: default 是每台电脑自己的，不共享

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
@@ -15,10 +19,13 @@ import {
 import { type Choice, Steps } from "../../src/cli/look.ts";
 import type { Language } from "../../src/cli/words/catalogue.ts";
 import { AdvisedError, type Client, RequestError } from "../../src/client.ts";
+import { certificateFingerprint } from "../../src/cloud/cloud-file.ts";
 import { prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { makeCertificate } from "../../src/hub/lan/certificate.ts";
 import { enableHub, hubDir, spawnHub } from "../../src/hub/lan/control.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { newSecretCode } from "../../src/hub/lan/secret-code.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { Sandbox } from "../helpers.ts";
@@ -94,7 +101,7 @@ const MEMBER: Cloud = {
 function rig(
   t: TestContext,
   script: [RegExp, unknown][],
-  o: { cloud?: Cloud; ask?: Ask; language?: Language } = {},
+  o: { cloud?: Cloud; ask?: Ask; language?: Language; invites?: object[] } = {},
 ) {
   const sb = new Sandbox(t);
   const language = o.language ?? "en";
@@ -105,7 +112,7 @@ function rig(
   const now = { cloud: o.cloud ?? NONE };
   const client = {
     request: async (op: string, params: Record<string, unknown> = {}) => {
-      if (op === "local.status") return { cloud: now.cloud };
+      if (op === "local.status") return { cloud: now.cloud, invites: o.invites };
       const r = o.ask?.(op === "cloud.control" ? String(params["operation"]) : op, params) ?? {};
       if (r instanceof Error) throw r;
       return r;
@@ -134,6 +141,32 @@ function rig(
     );
   const part = () => partOf(client, sb.home, ctx.signal);
   return { sb, stop, said: paper.text, emitted, ran, go, now, part, ...a };
+}
+
+/** What was said, its lines and what is drawn beside them made one. */
+const flat = (text: string) => text.replace(/[│\s]+/g, " ");
+
+/** A hub that only listens: a certificate of its own, and what is asked of it. */
+async function listening(t: TestContext) {
+  const own = makeCertificate("another hub");
+  const cert = new X509Certificate(own.der).toString();
+  const requests: string[] = [];
+  let connections = 0;
+  const server = createServer({ key: own.keyPem, cert, minVersion: "TLSv1.3" }, (q, a) => {
+    requests.push(`${q.method} ${q.url}`);
+    a.writeHead(500).end();
+  });
+  server.on("connection", () => {
+    connections += 1;
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const { port } = server.address() as AddressInfo;
+  return { port, requests, connections: () => connections };
 }
 
 describe("start's several-computers step", () => {
@@ -220,6 +253,100 @@ describe("start's several-computers step", () => {
     assert.equal((await none.go()).failed, false);
     assert.deepEqual(none.ran, []);
   });
+
+  // Fails if with somebody's pairing code the hub is not joined by it, or the code is not left to
+  // device join to ask; if what the owner can read, which that says, is said here too; if lines are
+  // asked about, or made the default one, after it; or if with no line yet it is not said what is
+  // waited for.
+  it("a pairing code: joined by it, nothing asked after", async (t) => {
+    const script: [RegExp, unknown][] = [
+      [/Several/, "Somebody gave me"],
+      [/Which hub/, "192.0.2.7"],
+    ];
+    const nearby = async () => [{ address: "192.0.2.7:7443", label: "192.0.2.7:7443  cert" }];
+    for (const [lines, says] of [
+      [[], /Nothing to take part in yet\. When you are invited: batolin invite accept <line>/],
+      [["theirs"], null],
+    ] as [string[], RegExp | null][]) {
+      const r = rig(t, script, { ask: () => [] });
+      const given: OptionValues[] = [];
+      const joins: SeveralDeps["run"] = async (_c, _command, values) => {
+        given.push(values);
+        r.now.cloud = { ...MEMBER, lines };
+        return 0;
+      };
+      const done = await r.go(joins, { nearby });
+      assert.deepEqual([done.failed, done.stopped, done.line], [false, null, null]);
+      assert.deepEqual(r.ran, ["device join 192.0.2.7:7443"]);
+      assert.deepEqual(given, [{ lan: true, pair: "-" }], "the code is asked by the command");
+      assert.doesNotMatch(r.said(), /Whoever runs this hub/);
+      if (says === null) assert.doesNotMatch(r.said(), /Nothing to take part in/);
+      else assert.match(flat(r.said()), says);
+      assert.deepEqual(r.left, []);
+    }
+  });
+
+  // Fails if the code goes to a hub it is not for, chosen by mistake: what comes to that one is
+  // looked at. Or if the code is written down, or shown, by the step.
+  it("a pairing code, and another hub: refused before the code is sent; kept nowhere", async (t) => {
+    const hub = await listening(t);
+    const { code, secret } = newSecretCode(certificateFingerprint(makeCertificate("theirs").der));
+    const r = rig(t, [
+      [/Several/, "Somebody gave me"],
+      [/address/, `127.0.0.1:${hub.port}`],
+    ]);
+    const written = new PassThrough();
+    let shown = "";
+    written.on("data", (d: Buffer) => {
+      shown += d.toString();
+    });
+    const real: SeveralDeps["run"] = (c, command, values, positionals) =>
+      command.run(
+        Object.assign(c, {
+          env: { BATOLIN_HOME: r.sb.home, PATH: "/usr/bin:/bin" },
+          ...{ stdin: Readable.from([]), stdout: written, stderr: written, json: false },
+          inHostSession: async () => false,
+          readStdin: async () => `${code}\n`,
+        }),
+        { values, positionals },
+      ) as Promise<number>;
+    const { failed, stopped } = await r.go(real);
+    assert.equal(failed, true);
+    assert.match(stopped?.[0] ?? "", /not the one this pairing code was made on: nothing was sent/);
+    assert.ok(hub.connections() > 0, "it was reached");
+    assert.deepEqual(hub.requests, [], "and asked nothing");
+    const files = readdirSync(r.sb.home, { recursive: true, withFileTypes: true })
+      .filter((f) => f.isFile())
+      .map((f) => readFileSync(join(f.parentPath, f.name), "latin1"));
+    for (const text of [shown, r.said(), ...r.emitted, ...(stopped ?? []), ...files]) {
+      assert.ok(!text.includes(secret) && !text.includes(code), "the code is nowhere");
+    }
+  });
+
+  // Fails if one who gives up at the address, or whose code is refused, is said to have joined, or
+  // is not told how to go on.
+  it("a pairing code: given up, or refused", async (t) => {
+    const up = rig(t, [
+      [/Several/, "Somebody gave me"],
+      [/address/, null],
+    ]);
+    const stopped = await up.go();
+    assert.deepEqual([stopped.failed, up.ran], [false, []]);
+    assert.deepEqual(stopped.stopped, [
+      "Stopped here",
+      "Not done: this computer joined with the pairing code",
+      "Go on: batolin start --several (only this: batolin device join --lan --pair -)",
+    ]);
+    const no = rig(t, [
+      [/Several/, "Somebody gave me"],
+      [/address/, "192.0.2.9"],
+    ]);
+    const refused = await no.go(async () => {
+      throw new RequestError({ code: "bad_credential", message: "not the hub it is for" });
+    });
+    assert.equal(refused.failed, true);
+    assert.equal(refused.stopped?.[0], "Stopped here: not the hub it is for");
+  });
 });
 
 describe("what the step asks and says, in both languages (0054)", () => {
@@ -296,7 +423,10 @@ describe("what the step asks and says, in both languages (0054)", () => {
   // (test/fixtures/start-several.*.txt; BATOLIN_TEST_WRITE=1 writes them anew). Or if a command it
   // runs is in another language than it is.
   it("each way through, as kept", async (t) => {
-    const team: Ask = (op) => (op === "line.available" ? [{ line: "team" }, { line: "lab" }] : {});
+    const both = ["team", "lab"].map((line) => ({ line, view: "owner" }));
+    const team: Ask = (op) => (op === "line.available" ? both : {});
+    const older: Ask = (op) =>
+      op === "line.available" ? new RequestError({ code: "unknown_op", message: "" }) : {};
     const nearby = async () => [{ address: "192.0.2.7:7443", label: "192.0.2.7:7443" }];
     const kept: string[][] = [];
     for (const language of ["en", "zh"] as const) {
@@ -335,6 +465,9 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("two lines", [["team", "lab"]], { ask: team, cloud: MEMBER }, joins);
       await go("a hub nearby, not joined", [2, 0], { ask: team }, undefined, { nearby });
       await go("no address", [2, ""], { ask: team });
+      await go("a pairing code: joined, no line yet", [3, "192.0.2.7"], { ask: () => [] }, joins);
+      await go("a pairing code: a hub nearby, not joined", [3, 0], {}, undefined, { nearby });
+      await go("a pairing code: given up at the address", [3, null], {});
       const left = (_: unknown, c: CommandContext) => c.emit({ state: "left" }, () => "");
       const member = { ask: team, cloud: { ...MEMBER, lines: [] } };
       await go("the lines not confirmed", [["team"]], member, left);
@@ -342,7 +475,8 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("not now", [0], {});
       await go("no hub here after all", [1], {});
       await go("given up at the lines", [2, "192.0.2.7", null], { ask: team }, joins);
-      await go("no line typed", [""], { cloud: MEMBER });
+      await go("an older hub: no line typed", [""], { ask: older, cloud: MEMBER });
+      await go("no line there yet", [], { ask: () => [], cloud: MEMBER });
       await go("in all of them", [], { ask: team, cloud: { ...MEMBER, lines: ["team", "lab"] } });
       const inOne = { ask: team, cloud: { ...MEMBER, lines: ["team"] } };
       await go("in one already, no other wanted", [[]], inOne);
@@ -350,8 +484,8 @@ describe("what the step asks and says, in both languages (0054)", () => {
         r.now.cloud = { ...MEMBER, lines: ["team", "lab"] };
         c.emit({ state: "confirmed" }, () => "");
       });
-      const older = { cloud: { ...MEMBER, lines: ["team"] } };
-      await go("in one already, the hub lists none", [""], older);
+      const oneThere = { ask: older, cloud: { ...MEMBER, lines: ["team"] } };
+      await go("in one already, an older hub", [""], oneThere);
       const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
       await go("a public cloud's", [], { cloud });
       // The hub's side: a real one, on loopback; the join and the computer it lets in are made up.
@@ -420,8 +554,8 @@ describe("what the step draws", () => {
   // compared and copied whole), if what a command said is not set apart by an empty line, or if the
   // default line's change is said twice (0049).
   it("a command's own lines apart, nothing beside them", async (t) => {
-    // `line` is all that is read, here as in 0.4.1: what a later hub says beside it is no matter.
-    const available = [{ line: "team", view: "collaborator", prefix: "bob-", later: {} }];
+    // `line` and `view` are all that is read: what a later hub says beside them is no matter.
+    const available = [{ line: "team", view: "owner", prefix: null, later: {} }];
     const r = rig(
       t,
       [
@@ -449,7 +583,7 @@ describe("what the step draws", () => {
   // Fails if what is left to do is not said right once a part is done, or what was done already is
   // said to have been done now.
   it("stopped after a part: what is done, what is not", async (t) => {
-    const ask: Ask = (op) => (op === "line.available" ? [{ line: "team" }] : {});
+    const ask: Ask = (op) => (op === "line.available" ? [{ line: "team", view: "owner" }] : {});
     const r = rig(t, [[/take part in/, null]], { ask, cloud: { ...MEMBER, lines: [] } });
     const { stopped, failed } = await r.go();
     assert.equal(failed, false);
@@ -560,7 +694,7 @@ describe("the lines a member takes part in", () => {
   // proposal, one confirmation), the current line is asked about for several, or with one chosen
   // it is not, or is changed against a no.
   it("chosen among the account's, none at first; one: made the current line", async (t) => {
-    const available = [{ line: "team" }, { line: "lab" }, { line: "old" }];
+    const available = ["team", "lab", "old"].map((line) => ({ line, view: "owner" }));
     const ask: Ask = (op) => (op === "line.available" ? available : {});
     const two = member(t, [[/take part in/, ["team", "lab"]]], ask, ["old"]);
     assert.equal((await two.go(confirms)).failed, false);
@@ -585,33 +719,85 @@ describe("the lines a member takes part in", () => {
     assert.deepEqual([all.asked, all.ran], [[], []]);
   });
 
-  // Fails if a hub that does not know line.available (an older one), or lists nothing, is a
-  // failure or a dead end, instead of the name being typed (or none); or if another error is
-  // taken for an older hub.
-  it("an older hub, or none listed: the name typed", async (t) => {
+  // Fails if a hub that does not know line.available (an older one) is a failure or a dead end,
+  // instead of the name being typed (or none); if a line that hub cannot say whose it is may be made
+  // the default one; or if another error is taken for an older hub.
+  it("an older hub: the name typed", async (t) => {
     const old = new RequestError({ code: "unknown_op", message: "unknown request" });
-    for (const answer of [old, []]) {
+    const ask: Ask = (op) => (op === "line.available" ? old : {});
+    const r = member(
+      t,
+      [
+        [/Which line does this computer/, "Bad Name"],
+        [/Which line does this computer/, "team"],
+      ],
+      ask,
+    );
+    assert.equal((await r.go(confirms)).failed, false);
+    assert.deepEqual(r.ran, ["device lines add team"]);
+    const none = member(t, [[/Which line does this/, ""]], ask);
+    assert.equal((await none.go(confirms)).failed, false);
+    assert.deepEqual(none.ran, []);
+    const off = new RequestError({ code: "offline", message: "the hub cannot be reached now" });
+    const gone = await member(t, [], (op) => (op === "line.available" ? off : {})).go(confirms);
+    assert.equal(gone.failed, true);
+  });
+
+  // Fails if one who joined by a pairing code, or anybody whose hub lists no line, is asked to type
+  // one there is not, is asked for the code again, or is not told what to do once invited.
+  it("none listed: nothing to type; how one is accepted, and added", async (t) => {
+    const r = member(t, [], (op) => (op === "line.available" ? [] : {}));
+    const { failed, stopped } = await r.go(confirms);
+    assert.deepEqual([failed, stopped, r.asked, r.ran], [false, null, [], []]);
+    assert.match(flat(r.said()), /When you are invited: batolin invite accept <line>/);
+    assert.match(flat(r.said()), /batolin device lines add <line> any time/);
+  });
+
+  // Fails if an invitation not answered (stopped at it, joining) is not what is told of when gone on
+  // with, or if a line is asked about all the same.
+  it("an invitation not answered: whose, and how to accept it; no line asked", async (t) => {
+    const invites = [{ line: "theirs", inviter: "lan:alice", prefix: "b-", expires: Date.now() }];
+    const ask: Ask = (op) => (op === "line.available" ? [{ line: "team", view: "owner" }] : {});
+    const r = rig(t, [], { ask, cloud: { ...MEMBER, lines: [] }, invites });
+    const { failed, stopped } = await r.go(confirms);
+    assert.deepEqual([failed, stopped, r.asked, r.ran], [false, null, [], []]);
+    assert.match(
+      flat(r.said()),
+      /lan:alice invites you to the line theirs, .*batolin invite accept/,
+    );
+  });
+
+  // Fails if another person's line, or one the hub does not say whose it is, may be made the default
+  // one: a command that names no line would go to them. Or if one of one's own that came to be only
+  // by taking part in it is taken for another's.
+  it("the default line: asked only for one's own, as it is after", async (t) => {
+    for (const [view, asks] of [
+      ["collaborator", false],
+      [undefined, false],
+      ["owner", true],
+    ] as const) {
+      const before = [{ line: "team" }];
+      let added = false;
       const r = member(
         t,
         [
-          [/Which line does this computer/, "Bad Name"],
-          [/Which line does this computer/, "team"],
-          [/default line/, "No"],
+          [/take part in/, ["team"]],
+          ...(asks ? [[/team your default line/, "Yes"] as [RegExp, unknown]] : []),
         ],
-        (op) => (op === "line.available" ? answer : {}),
+        (op) => {
+          if (op !== "line.available") return {};
+          return added && view !== undefined ? [{ line: "team", view }] : before;
+        },
       );
-      assert.equal((await r.go(confirms)).failed, false);
-      assert.deepEqual(r.ran, ["device lines add team"]);
-      const none = member(t, [[/Which line does this/, ""]], (op) =>
-        op === "line.available" ? answer : {},
-      );
-      assert.equal((await none.go(confirms)).failed, false);
-      assert.deepEqual(none.ran, []);
+      const adds: SeveralDeps["run"] = async (c) => {
+        added = true;
+        c.emit({ state: "confirmed" }, () => "");
+        return 0;
+      };
+      assert.equal((await r.go(adds)).failed, false);
+      const more = asks ? ["line use team"] : [];
+      assert.deepEqual([r.ran, r.left], [["device lines add team", ...more], []], `${view}`);
     }
-    const off = new RequestError({ code: "offline", message: "the hub cannot be reached now" });
-    const r = member(t, [], (op) => (op === "line.available" ? off : {}));
-    assert.equal((await r.go(confirms)).failed, true);
-    assert.deepEqual(r.asked, []);
   });
 });
 

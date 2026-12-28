@@ -48,7 +48,7 @@ export const deviceLines: Command = {
  * Whose each of the lines is that this account may take part in (5.11 `line.available`); a line not
  * in it, and all where it cannot be asked (the cloud, an older hub, no answer), is not known.
  */
-async function whoseLines(
+export async function whoseLines(
   ctx: CommandContext,
   client: Client,
   language: Language,

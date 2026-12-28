@@ -792,6 +792,8 @@ btl hub user add bob --line team
 btl device join --lan 192.168.1.20 --pair -
 ```
 
+也可以执行 `btl start --several`，选「Somebody gave me a pairing code」（别人给了我配对码）：它在附近找中枢，也可以输入你给的地址，后面都一样。
+
 它问配对码，再给这台电脑定一个新的 batolin 口令。然后显示你的邀请，问接不接受。直接回车是不接受：邀请还在，以后用 `btl invite accept team` 接受，用 `btl invite decline team` 谢绝。
 
 已经有一条自己的 line `team` 的电脑，不会因此参加。它会说明，并写出要执行什么：`btl device lines add team`。**执行之后，上面名字不以 `bob-` 开头的席位就不再是席位，等着它们的消息会丢掉。** 这条命令在要口令之前，会列出是哪几个、各有几条消息在等。
