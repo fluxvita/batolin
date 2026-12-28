@@ -17,7 +17,6 @@ import {
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
-import type { CloudNames } from "../cloud/names.ts";
 import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../launcher/driver.ts";
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
@@ -29,6 +28,7 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
+import type { NamesPort } from "./hubs.ts";
 import {
   JoinedSessions,
   type JoinPort,
@@ -2876,7 +2876,7 @@ export const REFUSAL_MS = 30_000;
 
 /** What claims and renames need of the control plane's names (cloud/names.ts CloudNames). */
 export type AdapterCloudNames = Pick<
-  CloudNames,
+  NamesPort,
   "isJoined" | "holds" | "named" | "register" | "locks"
 >;
 

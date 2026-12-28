@@ -5,6 +5,7 @@ import { CloudNames } from "../src/cloud/names.ts";
 import { CloudSubs } from "../src/cloud/subscriptions.ts";
 import type { CachedSubscription } from "../src/local/store/cloud-lines.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { byLine } from "./by-line.ts";
 import { code, GH, ok, world } from "./world.ts";
 
 // sub.add, sub.remove, sub.list and routing on a line on the cloud (5.0, 5.10): through the
@@ -52,7 +53,7 @@ async function joined(
   });
   const w = await world(t, rules, {
     cloudSubs: subs,
-    ...(o.cloudNames === true ? { cloudNames: names } : {}),
+    ...(o.cloudNames === true ? { cloudNames: byLine(names, lines as never, () => device) } : {}),
   });
   store = w.store;
   const join = () => {

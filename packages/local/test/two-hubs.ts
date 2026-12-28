@@ -1,0 +1,91 @@
+// One local store with two registrations (decision 0043), each with its real parts (hub-parts.ts),
+// for the tests of which hub a line is asked of. Their connections are the test's: what each hub is
+// asked is kept, and answered as the test says. There is no way to have two but here.
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import type { LinkParams } from "../src/cloud/cloud-link.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { hubParts } from "../src/local/hub-parts.ts";
+import { Hubs } from "../src/local/hubs.ts";
+import { ChangeSignal } from "../src/local/local-follow.ts";
+import { Store } from "../src/local/store/store.ts";
+import { Sandbox } from "./helpers.ts";
+
+type Reply = Record<string, unknown>;
+
+export interface TestHub {
+  hub: string;
+  /** This device's id there: another at each. */
+  device: string;
+  parts: ReturnType<typeof hubParts>;
+  /** Whether it is connected now. */
+  up: boolean;
+  /** What it was asked: `<op> <line>/<name>`. */
+  asked: string[];
+  answer: (op: string, params: Reply) => Reply;
+}
+
+export function twoHubs(
+  t: TestContext,
+  seats: { line: string; name: string }[] = [],
+  o: { only?: "first"; throughAlways?: boolean } = {},
+) {
+  const sb = new Sandbox(t);
+  const store = Store.open(sb.paths.store, { fullfsync: false });
+  t.after(() => store.close());
+  const config = { seats, wildcards: [] as { line: string; prefix: string; max_names: number }[] };
+  const logs: string[] = [];
+  const make = (hub: string, origin: string): TestHub => {
+    const dir = hub === "" ? sb.home : join(sb.home, "clouds", hub);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const device = deviceKey(dir).thumbprint;
+    writeCloudFile(dir, { origin, device_id: device, device_name: "box" });
+    const its = { hub, device, up: true, asked: [] as string[] } as TestHub;
+    its.answer = () => ({ ok: true, result: { holder: 1 } });
+    its.parts = hubParts({
+      ...{ hub, dir, home: sb.home, store },
+      config: { view: () => ({ config }) as never },
+      log: (l) => void logs.push(`${hub}: ${l}`),
+      signals: { onQuota: () => {} } as never,
+      accounts: () => [],
+      localChanges: new ChangeSignal(),
+      lineRemovedSink: { take: () => ({ own: false }), left: () => {} },
+      makeLink: (_: LinkParams) => ({
+        get state() {
+          return its.up ? ("connected" as const) : ("offline" as const);
+        },
+        ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
+        request: async (op: string, params: Reply) => {
+          its.asked.push(`${op} ${String(params["line"])}/${String(params["name"])}`);
+          return its.answer(op, params);
+        },
+      }),
+    });
+    its.parts.cloud.start();
+    t.after(() => its.parts.cloud.stop());
+    return its;
+  };
+  const a = make("", "https://a.example");
+  const b = make("second", "https://b.example");
+  const pick = (h: TestHub) => ({ ...h.parts, hub: h.hub });
+  const all = o.only === "first" ? ([pick(a)] as const) : ([pick(a), pick(b)] as const);
+  const hubs = new Hubs(all as never, store.cloudLines, {
+    throughAlways: o.throughAlways === true,
+  });
+  /** `line` is one of `h`'s, as pulled, with these seats on it by whose device they are. */
+  const joined = (h: TestHub, line: string, names: Record<string, string> = {}) => {
+    const lines = store.cloudLines.of(h.hub);
+    lines.setJoined([...lines.joined(), line]);
+    lines.put({
+      ...{ line, version: 1, retention_days: 14, rulesText: '{"version": 1}', rulesProblem: null },
+      names: Object.entries(names).map(([name, device]) => ({
+        ...{ kind: "seat" as const, name, device, holder: 7, device_name: null, user: null },
+      })) as never,
+      subscriptions: [],
+    });
+  };
+  return { sb, store, config, logs, a, b, hubs, joined };
+}
