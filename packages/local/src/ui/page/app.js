@@ -26,7 +26,7 @@ import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
-  normalizeLocalNotDelivered,
+  mergeLocalNotDelivered,
   parseForYouCounts,
 } from "./for-you.js";
 import {
@@ -1206,7 +1206,12 @@ function startBrowserApp() {
     page,
     ask,
     drawerCtrl,
-    onLocalStatus: applyLocalStatus,
+    onNotDelivered: (nextNotDelivered) => {
+      page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+      forYouCtrl.syncNotDeliveredExpiry();
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    },
     onNotifyQuestion: (item) => {
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
@@ -2356,7 +2361,7 @@ function startBrowserApp() {
       inbox: gov,
       forYouSupported: page.forYouSupported,
       forYouCounts: page.forYouCounts,
-      notDeliveredCount: normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"]).count,
+      notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
       priorityOverrides: page.priorityOverrides,

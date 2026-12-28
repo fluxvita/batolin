@@ -49,6 +49,7 @@ const WIRE_NAME_RE = /^[a-z0-9_-]{1,64}$/;
 const ND_MINUTE_MS = 60_000;
 const ND_HOUR_MS = 60 * ND_MINUTE_MS;
 const ND_DAY_MS = 24 * ND_HOUR_MS;
+export const NOT_DELIVERED_WINDOW_MS = ND_DAY_MS;
 
 /** @param {unknown} value @returns {value is string} */
 function isValidWireName(value) {
@@ -101,6 +102,7 @@ export function formatNotDeliveredAge(writtenIso, nowMs = Date.now()) {
  *   written: string,
  *   writtenMs: number,
  *   at: string,
+ *   atMs: number | null,
  *   why: string,
  *   whyText: string | null,
  *   body: string,
@@ -112,11 +114,14 @@ export function formatNotDeliveredAge(writtenIso, nowMs = Date.now()) {
  * Validates and normalizes `local.status.not_delivered` (#996), mirroring `cli/not-delivered.ts`:
  *   - Returns `{ count: 0, messages: [] }` when missing, malformed, or empty (including on older
  *     local processes that do not expose `not_delivered`).
+ *   - Drops entries whose `at` timestamp aged past the 24-hour window (`atMs < nowMs - 24h`) and
+ *     lowers `count` with them so a long-open page never keeps showing stale items.
  *   - Preserves rows with an unknown `why` from a newer local process (`whyText: null`).
  * @param {unknown} raw
+ * @param {number} [nowMs]
  * @returns {{ count: number, messages: NormalizedNotDeliveredItem[] }}
  */
-export function normalizeLocalNotDelivered(raw) {
+export function normalizeLocalNotDelivered(raw, nowMs = Date.now()) {
   if (raw === null || raw === undefined || typeof raw !== "object") {
     return { count: 0, messages: [] };
   }
@@ -131,6 +136,8 @@ export function normalizeLocalNotDelivered(raw) {
   ) {
     return { count: 0, messages: [] };
   }
+  const cutoffMs = nowMs - NOT_DELIVERED_WINDOW_MS;
+  let expiredCount = 0;
   /** @type {NormalizedNotDeliveredItem[]} */
   const messages = [];
   for (const entry of rawMessages) {
@@ -143,7 +150,13 @@ export function normalizeLocalNotDelivered(raw) {
     if (!isValidWireName(line) || !isValidWireName(seat) || Number.isNaN(writtenMs)) continue;
     const messageId = typeof rec["message_id"] === "string" ? rec["message_id"] : "";
     const rawAt = typeof rec["at"] === "string" ? rec["at"] : "";
-    const at = rawAt !== "" && !Number.isNaN(Date.parse(rawAt)) ? rawAt : "";
+    const parsedAtMs = rawAt !== "" ? Date.parse(rawAt) : Number.NaN;
+    const atMs = Number.isNaN(parsedAtMs) ? null : parsedAtMs;
+    const at = atMs !== null ? rawAt : "";
+    if (atMs !== null && atMs < cutoffMs) {
+      expiredCount += 1;
+      continue;
+    }
     const why = typeof rec["why"] === "string" ? rec["why"] : "";
     const whyText = Object.hasOwn(NOT_DELIVERED_REASONS, why)
       ? NOT_DELIVERED_REASONS[/** @type {keyof typeof NOT_DELIVERED_REASONS} */ (why)]
@@ -156,6 +169,7 @@ export function normalizeLocalNotDelivered(raw) {
       written,
       writtenMs,
       at,
+      atMs,
       why,
       whyText,
       body,
@@ -163,7 +177,28 @@ export function normalizeLocalNotDelivered(raw) {
     });
   }
   if (messages.length === 0) return { count: 0, messages: [] };
-  return { count: Math.max(count, messages.length), messages };
+  // `local.status.not_delivered.messages` holds the newest entries by `at`; once any listed entry
+  // ages past 24 hours, every older omitted overflow entry has aged out too.
+  const activeCount = expiredCount > 0 ? messages.length : Math.max(count, messages.length);
+  return { count: activeCount, messages };
+}
+
+/**
+ * Merges only `not_delivered` into `prevRaw` so an asynchronous `local.status` reply never
+ * overwrites fresher fields delivered by `local.follow` (such as `left_lines` or `ending_lines`).
+ * @param {Record<string, unknown> | null | undefined} prevRaw
+ * @param {unknown} nextNotDelivered
+ * @returns {Record<string, unknown>}
+ */
+export function mergeLocalNotDelivered(prevRaw, nextNotDelivered) {
+  const base =
+    prevRaw !== null && prevRaw !== undefined && typeof prevRaw === "object" ? { ...prevRaw } : {};
+  if (nextNotDelivered === undefined) {
+    delete base["not_delivered"];
+  } else {
+    base["not_delivered"] = nextNotDelivered;
+  }
+  return base;
 }
 
 /**
@@ -601,14 +636,16 @@ export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
  *   maxWaitingPages?: number,
  *   sentPollMs?: number,
  *   sentPollMaxMs?: number,
+ *   now?: () => number,
  *   onNotifyQuestion?: (item: ForYouItem) => void,
- *   onLocalStatus?: (raw: Record<string, unknown>) => void,
+ *   onNotDelivered?: (nextNotDelivered: unknown) => void,
  *   draw: () => void,
  * }} deps
  */
 export function createForYouController(deps) {
   const doc = deps.doc ?? document;
   const { page, drawerCtrl } = deps;
+  const nowFn = deps.now ?? Date.now;
   const maxWaitingPages = Math.max(1, deps.maxWaitingPages ?? 20);
   const SENT_POLL_MIN_MS = Math.max(10, deps.sentPollMs ?? 1500);
   const SENT_POLL_MAX_MS = Math.max(SENT_POLL_MIN_MS, deps.sentPollMaxMs ?? 30_000);
@@ -761,6 +798,9 @@ export function createForYouController(deps) {
   let ndRefreshQueued = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let ndRefreshTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let ndExpiryTimer = null;
+  let ndExpiryTargetMs = 0;
   /** @type {Set<string>} */
   const seenQuestionIds = new Set();
   let questionsSeeded = false;
@@ -1163,9 +1203,68 @@ export function createForYouController(deps) {
     }
   }
 
+  function clearNotDeliveredExpiryTimer() {
+    if (ndExpiryTimer !== null) {
+      clearTimeout(ndExpiryTimer);
+      ndExpiryTimer = null;
+    }
+    ndExpiryTargetMs = 0;
+  }
+
+  /**
+   * Computes the current active (<=24h by `at`) `not_delivered` count and arms a single timer for
+   * the soonest item expiry so an idle page drops expired rows and lowers counts automatically.
+   * @param {number} [nowMs]
+   * @returns {number}
+   */
+  function syncNotDeliveredExpiry(nowMs = nowFn()) {
+    if (!page.forYouSupported) {
+      clearNotDeliveredExpiryTimer();
+      return 0;
+    }
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
+    if (nd.count === 0 || nd.messages.length === 0) {
+      clearNotDeliveredExpiryTimer();
+      return 0;
+    }
+    let soonest = Number.POSITIVE_INFINITY;
+    for (const item of nd.messages) {
+      if (item.atMs !== null) {
+        const exp = item.atMs + NOT_DELIVERED_WINDOW_MS;
+        if (exp < soonest) soonest = exp;
+      }
+    }
+    if (!Number.isFinite(soonest)) {
+      clearNotDeliveredExpiryTimer();
+      return nd.count;
+    }
+    if (ndExpiryTimer === null || soonest !== ndExpiryTargetMs) {
+      clearNotDeliveredExpiryTimer();
+      ndExpiryTargetMs = soonest;
+      const delay = Math.min(60_000, Math.max(20, soonest - nowMs + 25));
+      ndExpiryTimer = setTimeout(() => {
+        ndExpiryTimer = null;
+        ndExpiryTargetMs = 0;
+        const currentNow = nowFn();
+        const latest = normalizeLocalNotDelivered(
+          page.localRawStatus?.["not_delivered"],
+          currentNow,
+        );
+        if (latest.count > latest.messages.length && page.connected !== false) {
+          void refreshNotDelivered();
+        }
+        render();
+        deps.draw();
+      }, delay);
+      /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (ndExpiryTimer))?.unref?.();
+    }
+    return nd.count;
+  }
+
   /**
    * Re-queries `local.status` to refresh `not_delivered` (`local.follow` does not push it, #996).
-   * Single in-flight coalescing ensures bursts of seat/log events issue at most one follow-up call.
+   * Single in-flight coalescing ensures bursts of seat/log events issue at most one follow-up call,
+   * and only `not_delivered` is merged so newer `local.follow` fields are never overwritten.
    */
   async function refreshNotDelivered() {
     if (!page.forYouSupported || page.connected === false) return;
@@ -1184,11 +1283,15 @@ export function createForYouController(deps) {
           res = null;
         }
         if (res?.ok && res.result !== null && typeof res.result === "object") {
-          const nextRaw = /** @type {Record<string, unknown>} */ (res.result);
-          if (typeof deps.onLocalStatus === "function") {
-            deps.onLocalStatus(nextRaw);
+          const reply = /** @type {Record<string, unknown>} */ (res.result);
+          const nextNotDelivered = Object.hasOwn(reply, "not_delivered")
+            ? reply["not_delivered"]
+            : undefined;
+          if (typeof deps.onNotDelivered === "function") {
+            deps.onNotDelivered(nextNotDelivered);
           } else {
-            page.localRawStatus = nextRaw;
+            page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+            syncNotDeliveredExpiry();
             render();
             deps.draw();
           }
@@ -1784,7 +1887,7 @@ export function createForYouController(deps) {
           .join(";"),
       )
       .join("|");
-    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"]);
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
     const ndSig = `${nd.count}:${ndExpanded ? 1 : 0}:${nd.messages
       .map((m) => `${m.messageId}:${m.line}:${m.seat}:${m.written}:${m.at}:${m.why}:${m.snippet}`)
       .join(",")}`;
@@ -1820,6 +1923,7 @@ export function createForYouController(deps) {
   function render(opts = {}) {
     if (!page.forYouSupported) {
       stopOutcomePoll();
+      clearNotDeliveredExpiryTimer();
       mountedSentNotes.clear();
       rootEl.hidden = true;
       rootEl.replaceChildren();
@@ -1842,7 +1946,8 @@ export function createForYouController(deps) {
       }
     }
 
-    const nowMs = Date.now();
+    const nowMs = nowFn();
+    syncNotDeliveredExpiry(nowMs);
     const groups = sortAndFoldForYouItems(itemsById.values(), { waitingOnly });
     const owned = newMsgOpen
       ? collectOwnedSeatsAcrossLines(
@@ -2113,7 +2218,7 @@ export function createForYouController(deps) {
       rootEl.append(box);
     }
 
-    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"]);
+    const nd = normalizeLocalNotDelivered(page.localRawStatus?.["not_delivered"], nowMs);
     if (nd.count > 0 && nd.messages.length > 0) {
       const ndSec = doc.createElement("div");
       ndSec.id = "fy-not-delivered";
@@ -2526,6 +2631,7 @@ export function createForYouController(deps) {
     refreshInbox,
     refreshNotDelivered,
     scheduleNotDeliveredRefresh,
+    syncNotDeliveredExpiry,
     loadMore,
     markMessages,
     openNewMessage,

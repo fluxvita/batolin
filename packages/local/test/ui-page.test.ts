@@ -139,8 +139,10 @@ import {
   formatForYouQuestionNotification,
   formatNotDeliveredAge,
   formatNotDeliveredFirstLine,
+  mergeLocalNotDelivered,
   NOT_DELIVERED_REASONS,
   NOT_DELIVERED_SHOWN_DEFAULT,
+  NOT_DELIVERED_WINDOW_MS,
   normalizeLocalNotDelivered,
   normalizePersonInboxPage,
   parseForYouCounts,
@@ -12913,38 +12915,41 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(formatNotDeliveredAge("2026-12-27T10:00:00.000Z", baseNow), "2 h");
       assert.equal(formatNotDeliveredAge("2026-12-24T12:00:00.000Z", baseNow), "3 d");
 
-      const parsed = normalizeLocalNotDelivered({
-        count: 3,
-        messages: [
-          {
-            message_id: "01JFND1",
-            line: "my-fleet",
-            seat: "gone-seat",
-            written: "2026-12-27T11:45:00.000Z",
-            at: "2026-12-27T11:50:00.000Z",
-            why: "seat_gone",
-            body: "hello\nworld",
-          },
-          {
-            message_id: "01JFND2",
-            line: "team-line",
-            seat: "future-seat",
-            written: "2026-12-27T11:30:00.000Z",
-            at: "2026-12-27T11:31:00.000Z",
-            why: "future_reason_v9",
-            body: "still shown without reason",
-          },
-          {
-            message_id: "01JFBAD",
-            line: "BAD LINE!",
-            seat: "ok",
-            written: "2026-12-27T11:00:00.000Z",
-            at: "2026-12-27T11:01:00.000Z",
-            why: "refused",
-            body: "rejected invalid wire name",
-          },
-        ],
-      });
+      const parsed = normalizeLocalNotDelivered(
+        {
+          count: 3,
+          messages: [
+            {
+              message_id: "01JFND1",
+              line: "my-fleet",
+              seat: "gone-seat",
+              written: "2026-12-27T11:45:00.000Z",
+              at: "2026-12-27T11:50:00.000Z",
+              why: "seat_gone",
+              body: "hello\nworld",
+            },
+            {
+              message_id: "01JFND2",
+              line: "team-line",
+              seat: "future-seat",
+              written: "2026-12-27T11:30:00.000Z",
+              at: "2026-12-27T11:31:00.000Z",
+              why: "future_reason_v9",
+              body: "still shown without reason",
+            },
+            {
+              message_id: "01JFBAD",
+              line: "BAD LINE!",
+              seat: "ok",
+              written: "2026-12-27T11:00:00.000Z",
+              at: "2026-12-27T11:01:00.000Z",
+              why: "refused",
+              body: "rejected invalid wire name",
+            },
+          ],
+        },
+        baseNow,
+      );
       assert.equal(parsed.count, 3);
       assert.equal(parsed.messages.length, 2);
       assert.equal(parsed.messages[0]?.whyText, NOT_DELIVERED_REASONS.seat_gone);
@@ -12954,6 +12959,79 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         null,
         "unknown future why omits reason text while keeping the row",
       );
+
+      // Entries whose `at` is older than 24h are dropped and lower `count` with them
+      const aged = normalizeLocalNotDelivered(
+        {
+          count: 5,
+          messages: [
+            {
+              message_id: "01JFFRESH",
+              line: "my-fleet",
+              seat: "fresh",
+              written: new Date(baseNow - 25 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS + 60_000).toISOString(),
+              why: "too_long",
+              body: "given up 23h59m ago",
+            },
+            {
+              message_id: "01JFOLD",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1_000).toISOString(),
+              why: "seat_gone",
+              body: "given up 24h01s ago",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.equal(aged.count, 1, "expired item and older overflow drop out of count");
+      assert.equal(aged.messages.length, 1);
+      assert.equal(aged.messages[0]?.messageId, "01JFFRESH");
+
+      const allExpired = normalizeLocalNotDelivered(
+        {
+          count: 1,
+          messages: [
+            {
+              message_id: "01JFOLD2",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1).toISOString(),
+              why: "seat_gone",
+              body: "expired",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.deepEqual(allExpired, { count: 0, messages: [] });
+
+      // mergeLocalNotDelivered updates only `not_delivered` without overwriting other fields
+      const merged = mergeLocalNotDelivered(
+        {
+          current_line: "my-fleet",
+          left_lines: [{ line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" }],
+          ending_lines: [{ line: "old-line", at: "2026-12-27T11:50:00.000Z" }],
+          not_delivered: { count: 0, messages: [] },
+        },
+        { count: 1, messages: [] },
+      );
+      assert.equal(merged["current_line"], "my-fleet");
+      assert.deepEqual(merged["left_lines"], [
+        { line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" },
+      ]);
+      assert.deepEqual(merged["ending_lines"], [
+        { line: "old-line", at: "2026-12-27T11:50:00.000Z" },
+      ]);
+      assert.deepEqual(merged["not_delivered"], { count: 1, messages: [] });
+
+      const removedField = mergeLocalNotDelivered(merged, undefined);
+      assert.equal(Object.hasOwn(removedField, "not_delivered"), false);
+      assert.equal(removedField["current_line"], "my-fleet");
     });
 
     it("renders real SQLite local.status.not_delivered inside For you (even with empty inbox), folds >3, shows log overflow, and refreshes on demand (#996)", async (t) => {
@@ -13018,8 +13096,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           doc: dom.doc as never,
           page: pageState,
           ask: ask as never,
-          onLocalStatus: (raw) => {
-            pageState["localRawStatus"] = raw;
+          onNotDelivered: (nextNotDelivered) => {
+            pageState["localRawStatus"] = mergeLocalNotDelivered(
+              pageState["localRawStatus"] as Record<string, unknown>,
+              nextNotDelivered,
+            );
+            fyCtrl.syncNotDeliveredExpiry();
             fyCtrl.render();
           },
           drawerCtrl: {
@@ -13271,6 +13353,170 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(overflowRows.length, 20);
         const moreNote = dom.findAll(overflowBox, (n) => n.className.includes("fy-nd-more"))[0];
         assert.equal(moreNote?.textContent, "and 5 more: batolin log");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("expires not_delivered entries automatically after 24h by `at` and preserves newer local.follow fields across refreshNotDelivered (#996)", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
+      try {
+        let fakeNow = Date.parse("2026-12-28T12:00:00.000Z");
+        let drawCalls = 0;
+        let releaseLocalStatus!: (v: unknown) => void;
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "default",
+          current: "default",
+          me: "alice",
+          localDevice: "this",
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          localRawStatus: {
+            current_line: "default",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 2,
+              messages: [
+                {
+                  message_id: "01JFSTAY",
+                  line: "my-fleet",
+                  seat: "fresh",
+                  written: new Date(fakeNow - 3600_000).toISOString(),
+                  at: new Date(fakeNow - 1800_000).toISOString(),
+                  why: "seat_gone",
+                  body: "stays within 24h",
+                },
+                {
+                  message_id: "01JFSOON",
+                  line: "my-fleet",
+                  seat: "expiring",
+                  written: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS - 60_000).toISOString(),
+                  at: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS + 15).toISOString(),
+                  why: "too_long",
+                  body: "expires in 15ms",
+                },
+              ],
+            },
+          },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          allLines: new Map(),
+          lineOrder: ["default"],
+        };
+
+        const fyCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          now: () => fakeNow,
+          ask: (async (opName: string) => {
+            if (opName === "local.status") {
+              return await new Promise((resolve) => {
+                releaseLocalStatus = resolve;
+              });
+            }
+            return { ok: true, result: { messages: [], next: null } };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "queued", text: "" }),
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: null,
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          draw: () => {
+            drawCalls += 1;
+          },
+        });
+
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 2);
+        const beforeTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(beforeTitle, "In the last 24 hours, 2 messages you wrote did not get there:");
+
+        // Advance clock past 24h for `01JFSOON` and let the scheduled expiry timer fire
+        fakeNow += 50;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.ok(drawCalls >= 1, "expiry timer triggers redraw to update top-bar pill too");
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
+        const afterOneTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(afterOneTitle, "In the last 24 hours, 1 message you wrote did not get there:");
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-row").length,
+          1,
+        );
+
+        // Advance clock past 24h for the remaining entry -> count drops to 0 and section disappears
+        fakeNow += NOT_DELIVERED_WINDOW_MS;
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 0);
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+          "not_delivered section disappears once all items age past 24h",
+        );
+
+        // Start refreshNotDelivered(), then receive a fresher local.follow update while in flight:
+        // resolving the older local.status reply must merge ONLY `not_delivered`!
+        const refreshTask = fyCtrl.refreshNotDelivered();
+        pageState["localRawStatus"] = {
+          ...(pageState["localRawStatus"] as Record<string, unknown>),
+          current_line: "team-line",
+          left_lines: [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          ending_lines: [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+        };
+        releaseLocalStatus({
+          ok: true,
+          result: {
+            current_line: "stale-line",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 1,
+              messages: [
+                {
+                  message_id: "01JFMERGED",
+                  line: "my-fleet",
+                  seat: "gone",
+                  written: new Date(fakeNow - 5_000).toISOString(),
+                  at: new Date(fakeNow - 1_000).toISOString(),
+                  why: "seat_gone",
+                  body: "merged safely",
+                },
+              ],
+            },
+          },
+        });
+        await refreshTask;
+
+        const finalLocal = pageState["localRawStatus"] as Record<string, unknown>;
+        assert.equal(finalLocal["current_line"], "team-line", "fresher current_line preserved");
+        assert.deepEqual(
+          finalLocal["left_lines"],
+          [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow left_lines must not be clobbered by stale local.status reply",
+        );
+        assert.deepEqual(
+          finalLocal["ending_lines"],
+          [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow ending_lines must not be clobbered by stale local.status reply",
+        );
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
       } finally {
         dom.restore();
       }
