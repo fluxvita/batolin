@@ -836,7 +836,6 @@ export class LocalProcess {
         : new PersonNotices({
             store,
             link: () => this.cloud,
-            home: this.paths.home,
             budget: () => queries.pageBudget(),
           });
     this.delivery =

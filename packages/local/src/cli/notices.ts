@@ -269,12 +269,19 @@ export function noticesText(
   return `${own}batolin: !! ${from}\n${lines}batolin: !! ${notYou(upstream, language)}\n`;
 }
 
+export interface PutAway {
+  time: string;
+  text: string;
+  advice?: string;
+}
+
 /** For how long doctor says of a notice that it was put away on the page (4.13, initial value). */
 const PUT_AWAY_SHOWN_S = 7 * 24 * 3600;
 
 /**
  * The notices of the person's own account put away on the page of late, for doctor (4.13), newest
- * first: `time` and `text`. A session that can work the browser can put one away: it is seen here.
+ * first: `time` and `text`, and with the last that does not say it itself, what to do if it was not
+ * them (`advice`). A session that can work the browser can put one away: it is seen here.
  * None from a local process that does not know them, or for a session.
  */
 export async function putAwayOfLate(
@@ -283,8 +290,9 @@ export async function putAwayOfLate(
   upstream: Upstream,
   language: Language,
   now = Date.now() / 1000,
-): Promise<{ time: string; text: string }[]> {
-  const out: { time: string; text: string }[] = [];
+): Promise<PutAway[]> {
+  const out: PutAway[] = [];
+  let last: PutAway | null = null;
   let before: string | null = null;
   do {
     let page: Record<string, unknown>;
@@ -296,16 +304,20 @@ export async function putAwayOfLate(
       )) as Record<string, unknown>;
     } catch (err) {
       const none = ["unknown_op", "not_allowed"];
-      if (err instanceof RequestError && none.includes(err.code)) return out;
+      if (err instanceof RequestError && none.includes(err.code)) break;
       throw err;
     }
     for (const n of page["notices"] as Record<string, unknown>[]) {
       const at = n["put_away_at"];
       if (typeof at !== "number" || now - at > PUT_AWAY_SHOWN_S || !ofOwnAccount(n)) continue;
-      out.push({ time: when(at), text: noticeText(n, upstream, language) });
+      const one: PutAway = { time: when(at), text: noticeText(n, upstream, language) };
+      out.push(one);
+      // Those of another hub say what to do about it.
+      if (!plain(n["action"]).startsWith("hub.")) last = one;
     }
     before = page["next"] as string | null;
   } while (before !== null);
+  if (last !== null) last.advice = notYou(upstream, language);
   return out;
 }
 

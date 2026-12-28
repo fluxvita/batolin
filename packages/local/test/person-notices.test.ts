@@ -9,7 +9,7 @@ import { createConfirmKey } from "../src/confirm-key.ts";
 import { thumbprint } from "../src/hub/jws.ts";
 import { DISMISS_MAX, type ListedNotice, NOTICES_MAX } from "../src/local/person-notices.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
-import { APPROVAL_RETENTION_MS, type Notice } from "../src/local/store/cloud-notices.ts";
+import { NOTICE_RETENTION_MS, type Notice } from "../src/local/store/cloud-notices.ts";
 import { NOTICE_IDS_INDEX } from "../src/local/store/schema.ts";
 import { Store } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
@@ -150,8 +150,9 @@ describe("notice.list", () => {
     assert.equal((await r.status()).waiting, 0);
   });
 
-  // Fails if what was done on this computer is news on the page (the terminal leaves it out), or
-  // is counted and then not there; or if another's key, or a key made anew, is left out.
+  // Fails if a device approved on this computer is listed or counted; or if, this computer's own
+  // first key left out by who shows them, as in the terminal, what is there is not what the
+  // terminal says.
   it("not what was done here", async (t) => {
     const r = await rig(t);
     const own = thumbprint(createConfirmKey(r.w.sb.home, "correct horse battery"));
@@ -171,20 +172,15 @@ describe("notice.list", () => {
     const listed = (await r.page({ said: true })).notices;
     assert.deepEqual(
       listed.map((x) => x.at - 1_765_000_000),
-      [4, 3],
+      [4, 3, 2],
     );
-    assert.equal((await r.status()).waiting, 2);
-    // The same as the command line leaves out.
+    assert.equal((await r.status()).waiting, 3);
+    const shown = (l: unknown) =>
+      worthTelling(l as Record<string, unknown>[], r.w.sb.home, async () => DEVICE);
     const given = helloNotices(r.cloudNotices, DEVICE)?.fields.cloud_notices ?? [];
-    const told = await worthTelling(
-      given as unknown as Record<string, unknown>[],
-      r.w.sb.home,
-      async () => DEVICE,
-    );
-    assert.deepEqual(
-      told.map((x) => x["at"]).reverse(),
-      listed.map((x) => x.at),
-    );
+    const times = async (l: unknown) => (await shown(l)).map((x) => x["at"]);
+    assert.deepEqual((await times(given)).reverse(), await times(listed));
+    assert.equal((await times(listed)).length, 2);
   });
 
   // Fails if a page misses one or gives one twice, also when the last of a page is put away
@@ -377,6 +373,7 @@ describe("put away of late, for doctor", () => {
     const said = await late();
     assert.equal(said.length, 1);
     assert.match(said[0]?.text ?? "", /box/);
+    assert.match(said[0]?.advice ?? "", /^if this was not you/);
     const day = 24 * 3600;
     assert.equal((await late(Date.now() / 1000 + 6 * day)).length, 1);
     assert.deepEqual(await late(Date.now() / 1000 + 8 * day), []);
@@ -384,6 +381,39 @@ describe("put away of late, for doctor", () => {
 });
 
 describe("the store that has them", () => {
+  // Fails if a computer approved here turns up as news when the approval is forgotten: the notice
+  // came a moment after it, and sweep() has not come by. Or if one of others is over too soon.
+  it("over after 90 days, and the approval not before", (t) => {
+    let now = 1_800_000_000_000;
+    const store = Store.open(new Sandbox(t).paths.store, { fullfsync: false, now: () => now });
+    t.after(() => store.close());
+    const { cloudNotices: c } = store;
+    const [device, key, proposal] = ["L".repeat(43), "K".repeat(43), "P".repeat(22)];
+    c.recordApproval(proposal, { device, confirmKey: key });
+    now += 2_000;
+    const added = { device_name: "laptop", method: "device_code" };
+    c.keep(DEVICE, n(1, "device.added", { ...added, device_id: device, proposal_id: proposal }));
+    c.keep(DEVICE, n(2));
+    const told = () => {
+      const given = (helloNotices(c, DEVICE)?.fields.cloud_notices ?? []) as { at: number }[];
+      const news = given.filter((x) => (x as { approved_here?: true }).approved_here !== true);
+      const listed = c.all(DEVICE).filter((x) => !c.approvedHere(x));
+      assert.deepEqual(
+        news.map((x) => x.at),
+        listed.map((x) => x.at),
+      );
+      return news.map((x) => x.at - 1_765_000_000);
+    };
+    const start = now;
+    for (const [after, there] of [
+      ...[[0, [2]] as const, [NOTICE_RETENTION_MS - 1_000, [2]] as const],
+      ...[[NOTICE_RETENTION_MS - 1, [2]] as const, [NOTICE_RETENTION_MS + 60_000, []] as const],
+    ]) {
+      now = start + after;
+      assert.deepEqual(told(), there, `${after} ms after`);
+    }
+  });
+
   // Fails if what is said a second time, by whoever comes later, changes when it was said first.
   it("said once: when, and how, stay", (t) => {
     let now = 1_800_000_000_000;
@@ -403,7 +433,7 @@ describe("the store that has them", () => {
   });
 
   // Fails if, once upgraded, one that was said is not, or the other way round, or one has no id or
-  // another's; or if an approval made here is forgotten before the notice of it.
+  // another's.
   it("upgraded: said stays said, and each has an id", (t) => {
     const sb = new Sandbox(t);
     Store.open(sb.paths.store, { fullfsync: false }).close();
@@ -431,6 +461,5 @@ describe("the store that has them", () => {
       all.map((x) => [x.seq, x.shown_at]),
       [4, 3, 2, 1, 4, 3, 2, 1].map((s) => [s, s % 2 === 0 ? now : null]),
     );
-    assert.ok(APPROVAL_RETENTION_MS >= 90 * 24 * 3600_000);
   });
 });

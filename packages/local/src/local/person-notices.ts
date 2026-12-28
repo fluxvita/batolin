@@ -9,13 +9,9 @@
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLink } from "../cloud/cloud-link.ts";
 import { followedNotice, givenNotice, type HelloNotice } from "../cloud/notices.ts";
-import { theRegistration } from "../cloud/registrations.ts";
-import { readConfirmKey } from "../confirm-key.ts";
-import { thumbprint } from "../hub/jws.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext } from "./connections.ts";
 import { count } from "./queries.ts";
-import type { KeptNotice } from "./store/cloud-notices.ts";
 import type { Store } from "./store/store.ts";
 
 /** Notices a page of notice.list gives (4.14): unless asked otherwise, and at most. */
@@ -46,8 +42,6 @@ export interface PersonNoticesOptions {
   store: Store;
   /** The link to the hub; null: none. */
   link(): Pick<CloudLink, "deviceId" | "status" | "hubFollowedSeen"> | null;
-  /** The data directory, for this device's own confirm key. */
-  home: string;
   /** How many bytes of notices a page takes at most (the frame's limit). */
   budget(): number;
 }
@@ -138,7 +132,11 @@ export class PersonNotices {
     if (link === null || device === null) return [];
     const { cloudNotices } = this.o.store;
     const kept = said ? cloudNotices.all(device) : cloudNotices.unshown(device).reverse();
-    const entries = this.others(kept, device).map(
+    // A device approved right here, say, is left out (5.11). This device's own first confirm key is
+    // not: whoever shows the notices leaves it out (cli/notices.ts worthTelling), by the key's file,
+    // which the local process does not read.
+    const others = kept.filter((n) => !cloudNotices.approvedHere(n));
+    const entries = others.map(
       (n): Entry => ({
         ...{ id: n.id, said: n.shown_at !== null, came: n.received_at },
         given: () => ({
@@ -162,28 +160,5 @@ export class PersonNotices {
     };
     const after = entries.findIndex((e) => e.came <= came);
     return entries.toSpliced(after === -1 ? entries.length : after, 0, own);
-  }
-
-  /** Without what was done on this device (5.11), as the command line leaves it out. */
-  private others(kept: KeptNotice[], device: string): KeptNotice[] {
-    let own: string | null | undefined;
-    return kept.filter((n) => {
-      if (this.o.store.cloudNotices.approvedHere(n)) return false;
-      if (n.event !== "confirm_key.added" || n.key?.first !== true) return true;
-      if (n.key.device_id !== device) return true;
-      own ??= this.ownKey();
-      return own === null || n.key.key !== own;
-    });
-  }
-
-  /** The thumbprint of this device's confirm key: of the file, its public key and no more. */
-  private ownKey(): string | null {
-    try {
-      const file = readConfirmKey(theRegistration(this.o.home).dir);
-      return file === null ? null : thumbprint(file.public_jwk);
-    } catch {
-      // Not to be read: the notice is told.
-      return null;
-    }
   }
 }

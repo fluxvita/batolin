@@ -154,10 +154,10 @@ export interface KeptNotice extends Notice {
 export const NOTICE_RETENTION_MS = 90 * 24 * 3600 * 1000;
 
 /**
- * How long an approval made on this device is remembered (5.11): as long as the notices of it, or
- * one not said would turn up as news once the approval was forgotten.
+ * How long an approval made on this device is remembered (5.11): longer than the notices of it,
+ * which come after it, or one not said would turn up as news once the approval was forgotten.
  */
-export const APPROVAL_RETENTION_MS = NOTICE_RETENTION_MS;
+export const APPROVAL_RETENTION_MS = NOTICE_RETENTION_MS + 24 * 3600 * 1000;
 
 /** 2^62, as SQL reads it: farther from 0 than any seq (2^53 at most) in either direction. */
 const FAR = "4611686018427387904";
@@ -192,11 +192,12 @@ export class CloudNotices {
          ON CONFLICT (device_id) DO UPDATE SET acked = MAX(acked, excluded.acked)`,
       ),
       unshown: db.prepare(
-        "SELECT * FROM cloud_notices WHERE device_id = ? AND shown_at IS NULL ORDER BY seq",
+        `SELECT * FROM cloud_notices WHERE device_id = ? AND shown_at IS NULL AND received_at >= ?
+         ORDER BY seq`,
       ),
       // Newest first; not the placeholders.
       all: db.prepare(
-        `SELECT * FROM cloud_notices WHERE device_id = ? AND event <> 'invalid'
+        `SELECT * FROM cloud_notices WHERE device_id = ? AND event <> 'invalid' AND received_at >= ?
          ORDER BY received_at DESC, seq DESC`,
       ),
       markShown: db.prepare(
@@ -371,14 +372,21 @@ export class CloudNotices {
     this.st("setAcked").run(deviceId, seq);
   }
 
+  /** What came before this is over, also while sweep() has not come by yet. */
+  private oldest(): number {
+    return this.now() - NOTICE_RETENTION_MS;
+  }
+
   /** The notices of `deviceId` not shown yet, oldest first. */
   unshown(deviceId: string): KeptNotice[] {
-    return (this.st("unshown").all(deviceId) as Record<string, unknown>[]).map(toKept);
+    return (this.st("unshown").all(deviceId, this.oldest()) as Record<string, unknown>[]).map(
+      toKept,
+    );
   }
 
   /** Every notice of `deviceId` kept, newest first, said or not. */
   all(deviceId: string): KeptNotice[] {
-    return (this.st("all").all(deviceId) as Record<string, unknown>[]).map(toKept);
+    return (this.st("all").all(deviceId, this.oldest()) as Record<string, unknown>[]).map(toKept);
   }
 
   /** `a.device`, with its confirm key, was approved by `proposal`, confirmed here (5.11). */
@@ -444,7 +452,7 @@ export class CloudNotices {
 
   /** Removes notices received before the retention; returns how many. */
   sweep(): number {
-    const r = this.st("sweep").run(this.now() - NOTICE_RETENTION_MS);
+    const r = this.st("sweep").run(this.oldest());
     return Number(r.changes);
   }
 }

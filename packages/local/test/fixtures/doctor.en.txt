@@ -324,6 +324,8 @@ on line team, the $sys.seat of seats not on this device is not followed (too man
 the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. A hub of its network at https://192.0.2.8:7443 was found and is not followed (it expired): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # notice_put_away
 put away on the page 2026-12-26 01:00: this device went over to another hub of your network, made with your hub's key: certificate 7Q2M4-XK9TD, at https://192.0.2.8:7443 (before: https://192.0.2.7:7443). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until 2026-12-26 01:00
+# notice_put_away_advice
+put away on the page 2026-12-26 01:00: this device went over to another hub of your network, made with your hub's key: certificate 7Q2M4-XK9TD, at https://192.0.2.8:7443 (before: https://192.0.2.7:7443). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until 2026-12-26 01:00; batolin device list
 # hub_restored
 the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-26 01:00). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again
 # hub_no_backup

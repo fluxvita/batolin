@@ -1797,9 +1797,12 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
-    ...putAway.map(({ time, text }) => ({
+    ...putAway.map(({ time, text, advice }) => ({
       ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
-      message: say("notice_put_away", { time, text: ours(text) }),
+      message:
+        advice === undefined
+          ? say("notice_put_away", { time, text: ours(text) })
+          : say("notice_put_away_advice", { time, text: ours(text), advice: ours(advice) }),
     })),
     ...wildcardChecks(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
