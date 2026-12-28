@@ -7,11 +7,15 @@
 // such fields, for one set on them would reach nobody.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { AccountLink } from "../cloud/account-link.ts";
 import type { DeclaredSeats } from "../cloud/declared.ts";
 import type { DeclaredHolds } from "../cloud/declared-holds.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { ExistingSeats } from "../cloud/existing.ts";
 import type { CloudNames, NameLocks } from "../cloud/names.ts";
+import type { RemoteFollows } from "../cloud/remote-follow.ts";
+import type { RemoteSeatNotices } from "../cloud/remote-notices.ts";
+import type { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import type { HubParts } from "./hub-parts.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
@@ -30,6 +34,14 @@ export type SubsPort = Pick<
   CloudSubs,
   "isJoined" | "table" | "change" | "unreached" | "forgetSeat"
 >;
+/** The seats of other devices (hub-parts.ts `remote`). */
+export interface RemotePort {
+  seats: Pick<RemoteSeats, "isRemote" | "get" | "list">;
+  follows: Pick<RemoteFollows, "follow" | "wait" | "latest">;
+  notices: Pick<RemoteSeatNotices, "watch" | "reconcile" | "dropped">;
+}
+export type ReporterPort = Pick<StatusReporter, "changed">;
+export type AccountsPort = Pick<AccountLink, "remote" | "onRemoteChanged">;
 
 /** One registration's, as far as they are gone by line. */
 export type OneHub = Pick<
@@ -41,6 +53,9 @@ export type OneHub = Pick<
   | "cloudSubs"
   | "outbox"
   | "inbox"
+  | "remote"
+  | "statusReporter"
+  | "accountLink"
 > & {
   /** Its place (registrations.ts), which its rows in the store are kept under. */
   hub: string;
@@ -54,6 +69,9 @@ export class Hubs<H extends OneHub = OneHub> {
   readonly existingSeats: ExistingSeatsPort;
   readonly declaredHolds: DeclaredHoldsPort;
   readonly cloudSubs: SubsPort;
+  readonly remote: RemotePort;
+  readonly statusReporter: ReporterPort;
+  readonly accountLink: AccountsPort;
   private readonly all: readonly H[];
   private readonly first: H;
   private readonly lines: Pick<CloudLines, "hubOf">;
@@ -75,6 +93,11 @@ export class Hubs<H extends OneHub = OneHub> {
     this.declaredSeats = one?.declaredSeats ?? this.declared();
     this.existingSeats = one?.existingSeats ?? this.existing();
     this.cloudSubs = one?.cloudSubs ?? this.subs();
+    this.remote = one?.remote ?? this.others();
+    this.statusReporter = one?.statusReporter ?? {
+      changed: (o) => this.on(o.line)?.statusReporter.changed(o),
+    };
+    this.accountLink = one?.accountLink ?? this.accounts();
     this.declaredHolds = one?.declaredHolds ?? {
       state: (line, prefix) =>
         this.on(line)?.declaredHolds.state(line, prefix) ?? { hold: "pending", problem: null },
@@ -167,6 +190,40 @@ export class Hubs<H extends OneHub = OneHub> {
       change: async (line, change) => this.at(line).cloudSubs.change(line, change),
       unreached: (line, ...rest) => on(line)?.unreached(line, ...rest) ?? [],
       forgetSeat: (line, seat) => on(line)?.forgetSeat(line, seat),
+    };
+  }
+
+  private others(): RemotePort {
+    const on = (line: string) => this.on(line)?.remote;
+    return {
+      seats: {
+        isRemote: (line, seat) => on(line)?.seats.isRemote(line, seat) === true,
+        get: async (line, seat) => this.at(line).remote.seats.get(line, seat),
+        list: async (line) => (await on(line)?.seats.list(line)) ?? [],
+      },
+      follows: {
+        follow: async (line, ...rest) => this.at(line).remote.follows.follow(line, ...rest),
+        wait: async (line, ...rest) => this.at(line).remote.follows.wait(line, ...rest),
+        latest: (line, seat) => on(line)?.follows.latest(line, seat) ?? null,
+      },
+      notices: {
+        watch: (line, ...rest) => this.at(line).remote.notices.watch(line, ...rest),
+        reconcile: () => this.each((h) => h.remote.notices.reconcile()),
+        dropped: () => this.all.flatMap((h) => h.remote.notices.dropped()),
+      },
+    };
+  }
+
+  /** Every hub's: what the user's other devices there reported, one that is on two twice. */
+  private accounts(): AccountsPort {
+    return {
+      remote: async () => (await Promise.all(this.all.map((h) => h.accountLink.remote()))).flat(),
+      onRemoteChanged: (listener) => {
+        const offs = this.all.map((h) => h.accountLink.onRemoteChanged(listener));
+        return () => {
+          for (const off of offs) off();
+        };
+      },
     };
   }
 

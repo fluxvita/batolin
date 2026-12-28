@@ -11,10 +11,31 @@ export const through = { on: false };
 
 /** The registration a test makes with parts of its own: those not given do nothing. */
 export function oneHub(parts: Partial<OneHub>, lines: Pick<CloudLines, "hubOf">): Hubs {
-  const nothing = { hub: "", outbox: {}, inbox: {}, declaredSeats: {}, existingSeats: {} };
+  const nothing = {
+    ...{ hub: "", outbox: {}, inbox: {}, declaredSeats: {}, existingSeats: {}, cloudSubs: {} },
+    remote: { notices: { useNotify: () => {} } },
+    statusReporter: { useStatus: () => {} },
+  };
   const cloud = parts.cloud ?? { deviceId: () => null, upstream: () => "the cloud" };
   const one = { ...nothing, leaving: { has: () => false }, ...parts, cloud } as unknown as OneHub;
   return new Hubs([one], lines, { throughAlways: through.on });
+}
+
+/** What a local process is given of `hubs` (process.ts localParts). */
+export function portsOf(hubs: Hubs) {
+  const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
+  const { remote, statusReporter, accountLink } = hubs;
+  return {
+    ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
+    ...{ remote, statusReporter, accountLink },
+  };
+}
+
+/** The first registration's own parts, behind what is given out. */
+export function firstOf(hubs: Hubs): OneHub {
+  const all: OneHub[] = [];
+  hubs.each((h) => void all.push(h));
+  return all[0] as OneHub;
 }
 
 /** The parts of a local process (localParts), theirs asked by line when `through.on`. */
@@ -24,8 +45,7 @@ export function partsByLine<P extends { hubs: Hubs }>(
 ): P {
   if (!through.on) return parts;
   const hubs = oneHub(parts as unknown as Partial<OneHub>, store.cloudLines);
-  const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
-  return { ...parts, hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs };
+  return { ...parts, ...portsOf(hubs) };
 }
 
 export function byLine(

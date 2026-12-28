@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
+import { portsOf } from "./by-line.ts";
 import { assertNotRoot, until } from "./helpers.ts";
 import { hubsOver } from "./two-hubs.ts";
 import { ok, world } from "./world.ts";
@@ -17,12 +18,7 @@ async function serve(t: TestContext) {
   let two!: ReturnType<typeof hubsOver>;
   const w = await world(t, { version: 1 }, (store) => {
     two = hubsOver(t, store);
-    const { hubs } = two;
-    const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
-    return {
-      ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
-      cloud: two.a.parts.cloud,
-    };
+    return { ...portsOf(two.hubs), cloud: two.a.parts.cloud };
   });
   const { a, b, joined } = two;
   joined(a, "alpha", { dev: a.device, far: OTHER });

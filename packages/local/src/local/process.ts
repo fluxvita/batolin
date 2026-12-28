@@ -13,7 +13,6 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
-import type { AccountLink } from "../cloud/account-link.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -26,8 +25,8 @@ import type { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
-import { type RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
-import { RemoteSeats, type StatusReporter } from "../cloud/status-link.ts";
+import { remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
+import { RemoteSeats } from "../cloud/status-link.ts";
 import { keepSubscriptions } from "../cloud/subscriptions.ts";
 import type { WaitingInvites } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
@@ -102,11 +101,14 @@ import { hubAcceptHandlers, keepSettled } from "./hub-accept.ts";
 import { hubParts, type LineRemovedSink } from "./hub-parts.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import {
+  type AccountsPort,
   type DeclaredHoldsPort,
   type DeclaredSeatsPort,
   type ExistingSeatsPort,
   Hubs,
   type NamesPort,
+  type RemotePort,
+  type ReporterPort,
   type SubsPort,
 } from "./hubs.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
@@ -340,6 +342,9 @@ export class LocalProcess {
     const { hubs } = extra;
     const upstreamOn = (line: string) =>
       hubs?.upstreamOn(line) ?? this.cloud?.upstream() ?? upstreamIn(this.paths.home);
+    /** This device's id where `line` is: another at each hub. */
+    const deviceIdOn = (line: string) =>
+      hubs === undefined ? (this.cloud?.deviceId() ?? null) : hubs.deviceIdOn(line);
     const cloudNames =
       extra.cloudNames ??
       (cloud === null || store === null
@@ -983,7 +988,7 @@ export class LocalProcess {
                     ...remoteOption(extra.remote.seats, extra.remote.follows),
                     ...wholeLineRemote(
                       store,
-                      () => this.cloud?.deviceId() ?? null,
+                      deviceIdOn,
                       extra.remote.notices,
                       extra.remote.follows,
                     ),
@@ -1048,7 +1053,9 @@ export class LocalProcess {
     // The status reporter's state objects are this process's (5.10 status.report).
     if (status !== null) {
       // As an operator is given it: with the signals and the account (0033, 5.10 status.report).
-      extra.statusReporter?.useStatus((line, seat) => status.reportedSeat(line, seat));
+      hubs?.each(({ statusReporter }) => {
+        statusReporter.useStatus((line, seat) => status.reportedSeat(line, seat));
+      });
       // A seat's signals changing is an event too, and reported with it (4.14, status.report).
       this.signals?.onChange((line, seat) => status.signalsChanged(line, seat));
       this.signals?.onLevel((ref) => status.quotaLevelChanged(ref));
@@ -1062,9 +1069,8 @@ export class LocalProcess {
     // name.hold): a seat of that wildcard seat from now on (4.8).
     if (store !== null && this.wildcards !== null && this.cloud !== null) {
       const wildcards = this.wildcards;
-      const cloud = this.cloud;
       store.cloudLines.onLineChanged((line) => {
-        const me = hubs === undefined ? cloud.deviceId() : hubs.deviceIdOn(line);
+        const me = deviceIdOn(line);
         if (me === null) return;
         const cached = store.cloudLines.get(line);
         const mine = (cached?.names ?? [])
@@ -1088,7 +1094,7 @@ export class LocalProcess {
           ? {}
           : {
               remoteSeats: (line: string) =>
-                remoteSeatNames(store.cloudLines, cloud.deviceId(), line),
+                remoteSeatNames(store.cloudLines, deviceIdOn(line), line),
               remoteCurrent: (line: string, seat: string) =>
                 remoteCurrent(line, seat, {
                   latest: (l, s) => remote.follows.latest(l, s),
@@ -1098,7 +1104,9 @@ export class LocalProcess {
       };
       if (remote !== undefined) {
         // Their $sys.seat notices: followed while subscribed to here, told as seats here's are.
-        remote.notices.useNotify((n) => messages.sendSeatState(n as SeatStateNotice));
+        hubs?.each((h) => {
+          h.remote.notices.useNotify((n) => messages.sendSeatState(n as SeatStateNotice));
+        });
         messages.onSubscriptionsChanged = () => remote.notices.reconcile();
         remote.notices.reconcile();
       }
@@ -1364,15 +1372,14 @@ export class LocalProcess {
         // The prefixes other devices hold on the lines on the cloud (5.10 holds): a name
         // under one, sent to, is registered and started there (4.8).
         remote_wildcard_seats: (() => {
-          const me = this.cloud?.deviceId() ?? null;
-          if (store === null || me === null) return [];
-          return store.cloudLines
-            .joined()
-            .flatMap((line) =>
-              (store.cloudLines.get(line)?.holds ?? [])
-                .filter((h) => h.device !== me)
-                .map((h) => ({ line, prefix: h.prefix })),
-            );
+          if (store === null) return [];
+          return store.cloudLines.joined().flatMap((line) => {
+            const me = deviceIdOn(line);
+            if (me === null) return [];
+            return (store.cloudLines.get(line)?.holds ?? [])
+              .filter((h) => h.device !== me)
+              .map((h) => ({ line, prefix: h.prefix }));
+          });
         })(),
         // Declared here, their names another device's (5.0): the state objects are that
         // device's (4.14), so this is where it is told that they do not start here.
@@ -1584,7 +1591,7 @@ export class LocalProcess {
                 self: (line) => {
                   const { cloudLines: lines } = store;
                   // Not known who: only on a line shared with others does it matter.
-                  return partyOfUser({ lines }, line, lines.selfUser() ?? "");
+                  return partyOfUser({ lines }, line, lines.selfUserOn(line) ?? "");
                 },
                 seatNames: (line) => this.status?.seatNames(line) ?? [],
                 gatherMs: (extra.gather ?? GATHER_MS).idle,
@@ -2478,9 +2485,9 @@ export interface Registry {
   /** Subscriptions on lines on the cloud, through the control plane (5.0, step 4). */
   cloudSubs: SubsPort;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
-  statusReporter: StatusReporter;
+  statusReporter: ReporterPort;
   /** The accounts' quotas across this user's devices (account.report, account.list). */
-  accountLink: AccountLink;
+  accountLink: AccountsPort;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
   /** Where the hub's notices of lines gone go: set by the local process (5.0). */
@@ -2491,7 +2498,7 @@ export interface Registry {
    * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
    */
-  remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
+  remote: RemotePort;
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
   waitingInvites: WaitingInvites;
@@ -2892,6 +2899,7 @@ export function localParts(
   });
   const hubs = new Hubs([{ hub: "", ...hub }], store.cloudLines);
   const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
+  const { remote, statusReporter, accountLink } = hubs;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
     notRegistered: (line, seat) => declaredSeats.notRegistered(line, seat),
@@ -2905,6 +2913,7 @@ export function localParts(
     ...hub,
     // Asked by line, of the registration it is of.
     ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
+    ...{ remote, statusReporter, accountLink },
     lineRemovedSink,
     localChanges,
     ...(addressCheck === undefined ? {} : { addressCheck }),
@@ -3257,13 +3266,13 @@ function remoteSeats(
  */
 function wholeLineRemote(
   store: Store,
-  deviceId: () => string | null,
-  notices: RemoteSeatNotices,
-  follows: RemoteFollows,
+  deviceIdOn: (line: string) => string | null,
+  notices: RemotePort["notices"],
+  follows: RemotePort["follows"],
 ): Pick<NonNullable<StatusOptions["remote"]>, "names" | "watch" | "latest"> {
   return {
     names: (line) => {
-      const me = deviceId();
+      const me = deviceIdOn(line);
       if (me === null || !store.cloudLines.isJoined(line)) return null;
       return (store.cloudLines.get(line)?.names ?? [])
         .filter((n) => n.device !== me)
@@ -3276,8 +3285,8 @@ function wholeLineRemote(
 
 /** Status's remote option from the remote seats and their shared follows. */
 function remoteOption(
-  seats: RemoteSeats,
-  follows: RemoteFollows,
+  seats: RemotePort["seats"],
+  follows: RemotePort["follows"],
 ): NonNullable<StatusOptions["remote"]> {
   return {
     isRemote: (line, seat) => seats.isRemote(line, seat),
