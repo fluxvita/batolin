@@ -512,10 +512,11 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.ok(readdirSync(r.put_aside).includes("control.db"), "the old one, whole");
     });
     await all.step("both in it again, team as it was", async () => {
-      for (const d of [box, laptop]) {
-        await connected(all, d);
-        await onTeam(all, d);
-      }
+      await connected(all, box);
+      // The hub has a new certificate: laptop follows by looking for it, after three failures and
+      // then 30 s apart at least. The first look may come just before the hub is back.
+      await connected(all, laptop, 120_000);
+      for (const d of [box, laptop]) await onTeam(all, d);
     });
     all.done();
   });
