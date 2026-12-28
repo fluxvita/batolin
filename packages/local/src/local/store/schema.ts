@@ -1106,9 +1106,6 @@ export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
 /** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
 export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
 
-/** The index of NOTICE_IDS in MIGRATIONS (tests build the store before it). */
-export const NOTICE_IDS_INDEX = MIGRATIONS.indexOf(NOTICE_IDS);
-
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);
 
