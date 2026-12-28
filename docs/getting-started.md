@@ -770,6 +770,7 @@ What they get, and do not get:
 - They see only those of your seats that you open to them, by name and state: not what such a seat says of itself, where it runs, or why it stopped.
 - Nothing is delivered between their seats and yours until you have checked that the computer is theirs.
 - Each of you pays for your own sessions.
+- It goes both ways: what the seats you open write to them, their sessions may do too (9.1).
 - **Whoever has the hub's computer can read what goes through it**: the messages on its lines, the names of seats and computers, the state of the seats and the questions they ask their own person, and the names and usage of the agent accounts that the joined computers report. **Somebody who means to can also change it**: the rules of those lines, and what is sent into the sessions on them. Beyond what is said above, batolin does not show you this, and it has no command for changing it that way, but on your own computer nothing except trust keeps you from it. Tell the other person so before they join.
 
 ### 9.1 Add them and invite them (on box)
@@ -779,6 +780,12 @@ btl hub user add bob --line team
 ```
 
 It asks which of your seats may exchange messages with theirs, all of theirs, and whether such messages may wake a session, which costs the person whose session it is. With none chosen, which is what Enter alone does, nothing gets through; you can open some later (9.4). Then it shows the page to confirm, and asks for your passphrase.
+
+**Which seats to open.** What the other person writes, the session of that seat may do, with all it is allowed to do on its computer: the files it can read, the commands it can run. batolin decides which seat a message gets to, not whether a session does what it says. So:
+- Have one seat for them, and open only that one, never `*`. What is opened is the name: it stays open when another session takes the seat.
+- Run its session in a permission mode that asks you before it runs commands, in a directory without secrets. While you are away it waits there for you to allow them, which is what you want. A read-only sandbox can still read your files, and what it reads can go into a reply. Whether a Codex or OpenCode seat can answer on such a line: 9.3.
+- Not waking a session only means later, not safer.
+- It can, as a rule, write to your other seats on the same line, and ask them to do it. Keep sessions that may do much on another line.
 
 After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
 
