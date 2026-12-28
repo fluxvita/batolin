@@ -64,6 +64,7 @@ describe("messages with two registrations", () => {
     const s = await serve(t);
     s.a.up = false;
     s.a.people = false;
+    s.a.quotes = false;
     assert.deepEqual([s.hubs.connected("alpha"), s.hubs.connected("beta")], [false, true]);
     assert.deepEqual(
       [s.hubs.takes("alpha", "people"), s.hubs.takes("beta", "people")],
@@ -75,6 +76,61 @@ describe("messages with two registrations", () => {
     );
     assert.equal(s.hubs.connected("own"), false);
     assert.equal(s.hubs.upstreamOn("own"), null);
+  });
+
+  // Fails if msg.publish asks the first hub what the line's own takes (process.ts gives Messages
+  // the questions): refused where it would go, or given to a hub that throws it away.
+  it("a person's message, and one with a file: as the line's hub takes them", async (t) => {
+    const s = await serve(t);
+    for (const h of [s.a, s.b]) s.store.cloudLines.of(h.hub).setSelfUser("corp:ann");
+    const write = async (line: string, more = {}) =>
+      (await s.open({ line })).request("msg.publish", { subject: "seat.far", body: "x", ...more });
+    s.a.people = false;
+    ok(await write("beta"));
+    assert.match(JSON.stringify(await write("alpha")), /does not carry a person's messages yet/);
+
+    s.a.people = true;
+    s.a.quotes = false;
+    const file = { parts: [{ kind: "file", name: "a", text: "x" }] };
+    ok(await write("beta", file));
+    assert.match(JSON.stringify(await write("alpha", file)), /does not carry quotes and files yet/);
+  });
+
+  // Fails if whether the hub is connected is the first's: away, what it takes is not known, and the
+  // message is kept until it is back.
+  it("one is away: kept for its line alone", async (t) => {
+    const s = await serve(t);
+    for (const h of [s.a, s.b]) {
+      s.store.cloudLines.of(h.hub).setSelfUser("corp:ann");
+      h.people = false;
+    }
+    const write = async (line: string) =>
+      (await s.open({ line })).request("msg.publish", { subject: "seat.far", body: "x" });
+    for (const [away, there] of [
+      ["alpha", "beta"],
+      ["beta", "alpha"],
+    ] as const) {
+      s.a.up = away !== "alpha";
+      s.b.up = away !== "beta";
+      ok(await write(away), `${away}: kept`);
+      assert.match(JSON.stringify(await write(there)), /does not carry a person's messages yet/);
+    }
+  });
+
+  // Fails if a person is told of the one hub what is so of the other.
+  it("what a line is on, as a person is told: its own", async (t) => {
+    const s = await serve(t);
+    s.a.parts.cloud.upstream = () => "the cloud";
+    s.b.parts.cloud.upstream = () => "the hub";
+    for (const [line, up] of [
+      ["alpha", "the cloud"],
+      ["beta", "the hub"],
+    ] as const) {
+      const op = await s.open({ line });
+      // Not told yet whose this computer is there.
+      const r = await op.request("msg.publish", { subject: "seat.far", body: "x" });
+      assert.match(JSON.stringify(r), new RegExp(`${up} has not said yet whose`), line);
+    }
   });
 
   // Fails if only the first's outcomes reach who sent: the other's would be lost, unsaid.

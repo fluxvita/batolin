@@ -1,6 +1,6 @@
-// The tests of a line's names and messages once more, one registration gone by line as several are (hubs.ts
-// `throughAlways`): with one it is not, so that nobody would be the first to go that way when there
-// are two. Fails if any of them comes to something else than it does without.
+// The tests of a line's names and messages once more, one registration gone by line as several are
+// (hubs.ts `throughAlways`): with one it is not, so that nobody would be the first to go that way
+// when there are two. Fails if any of them comes to something else than it does without.
 
 import { through } from "./by-line.ts";
 

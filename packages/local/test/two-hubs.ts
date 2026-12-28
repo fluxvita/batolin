@@ -30,6 +30,8 @@ export interface TestHub {
   sent: { op: string; params: Reply }[];
   /** Whether it takes a person's messages (0042). */
   people: boolean;
+  /** Whether it takes quotes and files with them (0059). */
+  quotes: boolean;
   answer: (op: string, params: Reply) => Reply;
 }
 
@@ -59,7 +61,15 @@ export function hubsOver(
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const device = deviceKey(dir).thumbprint;
     writeCloudFile(dir, { origin, device_id: device, device_name: "box" });
-    const its = { hub, device, up: true, asked: [], sent: [], people: true } as unknown as TestHub;
+    const its = {
+      hub,
+      device,
+      up: true,
+      asked: [],
+      sent: [],
+      people: true,
+      quotes: true,
+    } as unknown as TestHub;
     its.answer = () => ({ ok: true, result: { holder: 1 } });
     its.parts = hubParts({
       ...{ hub, dir, home: sb.home, store, locks },
@@ -74,7 +84,7 @@ export function hubsOver(
           return its.up ? ("connected" as const) : ("offline" as const);
         },
         ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
-        ...{ takesPeople: () => its.people, takesParts: () => its.people },
+        ...{ takesPeople: () => its.people, takesParts: () => its.quotes },
         request: async (op: string, params: Reply) => {
           its.sent.push({ op, params });
           its.asked.push(`${op} ${String(params["line"])}/${String(params["name"])}`);
