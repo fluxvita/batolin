@@ -30,11 +30,15 @@ export interface CloudNamesOptions {
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
   request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** The process's, when it has more than one of these; absent: its own. */
+  locks?: NameLocks;
 }
 
 /**
  * One registration or unregistration of a name at a time, by line and name: what comes next
- * waits for what is going (seat.register, seat.unregister and the declared seats share it).
+ * waits for what is going (seat.register, seat.unregister and the declared seats share it). One for
+ * the whole process, whatever hubs it is on: a line joins one, or goes to another, while a name of
+ * it is being claimed, and what its new hub does with the name waits for that all the same.
  */
 export class NameLocks {
   private readonly going = new Map<string, Promise<void>>();
@@ -60,7 +64,7 @@ export class NameLocks {
 
 export class CloudNames {
   /** Shared by everything that registers or unregisters a name on this device. */
-  readonly locks = new NameLocks();
+  readonly locks: NameLocks;
   private readonly o: CloudNamesOptions;
 
   /** What this device is joined to, as a person is told. */
@@ -80,6 +84,7 @@ export class CloudNames {
 
   constructor(o: CloudNamesOptions) {
     this.o = o;
+    this.locks = o.locks ?? new NameLocks();
   }
 
   /** Whether `line` is one this device takes part in on the cloud. */

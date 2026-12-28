@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { LinkParams } from "../src/cloud/cloud-link.ts";
+import { NameLocks } from "../src/cloud/names.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { hubParts } from "../src/local/hub-parts.ts";
 import { Hubs } from "../src/local/hubs.ts";
@@ -38,6 +39,7 @@ export function twoHubs(
   t.after(() => store.close());
   const config = { seats, wildcards: [] as { line: string; prefix: string; max_names: number }[] };
   const logs: string[] = [];
+  const locks = new NameLocks();
   const make = (hub: string, origin: string): TestHub => {
     const dir = hub === "" ? sb.home : join(sb.home, "clouds", hub);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -46,7 +48,7 @@ export function twoHubs(
     const its = { hub, device, up: true, asked: [] as string[] } as TestHub;
     its.answer = () => ({ ok: true, result: { holder: 1 } });
     its.parts = hubParts({
-      ...{ hub, dir, home: sb.home, store },
+      ...{ hub, dir, home: sb.home, store, locks },
       config: { view: () => ({ config }) as never },
       log: (l) => void logs.push(`${hub}: ${l}`),
       signals: { onQuota: () => {} } as never,

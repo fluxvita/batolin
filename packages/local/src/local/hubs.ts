@@ -10,7 +10,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { DeclaredSeats } from "../cloud/declared.ts";
 import type { DeclaredHolds } from "../cloud/declared-holds.ts";
 import type { ExistingSeats } from "../cloud/existing.ts";
-import { type CloudNames, NameLocks } from "../cloud/names.ts";
+import type { CloudNames, NameLocks } from "../cloud/names.ts";
 import type { HubParts } from "./hub-parts.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
 
@@ -42,6 +42,7 @@ export class Hubs<H extends OneHub = OneHub> {
   readonly existingSeats: ExistingSeatsPort;
   readonly declaredHolds: DeclaredHoldsPort;
   private readonly all: readonly H[];
+  private readonly first: H;
   private readonly lines: Pick<CloudLines, "hubOf">;
   /** The only one, asked of anything; null: it is gone by line. */
   private readonly only: H | null;
@@ -53,6 +54,7 @@ export class Hubs<H extends OneHub = OneHub> {
     { throughAlways = false } = {},
   ) {
     this.all = all;
+    this.first = all[0];
     this.lines = lines;
     const one = all.length === 1 && !throughAlways ? all[0] : null;
     this.only = one;
@@ -99,8 +101,6 @@ export class Hubs<H extends OneHub = OneHub> {
 
   private names(): NamesPort {
     const on = (line: string) => this.on(line)?.cloudNames;
-    // For a line on none: whoever asks is the only one there is to wait for.
-    const own = new NameLocks();
     return {
       isJoined: (line) => on(line)?.isJoined(line) === true,
       holds: (line, kind, name) => on(line)?.holds(line, kind, name) === true,
@@ -108,7 +108,8 @@ export class Hubs<H extends OneHub = OneHub> {
       named: (line, kind, name) => on(line)?.named(line, kind, name) === true,
       register: async (line, kind, name) => this.at(line).cloudNames.register(line, kind, name),
       unregister: async (line, kind, name) => this.at(line).cloudNames.unregister(line, kind, name),
-      locks: { run: (line, name, fn) => (on(line)?.locks ?? own).run(line, name, fn) },
+      // The process's, the same in each: by the line's hub, it would be another once that changes.
+      locks: { run: (line, name, fn) => this.first.cloudNames.locks.run(line, name, fn) },
     };
   }
 

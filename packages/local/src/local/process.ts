@@ -20,7 +20,7 @@ import { upstreamIn } from "../cloud/deployment.ts";
 import type { CloudInbox } from "../cloud/inbox.ts";
 import type { LanInbox } from "../cloud/lan-inbox.ts";
 import type { LeavingLines } from "../cloud/leaving.ts";
-import { CloudNames } from "../cloud/names.ts";
+import { CloudNames, NameLocks } from "../cloud/names.ts";
 import { helloNotices, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
@@ -728,7 +728,7 @@ export class LocalProcess {
     if (extra.inbox !== undefined && messages !== null) extra.inbox.messages = messages;
     // A seat here before its line was joined, its name refused there (5.0): let go here.
     if (messages !== null && store !== null && cloudNames !== undefined) {
-      extra.hubs?.each(({ existingSeats: existing, declaredSeats, cloudNames: names }) => {
+      extra.hubs?.each(({ existingSeats: existing, declaredSeats }) => {
         // Its holder there may be another: its instance is renewed now, not at the next pull.
         existing.registered = (line) => this.endStaleHolders(line, cloudNames);
         const retrying = (line: string, seat: string, code: string) => {
@@ -744,7 +744,7 @@ export class LocalProcess {
             if (this.isStopped) return;
             await new Promise((r) => setTimeout(r, 50));
           }
-          await names.locks.run(line, seat, async () => {
+          await cloudNames.locks.run(line, seat, async () => {
             // Stopping, the line left meanwhile, or the name got after all: it stays.
             if (this.isStopped || !existing.pending(line, seat)) return;
             this.callers.retireName(line, seat);
@@ -2843,6 +2843,7 @@ export function localParts(
   const localChanges = new ChangeSignal();
   // One registration at most today; a second has parts of its own (0043).
   const hub = hubParts({
+    locks: new NameLocks(),
     hub: "",
     dir: theRegistration(paths.home).dir,
     home: paths.home,

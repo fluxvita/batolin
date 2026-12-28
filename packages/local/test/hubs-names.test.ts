@@ -110,26 +110,47 @@ describe("two registrations", () => {
     assert.equal(w.hubs.on("beta"), null);
   });
 
-  // Fails if two of one name are registered at a time where a line is, or a name waits for one of
-  // another line's.
-  it("one thing at a time with a name: by its line's hub", async (t) => {
+  // Fails if there is a lock for each hub, or one for the lines on none: a line that joins, or goes
+  // to another hub, while a name of it is being claimed would have that hub register it meanwhile.
+  it("one thing at a time with a name, wherever its line goes meanwhile", async (t) => {
     const w = twoHubs(t);
-    w.joined(w.b, "beta");
     const order: string[] = [];
-    let go = () => {};
-    const gate = new Promise<void>((r) => {
-      go = r;
-    });
-    const first = w.b.parts.cloudNames.locks.run("beta", "dev", async () => {
-      await gate;
-      order.push("first");
-    });
-    const second = w.hubs.cloudNames.locks.run("beta", "dev", async () => order.push("second"));
+    const held = (said: string) => {
+      let go = () => {};
+      const gate = new Promise<void>((r) => {
+        go = r;
+      });
+      const done = w.hubs.cloudNames.locks.run("alpha", "dev", async () => {
+        order.push(`${said} begins`);
+        await gate;
+        order.push(`${said} ends`);
+      });
+      return { go, done };
+    };
+    /** What a hub's own parts do with the name (DeclaredSeats, ExistingSeats). */
+    const its = (h: typeof w.a, said: string) =>
+      h.parts.cloudNames.locks.run("alpha", "dev", async () => void order.push(said));
+
+    const claim = held("on none");
+    w.joined(w.a, "alpha");
+    const first = its(w.a, "the first's");
     await settled();
-    assert.deepEqual(order, []);
-    go();
-    await Promise.all([first, second]);
-    assert.deepEqual(order, ["first", "second"]);
+    assert.deepEqual(order, ["on none begins"]);
+    claim.go();
+    await Promise.all([claim.done, first]);
+
+    const again = held("on the first");
+    w.store.cloudLines.of("").setJoined([]);
+    w.joined(w.b, "alpha");
+    const second = its(w.b, "the second's");
+    await settled();
+    assert.equal(order.at(-1), "on the first begins");
+    again.go();
+    await Promise.all([again.done, second]);
+    assert.deepEqual(order, [
+      ...["on none begins", "on none ends", "the first's"],
+      ...["on the first begins", "on the first ends", "the second's"],
+    ]);
   });
 
   // Fails if what is put into each reaches one alone: it would be silent, for nothing is thrown.
