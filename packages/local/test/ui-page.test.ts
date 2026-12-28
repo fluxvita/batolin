@@ -19,12 +19,13 @@ import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import { unknownUser } from "../src/cloud/parties.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
+import { Cleanup } from "../src/local/cleanup.ts";
 import { MARK_MAX } from "../src/local/person-inbox.ts";
 import { envelope as envelopeOnly } from "../src/local/queries.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import { type Stats, statsOf } from "../src/local/stats.ts";
 import type { InboxState } from "../src/local/store/for-person.ts";
-import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
+import type { RunEvent, Store, StoredMessage } from "../src/local/store/store.ts";
 import { CountedUsage } from "../src/local/usage.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { describeProblem } from "../src/protocol/description.ts";
@@ -141,6 +142,13 @@ import {
   FOR_YOU_DISCLAIMER,
   FOR_YOU_MARK_MAX,
   formatForYouQuestionNotification,
+  formatNotDeliveredAge,
+  formatNotDeliveredFirstLine,
+  mergeLocalNotDelivered,
+  NOT_DELIVERED_REASONS,
+  NOT_DELIVERED_SHOWN_DEFAULT,
+  NOT_DELIVERED_WINDOW_MS,
+  normalizeLocalNotDelivered,
   normalizePersonInboxPage,
   parseForYouCounts,
   renderForYouMessageBody,
@@ -264,6 +272,7 @@ import {
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
 import { rebindParams } from "../src/ui/seats.ts";
+import { ulid } from "../src/ulid.ts";
 import { ok as okRes, world } from "./world.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
@@ -13095,6 +13104,639 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .join(" ");
         assert.ok(emptyNewText.includes("You have no seats yet."));
         failMark = false;
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("normalizes local.status.not_delivered, escapes control/bidi/quotes, and preserves unknown future reasons (#996)", () => {
+      assert.deepEqual(normalizeLocalNotDelivered(undefined), { count: 0, messages: [] });
+      assert.deepEqual(normalizeLocalNotDelivered(null), { count: 0, messages: [] });
+      assert.deepEqual(normalizeLocalNotDelivered({ count: 0, messages: [] }), {
+        count: 0,
+        messages: [],
+      });
+      assert.deepEqual(normalizeLocalNotDelivered({ count: -1, messages: [] }), {
+        count: 0,
+        messages: [],
+      });
+
+      const snippet = formatNotDeliveredFirstLine('  first "quoted"\u202e\x07 line\nsecond line  ');
+      assert.equal(snippet, '"first \\"quoted\\"⟨U+202E⟩␇ line"');
+
+      const longLine = "a".repeat(75);
+      const clipped = formatNotDeliveredFirstLine(longLine);
+      assert.equal(clipped, `"${"a".repeat(59)}…"`);
+
+      const baseNow = Date.parse("2026-12-27T12:00:00.000Z");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:59:58.500Z", baseNow), "1.5 s");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:59:48.000Z", baseNow), "12 s");
+      assert.equal(formatNotDeliveredAge("2026-12-27T11:57:00.000Z", baseNow), "3 min");
+      assert.equal(formatNotDeliveredAge("2026-12-27T10:00:00.000Z", baseNow), "2 h");
+      assert.equal(formatNotDeliveredAge("2026-12-24T12:00:00.000Z", baseNow), "3 d");
+
+      const parsed = normalizeLocalNotDelivered(
+        {
+          count: 3,
+          messages: [
+            {
+              message_id: "01JFND1",
+              line: "my-fleet",
+              seat: "gone-seat",
+              written: "2026-12-27T11:45:00.000Z",
+              at: "2026-12-27T11:50:00.000Z",
+              why: "seat_gone",
+              body: "hello\nworld",
+            },
+            {
+              message_id: "01JFND2",
+              line: "team-line",
+              seat: "future-seat",
+              written: "2026-12-27T11:30:00.000Z",
+              at: "2026-12-27T11:31:00.000Z",
+              why: "future_reason_v9",
+              body: "still shown without reason",
+            },
+            {
+              message_id: "01JFBAD",
+              line: "BAD LINE!",
+              seat: "ok",
+              written: "2026-12-27T11:00:00.000Z",
+              at: "2026-12-27T11:01:00.000Z",
+              why: "refused",
+              body: "rejected invalid wire name",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.equal(parsed.count, 3);
+      assert.equal(parsed.messages.length, 2);
+      assert.equal(parsed.messages[0]?.whyText, NOT_DELIVERED_REASONS.seat_gone);
+      assert.equal(parsed.messages[0]?.snippet, '"hello"');
+      assert.equal(
+        parsed.messages[1]?.whyText,
+        null,
+        "unknown future why omits reason text while keeping the row",
+      );
+
+      // Entries whose `at` is older than 24h are dropped and lower `count` with them
+      const aged = normalizeLocalNotDelivered(
+        {
+          count: 5,
+          messages: [
+            {
+              message_id: "01JFFRESH",
+              line: "my-fleet",
+              seat: "fresh",
+              written: new Date(baseNow - 25 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS + 60_000).toISOString(),
+              why: "too_long",
+              body: "given up 23h59m ago",
+            },
+            {
+              message_id: "01JFOLD",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1_000).toISOString(),
+              why: "seat_gone",
+              body: "given up 24h01s ago",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.equal(aged.count, 1, "expired item and older overflow drop out of count");
+      assert.equal(aged.messages.length, 1);
+      assert.equal(aged.messages[0]?.messageId, "01JFFRESH");
+
+      const allExpired = normalizeLocalNotDelivered(
+        {
+          count: 1,
+          messages: [
+            {
+              message_id: "01JFOLD2",
+              line: "my-fleet",
+              seat: "old",
+              written: new Date(baseNow - 26 * 3600_000).toISOString(),
+              at: new Date(baseNow - NOT_DELIVERED_WINDOW_MS - 1).toISOString(),
+              why: "seat_gone",
+              body: "expired",
+            },
+          ],
+        },
+        baseNow,
+      );
+      assert.deepEqual(allExpired, { count: 0, messages: [] });
+
+      // mergeLocalNotDelivered updates only `not_delivered` without overwriting other fields
+      const merged = mergeLocalNotDelivered(
+        {
+          current_line: "my-fleet",
+          left_lines: [{ line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" }],
+          ending_lines: [{ line: "old-line", at: "2026-12-27T11:50:00.000Z" }],
+          not_delivered: { count: 0, messages: [] },
+        },
+        { count: 1, messages: [] },
+      );
+      assert.equal(merged["current_line"], "my-fleet");
+      assert.deepEqual(merged["left_lines"], [
+        { line: "team-line", owner: "sam", at: "2026-12-27T11:55:00.000Z" },
+      ]);
+      assert.deepEqual(merged["ending_lines"], [
+        { line: "old-line", at: "2026-12-27T11:50:00.000Z" },
+      ]);
+      assert.deepEqual(merged["not_delivered"], { count: 1, messages: [] });
+
+      const removedField = mergeLocalNotDelivered(merged, undefined);
+      assert.equal(Object.hasOwn(removedField, "not_delivered"), false);
+      assert.equal(removedField["current_line"], "my-fleet");
+    });
+
+    it("renders real SQLite local.status.not_delivered inside For you (even with empty inbox), folds >3, shows log overflow, and refreshes on demand (#996)", async (t) => {
+      const w = await world(t);
+      const op = await w.open();
+      const rawDb = (s: Store) =>
+        (
+          s as unknown as {
+            db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } };
+          }
+        ).db;
+      const write = async (seat: string, body: string) =>
+        okRes(await op.request("msg.publish", { subject: `seat.${seat}`, body }))["id"] as string;
+
+      const dev = await w.seat("dev");
+      for (const s of ["ops", "shut", "gone", "old", "bulk"]) await w.seat(s);
+
+      const dom = installFakeDom([
+        "triage-dock",
+        "needs-pill",
+        "for-you-pill",
+        "seat-drawer",
+        "drawer-backdrop",
+      ]);
+      try {
+        let localStatusCalls = 0;
+        let openDrawerCalls = 0;
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "default",
+          current: "default",
+          me: "alice",
+          localDevice: "this",
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          localRawStatus: okRes(await op.request("local.status")),
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          allLines: new Map(),
+          lineOrder: ["default"],
+        };
+
+        const ask = async (opName: string) => {
+          if (opName === "local.status") {
+            localStatusCalls += 1;
+            return await op.request("local.status");
+          }
+          if (opName === "person.inbox") {
+            return { ok: true, result: { messages: [], next: null } };
+          }
+          return { ok: true, result: {} };
+        };
+
+        const textInside = (node: unknown) =>
+          dom
+            .findAll(node as never, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .trim();
+
+        const fyCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: ask as never,
+          onNotDelivered: (nextNotDelivered) => {
+            pageState["localRawStatus"] = mergeLocalNotDelivered(
+              pageState["localRawStatus"] as Record<string, unknown>,
+              nextNotDelivered,
+            );
+            fyCtrl.syncNotDeliveredExpiry();
+            fyCtrl.render();
+          },
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "queued", text: "" }),
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: null,
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {
+              openDrawerCalls += 1;
+            },
+            enterSeatAction: () => {},
+          },
+          draw: () => {},
+        });
+
+        await fyCtrl.refreshInbox({ initial: true });
+        fyCtrl.render();
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+          "Not delivered stays hidden when count is 0",
+        );
+
+        // Older local process omitting `not_delivered`: hidden cleanly
+        pageState["localRawStatus"] = { current_line: "default" };
+        fyCtrl.render({ force: true });
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+        );
+
+        // Produce excluded outcomes (`queue.drop`, `handed`, and seat-authored) + all 5 real `why` reasons
+        const droppedId = await write("ops", "taken out by queue.drop");
+        okRes(await op.request("queue.drop", { seat: "ops", message_ids: [droppedId] }));
+        const handedId = await write("gone", "already handed into session");
+        w.store.appendEvent({
+          ts: new Date().toISOString(),
+          type: "handed",
+          line: "default",
+          seat: "gone",
+          subject: "seat.gone",
+          message_id: handedId,
+        });
+        okRes(
+          await dev.request("msg.publish", { subject: "seat.gone", body: "from another seat" }),
+        );
+
+        const oldId = await write("old", "expired in queue");
+        rawDb(w.store)
+          .prepare("UPDATE messages SET ts = ? WHERE id = ?")
+          .run(new Date(Date.now() - 15 * 24 * 3600_000).toISOString(), oldId);
+        assert.ok(w.local.messages);
+        new Cleanup({
+          store: w.store,
+          messages: w.local.messages,
+          now: Date.now,
+          retention: () => ({
+            dedup_days: 14,
+            log_days: 14,
+            history_messages: 200,
+            history_days: 30,
+          }),
+        }).run();
+
+        const disallowedId = await write("shut", "blocked by updated rules");
+        w.store.appendEvent({
+          ts: new Date().toISOString(),
+          type: "rejected",
+          line: "default",
+          seat: "shut",
+          subject: "seat.shut",
+          message_id: disallowedId,
+          reason: "the rules no longer allow this seat to receive it",
+        });
+
+        const putRelay = (body: string) => {
+          const message = {
+            id: ulid(),
+            line: "default",
+            ts: new Date().toISOString(),
+            body,
+            subject: "seat.remote",
+            from: { kind: "person", user: null },
+            origin: "person",
+            deliver: "turn",
+            reply_to: null,
+            refs: [],
+            sig: null,
+          } as never as NonNullable<ReturnType<Store["getMessage"]>>;
+          w.store.accept(message, []);
+          return message;
+        };
+        w.local.messages.relayOutcome({
+          kind: "left",
+          message: putRelay("left line before relay"),
+          why: "left_line",
+        });
+        w.local.messages.relayOutcome({
+          kind: "rejected",
+          message: putRelay("refused by remote hub"),
+          reason: "queue_full",
+        });
+
+        await write("gone", 'gone target "quote"\u202e\nignored second line');
+        okRes(await op.request("seat.unregister", { seat: "gone" }));
+
+        // Coalesced refresh via `refreshNotDelivered()` picks up all 5 undelivered messages
+        // even though `person.inbox` has 0 items (5 concurrent calls coalesce to 1 in-flight + 1 trailing).
+        await Promise.all([
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+          fyCtrl.refreshNotDelivered(),
+        ]);
+        assert.equal(
+          localStatusCalls,
+          2,
+          "5 concurrent refreshNotDelivered calls coalesce to 1 active + 1 trailing",
+        );
+
+        const ndBox = dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered")[0];
+        assert.ok(ndBox !== undefined, "Not delivered renders even when person.inbox is empty");
+        const titleText =
+          dom.findAll(ndBox, (n) => n.className === "fy-nd-title")[0]?.textContent ?? "";
+        assert.equal(titleText, "In the last 24 hours, 5 messages you wrote did not get there:");
+
+        const initialRows = dom.findAll(ndBox, (n) => n.className === "fy-nd-row");
+        assert.equal(initialRows.length, NOT_DELIVERED_SHOWN_DEFAULT);
+        assert.equal(
+          dom.findAll(
+            ndBox,
+            (n) =>
+              n.className === "fy-nd-row" && dom.findAll(n, (c) => c.tag === "button").length > 0,
+          ).length,
+          0,
+          "target rows must be read-only with zero dead drawer buttons",
+        );
+        assert.equal(openDrawerCalls, 0);
+
+        const toggleBtn = dom.findAll(ndBox, (n) => n.id === "fy-nd-toggle-btn")[0];
+        assert.equal(toggleBtn?.textContent, "Show 2 more");
+        toggleBtn?.dispatch("click");
+
+        const expandedBox = dom.findAll(
+          fyCtrl.element as never,
+          (n) => n.id === "fy-not-delivered",
+        )[0];
+        assert.ok(expandedBox !== undefined);
+        const allRows = dom.findAll(expandedBox, (n) => n.className === "fy-nd-row");
+        assert.equal(allRows.length, 5);
+        const allText = textInside(expandedBox);
+        assert.ok(!allText.includes("taken out by queue.drop"), "queue.drop excluded");
+        assert.ok(!allText.includes("already handed into session"), "handed excluded");
+        assert.ok(!allText.includes("from another seat"), "seat-authored excluded");
+        assert.ok(!allText.includes("ignored second line"), "second line omitted");
+        assert.ok(allText.includes("default:gone"));
+        assert.ok(allText.includes('"gone target \\"quote\\"⟨U+202E⟩"'));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.seat_gone));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.not_allowed));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.too_long));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.left));
+        assert.ok(allText.includes(NOT_DELIVERED_REASONS.refused));
+
+        // Top-bar `#for-you-pill` vs `#needs-pill`: quiet `.has-not-delivered` when 0 inbox items,
+        // and zero inflation of `#needs-pill` decision count!
+        const dockZero = renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: new Map(),
+          threads: new Map(),
+          localDevice: "this",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          notDeliveredCount: 5,
+          forYouElement: fyCtrl.element as never,
+          triageOpen: false,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(dockZero.totalAllLines, 0, "not_delivered must never inflate needs-pill");
+        assert.equal(dom.el("needs-pill").hidden, true);
+        assert.equal(textInside(dom.el("for-you-pill")), "For you · 5 not delivered");
+        assert.equal(dom.el("for-you-pill").classList.contains("has-not-delivered"), true);
+        assert.equal(dom.el("for-you-pill").classList.contains("has-waiting"), false);
+
+        // When waiting questions exist, `#for-you-pill` preserves `For you · N` and notes undelivered in title
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: new Map(),
+          threads: new Map(),
+          localDevice: "this",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 2 },
+          notDeliveredCount: 5,
+          forYouElement: fyCtrl.element as never,
+          triageOpen: false,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(textInside(dom.el("for-you-pill")), "For you · 2");
+        assert.equal(dom.el("for-you-pill").classList.contains("has-waiting"), true);
+        assert.equal(dom.el("for-you-pill").classList.contains("has-not-delivered"), false);
+        assert.match(dom.el("for-you-pill").title, /5 not delivered/);
+
+        // >20 undelivered messages: `local.status` caps `messages` at 20 while `count` is 25,
+        // rendering `and 5 more: batolin log` after scheduled refresh!
+        for (let i = 0; i < 20; i++) await write("bulk", `bulk message ${i}`);
+        okRes(await op.request("seat.unregister", { seat: "bulk" }));
+        fyCtrl.scheduleNotDeliveredRefresh(5);
+        await new Promise((r) => setTimeout(r, 30));
+
+        const overflowBox = dom.findAll(
+          fyCtrl.element as never,
+          (n) => n.id === "fy-not-delivered",
+        )[0];
+        assert.ok(overflowBox !== undefined);
+        const overflowRows = dom.findAll(overflowBox, (n) => n.className === "fy-nd-row");
+        assert.equal(overflowRows.length, 20);
+        const moreNote = dom.findAll(overflowBox, (n) => n.className.includes("fy-nd-more"))[0];
+        assert.equal(moreNote?.textContent, "and 5 more: batolin log");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("expires not_delivered entries automatically after 24h by `at` and preserves newer local.follow fields across refreshNotDelivered (#996)", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
+      try {
+        let fakeNow = Date.parse("2026-12-28T12:00:00.000Z");
+        let drawCalls = 0;
+        let releaseLocalStatus!: (v: unknown) => void;
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "default",
+          current: "default",
+          me: "alice",
+          localDevice: "this",
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          localRawStatus: {
+            current_line: "default",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 2,
+              messages: [
+                {
+                  message_id: "01JFSTAY",
+                  line: "my-fleet",
+                  seat: "fresh",
+                  written: new Date(fakeNow - 3600_000).toISOString(),
+                  at: new Date(fakeNow - 1800_000).toISOString(),
+                  why: "seat_gone",
+                  body: "stays within 24h",
+                },
+                {
+                  message_id: "01JFSOON",
+                  line: "my-fleet",
+                  seat: "expiring",
+                  written: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS - 60_000).toISOString(),
+                  at: new Date(fakeNow - NOT_DELIVERED_WINDOW_MS + 15).toISOString(),
+                  why: "too_long",
+                  body: "expires in 15ms",
+                },
+              ],
+            },
+          },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          allLines: new Map(),
+          lineOrder: ["default"],
+        };
+
+        const fyCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          now: () => fakeNow,
+          ask: (async (opName: string) => {
+            if (opName === "local.status") {
+              return await new Promise((resolve) => {
+                releaseLocalStatus = resolve;
+              });
+            }
+            return { ok: true, result: { messages: [], next: null } };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "queued", text: "" }),
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: null,
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          draw: () => {
+            drawCalls += 1;
+          },
+        });
+
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 2);
+        const beforeTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(beforeTitle, "In the last 24 hours, 2 messages you wrote did not get there:");
+
+        // Advance clock past 24h for `01JFSOON` and let the scheduled expiry timer fire
+        fakeNow += 50;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.ok(drawCalls >= 1, "expiry timer triggers redraw to update top-bar pill too");
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
+        const afterOneTitle =
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-title")[0]
+            ?.textContent ?? "";
+        assert.equal(afterOneTitle, "In the last 24 hours, 1 message you wrote did not get there:");
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.className === "fy-nd-row").length,
+          1,
+        );
+
+        // Advance clock past 24h for the remaining entry -> count drops to 0 and section disappears
+        fakeNow += NOT_DELIVERED_WINDOW_MS;
+        fyCtrl.render();
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 0);
+        assert.equal(
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered").length,
+          0,
+          "not_delivered section disappears once all items age past 24h",
+        );
+
+        // Start refreshNotDelivered(), then receive a fresher local.follow update while in flight:
+        // resolving the older local.status reply must merge ONLY `not_delivered`!
+        const refreshTask = fyCtrl.refreshNotDelivered();
+        pageState["localRawStatus"] = {
+          ...(pageState["localRawStatus"] as Record<string, unknown>),
+          current_line: "team-line",
+          left_lines: [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          ending_lines: [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+        };
+        releaseLocalStatus({
+          ok: true,
+          result: {
+            current_line: "stale-line",
+            left_lines: [],
+            ending_lines: [],
+            not_delivered: {
+              count: 1,
+              messages: [
+                {
+                  message_id: "01JFMERGED",
+                  line: "my-fleet",
+                  seat: "gone",
+                  written: new Date(fakeNow - 5_000).toISOString(),
+                  at: new Date(fakeNow - 1_000).toISOString(),
+                  why: "seat_gone",
+                  body: "merged safely",
+                },
+              ],
+            },
+          },
+        });
+        await refreshTask;
+
+        const finalLocal = pageState["localRawStatus"] as Record<string, unknown>;
+        assert.equal(finalLocal["current_line"], "team-line", "fresher current_line preserved");
+        assert.deepEqual(
+          finalLocal["left_lines"],
+          [{ line: "team-line", owner: "sam", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow left_lines must not be clobbered by stale local.status reply",
+        );
+        assert.deepEqual(
+          finalLocal["ending_lines"],
+          [{ line: "old-line", at: new Date(fakeNow).toISOString() }],
+          "fresher local.follow ending_lines must not be clobbered by stale local.status reply",
+        );
+        assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
       } finally {
         dom.restore();
       }

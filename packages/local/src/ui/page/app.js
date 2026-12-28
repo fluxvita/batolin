@@ -26,6 +26,7 @@ import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
+  mergeLocalNotDelivered,
   parseForYouCounts,
 } from "./for-you.js";
 import {
@@ -551,6 +552,7 @@ export async function backfillLineState(ctx, line) {
  *   backfillLine: (line: string) => Promise<void> | void,
  *   openSeatDrawer: (seat: string, opts?: { line?: string }) => void,
  *   closeDrawer: () => void,
+ *   onAfterSeatRemoved?: (() => void) | undefined,
  *   draw: () => void,
  * }} ctx
  * @returns {Parameters<typeof createSeatFormController>[0]}
@@ -583,6 +585,7 @@ export function createAppSeatFormOptions(ctx) {
         const snap = ctx.page.allLines.get(line);
         if (snap !== undefined) snap.objRev = (snap.objRev ?? 0) + 1;
       }
+      ctx.onAfterSeatRemoved?.();
       if (line !== ctx.page.line) void ctx.backfillLine(line);
       ctx.draw();
     },
@@ -1247,6 +1250,12 @@ function startBrowserApp() {
     page,
     ask,
     drawerCtrl,
+    onNotDelivered: (nextNotDelivered) => {
+      page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+      forYouCtrl.syncNotDeliveredExpiry();
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    },
     onNotifyQuestion: (item) => {
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
@@ -1262,6 +1271,7 @@ function startBrowserApp() {
           page.triageOpen = true;
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
+          void forYouCtrl.refreshNotDelivered();
           draw();
         },
       });
@@ -1282,6 +1292,7 @@ function startBrowserApp() {
       backfillLine,
       openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
       closeDrawer: () => drawerCtrl.closeDrawer(),
+      onAfterSeatRemoved: () => forYouCtrl.scheduleNotDeliveredRefresh(),
       draw,
     }),
   );
@@ -1674,6 +1685,16 @@ function startBrowserApp() {
       },
       refreshQueue: () => page.queueRefresh?.soon(),
     });
+    if (live) {
+      const recType = record["type"];
+      if (
+        ((recType === "rejected" || recType === "expired" || recType === "not_sent") &&
+          record["reason"] !== "dropped") ||
+        (recType === "line" && record["action"] === "removed")
+      ) {
+        forYouCtrl.scheduleNotDeliveredRefresh();
+      }
+    }
   }
 
   function followLineLog() {
@@ -1792,6 +1813,7 @@ function startBrowserApp() {
         // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
         // another session's by then.
         forYouCtrl.lookAtSeats();
+        forYouCtrl.scheduleNotDeliveredRefresh();
         if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
           drawerCtrl.renderSeatDrawer();
         }
@@ -2390,6 +2412,7 @@ function startBrowserApp() {
       inbox: gov,
       forYouSupported: page.forYouSupported,
       forYouCounts: page.forYouCounts,
+      notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
       priorityOverrides: page.priorityOverrides,
@@ -2400,6 +2423,7 @@ function startBrowserApp() {
       onToggleOpen: () => {
         page.triageOpen = !page.triageOpen;
         if (!page.triageOpen) page.triageFocusForYou = false;
+        else void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -2954,6 +2978,7 @@ function startBrowserApp() {
       } else {
         page.triageOpen = true;
         page.triageFocusForYou = true;
+        void forYouCtrl.refreshNotDelivered();
       }
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -2968,6 +2993,7 @@ function startBrowserApp() {
       setConstellationMode(false);
       page.triageOpen = !page.triageOpen;
       page.triageFocusForYou = false;
+      if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
@@ -3360,6 +3386,7 @@ function startBrowserApp() {
       else if (k === "v") setCanvasTool("select");
       else if (k === "t") {
         page.triageOpen = !page.triageOpen;
+        if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }
