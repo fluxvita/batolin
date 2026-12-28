@@ -198,11 +198,7 @@ import {
   reconcileStatusObjects,
   seatRow,
 } from "../src/ui/page/model.js";
-import {
-  bindDrawerPinchGesture,
-  hideOverlaySurface,
-  showOverlaySurface,
-} from "../src/ui/page/motion.js";
+import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
   evaluateLiveNudges,
@@ -4378,118 +4374,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       enterBtn.listeners["click"]?.[0]?.({});
       await flush();
       assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
-    } finally {
-      dom.restore();
-    }
-  });
-
-  it("binds trackpad pinch-to-collapse for Chromium wheel+ctrl and macOS WKWebView gesture events while ignoring ordinary scroll", () => {
-    const dom = installFakeDom(["pinch-drawer"]);
-    try {
-      const drawer = dom.el("pinch-drawer");
-      const target = drawer as unknown as FakeEl & {
-        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
-      };
-      target.removeEventListener = (ev, fn) => {
-        const arr = drawer.listeners[ev];
-        if (arr === undefined) return;
-        const idx = arr.indexOf(fn);
-        if (idx >= 0) arr.splice(idx, 1);
-      };
-
-      let open = true;
-      let canExpand = true;
-      let pinchInCount = 0;
-      let pinchOutCount = 0;
-      const cleanup = bindDrawerPinchGesture(target as never, {
-        isOpen: () => open,
-        onPinchIn: () => {
-          pinchInCount += 1;
-        },
-        onPinchOut: () => {
-          pinchOutCount += 1;
-        },
-        canPinchOut: () => canExpand,
-        cooldownMs: 0,
-      });
-
-      const onWheel = drawer.listeners["wheel"]?.[0] as
-        | ((ev: Record<string, unknown>) => void)
-        | undefined;
-      const onGestureStart = drawer.listeners["gesturestart"]?.[0] as
-        | ((ev: Record<string, unknown>) => void)
-        | undefined;
-      const onGestureChange = drawer.listeners["gesturechange"]?.[0] as
-        | ((ev: Record<string, unknown>) => void)
-        | undefined;
-      const onGestureEnd = drawer.listeners["gestureend"]?.[0] as
-        | ((ev: Record<string, unknown>) => void)
-        | undefined;
-      assert.ok(onWheel && onGestureStart && onGestureChange && onGestureEnd);
-
-      let prevented = false;
-      onWheel({
-        ctrlKey: false,
-        metaKey: false,
-        deltaY: 60,
-        preventDefault: () => {
-          prevented = true;
-        },
-        stopPropagation: () => {},
-      });
-      assert.equal(prevented, false);
-      assert.equal(pinchInCount, 0);
-
-      onWheel({
-        ctrlKey: true,
-        metaKey: false,
-        deltaY: 20,
-        preventDefault: () => {
-          prevented = true;
-        },
-        stopPropagation: () => {},
-      });
-      assert.equal(prevented, true);
-      assert.equal(pinchInCount, 1);
-
-      onWheel({
-        ctrlKey: true,
-        metaKey: false,
-        deltaY: -20,
-        preventDefault: () => {},
-        stopPropagation: () => {},
-      });
-      assert.equal(pinchOutCount, 1);
-
-      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
-      onGestureChange({ scale: 0.92, preventDefault: () => {}, stopPropagation: () => {} });
-      assert.equal(pinchInCount, 1);
-      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
-      assert.equal(drawer.style["transform"], "");
-
-      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
-      onGestureChange({ scale: 0.8, preventDefault: () => {}, stopPropagation: () => {} });
-      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
-      assert.equal(pinchInCount, 2);
-
-      canExpand = false;
-      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
-      onGestureChange({ scale: 1.3, preventDefault: () => {}, stopPropagation: () => {} });
-      assert.equal(pinchOutCount, 1);
-
-      open = false;
-      onWheel({
-        ctrlKey: true,
-        metaKey: false,
-        deltaY: 25,
-        preventDefault: () => {},
-        stopPropagation: () => {},
-      });
-      assert.equal(pinchInCount, 2);
-
-      cleanup();
-      assert.equal(drawer.listeners["wheel"]?.length ?? 0, 0);
-      assert.equal(drawer.listeners["gesturechange"]?.length ?? 0, 0);
     } finally {
       dom.restore();
     }

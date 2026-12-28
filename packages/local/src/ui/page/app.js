@@ -67,7 +67,6 @@ import {
   statusView,
 } from "./model.js";
 import {
-  bindDrawerPinchGesture,
   hideOverlaySurface,
   playNotificationChime as playChime,
   showOverlaySurface,
@@ -3638,31 +3637,6 @@ function startBrowserApp() {
       syncBoardThreadsVisibility();
       scheduleBoardRefitIfUnadjusted();
     });
-    const btdDrawerEl = document.getElementById("board-threads-drawer");
-    bindDrawerPinchGesture(btdDrawerEl, {
-      isOpen: () => page.boardThreadsOpen && page.view === "now",
-      planeEl: () => btdDrawerEl,
-      canPinchOut: () => !page.boardThreadsExpanded,
-      onPinchIn: () => {
-        panZoom?.suppressPinch(550);
-        if (page.boardThreadsExpanded) {
-          page.boardThreadsExpanded = false;
-          writePref(BOARD_THREADS_EXPANDED_PREF_KEY, "0");
-          syncBoardThreadsVisibility();
-          scheduleBoardRefitIfUnadjusted();
-        } else {
-          closeBoardThreadsDrawer();
-        }
-      },
-      onPinchOut: () => {
-        if (page.boardThreadsExpanded) return;
-        panZoom?.suppressPinch(550);
-        page.boardThreadsExpanded = true;
-        writePref(BOARD_THREADS_EXPANDED_PREF_KEY, "1");
-        syncBoardThreadsVisibility();
-        scheduleBoardRefitIfUnadjusted();
-      },
-    });
     document.getElementById("board-threads-back")?.addEventListener("click", () => {
       page.boardThreadsMobilePane = "list";
       document.getElementById("board-threads-drawer")?.setAttribute("data-mobile-pane", "list");
@@ -3788,18 +3762,6 @@ function startBrowserApp() {
     // Seat Drawer
     el("drawer-backdrop").addEventListener("click", () => drawerCtrl.closeDrawer());
     el("drawer-close").addEventListener("click", () => drawerCtrl.closeDrawer());
-    const seatDrawerEl = el("seat-drawer");
-    bindDrawerPinchGesture(seatDrawerEl, {
-      isOpen: () => page.queueSeat !== null && !seatDrawerEl.hidden,
-      planeEl: () =>
-        /** @type {HTMLElement | null} */ (seatDrawerEl.querySelector(".drawer-split")) ??
-        seatDrawerEl,
-      canPinchOut: () => false,
-      onPinchIn: () => {
-        panZoom?.suppressPinch(550);
-        drawerCtrl.closeDrawer();
-      },
-    });
     el("drawer-tab-overview").addEventListener("click", () => drawerCtrl.setDrawerTab("overview"));
     el("drawer-tab-transcript").addEventListener("click", () =>
       drawerCtrl.setDrawerTab("transcript"),

@@ -5868,7 +5868,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
-  it("renders structured ask_question cards (0055 Enter session, No answer seen, draft preservation), right jump rail, unwrapped header/composer layout, and trackpad pinch-to-collapse", async () => {
+  it("renders structured ask_question cards (0055 Enter session, No answer seen, draft preservation, truncated fallback), right jump rail, and unwrapped header/composer layout", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
       const unansweredAsk = JSON.stringify({
@@ -6283,89 +6283,72 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click(".tx-ask-card.is-pending.is-fallback button.tx-ask-enter-btn");
       await cdp.waitFor("window.__enterCalls.length === 2");
 
-      // 5. Narrow viewport (960x780) header tabs & close button stay clean
-      await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: 960,
-        height: 780,
-        deviceScaleFactor: 1,
-        mobile: false,
-      });
-      await new Promise((r) => setTimeout(r, 120));
-      const narrowOk = await cdp.eval<boolean>(`(() => {
-        const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
-        const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
-        const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
-        const close = document.getElementById("drawer-close").getBoundingClientRect();
-        return ov.height <= 34 && tx.height <= 34 && close.right <= drawer.right - 2 && close.width >= 26;
-      })()`);
-      assert.equal(narrowOk, true);
-
-      // 6. Trackpad pinch-to-collapse on #seat-drawer (with anti-bleed guard) + #board-threads-drawer
-      await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: 1440,
-        height: 900,
-        deviceScaleFactor: 1,
-        mobile: false,
-      });
+      // 5. Narrow and crowded header layouts (long title + 6 action buttons incl. Threads (22))
+      //    must keep tabs single-line and keep #drawer-close completely unclipped inside drawer
       await cdp.eval(`(() => {
-        document.getElementById("drawer-tx-list").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 120, ctrlKey: false, bubbles: true, cancelable: true }),
-        );
+        const nameEl = document.getElementById("drawer-seat-name");
+        nameEl.textContent = '"Operations Coordinator Hub" (@router)';
+        const actions = document.getElementById("drawer-actions");
+        actions.replaceChildren();
+        for (const label of ["Threads (22)", "Enter", "Start", "Stop", "Change session", "Remove"]) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = label === "Enter" ? "btn-gold sm" : "btn-subtle sm";
+          btn.textContent = label;
+          actions.append(btn);
+        }
       })()`);
-      assert.equal(await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'), false);
-
-      await cdp.eval(`(() => {
-        document.getElementById("seat-drawer").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }),
+      for (const vp of [
+        { width: 1440, height: 900 },
+        { width: 960, height: 780 },
+        { width: 740, height: 780 },
+      ]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const crowdedAudit = await cdp.eval<{
+          ovHeight: number;
+          txHeight: number;
+          closeInside: boolean;
+          closeWidth: number;
+          noActionsOverlap: boolean;
+        }>(`(() => {
+          const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
+          const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
+          const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
+          const actions = document.getElementById("drawer-actions").getBoundingClientRect();
+          const close = document.getElementById("drawer-close").getBoundingClientRect();
+          return {
+            ovHeight: Math.round(ov.height),
+            txHeight: Math.round(tx.height),
+            closeInside: close.right <= drawer.right - 12 && close.left >= drawer.left,
+            closeWidth: Math.round(close.width),
+            noActionsOverlap: actions.right <= close.left + 1,
+          };
+        })()`);
+        assert.ok(
+          crowdedAudit.ovHeight <= 34 && crowdedAudit.txHeight <= 34,
+          `tabs wrapped at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
         );
-        document.getElementById("canvas-stage").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 80, ctrlKey: true, bubbles: true, cancelable: true }),
+        assert.equal(
+          crowdedAudit.closeInside,
+          true,
+          `close button clipped at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
         );
-      })()`);
-      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
-      assert.equal(
-        await cdp.eval<boolean>(
-          'document.body.classList.contains("is-constellation") || !document.getElementById("constellation-view")?.hidden',
-        ),
-        false,
-        "residual pinch inertia must not jump board to All lines",
-      );
-
-      await cdp.click("#board-threads-btn");
-      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
-      const startExp = await cdp.eval<boolean>(
-        'document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
-      );
-      if (startExp) {
-        await cdp.click("#board-threads-expand");
-        await cdp.waitFor(
-          '!document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
+        assert.ok(
+          crowdedAudit.closeWidth >= 26,
+          `close button squished at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
+        );
+        assert.equal(
+          crowdedAudit.noActionsOverlap,
+          true,
+          `actions overlapped close button at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
         );
       }
-      await cdp.eval(`(() => {
-        document.getElementById("board-threads-drawer").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: -22, ctrlKey: true, bubbles: true, cancelable: true }),
-        );
-      })()`);
-      await cdp.waitFor(
-        'document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
-      );
-      await new Promise((r) => setTimeout(r, 450));
-      await cdp.eval(`(() => {
-        document.getElementById("board-threads-drawer").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }),
-        );
-      })()`);
-      await cdp.waitFor(
-        '!document.getElementById("board-threads-drawer").hidden && !document.getElementById("board-threads-drawer").classList.contains("is-expanded")',
-      );
-      await new Promise((r) => setTimeout(r, 450));
-      await cdp.eval(`(() => {
-        document.getElementById("board-threads-drawer").dispatchEvent(
-          new WheelEvent("wheel", { deltaY: 22, ctrlKey: true, bubbles: true, cancelable: true }),
-        );
-      })()`);
-      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
