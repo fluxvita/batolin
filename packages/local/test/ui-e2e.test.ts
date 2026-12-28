@@ -3176,6 +3176,193 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("plays center-outward unfold and fold animations on For you, New seat, command palette, and popovers", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null && !document.getElementById("for-you-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // Record real Chromium transitionstart / animationstart events across all target surfaces.
+      await cdp.eval(`(() => {
+        window.__motionLog = [];
+        document.addEventListener("animationstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "anim",
+            id: el.id || el.className.split(" ")[0] || "",
+            name: e.animationName,
+          });
+        }, true);
+        document.addEventListener("transitionstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "trans",
+            id: el.id || el.className.split(" ")[0] || "",
+            prop: e.propertyName,
+          });
+        }, true);
+      })()`);
+
+      // 1. For you / Needs you unfolds horizontally from top-center and folds closed on outside click.
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.waitFor(
+        '(() => { const s = document.querySelector("#triage-dock .triage-stack"); return s !== null && s.getAnimations().every((a) => a.playState !== "running"); })()',
+      );
+      const triageCheck = await cdp.eval<{
+        hasReveal: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.querySelector("#triage-dock .triage-stack");
+        const cs = getComputedStyle(s);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackReveal"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        triageCheck.hasReveal,
+        true,
+        `Expected stackReveal animation: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(
+        triageCheck.originCentered,
+        true,
+        `Expected centered transform-origin on .triage-stack: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(triageCheck.opacity, "1");
+
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const triageClosed = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackCollapse")',
+      );
+      assert.equal(triageClosed, true, "Expected stackCollapse close animation on .triage-stack");
+
+      // 2. New seat sheet runs real CSS transitions on open (proving layout flush before rAF works) and on close.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cancel-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const seatFormOpen = await cdp.eval<{
+        hadTransform: boolean;
+        hadOpacity: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.getElementById("seat-form-sheet");
+        const cs = getComputedStyle(s);
+        const [ox, oy] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+          hadOpacity: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "opacity"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2 && Math.abs(oy - r.height / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        seatFormOpen.hadTransform,
+        true,
+        `Expected real transform transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.hadOpacity,
+        true,
+        `Expected real opacity transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.originCentered,
+        true,
+        `Expected centered transform-origin on New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(seatFormOpen.opacity, "1");
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#sf-cancel-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      const seatFormClose = await cdp.eval<{ hadTransform: boolean; childCount: number }>(`({
+        hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+        childCount: document.getElementById("seat-form-sheet").children.length,
+      })`);
+      assert.equal(
+        seatFormClose.hadTransform,
+        true,
+        `Expected smooth reverse transform transition closing New seat: ${JSON.stringify(seatFormClose)}`,
+      );
+      assert.equal(
+        seatFormClose.childCount,
+        0,
+        "Expected New seat DOM to clear after close transition finishes",
+      );
+
+      // 3. Command palette and History popover run real center-outward open animations.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const palOpen = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "trans" && m.id === "cmd-palette" && m.prop === "transform")',
+      );
+      assert.equal(palOpen, true, "Expected real transform transition opening command palette");
+      await cdp.clickReal("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#history-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("history-popover").hidden && window.__motionLog.some((m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("history-popover").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const histOpen = await cdp.eval<{ hasReveal: boolean; originCentered: boolean }>(`(() => {
+        const p = document.getElementById("history-popover");
+        const cs = getComputedStyle(p);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = p.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some(
+            (m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal",
+          ),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+        };
+      })()`);
+      assert.equal(histOpen.hasReveal, true, "Expected popReveal animation on history popover");
+      assert.equal(
+        histOpen.originCentered,
+        true,
+        `Expected centered transform-origin on history popover: ${JSON.stringify(histOpen)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("keeps stacked ending_lines banners clear of YOU/Sources, avoids CJK title and reply_blocked card overlaps, and keeps 9-line overview exclamation glyphs >= 3x9px", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
@@ -4319,7 +4506,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.clickReal('#territory-graph [data-seat="alpha"]');
       await cdp.waitFor(
-        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+        '(() => { const d = document.getElementById("seat-drawer"); return d !== null && !d.hidden && d.classList.contains("is-open") && d.getAnimations().every((a) => a.playState !== "running") && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha"); })()',
       );
       const restored = await cdp.eval<{
         noTxClass: boolean;

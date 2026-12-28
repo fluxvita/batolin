@@ -14444,6 +14444,269 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("flushes layout before rAF in showOverlaySurface, runs onHidden only after hide completes, and defines center-outward panel animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const events: string[] = [];
+      const timers = new Map<number, () => void>();
+      let nextTimerId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        events.push("raf-scheduled");
+        cb(16);
+        return 1;
+      };
+      g["cancelAnimationFrame"] = () => {};
+      g["window"] = {
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      Object.defineProperty(surface, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(
+            `surface-flush:hidden=${String(surface.hidden)},open=${String(surface.classList.contains("is-open"))}`,
+          );
+          return 520;
+        },
+      });
+      Object.defineProperty(backdrop, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(`backdrop-flush:hidden=${String(backdrop.hidden)}`);
+          return 1280;
+        },
+      });
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.deepEqual(events, [
+        "surface-flush:hidden=false,open=false",
+        "backdrop-flush:hidden=false",
+        "raf-scheduled",
+      ]);
+      assert.equal(surface.classList.contains("is-open"), true);
+
+      // Closing schedules hide timer and defers onHidden until hidden; reopening cancels stale onHidden.
+      let hiddenCalls = 0;
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(surface.hidden, false);
+      assert.equal(hiddenCalls, 0);
+      assert.equal(timers.size, 1);
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(timers.size, 0, "reopening cancels pending close timer");
+      assert.equal(hiddenCalls, 0);
+
+      // Normal close runs onHidden once the transition delay finishes.
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(timers.size, 1);
+      for (const fn of [...timers.values()]) fn();
+      assert.equal(surface.hidden, true);
+      assert.equal(backdrop.hidden, true);
+      assert.equal(hiddenCalls, 1);
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(
+        css.includes("lnDropIn"),
+        false,
+        "no dead @keyframes reference on history popover",
+      );
+      assert.ok(css.includes("@keyframes stackCollapse"));
+      assert.ok(css.includes(".proposal-sheet.is-open"));
+      assert.ok(css.includes(".seat-form-sheet.is-closing"));
+      assert.ok(css.includes("transform-origin: center center;"));
+      assert.ok(css.includes("transform-origin: top center;"));
+      assert.ok(css.includes("scaleX("));
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
+  it("ignores Declare seat and Remove clicks and disables pointer events while the sheet folds closed", async () => {
+    const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const timers = new Map<number, () => void>();
+      let nextTimerId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        cb(16);
+        return 1;
+      };
+      g["cancelAnimationFrame"] = () => {};
+      g["window"] = {
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      };
+
+      const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+      const ctrl = createSeatFormController({
+        page: { line: "default", lineOrder: ["default"] },
+        ask: (async (op: string, params: Record<string, unknown> = {}) => {
+          calls.push({ op, params });
+          if (op === "seat.choices") {
+            return {
+              ok: true,
+              result: {
+                hosts: [
+                  {
+                    host: "codex",
+                    accounts: [
+                      {
+                        config_dir: "/Users/test/.codex",
+                        label: "work",
+                        allows_batolin: true,
+                        profiles: null,
+                      },
+                    ],
+                    permission_modes: ["workspace-write"],
+                    mode_required: false,
+                    mode_default: null,
+                    options: {},
+                  },
+                ],
+                directories: ["/Users/test/repo"],
+              },
+            };
+          }
+          if (op === "seat.add" && params["check"] === true) {
+            return {
+              ok: true,
+              result: {
+                declaration: { line: "default", name: "dev", kind: "codex" },
+                sha256: "sha-add-1",
+              },
+            };
+          }
+          if (op === "seat.remove" && params["check"] === true) {
+            return {
+              ok: true,
+              result: {
+                running: null,
+                queued: 0,
+                stays: false,
+                session: null,
+                drops_at: null,
+                sha256: "sha-rm-1",
+              },
+            };
+          }
+          if (op === "rules.show") {
+            return { ok: true, result: { rules: { version: 2, grants: [] } } };
+          }
+          return { ok: true, result: {} };
+        }) as never,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        onLinesChanged: () => {},
+        onSeatRemoved: () => {},
+      });
+
+      const sheet = dom.el("seat-form-sheet");
+      const backdrop = dom.el("seat-form-backdrop");
+      sheet.hidden = true;
+      backdrop.hidden = true;
+
+      // 1. New seat confirmation: close sheet, click "Declare seat" before 190ms hide completes.
+      await ctrl.openNewSeatSheet({ line: "default" });
+      const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+      assert.ok(nameInp !== undefined);
+      nameInp.value = "dev";
+      nameInp.dispatch("input");
+      const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+      assert.ok(form !== undefined);
+      form.dispatch("submit");
+      await new Promise((r) => setTimeout(r, 0));
+
+      const addBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+      assert.ok(addBtn !== undefined, "Declare seat button should be rendered");
+
+      ctrl.closeSeatFormSheet();
+      assert.equal(sheet.hidden, false, "sheet stays mounted while folding closed");
+      assert.equal(sheet.classList.contains("is-closing"), true);
+      assert.equal(backdrop.classList.contains("is-closing"), true);
+
+      addBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(
+        calls.filter((c) => c.op === "seat.add" && c.params["check"] !== true).length,
+        0,
+        "no seat.add write may go out after the sheet is closed",
+      );
+
+      for (const fn of [...timers.values()]) fn();
+      timers.clear();
+      assert.equal(sheet.hidden, true);
+      assert.equal(sheet.classList.contains("is-closing"), false);
+      assert.equal(sheet.children.length, 0);
+
+      // 2. Remove seat confirmation: close sheet, click "Remove declaration" before 190ms hide completes.
+      await ctrl.openRemoveSeatSheet("dev", "default");
+      const rmBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn")[0];
+      assert.ok(rmBtn !== undefined, "Remove declaration button should be rendered");
+
+      ctrl.closeSeatFormSheet();
+      assert.equal(sheet.hidden, false, "remove sheet stays mounted while folding closed");
+      assert.equal(sheet.classList.contains("is-closing"), true);
+
+      rmBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(
+        calls.filter((c) => c.op === "seat.remove" && c.params["check"] !== true).length,
+        0,
+        "no seat.remove write may go out after the sheet is closed",
+      );
+
+      for (const fn of [...timers.values()]) fn();
+      timers.clear();
+      assert.equal(sheet.hidden, true);
+      assert.equal(sheet.classList.contains("is-closing"), false);
+      assert.equal(sheet.children.length, 0);
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
   describe("0057 seat name, description, and Change session (#736)", () => {
     it("matches protocol describeProblem validation without regex v flags and pairs @seat everywhere", () => {
       const samples: Array<["title" | "about", string]> = [
