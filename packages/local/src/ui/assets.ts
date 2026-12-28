@@ -281,7 +281,7 @@ const SHELL = `<!doctype html>
 <div class="pal-tools">
 <select id="pal-line-select" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
 <button type="button" id="pal-line-btn" class="ui-picker-btn is-pal" title="Switch current board line" aria-haspopup="listbox" aria-expanded="false"><span id="pal-line-dot" class="ui-picker-dot"></span><span id="pal-line-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
-<button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set this line as the local default for CLI commands (line.use)">Set default line</button>
+<button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Commands without a line in your terminal act on this one" disabled>Make default line</button>
 </div>
 <div class="pal-kbd-hints" aria-hidden="true">
 <span class="pal-hint"><kbd>↑</kbd><kbd>↓</kbd> select</span>

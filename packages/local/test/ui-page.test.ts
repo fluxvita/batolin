@@ -32,6 +32,7 @@ import {
   bumpLineObjectsRev,
   createAppSeatFormOptions,
   ensureLineSnapshot,
+  formatPaletteDefaultLineButton,
   type LineSnapshot,
   nextPaletteIndex,
   rebuildAllLineThreads,
@@ -17588,6 +17589,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         snaps,
         lineOrder: ["agentx", "other-line"],
         activeLine: "agentx",
+        currentLine: "other-line",
         lineMeta: lineMeta as never,
         localDevice: "mac",
         adapters: [
@@ -17604,15 +17606,45 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(initial.seats[0]?.canAttach, true);
       assert.equal(initial.seats[2]?.canAttach, false, "codex without attach stays non-attachable");
       assert.deepEqual(
-        initial.lines.map((l) => l.line),
-        ["other-line", "agentx"],
-        "other lines appear ahead of the already-active line",
+        initial.lines.map((l) => ({
+          line: l.line,
+          isViewing: l.isViewing,
+          isCurrent: l.isCurrent,
+        })),
+        [
+          { line: "other-line", isViewing: false, isCurrent: true },
+          { line: "agentx", isViewing: true, isCurrent: false },
+        ],
+        "when viewed line differs from default line, only page.current is marked current and page.line is marked viewing",
       );
+      assert.equal(
+        initial.lines.filter((l) => l.isCurrent).length,
+        1,
+        "never marks two lines as current",
+      );
+
+      // Default line button explicitly names the line (including when the line is named `default`)
+      assert.deepEqual(formatPaletteDefaultLineButton("default", "other-line"), {
+        text: "Make default the default line",
+        disabled: false,
+        title: "Commands without a line in your terminal act on this one",
+      });
+      assert.deepEqual(formatPaletteDefaultLineButton("default", "default"), {
+        text: "default is the default line",
+        disabled: true,
+        title: "Commands without a line in your terminal act on this one",
+      });
+      assert.deepEqual(formatPaletteDefaultLineButton("agentx", "other-line"), {
+        text: "Make agentx the default line",
+        disabled: false,
+        title: "Commands without a line in your terminal act on this one",
+      });
 
       const lineMatch = buildPaletteEntries({
         snaps,
         lineOrder: ["agentx", "other-line"],
         activeLine: "agentx",
+        currentLine: "other-line",
         lineMeta: lineMeta as never,
         localDevice: "mac",
         adapters: [],
@@ -17620,6 +17652,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       });
       assert.equal(lineMatch.lines.length, 1);
       assert.equal(lineMatch.lines[0]?.line, "other-line");
+      assert.equal(lineMatch.lines[0]?.isCurrent, true);
+      assert.equal(lineMatch.lines[0]?.isViewing, false);
     });
 
     it("skips buildThreads on untouched lines across repeated draws and invalidates only affected lines", () => {

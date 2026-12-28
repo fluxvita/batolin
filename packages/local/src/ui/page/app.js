@@ -611,6 +611,25 @@ export function nextPaletteIndex(current, delta, total) {
 }
 
 /**
+ * Formats `#pal-use-line-btn` label and disabled state naming the viewed line explicitly
+ * (since `"default"` itself can be a line name).
+ * @param {string | null} viewedLine
+ * @param {string | null} currentLine
+ * @returns {{ text: string, disabled: boolean, title: string }}
+ */
+export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
+  const title = "Commands without a line in your terminal act on this one";
+  if (viewedLine === null || viewedLine === "") {
+    return { text: "Make default line", disabled: true, title };
+  }
+  const safeLine = visible(viewedLine);
+  if (viewedLine === currentLine) {
+    return { text: `${safeLine} is the default line`, disabled: true, title };
+  }
+  return { text: `Make ${safeLine} the default line`, disabled: false, title };
+}
+
+/**
  * Filters and ranks cross-line seats and lines for `#cmd-palette` (⌘K).
  * Seats on `activeLine` and seats needing attention appear first; lines appear when matching the
  * search query or whenever multiple lines exist so users can jump straight to a line.
@@ -618,6 +637,7 @@ export function nextPaletteIndex(current, delta, total) {
  *   snaps: readonly { line: string, objects: Map<string, Record<string, unknown>> }[],
  *   lineOrder: readonly string[],
  *   activeLine: string | null,
+ *   currentLine?: string | null,
  *   lineMeta: Map<string, import("./line-describe.js").LineMeta>,
  *   localDevice: string,
  *   adapters: readonly unknown[],
@@ -629,7 +649,8 @@ export function nextPaletteIndex(current, delta, total) {
 export function buildPaletteEntries(opts) {
   const q = opts.query.trim().toLowerCase();
   const maxSeats = opts.maxSeats ?? 12;
-  const maxLines = opts.maxLines ?? 6;
+  const maxLines = opts.maxLines ?? 12;
+  const currentLine = opts.currentLine ?? null;
   /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>> }>} */
   const snapByLine = new Map();
   for (const snap of opts.snaps) snapByLine.set(snap.line, snap);
@@ -669,7 +690,7 @@ export function buildPaletteEntries(opts) {
   });
 
   const allLineNames = opts.lineOrder.length > 0 ? [...opts.lineOrder] : [...snapByLine.keys()];
-  /** @type {{ line: string, lineLabel: string, seatCount: number, isCurrent: boolean }[]} */
+  /** @type {{ line: string, lineLabel: string, seatCount: number, isViewing: boolean, isCurrent: boolean }[]} */
   const lines = [];
   if (q !== "" || allLineNames.length > 1) {
     for (const ln of allLineNames) {
@@ -687,11 +708,17 @@ export function buildPaletteEntries(opts) {
         line: ln,
         lineLabel: formatLineHeading(ln, lMeta, { maxTitleChars: 28 }),
         seatCount,
-        isCurrent: ln === opts.activeLine,
+        isViewing: ln === opts.activeLine,
+        isCurrent: ln === currentLine,
       });
     }
     lines.sort((a, b) => {
-      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? 1 : -1;
+      if (lines.length > maxLines) {
+        const aPin = a.isCurrent || a.isViewing ? 0 : 1;
+        const bPin = b.isCurrent || b.isViewing ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+      }
+      if (a.isViewing !== b.isViewing) return a.isViewing ? 1 : -1;
       return a.line.localeCompare(b.line);
     });
   }
@@ -1461,6 +1488,17 @@ function startBrowserApp() {
     return lineName ? (page.lineMeta.get(lineName) ?? null) : null;
   }
 
+  function syncPaletteDefaultLineButton() {
+    const btn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById("pal-use-line-btn")
+    );
+    if (btn === null) return;
+    const state = formatPaletteDefaultLineButton(page.line, page.current);
+    btn.textContent = state.text;
+    btn.disabled = state.disabled;
+    btn.title = state.title;
+  }
+
   function syncLinePickerButton() {
     const meta = currentLineMeta();
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
@@ -1472,6 +1510,7 @@ function startBrowserApp() {
     );
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
+    syncPaletteDefaultLineButton();
   }
 
   function hydrateStaticIcons() {
@@ -2207,6 +2246,7 @@ function startBrowserApp() {
 
   function renderPaletteResults() {
     const host = el("pal-results");
+    syncPaletteDefaultLineButton();
     const noteRow = document.getElementById("now-note-row");
     const noteEl = document.getElementById("now-note");
     if (noteEl !== null) noteEl.textContent = "";
@@ -2218,6 +2258,7 @@ function startBrowserApp() {
       snaps: collectAllLineSnapshots(),
       lineOrder: page.lineOrder,
       activeLine: page.line,
+      currentLine: page.current,
       lineMeta: page.lineMeta,
       localDevice: page.localDevice,
       adapters,
@@ -2281,7 +2322,7 @@ function startBrowserApp() {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
           enterBtn.className = "btn-subtle sm pal-row-enter";
-          enterBtn.title = "Open host session in terminal (seat.enter)";
+          enterBtn.title = "Open host session in terminal";
           enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
           enterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -2313,6 +2354,7 @@ function startBrowserApp() {
           iconEl(document, "orbit", { size: 12, className: "pal-line-ic" }),
           t("span", ln.lineLabel, { className: "pal-row-title" }),
           ...(ln.isCurrent ? [t("span", "current", { className: "pal-cur-badge" })] : []),
+          ...(ln.isViewing ? [t("span", "viewing", { className: "pal-view-badge" })] : []),
         );
         const meta = document.createElement("span");
         meta.className = "pal-row-meta";
@@ -3168,14 +3210,17 @@ function startBrowserApp() {
       if (targetBtn instanceof HTMLButtonElement) targetBtn.click();
     });
     el("pal-use-line-btn").addEventListener("click", async () => {
-      if (page.line === null) return;
-      const r = await ask("line.use", { line: page.line });
+      const targetLine = page.line;
+      if (targetLine === null || targetLine === page.current) return;
+      const r = await ask("line.use", { line: targetLine });
       if (r.ok) {
-        page.current = page.line;
-        showReceipt(`Set ${page.line} as active line`);
+        page.current = targetLine;
+        syncPaletteDefaultLineButton();
+        if (page.paletteOpen) renderPaletteResults();
+        showReceipt(`Made ${visible(targetLine)} the default line`);
         void loadLines();
       } else {
-        showReceipt(`line.use failed (${r.error.code})`, true);
+        showReceipt(`The default line was not changed (${r.error.code})`, true);
       }
     });
 

@@ -3979,9 +3979,84 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("cmd-palette").hidden && document.getElementById("line-select").value === "solo-desk"',
       );
 
-      // Search a seat on another line (`orch`) and submit -> switches line and opens Seat Drawer!
+      // Search a seat on another line (`orch`) and submit -> switches line and opens Seat Drawer;
+      // also verify when viewing `solo-desk` while default line differs (`my-fleet`), only one line
+      // carries `current`, the viewed line carries `viewing`, and the default-line button names the line.
       await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      const diffCheck = await cdp.eval<{
+        curBadges: string[];
+        viewBadges: string[];
+        useBtnText: string;
+        useBtnDisabled: boolean;
+        useBtnTitle: string;
+        enterTitles: string[];
+      }>(`(() => {
+        const lineRows = Array.from(document.querySelectorAll("#pal-results .pal-res-row.is-line"));
+        const curBadges = lineRows
+          .filter((r) => r.querySelector(".pal-cur-badge") !== null)
+          .map((r) => (r.querySelector(".pal-row-title")?.textContent ?? "").trim());
+        const viewBadges = lineRows
+          .filter((r) => r.querySelector(".pal-view-badge") !== null)
+          .map((r) => (r.querySelector(".pal-row-title")?.textContent ?? "").trim());
+        const useBtn = document.getElementById("pal-use-line-btn");
+        const enterTitles = Array.from(document.querySelectorAll("#pal-results .pal-row-enter")).map(
+          (b) => b.getAttribute("title") ?? "",
+        );
+        return {
+          curBadges,
+          viewBadges,
+          useBtnText: (useBtn?.textContent ?? "").trim(),
+          useBtnDisabled: Boolean(useBtn?.disabled),
+          useBtnTitle: useBtn?.getAttribute("title") ?? "",
+          enterTitles,
+        };
+      })()`);
+      assert.equal(diffCheck.curBadges.length, 1, "strictly one line is marked current");
+      assert.equal(diffCheck.viewBadges.length, 1, "strictly one line is marked viewing");
+      assert.ok(
+        diffCheck.viewBadges[0]?.includes("solo-desk"),
+        `expected solo-desk marked viewing, got ${JSON.stringify(diffCheck.viewBadges)}`,
+      );
+      assert.equal(
+        diffCheck.curBadges[0]?.includes("solo-desk"),
+        false,
+        "solo-desk must not be marked current while another line is default",
+      );
+      assert.equal(diffCheck.useBtnText, "Make solo-desk the default line");
+      assert.equal(diffCheck.useBtnDisabled, false);
+      assert.equal(
+        diffCheck.useBtnTitle,
+        "Commands without a line in your terminal act on this one",
+      );
+      for (const title of diffCheck.enterTitles) {
+        assert.equal(title, "Open host session in terminal");
+      }
+
+      // Click `Make solo-desk the default line` -> updates receipt & disables button, then restore original default line
+      const origDefaultLine = await cdp.eval<string>(
+        `(() => {
+          const opt = Array.from(document.getElementById("line-select").options).find((o) =>
+            (o.textContent ?? "").includes("(current)"),
+          );
+          return opt?.value ?? "default";
+        })()`,
+      );
+      await cdp.click("#pal-use-line-btn");
+      await cdp.waitFor(
+        'document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === "solo-desk is the default line" && (document.getElementById("now-receipt").textContent ?? "").includes("Made solo-desk the default line")',
+      );
+      if (origDefaultLine !== "solo-desk") {
+        await cdp.chooseLine(origDefaultLine);
+        await cdp.waitFor(
+          `!document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === ${JSON.stringify(`Make ${origDefaultLine} the default line`)}`,
+        );
+        await cdp.click("#pal-use-line-btn");
+        await cdp.waitFor(
+          `document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === ${JSON.stringify(`${origDefaultLine} is the default line`)}`,
+        );
+      }
+
       await cdp.eval(`(() => {
         const inp = document.getElementById("now-text");
         inp.value = "orch";
