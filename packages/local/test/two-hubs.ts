@@ -34,9 +34,19 @@ export function twoHubs(
   seats: { line: string; name: string }[] = [],
   o: { only?: "first"; throughAlways?: boolean } = {},
 ) {
-  const sb = new Sandbox(t);
-  const store = Store.open(sb.paths.store, { fullfsync: false });
+  const store = Store.open(new Sandbox(t).paths.store, { fullfsync: false });
   t.after(() => store.close());
+  return hubsOver(t, store, seats, o);
+}
+
+/** The two over a store that is there: a local process's (world.ts). */
+export function hubsOver(
+  t: TestContext,
+  store: Store,
+  seats: { line: string; name: string }[] = [],
+  o: { only?: "first"; throughAlways?: boolean } = {},
+) {
+  const sb = new Sandbox(t);
   const config = { seats, wildcards: [] as { line: string; prefix: string; max_names: number }[] };
   const logs: string[] = [];
   const locks = new NameLocks();
