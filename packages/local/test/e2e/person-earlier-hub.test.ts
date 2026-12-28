@@ -13,7 +13,7 @@ import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, teamShared }
 
 const OLD = "v0.4.0";
 /** What people have now. */
-const EARLIER = "v0.4.1";
+const EARLIER = "v0.4.2";
 
 describe("a second person, with an earlier batolin on the hub's computer", {
   skip: NOT_AMONG_FEW,
