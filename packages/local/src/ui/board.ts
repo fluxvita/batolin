@@ -14,6 +14,8 @@
 //   whole, when local.follow's cloud.inbox_rev changes (empty lists off a LAN hub).
 // - `{type: "for_you", unread, questions}`: the seats' messages to the person (0055), when
 //   local.follow's for_you changes; the stream's result has them too.
+// - `{type: "notices", waiting, rev}`: the hub or cloud notices waiting for the person (#1004),
+//   when local.follow's notices changes; the stream's result has them too.
 //
 // At most BOARD_LINES_MAX lines are followed by the whole process (a guardrail): opening or
 // updating past it is limit_reached. A line's follow that ends is opened again; its boards are
@@ -35,6 +37,12 @@ export const REOPEN_MS = 1_000;
 export interface ForYou {
   unread: number;
   questions: number;
+}
+
+/** How many hub or cloud notices wait for the person, and their change revision (#1004). */
+export interface NoticesCount {
+  waiting: number;
+  rev: number;
 }
 
 export interface Inbox {
@@ -66,6 +74,10 @@ export interface BoardSource {
   forYou(): Promise<ForYou | null>;
   /** Told each new value of it; returns what stops it. */
   onForYou(listener: (now: ForYou) => void): () => void;
+  /** local.status's `notices` now (#1004), adjusted via worthTelling; null of an older process. */
+  notices?(): Promise<NoticesCount | null>;
+  /** Told each new value of it; returns what stops it. */
+  onNotices?(listener: (now: NoticesCount) => void): () => void;
 }
 
 export interface Timers {
@@ -101,6 +113,10 @@ export class Boards {
   private stopForYou: (() => void) | null = null;
   /** The first asking for it, over. */
   private forYouFirst: Promise<void> = Promise.resolve();
+  private noticesNow: NoticesCount | null = null;
+  private stopNotices: (() => void) | null = null;
+  /** The first asking for notices, over. */
+  private noticesFirst: Promise<void> = Promise.resolve();
   private allTimer: unknown = null;
   /** The log.follow telling of the device's lines changing, while a board follows "all". */
   private lineWatch: { close(): void } | null = null;
@@ -138,12 +154,26 @@ export class Boards {
         });
       }
       await this.forYouFirst;
+      if (this.stopNotices === null && this.source.notices !== undefined) {
+        let pushed = false;
+        this.stopNotices =
+          this.source.onNotices?.((now) => {
+            pushed = true;
+            this.noticesNow = now;
+            for (const b of this.boards) b.emitNotices(now);
+          }) ?? (() => {});
+        this.noticesFirst = this.source.notices().then((now) => {
+          if (!pushed) this.noticesNow = now;
+        });
+      }
+      await this.noticesFirst;
       const lines = wanted === "all" ? await this.source.lines() : wanted;
       await board.follow(lines);
       await this.watchLines();
       this.scheduleAll();
       const for_you = this.forYouNow;
-      return { result: { lines: board.lines(), inbox: this.inboxNow, for_you }, board };
+      const notices = this.noticesNow;
+      return { result: { lines: board.lines(), inbox: this.inboxNow, for_you, notices }, board };
     } catch (err) {
       board.close();
       throw err;
@@ -157,6 +187,8 @@ export class Boards {
     this.stopInbox = null;
     this.stopForYou?.();
     this.stopForYou = null;
+    this.stopNotices?.();
+    this.stopNotices = null;
     this.timers.clearTimeout(this.allTimer);
     this.lineWatch?.close();
     this.lineWatch = null;
@@ -215,6 +247,8 @@ export class Boards {
       this.stopInbox = null;
       this.stopForYou?.();
       this.stopForYou = null;
+      this.stopNotices?.();
+      this.stopNotices = null;
       this.timers.clearTimeout(this.allTimer);
       this.allTimer = null;
     }
@@ -439,6 +473,10 @@ export class Board {
 
   emitForYou(now: ForYou): void {
     if (!this.done) this.emit({ type: "for_you", ...now });
+  }
+
+  emitNotices(now: NoticesCount): void {
+    if (!this.done) this.emit({ type: "notices", ...now });
   }
 
   emitInbox(inbox: Inbox): void {

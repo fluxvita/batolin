@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Reconcile `status.get` immediately during line backfill without dropping seats added meanwhile by the live stream, cache `buildThreads` per line across page draws, and keep refreshing delivery outcomes for cross-line and relayed messages sent from `"For you"`.
+On the page, a seat that appears while the page is loading is no longer lost, and "For you" goes on telling you what became of messages you sent to other lines and other computers.

@@ -73,6 +73,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "msg.sent",
   // What seats wrote to the person (0055), over every line.
   "person.inbox",
+  // What the hub or the cloud told the person (#1004).
+  "notice.list",
   "log.query",
   "log.stats",
   "rules.show",
@@ -114,6 +116,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "queue.drop",
   // What the person has read of what seats wrote to them.
   "person.mark",
+  // Putting a hub or cloud notice away, one at a time (#1004).
+  "notice.dismiss",
 ]);
 
 /**
