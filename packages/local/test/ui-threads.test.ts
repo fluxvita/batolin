@@ -29,9 +29,11 @@ import {
   formatTranscriptTime,
   groupTranscriptTurns,
   hostCapabilities,
+  isAskQuestionTool,
   layout,
   normalizePriority,
   normalizeTranscript,
+  parseAskQuestionPayload,
   pebbleRadiusForSeats,
   polygonToFilletedPath,
   SOFT_COSMOS_CONFIG,
@@ -1615,6 +1617,136 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.equal(liveTailFold.active, true);
     assert.equal(liveTailFold.messageCount, 2);
     assert.equal(liveTailFold.toolCount, 1);
+  });
+
+  it("keeps intermediate assistant paragraphs folded when the turn already has a substantive final reply", () => {
+    const midUpdate =
+      "Investigated the drawer header styles and noticed that the tab counter badge was wrapping inside the compact pill container.";
+    const fullFinal =
+      "Updated the seat drawer header tabs and close button layout: locked tab labels to a single line, pinned the close button to the right edge, and verified no clipping across narrow and wide viewports.";
+    const entries = normalizeTranscript([
+      { at: "2026-12-28T09:00:00Z", kind: "user", text: "Fix the drawer header." },
+      { at: "2026-12-28T09:00:02Z", kind: "assistant", text: midUpdate },
+      { at: "2026-12-28T09:00:03Z", kind: "tool_call", tool: "edit_file", text: "app.css" },
+      { at: "2026-12-28T09:00:04Z", kind: "tool_result", tool: "edit_file", text: "ok" },
+      { at: "2026-12-28T09:00:08Z", kind: "assistant", text: fullFinal },
+    ]);
+    const turns = groupTranscriptTurns(entries, { isWorking: false });
+    assert.equal(turns.length, 1);
+    const t0 = turns[0];
+    assert.ok(t0 !== undefined);
+    assert.equal(
+      t0.promotedReply,
+      null,
+      "substantive final reply must not also promote mid-turn narration",
+    );
+    assert.equal(t0.finalReply?.text, fullFinal);
+    assert.deepEqual(
+      t0.segments.map((s) => s.type),
+      ["fold", "final"],
+    );
+    const fold = t0.segments[0];
+    assert.ok(fold?.type === "fold");
+    assert.equal(fold.messageCount, 1);
+    assert.equal(fold.toolCount, 1);
+  });
+
+  it("extracts ask_question payloads outside folds, requires explicit matching tool_result for Answered, and marks earlier unseen results unanswered", () => {
+    assert.equal(isAskQuestionTool("ask_question"), true);
+    assert.equal(isAskQuestionTool("default_api:ask_question"), true);
+    assert.equal(isAskQuestionTool("AskUserQuestion"), true);
+    assert.equal(isAskQuestionTool("read_file"), false);
+
+    const agPayload = JSON.stringify({
+      questions: [
+        {
+          question: "Which rollout strategy should we use?",
+          options: ["(Recommended) Canary 10% first", "Immediate 100% rollout"],
+          is_multi_select: false,
+        },
+      ],
+    });
+    const parsedAg = parseAskQuestionPayload(agPayload);
+    assert.ok(parsedAg !== null);
+    assert.equal(parsedAg.length, 1);
+    assert.equal(parsedAg[0]?.options[0]?.label, "Canary 10% first");
+    assert.equal(parsedAg[0]?.options[0]?.recommended, true);
+
+    const ccPayload = JSON.stringify({
+      questions: [
+        {
+          header: "Verification",
+          question: "Which gates should run before push?",
+          multiSelect: true,
+          options: [
+            { label: "Unit tests", description: "Fast Node test runner" },
+            { label: "Chromium E2E (Recommended)", description: "Full CDP visual check" },
+          ],
+        },
+      ],
+    });
+    const parsedCc = parseAskQuestionPayload(ccPayload);
+    assert.ok(parsedCc !== null);
+    assert.equal(parsedCc[0]?.header, "Verification");
+    assert.equal(parsedCc[0]?.multiSelect, true);
+    assert.equal(parsedCc[0]?.options[1]?.recommended, true);
+
+    // 1. A tool_result WITHOUT a tool name must NEVER be matched as an ask_question answer.
+    const unnamedResultEntries = normalizeTranscript([
+      { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
+      { at: "2026-12-28T09:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+      { at: "2026-12-28T09:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
+      { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
+      { at: "2026-12-28T09:10:05Z", kind: "tool_result", text: "unrelated unnamed tool output" },
+    ]);
+    const liveTurns = groupTranscriptTurns(unnamedResultEntries, { isWorking: true });
+    const askSeg = liveTurns[0]?.segments[1];
+    assert.ok(askSeg?.type === "ask_question");
+    assert.equal(
+      askSeg.status,
+      "pending",
+      "unnamed tool_result must not mark ask_question answered",
+    );
+    assert.equal(askSeg.answered, false);
+    assert.equal(askSeg.answerText, null);
+
+    // 2. An earlier turn with no matching tool_result is marked "unanswered", NOT "answered".
+    const earlierUnanswered = normalizeTranscript([
+      { at: "2026-12-28T09:00:00Z", kind: "user", text: "Turn 1" },
+      { at: "2026-12-28T09:00:02Z", kind: "tool_call", tool: "ask_question", text: agPayload },
+      { at: "2026-12-28T09:00:03Z", kind: "tool_result", text: "stdout from another tool" },
+      { at: "2026-12-28T09:05:00Z", kind: "user", text: "Turn 2" },
+      { at: "2026-12-28T09:05:02Z", kind: "assistant", text: "Moved on." },
+    ]);
+    const multiTurns = groupTranscriptTurns(earlierUnanswered, { isWorking: false });
+    const t0Ask = multiTurns[0]?.askQuestions[0];
+    assert.ok(t0Ask !== undefined);
+    assert.equal(t0Ask.status, "unanswered");
+    assert.equal(t0Ask.answered, false);
+    assert.equal(t0Ask.answerText, null);
+
+    // 3. Only a tool_result naming the question tool marks status = "answered" with answerText.
+    const answeredEntries = normalizeTranscript([
+      { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
+      { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
+      {
+        at: "2026-12-28T09:10:30Z",
+        kind: "tool_result",
+        tool: "ask_question",
+        text: "Canary 10% first",
+      },
+      {
+        at: "2026-12-28T09:10:35Z",
+        kind: "assistant",
+        text: "Proceeding with 10% canary rollout.",
+      },
+    ]);
+    const doneTurns = groupTranscriptTurns(answeredEntries, { isWorking: false });
+    const doneAsk = doneTurns[0]?.askQuestions[0];
+    assert.ok(doneAsk !== undefined);
+    assert.equal(doneAsk.status, "answered");
+    assert.equal(doneAsk.answered, true);
+    assert.equal(doneAsk.answerText, "Canary 10% first");
   });
 
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {

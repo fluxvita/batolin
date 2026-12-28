@@ -197,7 +197,11 @@ import {
   reconcileStatusObjects,
   seatRow,
 } from "../src/ui/page/model.js";
-import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
+import {
+  bindDrawerPinchGesture,
+  hideOverlaySurface,
+  showOverlaySurface,
+} from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
   evaluateLiveNudges,
@@ -3892,6 +3896,341 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
         "pre-toggle collapse on fallback must stay closed after returning to live",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("surfaces ask_question cards with Decision 0055 Enter session notice, distinguishes No answer seen vs Answered, and never overwrites an existing draft", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const publishedCalls: unknown[] = [];
+      const enterCalls: unknown[] = [];
+      const receipts: string[] = [];
+      const pendingPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Which target branch should receive the fix?",
+            options: ["(Recommended) main", "release-0.4"],
+            is_multi_select: false,
+          },
+        ],
+      });
+      const earlierPayload = JSON.stringify({
+        questions: [{ question: "Earlier unanswered prompt?", options: ["Yes", "No"] }],
+      });
+      const answeredPayload = JSON.stringify({
+        questions: [{ question: "Include CSS polish?", options: ["Yes", "No"] }],
+      });
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "msg.publish") publishedCalls.push(params);
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: (m: string) => receipts.push(m),
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-compose-hint").hidden, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      page["transcriptEntries"] = [
+        // Turn 1: earlier turn with NO matching tool_result -> "No answer seen" (not "Answered")
+        { at: "2026-12-28T08:50:00Z", kind: "user", tool: null, text: "Check earlier." },
+        {
+          at: "2026-12-28T08:50:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: earlierPayload,
+        },
+        { at: "2026-12-28T08:50:02Z", kind: "tool_result", tool: null, text: "other tool stdout" },
+        // Turn 2: explicitly answered by matching tool_result -> "Answered"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: answeredPayload,
+        },
+        { at: "2026-12-28T09:00:05Z", kind: "tool_result", tool: "ask_question", text: "Yes" },
+        { at: "2026-12-28T09:00:08Z", kind: "assistant", tool: null, text: "Cleaned up styles." },
+        // Turn 3: active pending question
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Prepare PR." },
+        { at: "2026-12-28T09:01:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:01:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: pendingPayload,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const unansweredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered"),
+      );
+      assert.equal(unansweredCards.length, 1);
+      const unansweredText = dom
+        .findAll(unansweredCards[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansweredText.includes("No answer seen"), unansweredText);
+      assert.equal(unansweredText.includes("Answered"), false);
+      assert.equal(unansweredText.includes("other tool stdout"), false);
+
+      const answeredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered"),
+      );
+      assert.equal(answeredCards.length, 1);
+
+      const pendingCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(pendingCard !== undefined);
+
+      // Decision 0055: card states that sending here does not answer the session prompt and offers Enter session
+      const pendingText = dom
+        .findAll(pendingCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        pendingText.includes(PERMISSION_WAIT_NOTE),
+        `card must include Decision 0055 warning: ${pendingText}`,
+      );
+      assert.equal(
+        pendingText.includes("nothing is sent until you press Send"),
+        false,
+        "must not imply sending answers the interactive session prompt",
+      );
+      const enterBtn = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "must offer Enter session button on pending ask card");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
+
+      // Clicking options fills when empty and updates while draft still matches card's own text, never auto-sending
+      const optBtns = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(optBtns.length, 2);
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      optBtns[1]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "release-0.4");
+      assert.deepEqual(publishedCalls, []);
+
+      // Existing or manually edited user draft must NEVER be overwritten by clicking an option
+      drawerCtrl.setSeatDraft("line-a", "dev", "My custom message draft");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(
+        dom.el("drawer-compose-input").value,
+        "My custom message draft",
+        "clicking an ask_question option must never overwrite an existing user draft",
+      );
+      assert.ok(receipts.some((r) => r.includes("Kept your current draft")));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("binds trackpad pinch-to-collapse for Chromium wheel+ctrl and macOS WKWebView gesture events while ignoring ordinary scroll", () => {
+    const dom = installFakeDom(["pinch-drawer"]);
+    try {
+      const drawer = dom.el("pinch-drawer");
+      const target = drawer as unknown as FakeEl & {
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
+      };
+      target.removeEventListener = (ev, fn) => {
+        const arr = drawer.listeners[ev];
+        if (arr === undefined) return;
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      };
+
+      let open = true;
+      let canExpand = true;
+      let pinchInCount = 0;
+      let pinchOutCount = 0;
+      const cleanup = bindDrawerPinchGesture(target as never, {
+        isOpen: () => open,
+        onPinchIn: () => {
+          pinchInCount += 1;
+        },
+        onPinchOut: () => {
+          pinchOutCount += 1;
+        },
+        canPinchOut: () => canExpand,
+        cooldownMs: 0,
+      });
+
+      const onWheel = drawer.listeners["wheel"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureStart = drawer.listeners["gesturestart"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureChange = drawer.listeners["gesturechange"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      const onGestureEnd = drawer.listeners["gestureend"]?.[0] as
+        | ((ev: Record<string, unknown>) => void)
+        | undefined;
+      assert.ok(onWheel && onGestureStart && onGestureChange && onGestureEnd);
+
+      let prevented = false;
+      onWheel({
+        ctrlKey: false,
+        metaKey: false,
+        deltaY: 60,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(prevented, false);
+      assert.equal(pinchInCount, 0);
+
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: 20,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {},
+      });
+      assert.equal(prevented, true);
+      assert.equal(pinchInCount, 1);
+
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: -20,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+      assert.equal(pinchOutCount, 1);
+
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 0.92, preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchInCount, 1);
+      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(drawer.style["transform"], "");
+
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 0.8, preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureEnd({ preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchInCount, 2);
+
+      canExpand = false;
+      onGestureStart({ preventDefault: () => {}, stopPropagation: () => {} });
+      onGestureChange({ scale: 1.3, preventDefault: () => {}, stopPropagation: () => {} });
+      assert.equal(pinchOutCount, 1);
+
+      open = false;
+      onWheel({
+        ctrlKey: true,
+        metaKey: false,
+        deltaY: 25,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+      assert.equal(pinchInCount, 2);
+
+      cleanup();
+      assert.equal(drawer.listeners["wheel"]?.length ?? 0, 0);
+      assert.equal(drawer.listeners["gesturechange"]?.length ?? 0, 0);
     } finally {
       dom.restore();
     }

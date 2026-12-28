@@ -361,7 +361,10 @@ const SHELL = `<!doctype html>
 </div>
 <div id="drawer-tx-broken" class="tx-notice is-warn" role="status" hidden></div>
 <div id="drawer-tx-notice" class="tx-notice" hidden></div>
+<div class="tx-stage">
 <ul id="drawer-tx-list" class="tx-list"></ul>
+<div id="drawer-tx-rail" class="tx-jump-rail" aria-label="Transcript turn anchors" hidden></div>
+</div>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
@@ -374,6 +377,7 @@ const SHELL = `<!doctype html>
 <input type="file" id="drawer-compose-file" multiple hidden>
 <textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
 <p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>
+<p id="drawer-compose-hint" class="hint drawer-compose-hint" hidden></p>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
 <button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" title="Attach or paste plain-text files" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
@@ -382,7 +386,6 @@ const SHELL = `<!doctype html>
 <label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
 <label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>
 </div>
-<span id="drawer-compose-hint" class="hint"></span>
 </div>
 <button type="submit" id="drawer-compose-send" class="btn-gold sm"><span class="btn-ic" data-icon="send"></span><span>Send</span></button>
 </div>
