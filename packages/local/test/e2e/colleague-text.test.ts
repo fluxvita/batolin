@@ -85,10 +85,11 @@ describe("the text for a colleague's agent, followed", { skip: NOT_AMONG_FEW }, 
     const opened = await box.ok(["invite", "open", "team", "--to", "alice"], { answers: MINE });
     assert.ok(opened.stderr.includes(check), opened.stderr);
     assert.match(opened.stdout, /They have no seat there yet\..*line team as alice-desk/);
-    assert.match(
-      (await box.ok(["status", "team"])).stdout,
-      /lan:alice takes part, with no seat yet/,
-    );
+    await all.wait("the owner's status waits for her session, not for the check", async () => {
+      const { stdout } = await box.ok(["status", "team"]);
+      const yet = /lan:alice takes part, with no seat yet/.test(stdout);
+      return yet && !stdout.includes(check) ? true : null;
+    });
     await all.wait("the seat it writes to", async () =>
       /^dev /m.test(await sees()) ? true : null,
     );
