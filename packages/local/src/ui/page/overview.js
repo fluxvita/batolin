@@ -69,9 +69,29 @@ import {
  * @type {WeakMap<HTMLElement, {
  *   sig: string,
  *   lay: import("./graph.js").TerritoryLayout,
+ *   ctxRef: { current: any },
  * }>}
  */
 const TERRITORY_RENDER_CACHE = new WeakMap();
+
+/**
+ * Persistent zero-reflow tooltip controller keyed by `tooltipEl` so consecutive `mousemove`
+ * events across a card update only a GPU-composited `translate3d` transform once per frame.
+ * @type {WeakMap<HTMLElement, {
+ *   headEl: HTMLElement,
+ *   subEl: HTMLElement,
+ *   lastKey: string,
+ *   vpRect: { left: number, top: number, width: number, height: number },
+ *   vpAt: number,
+ *   sizeCache: Map<string, { w: number, h: number }>,
+ *   tipW: number,
+ *   tipH: number,
+ *   rafId: number,
+ *   pendingX: number,
+ *   pendingY: number,
+ * }>}
+ */
+const TOOLTIP_STATE = new WeakMap();
 
 /**
  * Renders the 4D Territory Spatial Canvas.
@@ -167,73 +187,6 @@ export function renderTerritoryCanvas(ctx) {
   };
 
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
-  if (typeof ctx.renderRev === "string" && ctx.renderRev !== "") {
-    const sig = [
-      ctx.renderRev,
-      getAvatarRevision(),
-      vpW,
-      ctx.lens,
-      ctx.permActor,
-      ctx.permDryTarget ?? "",
-      ctx.permDryVerdict ?? "",
-      ctx.showRules ? 1 : 0,
-      ctx.activeOnly ? 1 : 0,
-      ctx.selectedSeat ?? "",
-      [...ctx.selectedNodes].sort().join(","),
-      ctx.highlightedThread ?? "",
-      ctx.highlightAccount ?? "",
-      [...ctx.expandedPools].sort().join(","),
-      [...ctx.collabVisibility.entries()]
-        .map(([k, v]) => `${k}:${v}`)
-        .sort()
-        .join(","),
-      [...ctx.nodeOffsets.entries()]
-        .map(([k, v]) => `${k}:${Math.round(v.dx)},${Math.round(v.dy)}`)
-        .sort()
-        .join(","),
-      ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
-      ctx.wildcardDevices instanceof Map
-        ? [...ctx.wildcardDevices.entries()]
-            .map(([k, v]) => `${k}:${v.join("+")}`)
-            .sort()
-            .join(",")
-        : ctx.wildcardDevices
-          ? [...ctx.wildcardDevices].sort().join(",")
-          : "",
-      [...ctx.objects.values()]
-        .filter((o) => "instance" in o)
-        .map(
-          (o) =>
-            `${String(o["seat"] ?? "")}:${String(o["title"] ?? "")}:${String(o["title_by"] ?? "")}:${String(o["about"] ?? "")}:${String(o["about_by"] ?? "")}:${String(o["session_name"] ?? "")}:${String(o["reply_blocked"] ?? "")}`,
-        )
-        .sort()
-        .join(";"),
-      Array.isArray(ctx.localAccounts)
-        ? ctx.localAccounts
-            .map((a) => {
-              const q = /** @type {Record<string, unknown> | undefined} */ (a["quota"]);
-              const wins = Array.isArray(q?.["windows"])
-                ? q["windows"].map((w) => String(w?.["used_percent"] ?? "")).join("/")
-                : "";
-              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(a["account_label"] ?? "")}:${String(a["device_name"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
-            })
-            .join(",")
-        : "",
-    ].join("|");
-    const hit = TERRITORY_RENDER_CACHE.get(graphHost);
-    if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
-      syncAttentionSwimlane(hit.lay);
-      return hit.lay;
-    }
-    graphHost.dataset["pendingSig"] = sig;
-  }
-  tooltipEl.hidden = true;
-  if (viewportEl.dataset["tipWired"] !== "1") {
-    viewportEl.dataset["tipWired"] = "1";
-    viewportEl.addEventListener("mouseleave", () => {
-      tooltipEl.hidden = true;
-    });
-  }
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
   const gates = openGates(ctx.rules, allObjs, ctx.me);
@@ -247,24 +200,334 @@ export function renderTerritoryCanvas(ctx) {
     { sent: ctx.sent ?? [] },
   );
   const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
+
+  /**
+   * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
+   * focused in the flow lens.
+   * @param {typeof ctx} c
+   * @param {import("./threads.js").AccountPool[]} pools
+   * @returns {Set<string> | null}
+   */
+  const computeHiSeats = (c, pools) => {
+    if (c.lens === "perm") return null;
+    if (c.highlightedThread !== null && c.threads.has(c.highlightedThread)) {
+      const rId = rootOf(c.threads, c.highlightedThread);
+      const tree = [c.threads.get(rId), ...descendants(c.threads, rId).map((d) => d.thread)];
+      /** @type {Set<string>} */
+      const set = new Set();
+      for (const th of tree) {
+        if (th === undefined) continue;
+        for (const p of th.participants) set.add(p);
+      }
+      return set;
+    }
+    if (c.highlightAccount !== null) {
+      const pool = pools.find((p) => p.id === c.highlightAccount);
+      return pool !== undefined ? new Set(pool.seats) : null;
+    }
+    return null;
+  };
+  const hiSeats = computeHiSeats(ctx, acctPools);
+
+  /** @param {typeof ctx} c */
+  const buildCanvasSig = (c) => {
+    const wcSig =
+      c.wildcardDevices instanceof Map
+        ? [...c.wildcardDevices.entries()]
+            .map(([k, v]) => `${k}:${v.join("+")}`)
+            .sort()
+            .join(",")
+        : c.wildcardDevices
+          ? [...c.wildcardDevices].sort().join(",")
+          : "";
+    const ephSig =
+      c.ephemeralSeats instanceof Map
+        ? [...c.ephemeralSeats.entries()]
+            .map(([k, v]) => `${k}:${v?.taskTitle ?? ""}`)
+            .sort()
+            .join(",")
+        : c.ephemeralSeats
+          ? [...c.ephemeralSeats].sort().join(",")
+          : "";
+    const rbPrefix = `${c.line ?? ""}\0`;
+    const rbSig =
+      c.replyBlockedCauses instanceof Map
+        ? [...c.replyBlockedCauses.entries()]
+            .filter(([k]) => k.startsWith(rbPrefix))
+            .map(([k, v]) => `${k}:${v}`)
+            .sort()
+            .join(",")
+        : "";
+    const objsSig = [...c.objects.values()]
+      .sort((a, b) => String(a["seat"] ?? "").localeCompare(String(b["seat"] ?? "")))
+      .map((o) => JSON.stringify(o))
+      .join(";");
+    const curFlows =
+      c === ctx
+        ? flowEdges
+        : activeFlowEdges(
+            c.messages.values(),
+            c.threads,
+            c.highlightedThread,
+            c.objects,
+            c.me,
+            c.localDevice,
+            { sent: c.sent ?? [] },
+          );
+    const flowSig = curFlows
+      .map(
+        (f) =>
+          `${f.id}:${f.boundary}:${f.conditional ? 1 : 0}:${f.waitCount}:${f.live ? 1 : 0}:${f.highlighted ? 1 : 0}:${f.quietMs === null || f.quietMs === undefined ? 0 : f.quietMs >= 6000 ? 2 : 1}`,
+      )
+      .join(";");
+    const curPools =
+      c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
+    const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
+    const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
+    return [
+      c.renderRev ?? "",
+      getAvatarRevision(),
+      vpW,
+      c.line ?? "",
+      c.me,
+      c.localDevice,
+      c.lens,
+      c.permActor,
+      c.permAnimateDraw ? 1 : 0,
+      c.permDryTarget ?? "",
+      c.permDryVerdict ?? "",
+      c.showRules ? 1 : 0,
+      c.activeOnly ? 1 : 0,
+      c.selectedSeat ?? "",
+      [...c.selectedNodes].sort().join(","),
+      c.highlightedThread ?? "",
+      c.highlightAccount ?? "",
+      [...c.expandedPools].sort().join(","),
+      [...c.collabVisibility.entries()]
+        .map(([k, v]) => `${k}:${v}`)
+        .sort()
+        .join(","),
+      [...c.nodeOffsets.entries()]
+        .map(([k, v]) => `${k}:${Math.round(v.dx)},${Math.round(v.dy)}`)
+        .sort()
+        .join(","),
+      c.primarySeats ? [...c.primarySeats].sort().join(",") : "",
+      wcSig,
+      ephSig,
+      rbSig,
+      [...c.seenPairs].sort().join(","),
+      c.rules !== null ? JSON.stringify(c.rules) : "",
+      typeof c.onAddAgent === "function" ? 1 : 0,
+      typeof c.onImportSeats === "function" ? 1 : 0,
+      typeof c.onCollapseAllPools === "function" ? 1 : 0,
+      typeof c.onCustomizeAvatar === "function" ? 1 : 0,
+      objsSig,
+      flowSig,
+      hiSeatsSig,
+    ].join("|");
+  };
+
+  /**
+   * Keeps lightweight HTML HUD elements (`#line-badges`, `#canvas-meta`, `#account-rail`) in sync
+   * across both SVG cache hits and full mounts so async quota refreshes never rebuild the SVG.
+   * @param {import("./graph.js").TerritoryLayout} curLay
+   * @param {{ current: typeof ctx }} activeCtxRef
+   */
+  const syncHudChrome = (curLay, activeCtxRef) => {
+    const activeLive = () => /** @type {typeof ctx} */ (activeCtxRef.current);
+    // app.js resets `#line-badges` before each renderTerritoryCanvas call; always restore icon chips.
+    lineBadgesEl.replaceChildren();
+    const modeChip = doc.createElement("span");
+    modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
+    modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
+    modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
+    lineBadgesEl.append(modeChip);
+
+    const ownDevCount = new Set(
+      seats
+        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
+        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+    ).size;
+    if (ownDevCount > 1) {
+      const dc = doc.createElement("span");
+      dc.className = "lb-chip";
+      dc.title = `${ownDevCount} devices`;
+      dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
+      lineBadgesEl.append(dc);
+    }
+    if (curLay.team) {
+      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+      const uc = doc.createElement("span");
+      uc.className = "lb-chip";
+      uc.title = `${uCount} collaborators (isolated + open gates)`;
+      uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
+      lineBadgesEl.append(uc);
+    }
+
+    let cWork = 0;
+    let cIdle = 0;
+    let cBlock = 0;
+    let cFail = 0;
+    for (const s of seats) {
+      const st = stateClass(s["state"]);
+      if (st === "working") cWork++;
+      else if (st === "idle") cIdle++;
+      else if (st === "blocked") cBlock++;
+      else if (st === "failed") cFail++;
+    }
+    const canFold = ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function";
+    const metaSig = `${cWork}:${cIdle}:${cBlock}:${cFail}:${canFold ? ctx.expandedPools.size : 0}`;
+    if (metaEl.dataset["metaSig"] !== metaSig) {
+      metaEl.dataset["metaSig"] = metaSig;
+      metaEl.replaceChildren();
+      const addPill = (
+        /** @type {string} */ cls,
+        /** @type {number} */ n,
+        /** @type {string} */ tip,
+      ) => {
+        if (n <= 0) return;
+        const p = doc.createElement("span");
+        p.className = "cm-pill";
+        p.title = tip;
+        const d = doc.createElement("i");
+        d.className = `cm-dot ${cls}`;
+        p.append(d, te(doc, "span", String(n)));
+        metaEl.append(p);
+      };
+      addPill("working", cWork, `${cWork} working`);
+      addPill("idle", cIdle, `${cIdle} idle`);
+      addPill("blocked", cBlock, `${cBlock} blocked`);
+      addPill("failed", cFail, `${cFail} failed`);
+      if (canFold) {
+        const foldBtn = doc.createElement("button");
+        foldBtn.type = "button";
+        foldBtn.className = "pool-collapse-pill";
+        foldBtn.title = "Collapse expanded pools";
+        foldBtn.textContent = `Collapse pools (${ctx.expandedPools.size}) ×`;
+        foldBtn.addEventListener("click", () => activeLive().onCollapseAllPools?.());
+        metaEl.append(foldBtn);
+      }
+    }
+
+    const railSig =
+      acctPools.length === 0
+        ? "empty"
+        : `${ctx.highlightAccount ?? ""}|${acctPools
+            .map(
+              (p) =>
+                `${p.id}:${p.label}:${p.accountPath ?? ""}:${p.level}:${p.usedPct ?? ""}:${p.sub}:${p.observedLabel ?? ""}:${p.detail}:${p.seats.join("+")}`,
+            )
+            .join(";")}`;
+    if (accountRailEl.dataset["railSig"] !== railSig) {
+      accountRailEl.dataset["railSig"] = railSig;
+      if (acctPools.length === 0) {
+        accountRailEl.hidden = true;
+        accountRailEl.replaceChildren();
+      } else {
+        accountRailEl.hidden = false;
+        accountRailEl.replaceChildren();
+        const lbl = doc.createElement("span");
+        lbl.className = "ar-label";
+        lbl.title = "Shared account quota pools (hover or click to highlight)";
+        lbl.append(iconEl(doc, "fuel", { size: 12 }));
+        accountRailEl.append(lbl);
+
+        for (const pool of acctPools) {
+          const chip = doc.createElement("button");
+          chip.type = "button";
+          chip.className = [
+            "ar-chip",
+            pool.level === "at" ? "is-at" : pool.level === "near" ? "is-near" : "",
+            ctx.highlightAccount === pool.id ? "is-active" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const pathNote =
+            pool.accountPath !== null && pool.accountPath !== pool.label
+              ? ` (${pool.accountPath})`
+              : "";
+          chip.title = visible(
+            `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+          );
+          const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
+          const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
+          chip.append(
+            iconEl(doc, hostIconName(pool.host), { size: 12 }),
+            te(doc, "span", shortLbl),
+          );
+          if (pool.usedPct !== null) {
+            const meter = doc.createElement("span");
+            meter.className = "ar-meter";
+            const fill = doc.createElement("i");
+            fill.style.width = `${pool.usedPct}%`;
+            meter.append(fill);
+            chip.append(meter);
+          }
+          chip.append(
+            te(doc, "span", quotaText, { className: "ar-quota" }),
+            te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
+          );
+          chip.addEventListener("mouseenter", () => activeLive().onHoverAccount(pool.id));
+          chip.addEventListener("mouseleave", () => activeLive().onHoverAccount(null));
+          chip.addEventListener("click", () => activeLive().onClickAccount(pool.id));
+          accountRailEl.append(chip);
+        }
+      }
+    }
+  };
+
+  const sig = buildCanvasSig(ctx);
+  const hit = TERRITORY_RENDER_CACHE.get(graphHost);
+  if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
+    hit.ctxRef.current = ctx;
+    syncAttentionSwimlane(hit.lay);
+    syncHudChrome(hit.lay, hit.ctxRef);
+    ctx.clearFocusBtn.hidden =
+      ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
+    ctx.resetPosBtn.hidden = ctx.nodeOffsets.size === 0;
+    renderCanvasMiniMap(doc, minimapEl, hit.lay, viewportEl, ctx.getCamera(), ctx.onPanToSvg);
+    return hit.lay;
+  }
+
+  const ctxRef = { current: ctx };
+  const live = () => /** @type {typeof ctx} */ (ctxRef.current);
+
+  const ensureTipState = () => {
+    let st = TOOLTIP_STATE.get(tooltipEl);
+    if (st === undefined) {
+      st = {
+        headEl: te(doc, "div", "", { className: "tt-head" }),
+        subEl: te(doc, "div", "", { className: "tt-sub" }),
+        lastKey: "",
+        vpRect: { left: 0, top: 0, width: 1200, height: 600 },
+        vpAt: 0,
+        sizeCache: new Map(),
+        tipW: 200,
+        tipH: 48,
+        rafId: 0,
+        pendingX: 0,
+        pendingY: 0,
+      };
+      TOOLTIP_STATE.set(tooltipEl, st);
+    }
+    return st;
+  };
+  const hideTip = () => {
+    const st = TOOLTIP_STATE.get(tooltipEl);
+    if (st !== undefined && st.rafId !== 0) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(st.rafId);
+      st.rafId = 0;
+    }
+    tooltipEl.hidden = true;
+  };
+  hideTip();
+  if (viewportEl.dataset["tipWired"] !== "1") {
+    viewportEl.dataset["tipWired"] = "1";
+    viewportEl.addEventListener("mouseleave", hideTip);
+  }
   const permMatrix = isPerm
     ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
     : null;
-
-  /** @type {Set<string> | null} */
-  let hiSeats = null;
-  if (!isPerm && ctx.highlightedThread !== null && ctx.threads.has(ctx.highlightedThread)) {
-    const rId = rootOf(ctx.threads, ctx.highlightedThread);
-    const tree = [ctx.threads.get(rId), ...descendants(ctx.threads, rId).map((d) => d.thread)];
-    hiSeats = new Set();
-    for (const th of tree) {
-      if (th === undefined) continue;
-      for (const p of th.participants) hiSeats.add(p);
-    }
-  } else if (!isPerm && ctx.highlightAccount !== null) {
-    const pool = acctPools.find((p) => p.id === ctx.highlightAccount);
-    if (pool !== undefined) hiSeats = new Set(pool.seats);
-  }
 
   ctx.clearFocusBtn.hidden =
     ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
@@ -273,39 +536,91 @@ export function renderTerritoryCanvas(ctx) {
   const computeLayout = () =>
     territoryLayout({
       objects: allObjs,
-      rules: ctx.rules,
-      localDevice: ctx.localDevice,
-      me: ctx.me,
+      rules: live().rules,
+      localDevice: live().localDevice,
+      me: live().me,
       width: vpW,
-      seenPairs: ctx.seenPairs,
-      expandedPools: ctx.expandedPools,
-      collabVisibility: ctx.collabVisibility,
+      seenPairs: live().seenPairs,
+      expandedPools: live().expandedPools,
+      collabVisibility: live().collabVisibility,
       openGatesList: gates,
       flowEdges,
-      nodeOffsets: ctx.nodeOffsets,
+      nodeOffsets: live().nodeOffsets,
     });
+
+  /**
+   * Positions `#canvas-tooltip` strictly on the GPU compositor (`translate3d`) without dirtying layout.
+   * @param {ReturnType<typeof ensureTipState>} st
+   * @param {number} clientX
+   * @param {number} clientY
+   */
+  const placeTip = (st, clientX, clientY) => {
+    const r = st.vpRect;
+    const x = Math.min(Math.max(8, clientX - r.left + 12), Math.max(8, r.width - st.tipW - 12));
+    const y = Math.min(Math.max(8, clientY - r.top + 12), Math.max(8, r.height - st.tipH - 12));
+    if (tooltipEl.style !== undefined) {
+      tooltipEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    }
+  };
 
   /** @param {MouseEvent} e @param {string} title @param {string} sub */
   const showTip = (e, title, sub) => {
-    const r = viewportEl.getBoundingClientRect();
-    tooltipEl.replaceChildren(
-      te(doc, "div", title, { className: "tt-head" }),
-      te(doc, "div", sub, { className: "tt-sub" }),
-    );
-    tooltipEl.hidden = false;
-    const tw = tooltipEl.offsetWidth || 200;
-    const th = tooltipEl.offsetHeight || 48;
-    const x = Math.min(Math.max(8, e.clientX - r.left + 12), Math.max(8, r.width - tw - 12));
-    const y = Math.min(Math.max(8, e.clientY - r.top + 12), Math.max(8, r.height - th - 12));
-    tooltipEl.style.left = `${x}px`;
-    tooltipEl.style.top = `${y}px`;
-  };
-  const hideTip = () => {
-    tooltipEl.hidden = true;
+    const st = ensureTipState();
+    const nextKey = `${title}\0${sub}`;
+    const mounted = st.headEl.parentNode === tooltipEl && st.subEl.parentNode === tooltipEl;
+    const wasHidden = tooltipEl.hidden;
+    if (!mounted) {
+      tooltipEl.replaceChildren(st.headEl, st.subEl);
+    }
+    if (!mounted || wasHidden || st.lastKey !== nextKey) {
+      if (st.lastKey !== nextKey || !mounted) {
+        st.headEl.textContent = visible(title);
+        st.subEl.textContent = visible(sub);
+        st.lastKey = nextKey;
+      }
+      tooltipEl.hidden = false;
+      const nowMs = Date.now();
+      if (!mounted || nowMs - st.vpAt > 250) {
+        const vr =
+          typeof viewportEl.getBoundingClientRect === "function"
+            ? viewportEl.getBoundingClientRect()
+            : { left: 0, top: 0, width: 1200, height: 600 };
+        st.vpRect = {
+          left: vr.left ?? 0,
+          top: vr.top ?? 0,
+          width: vr.width || 1200,
+          height: vr.height || 600,
+        };
+        st.vpAt = nowMs;
+      }
+      let sz = st.sizeCache.get(nextKey);
+      if (sz === undefined) {
+        sz = { w: tooltipEl.offsetWidth || 200, h: tooltipEl.offsetHeight || 48 };
+        if (st.sizeCache.size >= 64) st.sizeCache.clear();
+        st.sizeCache.set(nextKey, sz);
+      }
+      st.tipW = sz.w;
+      st.tipH = sz.h;
+      placeTip(st, e.clientX, e.clientY);
+      return;
+    }
+    st.pendingX = e.clientX;
+    st.pendingY = e.clientY;
+    if (typeof requestAnimationFrame !== "function") {
+      placeTip(st, st.pendingX, st.pendingY);
+      return;
+    }
+    if (st.rafId === 0) {
+      st.rafId = requestAnimationFrame(() => {
+        st.rafId = 0;
+        if (!tooltipEl.hidden) placeTip(st, st.pendingX, st.pendingY);
+      });
+    }
   };
 
   /**
-   * Builds and mounts the live Territory SVG + MiniMap at 60fps.
+   * Builds and mounts the live Territory SVG + MiniMap, with zero-allocation in-place transform
+   * updates during active node/group dragging.
    * @param {{ x1: number, y1: number, x2: number, y2: number }[]} [snapGuides]
    * @param {string | null} [focusSeat]
    * @returns {import("./graph.js").TerritoryLayout}
@@ -316,10 +631,259 @@ export function renderTerritoryCanvas(ctx) {
       viewBox: `0 0 ${lay.width} ${lay.height}`,
       width: lay.width,
       height: lay.height,
-      class: ctx.showRules && !isPerm ? "t-svg" : "t-svg t-rules-hidden",
+      class: live().showRules && !isPerm ? "t-svg" : "t-svg t-rules-hidden",
       role: "img",
       "aria-label": isPerm ? "batolin permission lens canvas" : "batolin board canvas",
     });
+
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const nodeGroupRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const poolGroupRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const srcGroupRefs = new Map();
+    /** @type {{ el: SVGElement | null, x: number, y: number }} */
+    const opGroupRef = { el: null, x: lay.operator.x, y: lay.operator.y };
+    /** @type {SVGElement | null} */
+    let srcHeadEl = null;
+    /**
+     * @type {Map<string, {
+     *   el: SVGElement,
+     *   x: number,
+     *   y: number,
+     *   w: number,
+     *   h: number,
+     *   dw: number,
+     *   dh: number,
+     *   rectEl: SVGElement,
+     *   hatchEl: SVGElement | null,
+     *   barEl: SVGElement,
+     *   headRightG: SVGElement,
+     *   tickTR: SVGElement,
+     *   tickBL: SVGElement,
+     *   tickBR: SVGElement,
+     * }>}
+     */
+    const enclGroupRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, d: string }>} */
+    const busPathRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, d: string }>} */
+    const rulePathRefs = new Map();
+    /** @type {{ el: SVGElement | null, d: string }} */
+    const opLinkRef = { el: null, d: lay.operator.linkPath ?? "" };
+    /** @type {Map<string, { el: SVGElement, d: string }>} */
+    const flowPathRefs = new Map();
+    /**
+     * @type {{
+     *   toName: string,
+     *   idx: number,
+     *   edgeEl: SVGElement,
+     *   badgeG: SVGElement,
+     *   baseMx: number,
+     *   baseMy: number,
+     *   lastD: string,
+     * }[]}
+     */
+    const permEdgeRefs = [];
+    /** @type {{ boxEl: SVGElement, handleEls: SVGElement[] } | null} */
+    let selGroupRef = null;
+    /** @type {SVGElement[]} */
+    const guideLineEls = [];
+
+    /**
+     * Updates `<g transform>` and connected `<path d>` attributes in place during `pointermove`
+     * without allocating or destroying any SVG DOM nodes.
+     * @param {{ x1: number, y1: number, x2: number, y2: number }[]} guides
+     */
+    const applyLiveDragFrame = (guides) => {
+      const nextLay = computeLayout();
+
+      /** @param {SVGElement} el @param {number} dx @param {number} dy */
+      const setTranslate = (el, dx, dy) => {
+        if (dx === 0 && dy === 0) el.removeAttribute("transform");
+        else el.setAttribute("transform", `translate(${dx} ${dy})`);
+      };
+
+      for (const n of nextLay.nodes) {
+        const ref = nodeGroupRefs.get(n.name);
+        if (ref !== undefined) setTranslate(ref.el, n.x - ref.x, n.y - ref.y);
+      }
+      for (const p of nextLay.pools) {
+        const ref = poolGroupRefs.get(`pool:${p.key}`);
+        if (ref !== undefined) setTranslate(ref.el, p.x - ref.x, p.y - ref.y);
+      }
+      for (const s of nextLay.sources) {
+        const ref = srcGroupRefs.get(`src:${s.name}`);
+        if (ref !== undefined) setTranslate(ref.el, s.x - ref.x, s.y - ref.y);
+      }
+      if (srcHeadEl !== null && nextLay.sources.length > 0) {
+        const minSrcX = Math.min(...nextLay.sources.map((s) => s.x));
+        const minSrcY = Math.min(...nextLay.sources.map((s) => s.y));
+        srcHeadEl.setAttribute("x", String(minSrcX + 4));
+        srcHeadEl.setAttribute("y", String(Math.max(12, minSrcY - 8)));
+      }
+      if (opGroupRef.el !== null) {
+        setTranslate(
+          opGroupRef.el,
+          nextLay.operator.x - opGroupRef.x,
+          nextLay.operator.y - opGroupRef.y,
+        );
+      }
+      for (const enc of nextLay.enclosures) {
+        const ref = enclGroupRefs.get(enc.key);
+        if (ref === undefined) continue;
+        setTranslate(ref.el, enc.x - ref.x, enc.y - ref.y);
+        const dw = enc.w - ref.w;
+        const dh = enc.h - ref.h;
+        if (dw !== ref.dw || dh !== ref.dh) {
+          ref.dw = dw;
+          ref.dh = dh;
+          ref.rectEl.setAttribute("width", String(enc.w));
+          ref.rectEl.setAttribute("height", String(enc.h));
+          ref.hatchEl?.setAttribute("width", String(enc.w));
+          ref.hatchEl?.setAttribute("height", String(enc.h));
+          ref.barEl.setAttribute("width", String(enc.w - 20));
+          setTranslate(ref.headRightG, dw, 0);
+          setTranslate(ref.tickTR, dw, 0);
+          setTranslate(ref.tickBL, 0, dh);
+          setTranslate(ref.tickBR, dw, dh);
+        }
+      }
+
+      for (const b of nextLay.busPaths) {
+        const ref = busPathRefs.get(b.key);
+        if (ref !== undefined && ref.d !== b.d) {
+          ref.d = b.d;
+          ref.el.setAttribute("d", b.d);
+        }
+      }
+      if (!isPerm) {
+        for (const r of nextLay.rulePaths) {
+          const ref = rulePathRefs.get(r.key);
+          if (ref !== undefined && ref.d !== r.d) {
+            ref.d = r.d;
+            ref.el.setAttribute("d", r.d);
+          }
+        }
+        const nextOpD = nextLay.operator.linkPath ?? "";
+        if (opLinkRef.el !== null && opLinkRef.d !== nextOpD) {
+          opLinkRef.d = nextOpD;
+          if (nextOpD === "") opLinkRef.el.setAttribute("hidden", "");
+          else {
+            opLinkRef.el.removeAttribute("hidden");
+            opLinkRef.el.setAttribute("d", nextOpD);
+          }
+        }
+        for (const fp of nextLay.flowPaths) {
+          const ref = flowPathRefs.get(fp.id);
+          if (ref !== undefined && ref.d !== fp.d) {
+            ref.d = fp.d;
+            ref.el.setAttribute("d", fp.d);
+          }
+        }
+      } else if (permEdgeRefs.length > 0) {
+        const fromBox = nextLay.anchors.get(live().permActor);
+        if (fromBox !== undefined) {
+          const fcx = fromBox.x + fromBox.w / 2;
+          const fcy = fromBox.y + fromBox.h / 2;
+          for (const pr of permEdgeRefs) {
+            const toBox = nextLay.anchors.get(pr.toName);
+            if (toBox === undefined || toBox === fromBox) continue;
+            const tcx = toBox.x + toBox.w / 2;
+            const tcy = toBox.y + toBox.h / 2;
+            const dx = tcx - fcx;
+            const dy = tcy - fcy;
+            const horiz = Math.abs(dx) >= Math.abs(dy);
+            const sx = horiz ? (dx >= 0 ? fromBox.x + fromBox.w : fromBox.x) : fcx;
+            const sy = horiz ? fcy : dy >= 0 ? fromBox.y + fromBox.h : fromBox.y;
+            const ex = horiz ? (dx >= 0 ? toBox.x : toBox.x + toBox.w) : tcx;
+            const ey = horiz ? tcy : dy >= 0 ? toBox.y : toBox.y + toBox.h;
+            const bend = (pr.idx % 2 === 0 ? -1 : 1) * 22;
+            const cx = Math.round((sx + ex) / 2 + (horiz ? 0 : bend));
+            const cy = Math.round((sy + ey) / 2 + (horiz ? bend : 0));
+            const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${cx} ${cy} ${Math.round(ex)} ${Math.round(ey)}`;
+            if (pr.lastD !== d) {
+              pr.lastD = d;
+              pr.edgeEl.setAttribute("d", d);
+            }
+            const tPos = horiz ? 0.44 + (pr.idx % 3) * 0.13 : 0.48;
+            const invT = 1 - tPos;
+            const mx = Math.round(invT * invT * sx + 2 * invT * tPos * cx + tPos * tPos * ex);
+            const my = Math.round(invT * invT * sy + 2 * invT * tPos * cy + tPos * tPos * ey);
+            setTranslate(pr.badgeG, mx - pr.baseMx, my - pr.baseMy);
+          }
+        }
+      }
+
+      if (selGroupRef !== null && !isPerm && live().selectedNodes.size > 0) {
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        const sel = live().selectedNodes;
+        for (const n of nextLay.nodes) {
+          if (n.elevated || !sel.has(n.name)) continue;
+          minX = Math.min(minX, n.x);
+          minY = Math.min(minY, n.y);
+          maxX = Math.max(maxX, n.x + n.w);
+          maxY = Math.max(maxY, n.y + n.h);
+        }
+        for (const s of nextLay.sources) {
+          if (!sel.has(`src:${s.name}`)) continue;
+          minX = Math.min(minX, s.x);
+          minY = Math.min(minY, s.y);
+          maxX = Math.max(maxX, s.x + s.w);
+          maxY = Math.max(maxY, s.y + s.h);
+        }
+        for (const p of nextLay.pools) {
+          if (!sel.has(`pool:${p.key}`)) continue;
+          minX = Math.min(minX, p.x);
+          minY = Math.min(minY, p.y);
+          maxX = Math.max(maxX, p.x + p.w);
+          maxY = Math.max(maxY, p.y + p.h);
+        }
+        if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+          const pad = 10;
+          const bx = minX - pad;
+          const by = minY - pad;
+          const bw = maxX - minX + pad * 2;
+          const bh = maxY - minY + pad * 2;
+          selGroupRef.boxEl.setAttribute("x", String(bx));
+          selGroupRef.boxEl.setAttribute("y", String(by));
+          selGroupRef.boxEl.setAttribute("width", String(bw));
+          selGroupRef.boxEl.setAttribute("height", String(bh));
+          const pts = [
+            [bx - 3, by - 3],
+            [bx + bw - 3, by - 3],
+            [bx - 3, by + bh - 3],
+            [bx + bw - 3, by + bh - 3],
+          ];
+          for (let hi = 0; hi < pts.length; hi++) {
+            const hEl = selGroupRef.handleEls[hi];
+            const pt = pts[hi];
+            if (hEl !== undefined && pt !== undefined) {
+              hEl.setAttribute("x", String(pt[0]));
+              hEl.setAttribute("y", String(pt[1]));
+            }
+          }
+        }
+      }
+
+      for (let gi = 0; gi < guideLineEls.length; gi++) {
+        const gEl = guideLineEls[gi];
+        const gl = guides[gi];
+        if (gEl === undefined) continue;
+        if (gl === undefined) {
+          gEl.setAttribute("hidden", "");
+        } else {
+          gEl.removeAttribute("hidden");
+          gEl.setAttribute("x1", String(gl.x1));
+          gEl.setAttribute("y1", String(gl.y1));
+          gEl.setAttribute("x2", String(gl.x2));
+          gEl.setAttribute("y2", String(gl.y2));
+        }
+      }
+    };
 
     const getSvgScale = () => {
       const r = svg.getBoundingClientRect();
@@ -366,13 +930,14 @@ export function renderTerritoryCanvas(ctx) {
 
         const startX = e.clientX;
         const startY = e.clientY;
-        const { left: svgLeft, top: svgTop, scaleX, scaleY } = getSvgScale();
+        const { scaleX, scaleY } = getSvgScale();
+        const curSel = live().selectedNodes;
         const keys =
-          cfg.multiSelectable && ctx.selectedNodes.has(cfg.offsetKey) && ctx.selectedNodes.size > 1
-            ? [...ctx.selectedNodes]
+          cfg.multiSelectable && curSel.has(cfg.offsetKey) && curSel.size > 1
+            ? [...curSel]
             : [cfg.offsetKey];
         const starts = keys.map((k) => {
-          const prev = ctx.nodeOffsets.get(k);
+          const prev = live().nodeOffsets.get(k);
           return { key: k, dx: prev?.dx ?? 0, dy: prev?.dy ?? 0 };
         });
         const snapTargets =
@@ -383,6 +948,9 @@ export function renderTerritoryCanvas(ctx) {
                 )
                 .map((other) => ({ cx: other.x + other.w / 2, cy: other.y + other.h / 2 }))
             : [];
+        const dragFocus =
+          cfg.seatName ??
+          (lay.nodes.some((nd) => nd.name === cfg.offsetKey) ? cfg.offsetKey : null);
 
         let dragged = false;
         let rafId = 0;
@@ -397,7 +965,8 @@ export function renderTerritoryCanvas(ctx) {
             hideTip();
             viewportEl.classList.add("is-dragging-node");
             el.classList.add("is-grabbed");
-            ctx.onInteractionChange(true);
+            if (dragFocus !== null) setHoverSeatFocus(dragFocus);
+            live().onInteractionChange(true);
           }
           let ddx = (mv.clientX - startX) * scaleX;
           let ddy = (mv.clientY - startY) * scaleY;
@@ -432,21 +1001,20 @@ export function renderTerritoryCanvas(ctx) {
           }
 
           for (const st of starts) {
-            ctx.nodeOffsets.set(st.key, {
+            live().nodeOffsets.set(st.key, {
               dx: Math.round(st.dx + ddx),
               dy: Math.round(st.dy + ddy),
             });
           }
           pendingGuides = guides;
-          ctx.resetPosBtn.hidden = false;
+          live().resetPosBtn.hidden = false;
 
-          if (rafId === 0) {
+          if (typeof requestAnimationFrame !== "function") {
+            applyLiveDragFrame(pendingGuides);
+          } else if (rafId === 0) {
             rafId = requestAnimationFrame(() => {
               rafId = 0;
-              const dragFocus =
-                cfg.seatName ??
-                (lay.nodes.some((nd) => nd.name === cfg.offsetKey) ? cfg.offsetKey : null);
-              mountLiveSvg(pendingGuides, dragFocus);
+              applyLiveDragFrame(pendingGuides);
             });
           }
         };
@@ -464,9 +1032,16 @@ export function renderTerritoryCanvas(ctx) {
           el.classList.remove("is-grabbed");
           hideTip();
           if (dragged) {
-            ctx.onInteractionChange(false);
+            live().onInteractionChange(false);
             const finalLay = mountLiveSvg([]);
-            ctx.onOffsetsChanged(finalLay);
+            const finalSig = buildCanvasSig(live());
+            if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = finalSig;
+            TERRITORY_RENDER_CACHE.set(graphHost, {
+              sig: finalSig,
+              lay: finalLay,
+              ctxRef,
+            });
+            live().onOffsetsChanged(finalLay);
           } else {
             cfg.onClick(upEv);
           }
@@ -676,20 +1251,17 @@ export function renderTerritoryCanvas(ctx) {
         const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
         bt.textContent = isTrans ? "transparent" : "§6.2 private";
         btn.append(bt);
+        const visTipHead = isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`;
+        const visTipSub = isTrans
+          ? "Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view."
+          : "Private by default: hides remote device names and private accounts, showing only open seat state.";
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
-          ctx.onToggleCollabVis(z.user);
+          live().onToggleCollabVis(z.user);
         });
-        btn.addEventListener("mousemove", (e) =>
-          showTip(
-            e,
-            isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`,
-            isTrans
-              ? `Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view.`
-              : `Private by default: hides remote device names and private accounts, showing only open seat state.`,
-          ),
-        );
+        btn.addEventListener("mouseenter", (e) => showTip(e, visTipHead, visTipSub));
+        btn.addEventListener("mousemove", (e) => showTip(e, visTipHead, visTipSub));
         btn.addEventListener("mouseleave", hideTip);
         g.append(btn);
       }
@@ -719,51 +1291,68 @@ export function renderTerritoryCanvas(ctx) {
     for (const enc of lay.enclosures) {
       const eg = svgEl(doc, "g", { class: "t-encl-group", "data-encl": enc.name });
       const cls = `t-encl${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`;
-      eg.append(
-        svgEl(doc, "rect", { x: enc.x, y: enc.y, width: enc.w, height: enc.h, rx: 10, class: cls }),
-      );
+      const rectEl = svgEl(doc, "rect", {
+        x: enc.x,
+        y: enc.y,
+        width: enc.w,
+        height: enc.h,
+        rx: 10,
+        class: cls,
+      });
+      eg.append(rectEl);
+      /** @type {SVGElement | null} */
+      let hatchEl = null;
       if (enc.asleep) {
-        eg.append(
-          svgEl(doc, "rect", {
-            x: enc.x,
-            y: enc.y,
-            width: enc.w,
-            height: enc.h,
-            rx: 10,
-            fill: "url(#bat-hatch)",
-          }),
-        );
-      }
-      eg.append(
-        svgEl(doc, "rect", {
-          x: enc.x + 10,
+        hatchEl = svgEl(doc, "rect", {
+          x: enc.x,
           y: enc.y,
-          width: enc.w - 20,
-          height: 2.5,
-          rx: 1.5,
-          class: `t-encl-bar${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`,
-        }),
-      );
-      /** @type {[number, number][]} */
-      const corners = [
-        [enc.x, enc.y],
-        [enc.x + enc.w, enc.y],
-        [enc.x, enc.y + enc.h],
-        [enc.x + enc.w, enc.y + enc.h],
-      ];
-      for (const [cx, cy] of corners) {
-        eg.append(
+          width: enc.w,
+          height: enc.h,
+          rx: 10,
+          fill: "url(#bat-hatch)",
+        });
+        eg.append(hatchEl);
+      }
+      const barEl = svgEl(doc, "rect", {
+        x: enc.x + 10,
+        y: enc.y,
+        width: enc.w - 20,
+        height: 2.5,
+        rx: 1.5,
+        class: `t-encl-bar${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`,
+      });
+      eg.append(barEl);
+      /** @param {number} cx @param {number} cy */
+      const mkTick = (cx, cy) => {
+        const tg = svgEl(doc, "g", {});
+        tg.append(
           svgEl(doc, "line", { x1: cx - 3, y1: cy, x2: cx + 3, y2: cy, class: "t-encl-tick" }),
-        );
-        eg.append(
           svgEl(doc, "line", { x1: cx, y1: cy - 3, x2: cx, y2: cy + 3, class: "t-encl-tick" }),
         );
-      }
-      appendSvgIcon(doc, eg, deviceIconName(enc.name), enc.x + 11, enc.y + 10, 12, "t-encl-ic");
+        return tg;
+      };
+      const tickTL = mkTick(enc.x, enc.y);
+      const tickTR = mkTick(enc.x + enc.w, enc.y);
+      const tickBL = mkTick(enc.x, enc.y + enc.h);
+      const tickBR = mkTick(enc.x + enc.w, enc.y + enc.h);
+      eg.append(tickTL, tickTR, tickBL, tickBR);
+
+      const headLeftG = svgEl(doc, "g", {});
+      appendSvgIcon(
+        doc,
+        headLeftG,
+        deviceIconName(enc.name),
+        enc.x + 11,
+        enc.y + 10,
+        12,
+        "t-encl-ic",
+      );
       const dn = svgEl(doc, "text", { x: enc.x + 27, y: enc.y + 20, class: "t-encl-name" });
       dn.textContent = visible(clip(enc.name, 18));
-      eg.append(dn);
+      headLeftG.append(dn);
+      eg.append(headLeftG);
 
+      const headRightG = svgEl(doc, "g", {});
       const wcPrefixes = enc.isForeign
         ? null
         : ctx.wildcardDevices instanceof Map
@@ -792,10 +1381,11 @@ export function renderTerritoryCanvas(ctx) {
         say.textContent = wcTip;
         tagGroup.append(say, tag);
         tagGroup.addEventListener("mouseenter", (ev) => showTip(ev, enc.name, wcTip));
+        tagGroup.addEventListener("mousemove", (ev) => showTip(ev, enc.name, wcTip));
         tagGroup.addEventListener("mouseleave", hideTip);
-        eg.append(tagGroup);
+        headRightG.append(tagGroup);
       } else {
-        eg.append(tag);
+        headRightG.append(tag);
       }
 
       if (canSpawnHere) {
@@ -811,23 +1401,41 @@ export function renderTerritoryCanvas(ctx) {
           svgEl(doc, "circle", { cx: ax, cy: ay, r: 8 }),
           svgEl(doc, "path", { d: `M${ax - 3.2} ${ay}h6.4M${ax} ${ay - 3.2}v6.4` }),
         );
+        const addTipHead = `New agent on ${enc.name}`;
+        const addTipSub = "Create a seat from a 0031 wildcard prefix";
         addG.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         addG.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          ctx.onAddAgent?.({ device: enc.name, remote: !enc.local });
+          live().onAddAgent?.({ device: enc.name, remote: !enc.local });
         });
-        addG.addEventListener("mouseenter", (ev) =>
-          showTip(ev, `New agent on ${enc.name}`, "Create a seat from a 0031 wildcard prefix"),
-        );
+        addG.addEventListener("mouseenter", (ev) => showTip(ev, addTipHead, addTipSub));
+        addG.addEventListener("mousemove", (ev) => showTip(ev, addTipHead, addTipSub));
         addG.addEventListener("mouseleave", hideTip);
-        eg.append(addG);
+        headRightG.append(addG);
       }
+      eg.append(headRightG);
 
       bindDraggable(eg, {
         offsetKey: enc.key,
         multiSelectable: false,
         leadBox: enc,
         onClick: () => {},
+      });
+      enclGroupRefs.set(enc.key, {
+        el: eg,
+        x: enc.x,
+        y: enc.y,
+        w: enc.w,
+        h: enc.h,
+        dw: 0,
+        dh: 0,
+        rectEl,
+        hatchEl,
+        barEl,
+        headRightG,
+        tickTR,
+        tickBL,
+        tickBR,
       });
       svg.append(eg);
     }
@@ -875,7 +1483,7 @@ export function renderTerritoryCanvas(ctx) {
         b2.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         b2.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          ctx.onImportSeats?.();
+          live().onImportSeats?.();
         });
         eg.append(b2);
       }
@@ -885,22 +1493,26 @@ export function renderTerritoryCanvas(ctx) {
     // 4. Static Rule Skeleton Layer + Operator Link
     const rulesLayer = svgEl(doc, "g", { class: "t-layer-rules" });
     for (const b of lay.busPaths) {
-      rulesLayer.append(svgEl(doc, "path", { d: b.d, class: "t-bus" }));
+      const bEl = svgEl(doc, "path", { d: b.d, class: "t-bus" });
+      busPathRefs.set(b.key, { el: bEl, d: b.d });
+      rulesLayer.append(bEl);
     }
     if (!isPerm) {
       for (const r of lay.rulePaths) {
         const cls = `t-rule${r.kind === "deny" ? " is-deny" : r.kind === "manage" ? " is-manage" : ""}${r.used ? "" : " is-unused"}`;
-        rulesLayer.append(
-          svgEl(doc, "path", {
-            d: r.d,
-            class: cls,
-            "data-from": r.from,
-            "data-to": r.to,
-          }),
-        );
+        const rEl = svgEl(doc, "path", {
+          d: r.d,
+          class: cls,
+          "data-from": r.from,
+          "data-to": r.to,
+        });
+        rulePathRefs.set(r.key, { el: rEl, d: r.d });
+        rulesLayer.append(rEl);
       }
       if (lay.operator.linkPath !== null) {
-        rulesLayer.append(svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" }));
+        const opL = svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" });
+        opLinkRef.el = opL;
+        rulesLayer.append(opL);
       }
     }
     svg.append(rulesLayer);
@@ -1000,15 +1612,20 @@ export function renderTerritoryCanvas(ctx) {
           const bt = svgEl(doc, "text", { x: mx, y: my + 3, "text-anchor": "middle" });
           bt.textContent = label;
           bg.append(bt);
-          bg.addEventListener("mousemove", (e) =>
-            showTip(
-              e,
-              `${ctx.permActor === "__person__" ? "you" : `@${ctx.permActor}`} → @${toName}`,
-              rel.ruleSource,
-            ),
-          );
+          const permTipHead = `${ctx.permActor === "__person__" ? "you" : `@${ctx.permActor}`} → @${toName}`;
+          bg.addEventListener("mouseenter", (e) => showTip(e, permTipHead, rel.ruleSource));
+          bg.addEventListener("mousemove", (e) => showTip(e, permTipHead, rel.ruleSource));
           bg.addEventListener("mouseleave", hideTip);
           pillLayer.append(bg);
+          permEdgeRefs.push({
+            toName,
+            idx: idx - 1,
+            edgeEl,
+            badgeG: bg,
+            baseMx: mx,
+            baseMy: my,
+            lastD: d,
+          });
         }
       }
     } else {
@@ -1054,6 +1671,7 @@ export function renderTerritoryCanvas(ctx) {
         if (quiet !== null) {
           line.style.setProperty("animation-delay", `-${Math.round(quiet)}ms`);
         }
+        flowPathRefs.set(fp.id, { el: line, d: fp.d });
         flowLayer.append(line);
       }
     }
@@ -1085,18 +1703,15 @@ export function renderTerritoryCanvas(ctx) {
         const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
         gt.textContent = gate.maxDeliver === "passive" ? "passive gate" : `${gate.maxDeliver} gate`;
         gg.append(gt);
+        const gateTipHead = `Cross-user gate · max ${gate.maxDeliver}`;
+        const gateTipSub = `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`;
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
-          ctx.onInspectAirlock(gate);
+          live().onInspectAirlock(gate);
         });
-        gg.addEventListener("mousemove", (e) =>
-          showTip(
-            e,
-            `Cross-user gate · max ${gate.maxDeliver}`,
-            `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`,
-          ),
-        );
+        gg.addEventListener("mouseenter", (e) => showTip(e, gateTipHead, gateTipSub));
+        gg.addEventListener("mousemove", (e) => showTip(e, gateTipHead, gateTipSub));
         gg.addEventListener("mouseleave", hideTip);
         svg.append(gg);
       }
@@ -1127,19 +1742,24 @@ export function renderTerritoryCanvas(ctx) {
       leadBox: op,
       onClick: () => {
         hideTip();
-        if (isPerm) ctx.onSelectPermActor("__person__");
-        else ctx.onClickOperator();
+        if (isPerm) live().onSelectPermActor("__person__");
+        else live().onClickOperator();
       },
+    });
+    const opTipHead = `Operator · ${op.name} (you)`;
+    const opTipSub = isPerm
+      ? "Inspect permissions as you"
+      : "Operator node · click to open quick jump (⌘K)";
+    opg.addEventListener("mouseenter", (e) => {
+      if (viewportEl.classList.contains("is-dragging-node")) return;
+      showTip(e, opTipHead, opTipSub);
     });
     opg.addEventListener("mousemove", (e) => {
       if (viewportEl.classList.contains("is-dragging-node")) return;
-      showTip(
-        e,
-        `Operator · ${op.name} (you)`,
-        isPerm ? "Inspect permissions as you" : "Operator node · click to open quick jump (⌘K)",
-      );
+      showTip(e, opTipHead, opTipSub);
     });
     opg.addEventListener("mouseleave", hideTip);
+    opGroupRef.el = opg;
     svg.append(opg);
 
     // 8. Inbound Sources — Pointed Signal Intake Wedges (NOT boxes!) + "Sources" heading
@@ -1153,6 +1773,7 @@ export function renderTerritoryCanvas(ctx) {
         "data-sources-heading": "1",
       });
       srcHead.textContent = "Sources";
+      srcHeadEl = srcHead;
       svg.append(srcHead);
     }
     for (const s of lay.sources) {
@@ -1188,19 +1809,22 @@ export function renderTerritoryCanvas(ctx) {
         multiSelectable: true,
         leadBox: s,
         onClick: (upEv) => {
-          if (upEv.shiftKey) ctx.onToggleNodeSelect(srcKey);
+          if (upEv.shiftKey) live().onToggleNodeSelect(srcKey);
         },
+      });
+      const srcTipHead = `${s.name} · ${off ? "not connected" : "connected"}`;
+      const srcTipSub =
+        "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.";
+      sg.addEventListener("mouseenter", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, srcTipHead, srcTipSub);
       });
       sg.addEventListener("mousemove", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
-        const connLabel = off ? "not connected" : "connected";
-        showTip(
-          e,
-          `${s.name} · ${connLabel}`,
-          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
-        );
+        showTip(e, srcTipHead, srcTipSub);
       });
       sg.addEventListener("mouseleave", hideTip);
+      srcGroupRefs.set(srcKey, { el: sg, x: s.x, y: s.y });
       svg.append(sg);
     }
 
@@ -1269,19 +1893,22 @@ export function renderTerritoryCanvas(ctx) {
         leadBox: p,
         onClick: (upEv) => {
           hideTip();
-          if (upEv.shiftKey) ctx.onToggleNodeSelect(poolKey);
-          else ctx.onTogglePool(p.key);
+          if (upEv.shiftKey) live().onToggleNodeSelect(poolKey);
+          else live().onTogglePool(p.key);
         },
+      });
+      const poolTipHead = `${p.prefix} pool (${p.seats.length} seats)`;
+      const poolTipSub = `${p.working} busy · ${p.idle} idle · ${p.stopped} stopped. Click to expand or drag to move.`;
+      pg.addEventListener("mouseenter", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, poolTipHead, poolTipSub);
       });
       pg.addEventListener("mousemove", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
-        showTip(
-          e,
-          `${p.prefix} pool (${p.seats.length} seats)`,
-          `${p.working} busy · ${p.idle} idle · ${p.stopped} stopped. Click to expand or drag to move.`,
-        );
+        showTip(e, poolTipHead, poolTipSub);
       });
       pg.addEventListener("mouseleave", hideTip);
+      poolGroupRefs.set(poolKey, { el: pg, x: p.x, y: p.y });
       svg.append(pg);
     }
 
@@ -1542,7 +2169,7 @@ export function renderTerritoryCanvas(ctx) {
           });
           avSlot.addEventListener("click", (e) => {
             e.stopPropagation();
-            ctx.onCustomizeAvatar?.(n.name, avSlot);
+            live().onCustomizeAvatar?.(n.name, avSlot);
           });
         }
         const dotX = avX + avSize - 2;
@@ -1625,21 +2252,25 @@ export function renderTerritoryCanvas(ctx) {
         const fx = n.x + n.w - 22;
         const fy = n.y - 16;
         appendSvgRescueFlame(doc, fg, fx, fy, 26, "t-rescue-glyph");
+        const ephTipSub = ephMeta?.taskTitle
+          ? `${ephMeta.taskTitle} · click to open`
+          : "Temporary seat context";
+        fg.addEventListener("mouseenter", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, "Ephemeral seat", ephTipSub);
+        });
         fg.addEventListener("mousemove", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(
-            e,
-            "Ephemeral seat",
-            ephMeta?.taskTitle ? `${ephMeta.taskTitle} · click to open` : "Temporary seat context",
-          );
+          showTip(e, "Ephemeral seat", ephTipSub);
         });
         fg.addEventListener("mouseleave", hideTip);
         fg.addEventListener("pointerdown", (e) => e.stopPropagation());
         fg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
-          ctx.onSelectSeat(n.name);
+          live().onSelectSeat(n.name);
         });
         ng.append(fg);
       }
@@ -1721,17 +2352,23 @@ export function renderTerritoryCanvas(ctx) {
                 .map((it) => `${it.paused ? "⏸" : "•"} ${it.label}`)
                 .join(" / ")
             : seatBg.summary;
+        const bgTipSub = `${tipLines} · click to inspect background tasks`;
+        cg.addEventListener("mouseenter", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, tipTitle, bgTipSub);
+        });
         cg.addEventListener("mousemove", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(e, tipTitle, `${tipLines} · click to inspect background tasks`);
+          showTip(e, tipTitle, bgTipSub);
         });
         cg.addEventListener("mouseleave", hideTip);
         cg.addEventListener("pointerdown", (e) => e.stopPropagation());
         cg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
-          ctx.onSelectSeat(n.name);
+          live().onSelectSeat(n.name);
         });
         ng.append(cg);
       }
@@ -1917,10 +2554,16 @@ export function renderTerritoryCanvas(ctx) {
             d: `M ${px - 2.6} ${py} H ${px + 2.6} M ${px} ${py - 2.6} V ${py + 2.6}`,
           }),
         );
+        const portTipHead = `@${n.name} quick link`;
+        port.addEventListener("mouseenter", (e) => {
+          e.stopPropagation();
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, portTipHead, "Click or drag to another seat");
+        });
         port.addEventListener("mousemove", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(e, `@${n.name} quick link`, "Click or drag to another seat");
+          showTip(e, portTipHead, "Click or drag to another seat");
         });
         port.addEventListener("mouseleave", hideTip);
         port.addEventListener("pointerdown", (e) => {
@@ -1931,7 +2574,7 @@ export function renderTerritoryCanvas(ctx) {
           const downX = e.clientX;
           const downY = e.clientY;
           let maxDist = 0;
-          ctx.onInteractionChange(true);
+          live().onInteractionChange(true);
           const wire = svgEl(doc, "path", {
             class: "t-draft-wire",
             "marker-end": "url(#arr-indigo)",
@@ -1971,15 +2614,15 @@ export function renderTerritoryCanvas(ctx) {
             wire.remove();
             const toSeat = hoveredEl?.getAttribute("data-seat") ?? null;
             hoveredEl?.classList.remove("is-drop-target");
-            ctx.onInteractionChange(false);
+            live().onInteractionChange(false);
             if (toSeat !== null && toSeat !== n.name) {
               const fxSvg = /** @type {SVGElement | null} */ (
                 /** @type {unknown} */ (doc.getElementById("canvas-fx-layer"))
               );
               emitTargetRipple(fxSvg, lay, toSeat, "blue");
-              ctx.onPortConnect(n.name, toSeat);
+              live().onPortConnect(n.name, toSeat);
             } else if (maxDist <= 6) {
-              ctx.onPortClick?.(n.name, port);
+              live().onPortClick?.(n.name, port);
             }
           };
 
@@ -1995,8 +2638,8 @@ export function renderTerritoryCanvas(ctx) {
           if (ev.target instanceof Element && ev.target.closest(".t-port") !== null) return;
           ev.stopPropagation();
           hideTip();
-          if (isPerm) ctx.onSelectPermActor(n.name);
-          else ctx.onSelectSeat(n.name);
+          if (isPerm) live().onSelectPermActor(n.name);
+          else live().onSelectSeat(n.name);
         });
       } else {
         bindDraggable(ng, {
@@ -2007,38 +2650,27 @@ export function renderTerritoryCanvas(ctx) {
           onClick: (upEv) => {
             hideTip();
             if (isPerm) {
-              ctx.onSelectPermActor(n.name);
+              live().onSelectPermActor(n.name);
               return;
             }
-            if (upEv.shiftKey) ctx.onToggleNodeSelect(n.name);
-            else ctx.onSelectSeat(n.name);
+            if (upEv.shiftKey) live().onToggleNodeSelect(n.name);
+            else live().onSelectSeat(n.name);
           },
         });
       }
 
-      ng.addEventListener("mouseenter", () => {
-        if (viewportEl.classList.contains("is-dragging-node")) return;
-        setHoverSeatFocus(n.name);
-      });
-      ng.addEventListener("mousemove", (e) => {
-        if (viewportEl.classList.contains("is-dragging-node")) return;
-        if (isPerm && permMatrix !== null) {
-          if (ctx.permActor === n.name) {
-            showTip(
-              e,
-              `Permission actor · @${n.name}`,
-              `Allow ${permMatrix.allowCount} · deny ${permMatrix.denyCount} · isolated ${permMatrix.isolatedCount}`,
-            );
-          } else {
-            const rel = permMatrix.outgoing.get(n.name);
-            showTip(
-              e,
-              `@${n.name} · ${rel?.effect === "allow" ? `allow (${rel.maxDeliver})` : rel?.effect === "deny" ? "denied" : "isolated"}`,
-              `${rel?.ruleSource ?? "No direct route"} · click to inspect @${n.name}`,
-            );
-          }
-          return;
+      let nodeTipHead = "";
+      let nodeTipSub = "";
+      if (isPerm && permMatrix !== null) {
+        if (ctx.permActor === n.name) {
+          nodeTipHead = `Permission actor · @${n.name}`;
+          nodeTipSub = `Allow ${permMatrix.allowCount} · deny ${permMatrix.denyCount} · isolated ${permMatrix.isolatedCount}`;
+        } else {
+          const rel = permMatrix.outgoing.get(n.name);
+          nodeTipHead = `@${n.name} · ${rel?.effect === "allow" ? `allow (${rel.maxDeliver})` : rel?.effect === "deny" ? "denied" : "isolated"}`;
+          nodeTipSub = `${rel?.ruleSource ?? "No direct route"} · click to inspect @${n.name}`;
         }
+      } else {
         const waitTxt = typeof n.obj["waiting_for"] === "string" ? n.obj["waiting_for"] : "";
         const hostTxt = n.isBlackbox
           ? "hidden"
@@ -2053,23 +2685,28 @@ export function renderTerritoryCanvas(ctx) {
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         if (rb !== null) {
-          showTip(
-            e,
-            `${headLabel} · ${rb.badge}`,
-            waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText,
-          );
-          return;
+          nodeTipHead = `${headLabel} · ${rb.badge}`;
+          nodeTipSub = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+        } else {
+          nodeTipHead = `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`;
+          nodeTipSub = waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
         }
-        showTip(
-          e,
-          `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`,
-          waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`,
-        );
+      }
+
+      ng.addEventListener("mouseenter", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        setHoverSeatFocus(n.name);
+        showTip(e, nodeTipHead, nodeTipSub);
+      });
+      ng.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, nodeTipHead, nodeTipSub);
       });
       ng.addEventListener("mouseleave", () => {
         setHoverSeatFocus(null);
         hideTip();
       });
+      nodeGroupRefs.set(n.name, { el: ng, x: n.x, y: n.y });
       svg.append(ng);
     }
 
@@ -2114,16 +2751,15 @@ export function renderTerritoryCanvas(ctx) {
         const bw = maxX - minX + pad * 2;
         const bh = maxY - minY + pad * 2;
         const selG = svgEl(doc, "g", { class: "t-sel-group-layer" });
-        selG.append(
-          svgEl(doc, "rect", {
-            x: bx,
-            y: by,
-            width: bw,
-            height: bh,
-            rx: 14,
-            class: "t-sel-group-box",
-          }),
-        );
+        const boxEl = svgEl(doc, "rect", {
+          x: bx,
+          y: by,
+          width: bw,
+          height: bh,
+          rx: 14,
+          class: "t-sel-group-box",
+        });
+        selG.append(boxEl);
         /** @type {[number, number][]} */
         const handles = [
           [bx - 3, by - 3],
@@ -2131,30 +2767,40 @@ export function renderTerritoryCanvas(ctx) {
           [bx - 3, by + bh - 3],
           [bx + bw - 3, by + bh - 3],
         ];
+        /** @type {SVGElement[]} */
+        const handleEls = [];
         for (const [hx, hy] of handles) {
-          selG.append(
-            svgEl(doc, "rect", { x: hx, y: hy, width: 6, height: 6, rx: 2, class: "t-sel-handle" }),
-          );
+          const hEl = svgEl(doc, "rect", {
+            x: hx,
+            y: hy,
+            width: 6,
+            height: 6,
+            rx: 2,
+            class: "t-sel-handle",
+          });
+          handleEls.push(hEl);
+          selG.append(hEl);
         }
+        selGroupRef = { boxEl, handleEls };
         svg.append(selG);
       }
     }
 
-    if (snapGuides.length > 0) {
-      const sg = svgEl(doc, "g", { class: "t-layer-guides" });
-      for (const gl of snapGuides) {
-        sg.append(
-          svgEl(doc, "line", {
-            x1: gl.x1,
-            y1: gl.y1,
-            x2: gl.x2,
-            y2: gl.y2,
-            class: "t-snap-guide",
-          }),
-        );
-      }
-      svg.append(sg);
+    const sgLayer = svgEl(doc, "g", { class: "t-layer-guides" });
+    for (let gi = 0; gi < 2; gi++) {
+      const gl = snapGuides[gi];
+      const gLine = svgEl(doc, "line", {
+        x1: gl?.x1 ?? 0,
+        y1: gl?.y1 ?? 0,
+        x2: gl?.x2 ?? 0,
+        y2: gl?.y2 ?? 0,
+        class: "t-snap-guide",
+        ...(gl === undefined ? { hidden: "" } : {}),
+      });
+      guideLineEls.push(gLine);
+      sgLayer.append(gLine);
     }
+    svg.append(sgLayer);
 
     if (focusSeat !== null) {
       setHoverSeatFocus(focusSeat);
@@ -2169,137 +2815,14 @@ export function renderTerritoryCanvas(ctx) {
       fxSvg.setAttribute("width", String(lay.width));
       fxSvg.setAttribute("height", String(lay.height));
     }
-    renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, ctx.getCamera(), ctx.onPanToSvg);
+    renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, live().getCamera(), live().onPanToSvg);
     return lay;
   };
 
   const lay = mountLiveSvg([]);
   syncAttentionSwimlane(lay);
-
-  // Top header line badges (icon-first!)
-  lineBadgesEl.replaceChildren();
-  const modeChip = doc.createElement("span");
-  modeChip.className = `lb-chip ${lay.mode === "star" ? "is-star" : "is-mesh"}`;
-  modeChip.title = lay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
-  modeChip.append(iconEl(doc, lay.mode === "star" ? "hub" : "mesh", { size: 11 }));
-  lineBadgesEl.append(modeChip);
-
-  const ownDevCount = new Set(
-    seats
-      .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-      .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
-  ).size;
-  if (ownDevCount > 1) {
-    const dc = doc.createElement("span");
-    dc.className = "lb-chip";
-    dc.title = `${ownDevCount} devices`;
-    dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
-    lineBadgesEl.append(dc);
-  }
-  if (lay.team) {
-    const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
-    const uc = doc.createElement("span");
-    uc.className = "lb-chip";
-    uc.title = `${uCount} collaborators (isolated + open gates)`;
-    uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
-    lineBadgesEl.append(uc);
-  }
-
-  // Canvas floating top-right numeric status pills
-  let cWork = 0;
-  let cIdle = 0;
-  let cBlock = 0;
-  let cFail = 0;
-  for (const s of seats) {
-    const st = stateClass(s["state"]);
-    if (st === "working") cWork++;
-    else if (st === "idle") cIdle++;
-    else if (st === "blocked") cBlock++;
-    else if (st === "failed") cFail++;
-  }
-  metaEl.replaceChildren();
-  const addPill = (
-    /** @type {string} */ cls,
-    /** @type {number} */ n,
-    /** @type {string} */ tip,
-  ) => {
-    if (n <= 0) return;
-    const p = doc.createElement("span");
-    p.className = "cm-pill";
-    p.title = tip;
-    const d = doc.createElement("i");
-    d.className = `cm-dot ${cls}`;
-    p.append(d, te(doc, "span", String(n)));
-    metaEl.append(p);
-  };
-  addPill("working", cWork, `${cWork} working`);
-  addPill("idle", cIdle, `${cIdle} idle`);
-  addPill("blocked", cBlock, `${cBlock} blocked`);
-  addPill("failed", cFail, `${cFail} failed`);
-  if (ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function") {
-    const foldBtn = doc.createElement("button");
-    foldBtn.type = "button";
-    foldBtn.className = "pool-collapse-pill";
-    foldBtn.title = "Collapse expanded pools";
-    foldBtn.textContent = `Collapse pools (${ctx.expandedPools.size}) ×`;
-    foldBtn.addEventListener("click", () => ctx.onCollapseAllPools?.());
-    metaEl.append(foldBtn);
-  }
-
-  // Docked Shared Account Quota Rail
-  if (acctPools.length === 0) {
-    accountRailEl.hidden = true;
-    accountRailEl.replaceChildren();
-  } else {
-    accountRailEl.hidden = false;
-    accountRailEl.replaceChildren();
-    const lbl = doc.createElement("span");
-    lbl.className = "ar-label";
-    lbl.title = "Shared account quota pools (hover or click to highlight)";
-    lbl.append(iconEl(doc, "fuel", { size: 12 }));
-    accountRailEl.append(lbl);
-
-    for (const pool of acctPools) {
-      const chip = doc.createElement("button");
-      chip.type = "button";
-      chip.className = [
-        "ar-chip",
-        pool.level === "at" ? "is-at" : pool.level === "near" ? "is-near" : "",
-        ctx.highlightAccount === pool.id ? "is-active" : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const pathNote =
-        pool.accountPath !== null && pool.accountPath !== pool.label
-          ? ` (${pool.accountPath})`
-          : "";
-      chip.title = visible(
-        `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
-      );
-      const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
-      const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
-      chip.append(iconEl(doc, hostIconName(pool.host), { size: 12 }), te(doc, "span", shortLbl));
-      if (pool.usedPct !== null) {
-        const meter = doc.createElement("span");
-        meter.className = "ar-meter";
-        const fill = doc.createElement("i");
-        fill.style.width = `${pool.usedPct}%`;
-        meter.append(fill);
-        chip.append(meter);
-      }
-      chip.append(
-        te(doc, "span", quotaText, { className: "ar-quota" }),
-        te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
-      );
-      chip.addEventListener("mouseenter", () => ctx.onHoverAccount(pool.id));
-      chip.addEventListener("mouseleave", () => ctx.onHoverAccount(null));
-      chip.addEventListener("click", () => ctx.onClickAccount(pool.id));
-      accountRailEl.append(chip);
-    }
-  }
-  const doneSig = graphHost.dataset["pendingSig"];
-  if (doneSig !== undefined && doneSig !== "") {
-    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay });
-  }
+  syncHudChrome(lay, ctxRef);
+  if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = sig;
+  TERRITORY_RENDER_CACHE.set(graphHost, { sig, lay, ctxRef });
   return lay;
 }
