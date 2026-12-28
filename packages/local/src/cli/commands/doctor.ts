@@ -92,6 +92,7 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { putAwayOfLate } from "../notices.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
@@ -1792,9 +1793,17 @@ export async function doctorReport(
     undefined,
     await isSession(ctx, null),
   );
+  const putAway = await putAwayOfLate(client, ctx.signal, upstreamOf(cloud?.mode), language);
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
+    ...putAway.map(({ time, text, advice }) => ({
+      ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
+      message:
+        advice === undefined
+          ? say("notice_put_away", { time, text: ours(text) })
+          : say("notice_put_away_advice", { time, text: ours(text), advice: ours(advice) }),
+    })),
     ...wildcardChecks(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],

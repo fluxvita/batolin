@@ -28,7 +28,7 @@ const LOST_TYPES = ["rejected", "expired", "not_sent", "failed"];
 /** @typedef {Record<string, unknown>} Rec */
 /**
  * @typedef {{
- *   ts: string, side: "to" | "from", other: string, body: string, reason: string,
+ *   ts: string, side: "to" | "from", other: string, body: string, reason: string, dropped?: boolean,
  * }} LostRow
  */
 
@@ -79,6 +79,7 @@ export function lostRows(o) {
     if (!isTo && !isFrom) continue;
     seen.add(key);
     const why = str(r["reason"]);
+    const isDropped = type === "expired" && why.trim().toLowerCase() === "dropped";
     const hasParts =
       (Array.isArray(m?.["parts"]) && m["parts"].length > 0) ||
       (typeof m?.["parts_count"] === "number" && m["parts_count"] > 0);
@@ -91,6 +92,7 @@ export function lostRows(o) {
         type === "failed"
           ? "It could not be put into the session, and is not tried again."
           : formatRejectedReason(why, { type, hasParts }),
+      ...(isDropped ? { dropped: true } : {}),
     });
   }
   return out;
@@ -108,29 +110,42 @@ function renderLost(box, seat, rows) {
   /** @type {HTMLElement[]} */
   const out = [];
   if (rows.length > 0) {
-    out.push(
-      textElement(document, "div", "Not delivered, last 24 hours", { className: "drawer-subhead" }),
-    );
-    const shown = rows.slice(0, SHOWN);
-    for (const side of /** @type {const} */ (["to", "from"])) {
-      const of = shown.filter((r) => r.side === side);
-      if (of.length === 0) continue;
-      const head = side === "to" ? "To this seat" : "From this seat";
-      out.push(textElement(document, "div", head, { className: "hint" }));
-      const list = document.createElement("ul");
-      list.className = "lost-list";
-      for (const r of of) {
-        const who = r.other === "" ? "" : ` · ${side === "to" ? "from" : "to"} ${r.other}`;
-        const what = r.body === "" ? "" : ` · ${quoted(clip(r.body, 72))}`;
-        const text = `${formatTranscriptTime(r.ts)}${who}${what} · ${r.reason}`;
-        list.append(textElement(document, "li", text));
+    /**
+     * @param {string} heading
+     * @param {LostRow[]} group
+     * @param {boolean} omitReason
+     */
+    const appendGroup = (heading, group, omitReason) => {
+      if (group.length === 0) return;
+      out.push(textElement(document, "div", heading, { className: "drawer-subhead" }));
+      const shown = group.slice(0, SHOWN);
+      for (const side of /** @type {const} */ (["to", "from"])) {
+        const of = shown.filter((r) => r.side === side);
+        if (of.length === 0) continue;
+        const head = side === "to" ? "To this seat" : "From this seat";
+        out.push(textElement(document, "div", head, { className: "hint" }));
+        const list = document.createElement("ul");
+        list.className = "lost-list";
+        for (const r of of) {
+          const who = r.other === "" ? "" : ` · ${side === "to" ? "from" : "to"} ${r.other}`;
+          const what = r.body === "" ? "" : ` · ${quoted(clip(r.body, 72))}`;
+          const whyPart = omitReason ? "" : ` · ${r.reason}`;
+          const text = `${formatTranscriptTime(r.ts)}${who}${what}${whyPart}`;
+          list.append(textElement(document, "li", text));
+        }
+        out.push(list);
       }
-      out.push(list);
-    }
-    if (rows.length > SHOWN) {
-      const log = NAME.test(seat) ? `: batolin log --seat ${seat}` : "";
-      out.push(textElement(document, "p", `and ${rows.length - SHOWN} more${log}`));
-    }
+      if (group.length > SHOWN) {
+        const log = NAME.test(seat) ? `: batolin log --seat ${seat}` : "";
+        out.push(textElement(document, "p", `and ${group.length - SHOWN} more${log}`));
+      }
+    };
+
+    // Messages taken out of a queue by the person (#966) are never grouped under "Not delivered".
+    const notDelivered = rows.filter((r) => !r.dropped);
+    const takenOut = rows.filter((r) => r.dropped === true);
+    appendGroup("Not delivered, last 24 hours", notDelivered, false);
+    appendGroup("Taken out by you, last 24 hours", takenOut, true);
   }
   box.replaceChildren(...out);
 }

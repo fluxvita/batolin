@@ -22,6 +22,7 @@ export const FOLLOWED_FIELDS = [
   "wildcard_seats",
   "current_line",
   "for_you",
+  "notices",
   "invites",
   "openings",
   "ending_lines",
