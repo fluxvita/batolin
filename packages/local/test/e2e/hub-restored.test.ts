@@ -8,7 +8,7 @@ import { until, writeFileSync } from "../helpers.ts";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { LATEST, released, withoutTag } from "./release.ts";
+import { released, withoutTag } from "./release.ts";
 import {
   CONFIRMED,
   cloud,
@@ -47,6 +47,9 @@ const onTeam = (all: Devices, d: Device) =>
     return lines.length === 1 && lines[0] === "team" ? true : null;
   });
 
+/** The last that knows nothing of a hub restored: 0.5.0 looks for it, and says so. */
+const EARLIER = "v0.4.2";
+
 describe("a hub made again from its backup, every part a process of its own", {
   skip: NOT_AMONG_FEW,
 }, () => {
@@ -54,8 +57,8 @@ describe("a hub made again from its backup, every part a process of its own", {
   // device; if box, said to be lost, is not revoked; if laptop or tablet does not follow by itself,
   // or a message one of them sent the other while there was no hub does not arrive; if nothing can
   // be confirmed on spare; or if the same backup is taken again beside the hub that runs. All of it
-  // the same with laptop on the release before, but that it is named as one to upgrade.
-  for (const earlier of [null, LATEST]) {
+  // the same with laptop on one before restores, but that it is named as one to upgrade.
+  for (const earlier of [null, EARLIER]) {
     const also = earlier === null ? "" : `, laptop on ${earlier}`;
     const skip = earlier === null ? false : withoutTag(earlier);
     it(`box lost: on spare, the others come by themselves, what waited arrives${also}`, {
@@ -263,10 +266,10 @@ describe("a hub made again from its backup, every part a process of its own", {
 
   // Why the notice of a computer restored on keeps a `method` the earlier ones know (5.10): fails
   // once they take another too, or no longer take this one with a field more.
-  it(`${LATEST} drops a notice with a method it does not know`, {
-    skip: withoutTag(LATEST),
+  it(`${EARLIER} drops a notice with a method it does not know`, {
+    skip: withoutTag(EARLIER),
   }, async (t) => {
-    const old = (await import(`${released(devices(t).root, LATEST)}cloud/notices.ts`)) as {
+    const old = (await import(`${released(devices(t).root, EARLIER)}cloud/notices.ts`)) as {
       parseNotice(f: Record<string, unknown>): unknown;
     };
     const of = (method: string) =>

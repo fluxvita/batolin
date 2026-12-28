@@ -28,6 +28,7 @@ const RELEASES = [
   "v0.4.0",
   "v0.4.1",
   "v0.4.2",
+  "v0.5.0",
 ];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
@@ -76,7 +77,12 @@ function oneByOne(path: string, steps: readonly string[]): void {
   });
 }
 
-/** A store made and used by the release `tag`: two seats, their credentials, messages, events. */
+const DEVICE = "A".repeat(43);
+
+/**
+ * A store made and used by the release `tag`: two seats, their credentials, messages, events; and
+ * two of the hub's notices, of which the first was said.
+ */
 async function storeOf(tag: string, dir: string): Promise<string> {
   const old = (await import(`${released(dir, tag)}local/store/store.ts`)) as {
     Store: typeof Store;
@@ -111,6 +117,15 @@ async function storeOf(tag: string, dir: string): Promise<string> {
     );
   }
   store.close();
+  raw(path, (db) => {
+    const now = Date.now();
+    const add = db.prepare(
+      `INSERT INTO cloud_notices (device_id, seq, event, at, received_at, shown_at)
+       VALUES (?, ?, 'passkey.added', 1, ?, ?)`,
+    );
+    add.run(DEVICE, 1, now, now);
+    add.run(DEVICE, 2, now, null);
+  });
   return path;
 }
 
@@ -278,7 +293,8 @@ describe("migrations in one transaction", () => {
 
   for (const tag of RELEASES) {
     // Fails if the store of a release comes out of the upgrade other than by the steps one by
-    // one, or a process killed in the middle of it leaves anything but the release's store.
+    // one, or a process killed in the middle of it leaves anything but the release's store; or if a
+    // notice that was said is said again, or one that was not never is.
     it(`the store of ${tag}: the same as one by one, and whole when killed in the middle`, {
       skip: withoutTag(tag),
       timeout: 120_000,
@@ -305,6 +321,20 @@ describe("migrations in one transaction", () => {
       for (const table of ["messages", "deliveries", "seats", "instances", "credentials"]) {
         assert.equal(after.rows[table]?.length, before.rows[table]?.length, table);
       }
+      const now = Store.open(path);
+      const { cloudNotices } = now;
+      assert.deepEqual(
+        cloudNotices.all(DEVICE).map((n) => [n.seq, n.shown_at !== null]),
+        [
+          [2, false],
+          [1, true],
+        ],
+      );
+      assert.deepEqual(
+        cloudNotices.unshown(DEVICE).map((n) => n.seq),
+        [2],
+      );
+      now.close();
     });
   }
 });

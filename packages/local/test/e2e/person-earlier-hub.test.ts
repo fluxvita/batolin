@@ -12,7 +12,7 @@ import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, teamShared }
 // to date while the hub's own is not: the hub knows nothing of it. Every part a process of its own.
 
 const OLD = "v0.4.0";
-/** What people have now. */
+/** The last that knows nothing of a second person: 0.5.0 has them. */
 const EARLIER = "v0.4.2";
 
 describe("a second person, with an earlier batolin on the hub's computer", {
