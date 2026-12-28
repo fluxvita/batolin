@@ -271,6 +271,33 @@ export function createSeatDrawerController(deps) {
     retryBySeat.delete(key);
   }
 
+  /**
+   * Clears picked options on any rendered `ask_question` card for `(targetLine, targetSeat)` once
+   * a message is sent so picked state resets cleanly and clicking an option again fills the box.
+   * @param {string | null} targetLine
+   * @param {string} targetSeat
+   */
+  function clearAskSelectionsForSeat(targetLine, targetSeat) {
+    const prefix = `${targetLine ?? ""}|${targetSeat}|`;
+    let hadAny = false;
+    for (const [k, selMap] of askSelectionsBySeg) {
+      if (!k.startsWith(prefix)) continue;
+      if (selMap.size > 0) hadAny = true;
+      selMap.clear();
+      askSelectionsBySeg.delete(k);
+    }
+    lastAskFilledBySeat.delete(seatKey(targetLine, targetSeat));
+    if (
+      hadAny &&
+      page.queueSeat === targetSeat &&
+      drawerLine() === targetLine &&
+      document.getElementById("drawer-tx-list") !== null
+    ) {
+      lastTxSig = "";
+      renderSeatTranscript();
+    }
+  }
+
   function markActiveRetryClosed() {
     if (page.queueSeat === null) return;
     const curKey = seatKey(drawerLine(), page.queueSeat);
@@ -2014,8 +2041,10 @@ export function createSeatDrawerController(deps) {
       if (!explicitBody) {
         draftsBySeat.delete(sendKey);
         clearComposerExtras(sendKey);
+        clearAskSelectionsForSeat(sentLine, sentSeat);
       } else if (fromDrawer) {
         clearComposerExtras(sendKey);
+        clearAskSelectionsForSeat(sentLine, sentSeat);
       }
 
       if (targets.length === 1) {
@@ -3551,21 +3580,14 @@ export function createSeatDrawerController(deps) {
     const buildAskQuestionCard = (seg) => {
       const parsed = parseAskQuestionPayload(seg.entry.text);
       const timeText = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
-      if (parsed === null) {
-        const fallback = document.createElement("div");
-        fallback.className = "tx-ask-card is-pending";
-        const top = document.createElement("div");
-        top.className = "tx-ask-top";
-        top.append(t("span", "Question", { className: "tx-ask-badge" }));
-        if (timeText !== "") top.append(t("span", timeText, { className: "tx-at" }));
-        fallback.append(top, renderPlainText(document, seg.entry.text, { className: "tx-body" }));
-        return fallback;
-      }
+      const rawSnippet = seg.entry.text.replace(/\s+/g, " ").trim();
+      const fallbackSummary =
+        rawSnippet.length > 72 ? `${rawSnippet.slice(0, 71)}…` : rawSnippet || "Question";
 
       if (seg.status !== "pending") {
         const isAnswered = seg.status === "answered";
         const det = document.createElement("details");
-        det.className = `tx-ask-card ${isAnswered ? "is-answered" : "is-unanswered"}`;
+        det.className = `tx-ask-card ${isAnswered ? "is-answered" : "is-unanswered"}${parsed === null ? " is-fallback" : ""}`;
         det.setAttribute("data-ask-id", seg.id);
         const sum = document.createElement("summary");
         sum.className = "tx-ask-answered-sum";
@@ -3573,37 +3595,41 @@ export function createSeatDrawerController(deps) {
           t("span", isAnswered ? "Answered" : "No answer seen", {
             className: `tx-ask-badge ${isAnswered ? "is-answered" : "is-unanswered"}`,
           }),
-          t("span", parsed[0]?.question ?? "Question", { className: "tx-ask-answered-q" }),
+          t("span", parsed?.[0]?.question ?? fallbackSummary, { className: "tx-ask-answered-q" }),
         );
         if (timeText !== "") sum.append(t("span", timeText, { className: "tx-at" }));
         det.append(sum);
 
         const body = document.createElement("div");
         body.className = "tx-ask-answered-body";
-        parsed.forEach((q, qi) => {
-          const qBox = document.createElement("div");
-          qBox.className = "tx-ask-q";
-          qBox.append(
-            t("p", parsed.length > 1 ? `${qi + 1}. ${q.question}` : q.question, {
-              className: "tx-ask-q-text",
-            }),
-          );
-          if (q.options.length > 0) {
-            const ul = document.createElement("ul");
-            ul.className = "tx-ask-opts is-readonly";
-            q.options.forEach((opt, oi) => {
-              const li = document.createElement("li");
-              li.className = "tx-ask-opt-ro";
-              li.append(
-                t("span", `${oi + 1}.`, { className: "tx-ask-opt-num mono" }),
-                t("span", opt.label, { className: "tx-ask-opt-lbl" }),
-              );
-              ul.append(li);
-            });
-            qBox.append(ul);
-          }
-          body.append(qBox);
-        });
+        if (parsed !== null) {
+          parsed.forEach((q, qi) => {
+            const qBox = document.createElement("div");
+            qBox.className = "tx-ask-q";
+            qBox.append(
+              t("p", parsed.length > 1 ? `${qi + 1}. ${q.question}` : q.question, {
+                className: "tx-ask-q-text",
+              }),
+            );
+            if (q.options.length > 0) {
+              const ul = document.createElement("ul");
+              ul.className = "tx-ask-opts is-readonly";
+              q.options.forEach((opt, oi) => {
+                const li = document.createElement("li");
+                li.className = "tx-ask-opt-ro";
+                li.append(
+                  t("span", `${oi + 1}.`, { className: "tx-ask-opt-num mono" }),
+                  t("span", opt.label, { className: "tx-ask-opt-lbl" }),
+                );
+                ul.append(li);
+              });
+              qBox.append(ul);
+            }
+            body.append(qBox);
+          });
+        } else {
+          body.append(renderPlainText(document, seg.entry.text, { className: "tx-body" }));
+        }
         if (isAnswered && seg.answerText !== null && seg.answerText !== "") {
           const ansRow = document.createElement("div");
           ansRow.className = "tx-ask-answer-row";
@@ -3618,7 +3644,7 @@ export function createSeatDrawerController(deps) {
       }
 
       const card = document.createElement("div");
-      card.className = "tx-ask-card is-pending";
+      card.className = `tx-ask-card is-pending${parsed === null ? " is-fallback" : ""}`;
       card.setAttribute("data-ask-id", seg.id);
       const top = document.createElement("div");
       top.className = "tx-ask-top";
@@ -3626,101 +3652,105 @@ export function createSeatDrawerController(deps) {
       if (timeText !== "") top.append(t("span", timeText, { className: "tx-at" }));
       card.append(top);
 
-      const selKey = `${line ?? ""}|${seat}|${seg.id}`;
-      let selMap = askSelectionsBySeg.get(selKey);
-      if (selMap === undefined) {
-        selMap = new Map();
-        askSelectionsBySeg.set(selKey, selMap);
+      if (parsed === null) {
+        card.append(renderPlainText(document, seg.entry.text, { className: "tx-body" }));
+      } else {
+        const selKey = `${line ?? ""}|${seat}|${seg.id}`;
+        let selMap = askSelectionsBySeg.get(selKey);
+        if (selMap === undefined) {
+          selMap = new Map();
+          askSelectionsBySeg.set(selKey, selMap);
+        }
+
+        parsed.forEach((q, qi) => {
+          const qBox = document.createElement("div");
+          qBox.className = "tx-ask-q";
+          const qHead = document.createElement("div");
+          qHead.className = "tx-ask-q-head";
+          if (parsed.length > 1) {
+            qHead.append(t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }));
+          }
+          if (q.header !== "") {
+            qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
+          }
+          if (q.multiSelect) {
+            qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
+          }
+          if (qHead.childNodes.length > 0) qBox.append(qHead);
+          qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
+
+          if (q.options.length > 0) {
+            const optsWrap = document.createElement("div");
+            optsWrap.className = "tx-ask-opts";
+            /** @type {HTMLButtonElement[]} */
+            const optBtns = [];
+            const pickedSet = selMap.get(qi) ?? new Set();
+
+            const syncBtnStates = () => {
+              const curSet = selMap.get(qi);
+              optBtns.forEach((b) => {
+                const lbl = b.dataset["askOption"] ?? "";
+                const on = curSet?.has(lbl) === true;
+                b.classList?.toggle("is-picked", on);
+                b.setAttribute("aria-pressed", String(on));
+              });
+            };
+
+            q.options.forEach((opt, oi) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = `tx-ask-opt${pickedSet.has(opt.label) ? " is-picked" : ""}`;
+              btn.dataset["askOption"] = opt.label;
+              btn.setAttribute("data-ask-q", String(qi));
+              btn.setAttribute("data-ask-opt", String(oi));
+              btn.setAttribute("aria-pressed", String(pickedSet.has(opt.label)));
+              btn.disabled = isForeign;
+
+              btn.append(t("span", String(oi + 1), { className: "tx-ask-opt-num mono" }));
+              const main = document.createElement("span");
+              main.className = "tx-ask-opt-main";
+              const line1 = document.createElement("span");
+              line1.className = "tx-ask-opt-top";
+              line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
+              if (opt.recommended) {
+                line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
+              }
+              main.append(line1);
+              if (opt.description !== "") {
+                main.append(t("span", opt.description, { className: "tx-ask-opt-desc" }));
+              }
+              btn.append(main);
+              btn.addEventListener("click", () => {
+                if (isForeign) return;
+                if (!canFillComposerFromAsk()) {
+                  deps.showReceipt("Kept your current draft in the message box");
+                  return;
+                }
+                let cur = selMap.get(qi);
+                if (cur === undefined) {
+                  cur = new Set();
+                  selMap.set(qi, cur);
+                }
+                if (q.multiSelect) {
+                  if (cur.has(opt.label)) cur.delete(opt.label);
+                  else cur.add(opt.label);
+                } else if (cur.has(opt.label)) {
+                  cur.clear();
+                } else {
+                  cur.clear();
+                  cur.add(opt.label);
+                }
+                syncBtnStates();
+                fillComposerFromAsk(parsed, selMap);
+              });
+              optBtns.push(btn);
+              optsWrap.append(btn);
+            });
+            qBox.append(optsWrap);
+          }
+          card.append(qBox);
+        });
       }
-
-      parsed.forEach((q, qi) => {
-        const qBox = document.createElement("div");
-        qBox.className = "tx-ask-q";
-        const qHead = document.createElement("div");
-        qHead.className = "tx-ask-q-head";
-        if (parsed.length > 1) {
-          qHead.append(t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }));
-        }
-        if (q.header !== "") {
-          qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
-        }
-        if (q.multiSelect) {
-          qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
-        }
-        if (qHead.childNodes.length > 0) qBox.append(qHead);
-        qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
-
-        if (q.options.length > 0) {
-          const optsWrap = document.createElement("div");
-          optsWrap.className = "tx-ask-opts";
-          /** @type {HTMLButtonElement[]} */
-          const optBtns = [];
-          const pickedSet = selMap.get(qi) ?? new Set();
-
-          const syncBtnStates = () => {
-            const curSet = selMap.get(qi);
-            optBtns.forEach((b) => {
-              const lbl = b.dataset["askOption"] ?? "";
-              const on = curSet?.has(lbl) === true;
-              b.classList?.toggle("is-picked", on);
-              b.setAttribute("aria-pressed", String(on));
-            });
-          };
-
-          q.options.forEach((opt, oi) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = `tx-ask-opt${pickedSet.has(opt.label) ? " is-picked" : ""}`;
-            btn.dataset["askOption"] = opt.label;
-            btn.setAttribute("data-ask-q", String(qi));
-            btn.setAttribute("data-ask-opt", String(oi));
-            btn.setAttribute("aria-pressed", String(pickedSet.has(opt.label)));
-            btn.disabled = isForeign;
-
-            btn.append(t("span", String(oi + 1), { className: "tx-ask-opt-num mono" }));
-            const main = document.createElement("span");
-            main.className = "tx-ask-opt-main";
-            const line1 = document.createElement("span");
-            line1.className = "tx-ask-opt-top";
-            line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
-            if (opt.recommended) {
-              line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
-            }
-            main.append(line1);
-            if (opt.description !== "") {
-              main.append(t("span", opt.description, { className: "tx-ask-opt-desc" }));
-            }
-            btn.append(main);
-            btn.addEventListener("click", () => {
-              if (isForeign) return;
-              if (!canFillComposerFromAsk()) {
-                deps.showReceipt("Kept your current draft in the message box");
-                return;
-              }
-              let cur = selMap.get(qi);
-              if (cur === undefined) {
-                cur = new Set();
-                selMap.set(qi, cur);
-              }
-              if (q.multiSelect) {
-                if (cur.has(opt.label)) cur.delete(opt.label);
-                else cur.add(opt.label);
-              } else if (cur.has(opt.label)) {
-                cur.clear();
-              } else {
-                cur.clear();
-                cur.add(opt.label);
-              }
-              syncBtnStates();
-              fillComposerFromAsk(parsed, selMap);
-            });
-            optBtns.push(btn);
-            optsWrap.append(btn);
-          });
-          qBox.append(optsWrap);
-        }
-        card.append(qBox);
-      });
 
       if (!isForeign) {
         const footRow = document.createElement("div");

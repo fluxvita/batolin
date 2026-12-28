@@ -5996,6 +5996,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             }
             return origFetch(input, init);
           };
+          window.__pushTxEntries = (entries) => {
+            if (!window.__txWs || !window.__txFollowId) return;
+            for (const entry of entries) {
+              window.__txWs.dispatchEvent(new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__txFollowId, event: { event: "entry", entry } }),
+              }));
+            }
+          };
           const RealWS = window.WebSocket;
           window.WebSocket = class extends RealWS {
             send(frame) {
@@ -6003,6 +6011,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
                 const m = JSON.parse(frame);
                 if (m.follow === "seat.transcript.follow" && m.params?.seat === "copy") {
                   const ws = this;
+                  window.__txWs = ws;
+                  window.__txFollowId = m.id;
                   setTimeout(() => {
                     ws.dispatchEvent(new MessageEvent("message", {
                       data: JSON.stringify({ type: "following", id: m.id, result: null }),
@@ -6121,7 +6131,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click(".tx-ask-card.is-pending button.tx-ask-enter-btn");
       await cdp.waitFor("window.__enterCalls.length === 1");
 
-      // 3. Clicking ask options fills empty box without auto-sending, and never overwrites a user-edited draft
+      // 3. Clicking ask options fills empty box without auto-sending, clears picks on Send,
+      //    and never overwrites a user-edited draft
       await cdp.click(
         '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]',
       );
@@ -6129,6 +6140,40 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("drawer-compose-input")?.value ?? "").includes("Desktop app local bundle")',
       );
       assert.equal(await cdp.eval<number>("window.__publishCalls.length"), 0);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length',
+        ),
+        1,
+      );
+
+      // Sending clears the picked state so clicking the option again refills instead of un-picking
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'window.__publishCalls.length === 1 && (document.getElementById("drawer-compose-input")?.value ?? "") === ""',
+      );
+      const postSendPicked = await cdp.eval<{ picked: number; pressed: string | null }>(`(() => {
+        const btn = document.querySelector('.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]');
+        return {
+          picked: document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length,
+          pressed: btn?.getAttribute("aria-pressed") ?? null,
+        };
+      })()`);
+      assert.equal(postSendPicked.picked, 0);
+      assert.equal(postSendPicked.pressed, "false");
+
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-compose-input")?.value ?? "").includes("Desktop app local bundle")',
+      );
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length',
+        ),
+        1,
+      );
 
       // User manually edits draft -> clicking another option must NOT overwrite it
       await cdp.eval(`(() => {
@@ -6166,6 +6211,77 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       assert.equal(composerAudit.hintAboveFoot, true);
       assert.equal(composerAudit.sendAlignedWithAttach, true);
+
+      // 4b. Truncated (> 2 KiB) unparseable ask_question falls back to plain text while keeping
+      //     status (Answered / Waiting in session), Decision 0055 warning, and Enter session
+      const truncatedAnswered = `{"questions":[{"question":"Keep existing database migrations?","options":["${"Long migration detail ".repeat(110)}`;
+      const truncatedPending = `{"questions":[{"question":"Choose deployment window for release?","options":["${"Long deployment window detail ".repeat(100)}`;
+      await cdp.eval(
+        `window.__pushTxEntries(${JSON.stringify([
+          { at: "2026-12-28T09:12:00Z", kind: "user", text: "Check truncated answered." },
+          {
+            at: "2026-12-28T09:12:01Z",
+            kind: "tool_call",
+            tool: "ask_question",
+            text: truncatedAnswered,
+          },
+          {
+            at: "2026-12-28T09:12:05Z",
+            kind: "tool_result",
+            tool: "ask_question",
+            text: "Keep migrations",
+          },
+          { at: "2026-12-28T09:15:00Z", kind: "user", text: "Check truncated pending." },
+          {
+            at: "2026-12-28T09:15:01Z",
+            kind: "tool_call",
+            tool: "AskUserQuestion",
+            text: truncatedPending,
+          },
+        ])})`,
+      );
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-ask-card.is-pending.is-fallback") !== null',
+      );
+      const fallbackAudit = await cdp.eval<{
+        ansFallbackText: string;
+        pendBadge: string;
+        pendOptCount: number;
+        pendFootText: string;
+        hasEnterBtn: boolean;
+        noHorizontalOverflow: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const ans = list.querySelector("details.tx-ask-card.is-answered.is-fallback");
+        const pend = list.querySelector(".tx-ask-card.is-pending.is-fallback");
+        return {
+          ansFallbackText: ans?.textContent ?? "",
+          pendBadge: pend?.querySelector(".tx-ask-badge")?.textContent ?? "",
+          pendOptCount: pend?.querySelectorAll("button.tx-ask-opt").length ?? -1,
+          pendFootText: pend?.querySelector(".tx-ask-foot")?.textContent ?? "",
+          hasEnterBtn: pend?.querySelector("button.tx-ask-enter-btn") !== null,
+          noHorizontalOverflow: list.scrollWidth <= list.clientWidth + 2,
+        };
+      })()`);
+      assert.ok(fallbackAudit.ansFallbackText.includes("Answered"), fallbackAudit.ansFallbackText);
+      assert.ok(
+        fallbackAudit.ansFallbackText.includes("Keep migrations"),
+        fallbackAudit.ansFallbackText,
+      );
+      assert.equal(fallbackAudit.pendBadge, "Waiting in session");
+      assert.equal(fallbackAudit.pendOptCount, 0);
+      assert.equal(
+        fallbackAudit.pendFootText,
+        "This does not answer the question it is waiting for: enter the session for that.",
+      );
+      assert.equal(fallbackAudit.hasEnterBtn, true);
+      assert.equal(fallbackAudit.noHorizontalOverflow, true);
+
+      await cdp.eval(
+        'document.getElementById("drawer-tx-list").scrollTop = document.getElementById("drawer-tx-list").scrollHeight',
+      );
+      await cdp.click(".tx-ask-card.is-pending.is-fallback button.tx-ask-enter-btn");
+      await cdp.waitFor("window.__enterCalls.length === 2");
 
       // 5. Narrow viewport (960x780) header tabs & close button stay clean
       await cdp.send("Emulation.setDeviceMetricsOverride", {

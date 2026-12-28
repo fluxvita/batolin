@@ -13700,6 +13700,11 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: rgba(244, 243, 238, 0.72);
   box-shadow: inset 0 0 0 1px var(--hair);
 }
+.tx-ask-card.is-fallback .tx-body {
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .tx-ask-answered-sum {
   display: flex;
   align-items: center;
