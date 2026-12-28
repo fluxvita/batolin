@@ -132,6 +132,7 @@ export function renderTriageDock(ctx) {
 
   if (forYouPill !== null) {
     forYouPill.hidden = !fySupported;
+    forYouPill.setAttribute("aria-expanded", String(ctx.triageOpen));
     if (fySupported) {
       const fyCount = fyQuestions > 0 ? fyQuestions : fyUnread;
       const fyLabel =
@@ -172,6 +173,7 @@ export function renderTriageDock(ctx) {
   }
 
   needsPill.hidden = forYouPill !== null ? totalAll === 0 : totalAll === 0 && !fySupported;
+  needsPill.setAttribute("aria-expanded", String(ctx.triageOpen));
   if (totalAll > 0) {
     const extCount = other.length + govCount + fyQuestions;
     needsPill.replaceChildren(
@@ -301,6 +303,7 @@ export function renderTriageDock(ctx) {
   pillToggleHandlers.set(pill, ctx.onToggleOpen);
   pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
   pill.title = ctx.triageOpen ? "Collapse inbox (T)" : "Expand inbox (T)";
+  pill.setAttribute("aria-expanded", String(ctx.triageOpen));
 
   const cnt = doc.createElement("span");
   cnt.className = "tr-cnt";

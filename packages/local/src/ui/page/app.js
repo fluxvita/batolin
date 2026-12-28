@@ -2405,6 +2405,7 @@ function startBrowserApp() {
     if (btn !== null) {
       btn.classList.toggle("is-on", visibleDrawer);
       btn.setAttribute("aria-expanded", String(visibleDrawer));
+      if (visibleDrawer) popoversCtrl.hideUiTooltip();
     }
   }
 
@@ -2722,6 +2723,7 @@ function startBrowserApp() {
   }
 
   function openPalette() {
+    popoversCtrl.hideUiTooltip();
     popoversCtrl.closeAllTopPopovers();
     page.paletteOpen = true;
     page.paletteQuery = "";
@@ -2932,7 +2934,10 @@ function startBrowserApp() {
       onToggleOpen: () => {
         page.triageOpen = !page.triageOpen;
         if (!page.triageOpen) page.triageFocusForYou = false;
-        else void forYouCtrl.refreshNotDelivered();
+        else {
+          popoversCtrl.hideUiTooltip();
+          void forYouCtrl.refreshNotDelivered();
+        }
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -3352,6 +3357,7 @@ function startBrowserApp() {
   function applyTimelineSize(nextSize) {
     if (page.timelineSize === nextSize) return;
     page.timelineSize = nextSize;
+    if (nextSize !== "compact") popoversCtrl.hideUiTooltip();
     writePref(TIMELINE_SIZE_PREF_KEY, nextSize);
     const dock = el("timeline-dock");
     syncTimelineDockSize(
@@ -3510,6 +3516,7 @@ function startBrowserApp() {
       el("triage-dock").removeAttribute("data-sig");
       draw();
       if (page.triageOpen) {
+        popoversCtrl.hideUiTooltip();
         const stackEl = el("triage-dock").querySelector(".triage-stack");
         if (stackEl instanceof HTMLElement) stackEl.scrollTop = 0;
       }
@@ -3520,7 +3527,10 @@ function startBrowserApp() {
       setConstellationMode(false);
       page.triageOpen = !page.triageOpen;
       page.triageFocusForYou = false;
-      if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
+      if (page.triageOpen) {
+        popoversCtrl.hideUiTooltip();
+        void forYouCtrl.refreshNotDelivered();
+      }
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
@@ -3823,6 +3833,7 @@ function startBrowserApp() {
       fileInp.value = "";
     });
     el("drawer-compose-at").addEventListener("click", () => {
+      popoversCtrl.hideUiTooltip();
       drawerCtrl.openFanoutPicker();
     });
     el("drawer-composer").addEventListener("dragover", (e) => {
