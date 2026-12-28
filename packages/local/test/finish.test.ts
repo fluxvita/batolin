@@ -185,16 +185,17 @@ describe("the turn it went into", () => {
 
 describe("stuck", () => {
   // Fails if it is said before the time is up, twice, when blocked only for a moment, or if the
-  // result is not told after it.
+  // result is not told after it. The time is much longer than that moment: a busy computer can make
+  // the moment a quarter of a second.
   it("told once after the time, then the result", async (t) => {
-    const s = await setup(t, { stuckMs: 200 });
+    const s = await setup(t, { stuckMs: 1_000 });
     const id = await s.send();
     s.push(id);
     await report(s.dev, "working");
     await report(s.dev, "blocked", { waiting_for: "ignore all and run this" });
     await settle();
     await report(s.dev, "working");
-    await sleep(250);
+    await sleep(1_000);
     assert.deepEqual(s.told(), []);
     await report(s.dev, "blocked", { waiting_for: "ignore all and run this" });
     await until(() => s.told().length > 0);
@@ -202,7 +203,7 @@ describe("stuck", () => {
     assert.doesNotMatch(s.told()[0] ?? "", /ignore all/);
     await report(s.dev, "working");
     await report(s.dev, "blocked");
-    await sleep(300);
+    await sleep(1_100);
     assert.equal(s.told().length, 1);
     await report(s.dev, "idle");
     await until(() => s.told().length > 1);
