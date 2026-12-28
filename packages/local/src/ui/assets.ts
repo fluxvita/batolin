@@ -71,7 +71,6 @@ const SHELL = `<!doctype html>
 <nav aria-label="Views" class="views">
 <span id="nav-slider" class="nav-slider" aria-hidden="true"></span>
 <button type="button" data-view="now" class="selected" title="Board and seat topology"><span class="nav-ic" data-icon="canvas"></span><span>Board</span></button>
-<button type="button" data-view="collab" title="Message threads"><span class="nav-ic" data-icon="threads"></span><span>Threads</span></button>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
@@ -100,6 +99,7 @@ const SHELL = `<!doctype html>
 <div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
 </div>
 <div id="view-now" class="workspace-shell">
+<div class="board-stage-row">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
 
@@ -143,6 +143,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
+<button type="button" id="board-threads-btn" class="btn-subtle sm board-threads-btn" title="Message threads" aria-label="Message threads" aria-expanded="false"><span class="btn-ic" data-icon="threads"></span><span>Threads</span><span id="board-threads-badge" class="btd-pill-cnt" hidden></span></button>
 <button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
 </div>
 </div>
@@ -210,6 +211,42 @@ const SHELL = `<!doctype html>
 <div id="account-rail" class="account-rail" aria-label="Account quotas" hidden></div>
 </section>
 
+<!-- Docked Board Threads Drawer -->
+<aside id="board-threads-drawer" class="board-threads-drawer" role="region" aria-label="Board threads" data-mobile-pane="list" hidden>
+<div class="btd-bar">
+<div class="btd-bar-left">
+<button type="button" id="board-threads-back" class="btn-subtle sm btd-back-btn" title="Back to thread list"><span>← Threads</span></button>
+<div class="btd-heading"><span class="btn-ic" data-icon="threads"></span><h3>Threads</h3><span id="board-threads-count" class="badge-muted mono">0</span></div>
+</div>
+<button type="button" id="board-threads-close" class="ic-btn sm" title="Close threads (Esc)" aria-label="Close threads"><span class="btn-ic" data-icon="close"></span></button>
+</div>
+<div class="btd-split">
+<aside class="btd-list-pane">
+<div id="tasks-filter-bar" class="tasks-filter-bar"><div class="tasks-search-wrap"><span class="btn-ic" data-icon="search"></span><input id="tasks-search" type="search" autocomplete="off" placeholder="Search threads, seats…" aria-label="Filter threads"></div><div id="tasks-status-pills" class="tasks-status-pills" role="tablist" aria-label="Thread status filters"></div></div>
+<p id="tasks-coverage" class="cov-banner" hidden></p>
+<ul id="tasks" class="tasks"></ul>
+</aside>
+<section class="thread btd-detail-pane">
+<div id="thread-head" class="thread-headwrap"></div>
+<div class="thread-stage">
+<ol id="thread-body" class="timeline"></ol>
+<div id="thread-jump-rail" class="tx-jump-rail" aria-label="Message timeline anchors" hidden></div>
+</div>
+<div class="btd-context-strip">
+<div class="btd-people-row"><span class="btd-sec-lbl">Participants</span><ul id="participants" class="people is-pills"></ul></div>
+<details id="btd-refs-details" class="btd-refs-fold"><summary class="btd-refs-sum"><span>Causal links (refs)</span><span id="btd-refs-badge" class="badge-muted mono" hidden></span></summary><div class="btd-refs-body"><div id="rel-map" class="rel-map"></div><div class="btd-other-wrap"><h4 class="btd-sub-lbl">Other open</h4><ul id="rel-list" class="open-list"></ul></div></div></details>
+</div>
+<div id="composer" class="btd-guide-bar">
+<select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
+<button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled hidden title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span></button>
+<p id="composer-guard" class="cmd-guard" hidden></p>
+<div class="btd-guide-foot"><p id="composer-note" class="hint"></p><button type="button" id="composer-send" class="btn-gold sm" disabled hidden title="Write to a seat from its details."><span>Open details</span></button></div>
+</div>
+</section>
+</div>
+</aside>
+</div>
+
 <!-- Bottom Thread Timeline -->
 <section id="timeline-dock" class="timeline-dock is-compact" aria-label="Thread timeline">
 <div class="tl-head">
@@ -226,33 +263,6 @@ const SHELL = `<!doctype html>
 </div>
 <div id="tl-body" class="tl-body" hidden></div>
 </section>
-</div>
-
-<div id="view-collab" class="collab" hidden>
-<aside class="rail">
-<section class="rail-sec rail-threads"><div class="rail-head"><h3>Threads</h3></div><div id="tasks-filter-bar" class="tasks-filter-bar"><div class="tasks-search-wrap"><span class="btn-ic" data-icon="search"></span><input id="tasks-search" type="search" autocomplete="off" placeholder="Search threads, seats…" aria-label="Filter threads"></div><div id="tasks-status-pills" class="tasks-status-pills" role="tablist" aria-label="Thread status filters"></div></div><p id="tasks-coverage" class="cov-banner" hidden></p><ul id="tasks" class="tasks"></ul></section>
-<section class="rail-sec rail-roster"><div class="rail-head"><h3>Seats</h3></div><div id="roster" class="roster"></div></section>
-</aside>
-<section class="thread">
-<div id="thread-head" class="thread-headwrap"></div>
-<div class="thread-stage">
-<ol id="thread-body" class="timeline"></ol>
-<div id="thread-jump-rail" class="tx-jump-rail" aria-label="Message timeline anchors" hidden></div>
-</div>
-<form id="composer" class="composer">
-<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">From details</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
-<p id="composer-guard" class="cmd-guard" hidden></p>
-<textarea id="composer-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
-<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled hidden title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open details</span></button></div>
-</form>
-</section>
-<aside class="context">
-<div class="context-card">
-<section class="ctx-sec"><h3>Causal links (refs)</h3><div id="rel-map" class="rel-map"></div></section>
-<section class="ctx-sec"><h3>Other open</h3><ul id="rel-list" class="open-list"></ul></section>
-<section class="ctx-sec"><h3>Participants</h3><ul id="participants" class="people"></ul></section>
-</div>
-</aside>
 </div>
 
 <div id="view-dev" class="room dev" hidden>
@@ -278,7 +288,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="pal-close-btn" class="ic-btn" title="Close (Esc)"><span class="btn-ic" data-icon="close"></span></button>
 </div>
 <div class="cmd-input-wrap">
-<input id="now-text" type="search" autocomplete="off" class="ov-search-input" placeholder="Search seats or lines (Enter to open)…">
+<input id="now-text" type="search" autocomplete="off" class="ov-search-input" placeholder="Search seats, threads, or lines (Enter to open)…">
 </div>
 <div id="pal-results" class="pal-results"></div>
 <div id="now-note-row" class="cmd-note-row"><span id="now-note" class="cmd-note"></span></div>

@@ -14012,7 +14012,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "tasks-status-pills",
       "tasks-coverage",
       "tasks",
-      "roster",
+      "board-threads-drawer",
+      "board-threads-count",
       "thread-head",
       "thread-body",
       "thread-jump-rail",
@@ -14131,6 +14132,40 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ctrl.selectThread("01JTH3", true);
       assert.equal(dom.el("composer-to-label").textContent, "—");
       assert.equal(noteButtonText(), "");
+
+      // 4. Board-docked Threads drawer syncs highlightedThread, mobile detail pane, and clickable participant seat pills
+      const openedSeats: string[] = [];
+      pageState["boardThreadsOpen"] = true;
+      pageState["boardThreadsMobilePane"] = "list";
+      const boardCtrl = createCollabViewController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        effectiveHiddenAlertKeys: () => new Set(),
+        enterSeatAction: async () => {},
+        clearSeat: async () => {},
+        openSeatDrawer: (s) => openedSeats.push(s),
+        closeThreadLocally: () => {},
+        draw: () => boardCtrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z")),
+      });
+      boardCtrl.selectThread("01JTH1", true);
+      assert.equal(pageState["highlightedThread"], "01JTH1");
+      assert.equal(dom.el("board-threads-drawer").getAttribute("data-mobile-pane"), "detail");
+      assert.equal(dom.el("board-threads-count").textContent, "3");
+      const partBtns = dom.findAll(
+        dom.el("participants"),
+        (n) => n.tag === "button" && n.getAttribute("data-participant-seat") !== null,
+      );
+      assert.ok(partBtns.length >= 2, "expected clickable seat participant pills");
+      partBtns[0]?.dispatch("click");
+      assert.equal(openedSeats.length, 1);
+
+      // Top nav in assets.ts keeps only Board and Ops (no view-collab or roster)
+      const shellHtml = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.equal(shellHtml.includes('data-view="collab"'), false);
+      assert.equal(shellHtml.includes('id="view-collab"'), false);
+      assert.equal(shellHtml.includes('id="roster"'), false);
+      assert.equal(shellHtml.includes('id="board-threads-drawer"'), true);
+      assert.equal(shellHtml.includes('id="board-threads-btn"'), true);
     } finally {
       dom.restore();
     }
@@ -14551,7 +14586,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-compose-send",
       "tasks-coverage",
       "tasks",
-      "roster",
       "thread-head",
       "thread-body",
       "thread-jump-rail",
@@ -14861,7 +14895,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       collabCtrl.renderCollabView(Date.parse("2026-12-25T10:05:00Z"));
       assert.equal(dom.el("composer-guard").hidden, false);
       assert.ok(subtreeText(dom.el("composer-guard")).includes("EACCES: bind /tmp/cx.sock"));
-      assert.ok(subtreeText(dom.el("roster")).includes("Receives only"));
     } finally {
       dom.restore();
     }

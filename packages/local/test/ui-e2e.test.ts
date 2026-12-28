@@ -1396,11 +1396,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
 
-      // Open Threads view (collab) and verify real content + zero [hidden] leaks
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // Top nav shows only Board and Ops; open Board-docked Threads drawer and verify real content + zero [hidden] leaks
+      assert.deepEqual(
+        await cdp.eval<string[]>(
+          'Array.from(document.querySelectorAll("nav.views button[data-view]")).map((b) => b.getAttribute("data-view") ?? "")',
+        ),
+        ["now", "dev"],
+      );
+      assert.equal(await cdp.eval<boolean>('document.getElementById("roster") === null'), true);
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor('document.querySelectorAll("#tasks .task-item").length >= 1');
-      await cdp.waitFor('document.querySelectorAll("#roster .member").length >= 1');
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
+      );
       const threadBodyLen = await cdp.eval<number>(
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
@@ -1553,6 +1562,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
+      await cdp.click("#board-threads-close");
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
 
       // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
       await cdp.click('button[data-view="dev"]');
@@ -2558,7 +2569,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const text = await cdp.eval<string>(`${note}.textContent`);
       assert.match(text, /"old-line" was removed on your computer "box"/);
       assert.match(text, /batolin line keep old-line/);
-      for (const view of ["now", "collab", "dev"]) {
+      for (const view of ["now", "dev"]) {
         await cdp.click(`[data-view="${view}"]`);
         const onTop = await cdp.eval<boolean>(`(() => {
           const r = ${note}.getBoundingClientRect();
@@ -4141,9 +4152,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === false');
 
-      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // 2. Board Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor(
         'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
       );
@@ -4324,9 +4335,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.click("#board-threads-btn");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+        '!document.getElementById("board-threads-drawer").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
       );
       await cdp.eval(`(() => {
         const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
@@ -4605,38 +4616,99 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("constellation-view").hidden && document.getElementById("line-select").value === "my-fleet"',
       );
 
-      // 3. Narrow 420×800 Threads view: clicking a thread scrolls its message section into view (#499).
+      // 3. Board Threads drawer: 4 entry points (Board button, Timeline, ⌘K from Ops, Seat Drawer "Threads (N)"),
+      //    canvas highlight linkage, participant / "Open @<seat> details" -> #seat-drawer, Esc close,
+      //    and single-column "← Threads" back navigation across 1470 / 900 / 720 / 420px with zero overflow.
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: 420,
-        height: 800,
+        width: 1470,
+        height: 900,
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor("window.innerWidth === 1470");
+
+      // Entry 2: Bottom timeline row opens #board-threads-drawer and highlights seats on canvas; Esc closes both.
+      await cdp.click("#tl-toggle-size");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+        '!document.getElementById("tl-body").hidden && document.querySelectorAll("#tl-body .tl-row").length >= 1',
       );
-      await cdp.eval('document.getElementById("view-collab").scrollTop = 0');
-      const beforeTop = await cdp.eval<number>(
-        'document.querySelector("#view-collab > section.thread").getBoundingClientRect().top',
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "true" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
       );
-      assert.ok(
-        beforeTop > 300,
-        `expected stacked thread pane below rail at 420px (got ${beforeTop})`,
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "false" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length === 0',
       );
 
-      await cdp.eval('document.querySelectorAll("#tasks button.task")[1].click()');
+      // Entry 3: ⌘K from Ops searches a thread and switches back to Board with #board-threads-drawer open.
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor('!document.getElementById("view-dev").hidden');
+      await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor(
-        'document.getElementById("view-collab").scrollTop > 0 && document.querySelector("#view-collab > section.thread").getBoundingClientRect().top < 160',
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row.is-thread button").length >= 1',
       );
-      const afterScroll = await cdp.eval<{ scrollTop: number; threadTop: number }>(`({
-        scrollTop: document.getElementById("view-collab").scrollTop,
-        threadTop: document.querySelector("#view-collab > section.thread").getBoundingClientRect().top,
-      })`);
-      assert.ok(afterScroll.scrollTop > 0);
-      assert.ok(
-        afterScroll.threadTop < 160,
-        `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+      await cdp.click("#pal-results .pal-res-row.is-thread button");
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && !document.getElementById("view-now").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Clicking "Open @<seat> details" seamlessly opens #seat-drawer, and #drawer-threads-btn ("Threads (N)") jumps back!
+      await cdp.waitFor(
+        'document.querySelector("#composer-note button[data-open-seat-details]") !== null',
+      );
+      await cdp.click("#composer-note button[data-open-seat-details]");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      assert.match(
+        await cdp.eval<string>('document.getElementById("drawer-threads-btn")?.textContent ?? ""'),
+        /^Threads \(\d+\)$/,
+      );
+      // Close #seat-drawer, click a participant pill inside #board-threads-drawer to re-open #seat-drawer,
+      // then close #board-threads-drawer and verify Entry 4 (#drawer-threads-btn "Threads (N)") re-opens it!
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.waitFor('document.querySelector("#participants button.who-pill.is-seat") !== null');
+      await cdp.click("#participants button.who-pill.is-seat");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      await cdp.eval('document.getElementById("board-threads-close")?.click()');
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+      await cdp.click("#drawer-threads-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-drawer").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Verify all 4 breakpoints (1470, 900, 720, 420) have zero horizontal overflow, and <= 900px switches list <-> detail via "← Threads".
+      for (const width of [1470, 900, 720, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 800,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const check = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+        })`);
+        assert.ok(
+          check.scrollW <= check.innerW + 1,
+          `expected zero horizontal overflow at ${width}px: ${JSON.stringify(check)}`,
+        );
+      }
+      // At 420px: click "← Threads" back to list pane, then pick a thread into detail pane with zero vertical stacking.
+      await cdp.click("#board-threads-back");
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "list" && getComputedStyle(document.querySelector("#board-threads-drawer .btd-detail-pane")).display === "none"',
+      );
+      await cdp.eval('document.querySelectorAll("#tasks button.task")[0]?.click()');
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "detail" && getComputedStyle(document.querySelector("#board-threads-drawer .btd-list-pane")).display === "none" && getComputedStyle(document.getElementById("board-threads-back")).display !== "none"',
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);

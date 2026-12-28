@@ -29,6 +29,7 @@ import {
   parseForYouCounts,
 } from "./for-you.js";
 import {
+  clip,
   formatSeatHeading,
   hostCapabilities,
   isSeat,
@@ -112,6 +113,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
   taskTreeSummary,
@@ -722,6 +724,9 @@ function startBrowserApp() {
     defaultView: loadDefaultView(),
     entryMode: false,
     constellationMode: false,
+    boardThreadsOpen: false,
+    /** @type {"list" | "detail"} */
+    boardThreadsMobilePane: "list",
     paletteOpen: false,
     paletteQuery: "",
     /** @type {"pan" | "select"} */
@@ -1196,6 +1201,10 @@ function startBrowserApp() {
     },
     openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
     openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
+    openSeatThreads: (_seat, line, threadId) => {
+      if (line && line !== page.line) selectLine(line);
+      openBoardThreadsDrawer(threadId);
+    },
     draw,
   });
 
@@ -1304,7 +1313,8 @@ function startBrowserApp() {
     clearSeat: (seat) => drawerCtrl.lifecycleSeatAction("seat.clear", seat, page.line ?? ""),
     openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
     closeThreadLocally: (rootId) => {
-      page.closedThreads.add(rootId);
+      if (page.closedThreads.has(rootId)) page.closedThreads.delete(rootId);
+      else page.closedThreads.add(rootId);
       draw();
     },
     getForYouThreadState: () => forYouCtrl.getThreadDecisionState(),
@@ -1512,6 +1522,7 @@ function startBrowserApp() {
     page.highlightAccount = null;
     page.selectedThread = null;
     page.selectedExplicit = false;
+    page.boardThreadsMobilePane = "list";
 
     const snap = ensureLineSnap(line);
     page.status = statusView();
@@ -2050,14 +2061,95 @@ function startBrowserApp() {
     document.body.classList.toggle("is-constellation-mode", cosmos);
   }
 
+  function syncBoardThreadsVisibility() {
+    const drawerEl = document.getElementById("board-threads-drawer");
+    const btn = document.getElementById("board-threads-btn");
+    const visibleDrawer =
+      page.view === "now" && page.boardThreadsOpen && !page.entryMode && !page.constellationMode;
+    if (drawerEl !== null) drawerEl.hidden = !visibleDrawer;
+    if (btn !== null) {
+      btn.classList.toggle("is-on", visibleDrawer);
+      btn.setAttribute("aria-expanded", String(visibleDrawer));
+    }
+  }
+
+  function scheduleBoardRefitIfUnadjusted() {
+    requestAnimationFrame(() => {
+      ambient?.redraw();
+      if (
+        panZoom !== null &&
+        !panZoom.hasUserAdjusted() &&
+        page.view === "now" &&
+        !page.constellationMode &&
+        !page.entryMode
+      ) {
+        panZoom.fitToView();
+      }
+    });
+  }
+
+  /** @param {string | null} [threadId] */
+  function openBoardThreadsDrawer(threadId = null) {
+    const wasOpen = page.boardThreadsOpen && page.view === "now";
+    if (page.view !== "now") {
+      page.view = "now";
+      for (const v of /** @type {const} */ (["now", "dev"])) {
+        el(`view-${v}`).hidden = v !== "now";
+      }
+      for (const b of document.querySelectorAll("nav.views button[data-view]")) {
+        b.classList.toggle("selected", b.getAttribute("data-view") === "now");
+      }
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("nav-slider", 'nav.views button[data-view="now"]', ""),
+      );
+    }
+    if (page.entryMode || page.constellationMode) {
+      page.entryMode = false;
+      page.constellationMode = false;
+      page.cosmosFocusKey = null;
+      syncCanvasModeVisibility();
+      renderEntryDesk();
+    }
+    if (page.triageOpen) {
+      page.triageOpen = false;
+      page.triageFocusForYou = false;
+      el("triage-dock").removeAttribute("data-sig");
+    }
+    page.boardThreadsOpen = true;
+    if (threadId !== null) {
+      page.selectedThread = threadId;
+      page.selectedExplicit = true;
+      page.boardThreadsMobilePane = "detail";
+    } else if (!wasOpen) {
+      page.boardThreadsMobilePane = "list";
+    }
+    syncBoardThreadsVisibility();
+    draw();
+    if (!wasOpen) scheduleBoardRefitIfUnadjusted();
+  }
+
+  function closeBoardThreadsDrawer() {
+    const wasOpen = page.boardThreadsOpen;
+    page.boardThreadsOpen = false;
+    page.highlightedThread = null;
+    syncBoardThreadsVisibility();
+    draw();
+    if (wasOpen) scheduleBoardRefitIfUnadjusted();
+  }
+
   /** @param {boolean} on */
   function setEntryMode(on) {
     page.entryMode = on;
     if (on) {
       page.constellationMode = false;
       page.cosmosFocusKey = null;
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
     }
     syncCanvasModeVisibility();
+    syncBoardThreadsVisibility();
     renderEntryDesk();
     draw();
   }
@@ -2065,9 +2157,17 @@ function startBrowserApp() {
   /** @param {boolean} on */
   function setConstellationMode(on) {
     page.constellationMode = on;
-    if (on) page.entryMode = false;
-    else page.cosmosFocusKey = null;
+    if (on) {
+      page.entryMode = false;
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
+    } else {
+      page.cosmosFocusKey = null;
+    }
     syncCanvasModeVisibility();
+    syncBoardThreadsVisibility();
     draw();
   }
 
@@ -2079,7 +2179,9 @@ function startBrowserApp() {
       ? page.localRawStatus["adapters"]
       : [];
     /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
-    const matches = [];
+    const seatMatches = [];
+    /** @type {{ line: string, lineLabel: string, threadId: string, title: string, status: string }[]} */
+    const threadMatches = [];
     for (const snap of collectAllLineSnapshots()) {
       const lMeta = page.lineMeta.get(snap.line) ?? null;
       const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
@@ -2091,7 +2193,7 @@ function startBrowserApp() {
         const hay =
           `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
         if (q && !hay.includes(q)) continue;
-        matches.push({
+        seatMatches.push({
           line: snap.line,
           lineLabel,
           seat,
@@ -2101,44 +2203,78 @@ function startBrowserApp() {
           replyBlocked: describeReplyBlocked(o["reply_blocked"]),
         });
       }
+      const roots = [...snap.threads.values()]
+        .filter((th) => th.parent === null && !isSystemNoticeThread(th))
+        .sort(threadOrder);
+      for (const th of roots) {
+        const msgText = q !== "" ? th.messages.map((m) => m.body).join(" ") : "";
+        const hay =
+          `${snap.line} ${lMeta?.title ?? ""} ${th.title} ${th.participants.join(" ")} ${th.status} ${msgText}`.toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        threadMatches.push({
+          line: snap.line,
+          lineLabel,
+          threadId: th.id,
+          title: th.title,
+          status: STATUS_TEXT[th.status] ?? th.status,
+        });
+      }
     }
-    if (matches.length === 0) {
-      host.replaceChildren(t("p", "No matching seats", { className: "hint" }));
+    if (seatMatches.length === 0 && threadMatches.length === 0) {
+      host.replaceChildren(t("p", "No matching seats or threads", { className: "hint" }));
       return;
     }
-    host.replaceChildren(
-      ...matches.slice(0, 10).map((m) => {
-        const row = document.createElement("div");
-        row.className = "pal-res-row";
-        const openBtn = document.createElement("button");
-        openBtn.type = "button";
-        openBtn.className = "btn-subtle sm";
-        openBtn.textContent = visible(
-          `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
-        );
-        if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
-        openBtn.addEventListener("click", () => {
-          closePalette();
-          if (m.line !== page.line) selectLine(m.line);
-          showView("now");
-          setEntryMode(false);
-          setConstellationMode(false);
-          drawerCtrl.openSeatDrawer(m.seat);
+    const seatRows = seatMatches.slice(0, 8).map((m) => {
+      const row = document.createElement("div");
+      row.className = "pal-res-row";
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn-subtle sm";
+      openBtn.textContent = visible(
+        `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
+      );
+      if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
+      openBtn.addEventListener("click", () => {
+        closePalette();
+        if (m.line !== page.line) selectLine(m.line);
+        showView("now");
+        setEntryMode(false);
+        setConstellationMode(false);
+        drawerCtrl.openSeatDrawer(m.seat);
+      });
+      row.append(openBtn);
+      if (m.canAttach) {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.textContent = "Enter";
+        enterBtn.addEventListener("click", () => {
+          void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
         });
-        row.append(openBtn);
-        if (m.canAttach) {
-          const enterBtn = document.createElement("button");
-          enterBtn.type = "button";
-          enterBtn.className = "btn-gold sm";
-          enterBtn.textContent = "Enter";
-          enterBtn.addEventListener("click", () => {
-            void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
-          });
-          row.append(enterBtn);
-        }
-        return row;
-      }),
-    );
+        row.append(enterBtn);
+      }
+      return row;
+    });
+    const threadRows = threadMatches.slice(0, q !== "" ? 8 : 6).map((tm) => {
+      const row = document.createElement("div");
+      row.className = "pal-res-row is-thread";
+      row.setAttribute("data-pal-thread", tm.threadId);
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn-subtle sm";
+      openBtn.append(
+        iconEl(document, "threads", { size: 11 }),
+        t("span", `${tm.lineLabel} / ${clip(tm.title, 42)} · ${tm.status}`),
+      );
+      openBtn.addEventListener("click", () => {
+        closePalette();
+        if (tm.line !== page.line) selectLine(tm.line);
+        openBoardThreadsDrawer(tm.threadId);
+      });
+      row.append(openBtn);
+      return row;
+    });
+    host.replaceChildren(...seatRows, ...threadRows);
   }
 
   function openPalette() {
@@ -2393,6 +2529,23 @@ function startBrowserApp() {
       renderEntryDesk();
       if (page.entryMode || page.constellationMode) {
         el("attention-swimlane").hidden = true;
+      }
+
+      const lineRootThreads = [...page.threads.values()].filter(
+        (th) => th.parent === null && !isSystemNoticeThread(th),
+      );
+      const openThreadCount = lineRootThreads.filter((r) => r.status !== "done").length;
+      const needsThreadCount = lineRootThreads.filter((r) => r.status === "needs_you").length;
+      const btdBadge = document.getElementById("board-threads-badge");
+      if (btdBadge !== null) {
+        const shownCount = openThreadCount > 0 ? openThreadCount : lineRootThreads.length;
+        btdBadge.hidden = shownCount === 0;
+        btdBadge.textContent = shownCount > 0 ? String(shownCount) : "";
+        btdBadge.classList.toggle("has-needs", needsThreadCount > 0);
+      }
+      syncBoardThreadsVisibility();
+      if (page.boardThreadsOpen && !page.constellationMode && !page.entryMode) {
+        collabCtrl.renderCollabView(now);
       }
 
       if (page.constellationMode) {
@@ -2663,12 +2816,11 @@ function startBrowserApp() {
           draw();
         },
         onHighlightThread: (rootId) => {
-          page.highlightedThread = page.highlightedThread === rootId ? null : rootId;
-          draw();
+          if (rootId === null) closeBoardThreadsDrawer();
+          else openBoardThreadsDrawer(rootId);
         },
         onOpenThread: (tid) => {
-          showView("collab");
-          collabCtrl.selectThread(tid, true);
+          openBoardThreadsDrawer(tid);
         },
         onInspectSeat: (seat) => drawerCtrl.openSeatDrawer(seat),
         onCloseThread: (rootId) => {
@@ -2678,12 +2830,9 @@ function startBrowserApp() {
         onJumpLineThread: (ln, rootId) => {
           selectLine(ln);
           setConstellationMode(false);
-          showView("collab");
-          collabCtrl.selectThread(rootId, true);
+          openBoardThreadsDrawer(rootId);
         },
       });
-    } else if (page.view === "collab") {
-      collabCtrl.renderCollabView(now);
     }
 
     if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
@@ -2693,10 +2842,15 @@ function startBrowserApp() {
 
   /** @param {"now" | "collab" | "dev"} view */
   function showView(view) {
+    if (view === "collab") {
+      openBoardThreadsDrawer();
+      return;
+    }
     page.view = view;
-    for (const v of /** @type {const} */ (["now", "collab", "dev"])) {
+    for (const v of /** @type {const} */ (["now", "dev"])) {
       el(`view-${v}`).hidden = v !== view;
     }
+    syncBoardThreadsVisibility();
     for (const b of document.querySelectorAll("nav.views button[data-view]")) {
       b.classList.toggle("selected", b.getAttribute("data-view") === view);
     }
@@ -2994,11 +3148,27 @@ function startBrowserApp() {
       draw();
     });
     el("ctrl-clear-focus").addEventListener("click", () => {
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        syncBoardThreadsVisibility();
+        scheduleBoardRefitIfUnadjusted();
+      }
       page.highlightedThread = null;
       page.highlightAccount = null;
       page.activeOnly = false;
       el("ctrl-active-only").classList.remove("is-on");
       draw();
+    });
+    document.getElementById("board-threads-btn")?.addEventListener("click", () => {
+      if (page.boardThreadsOpen) closeBoardThreadsDrawer();
+      else openBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-close")?.addEventListener("click", () => {
+      closeBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-back")?.addEventListener("click", () => {
+      page.boardThreadsMobilePane = "list";
+      document.getElementById("board-threads-drawer")?.setAttribute("data-mobile-pane", "list");
     });
     el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
     el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
@@ -3156,14 +3326,10 @@ function startBrowserApp() {
     });
     el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
-    // Collab view search & disabled composer
+    // Board threads drawer search
     el("tasks-search").addEventListener("input", (e) => {
       page.collabSearch = /** @type {HTMLInputElement} */ (e.target).value;
       draw();
-    });
-    el("composer").addEventListener("submit", (e) => {
-      e.preventDefault();
-      showReceipt(WRITE_FROM_DETAILS_MESSAGE);
     });
 
     // Ops view (`#view-dev`)
@@ -3275,6 +3441,9 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.boardThreadsOpen) {
+          e.preventDefault();
+          closeBoardThreadsDrawer();
         } else {
           popoversCtrl.closeAllTopPopovers();
         }
