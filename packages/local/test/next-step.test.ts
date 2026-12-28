@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { takesPart } from "../src/cli/commands/invites.ts";
 import { noClaudeCode, noSeatLines, noSeatThere, notOnLine } from "../src/cli/next-step.ts";
 import { RequestError } from "../src/client.ts";
 
@@ -92,4 +93,23 @@ it("Claude Code is not spoken of where only other hosts are taken in", async () 
   assert.equal(await of("codex"), true);
   assert.equal(await of("codex", "claude-code"), false);
   assert.equal(await of(), false);
+});
+
+// Fails if what is asked after the confirmation, and fails (the local process gone just then, or
+// Ctrl-C), hides that it is done: whoever sees only an error does it again.
+it("done, and nothing more can be asked: said to be done all the same", async () => {
+  const gone = () => Promise.reject(new Error("the connection is gone"));
+  for (const client of [gone, async () => ({ request: gone })]) {
+    assert.deepEqual(await noSeatThere(client(), "team", "lan:bob", signal, "en"), []);
+    assert.equal(await noClaudeCode(client(), signal), false);
+    const invite = { line: "team", prefix: "alice-", inviter: "lan:joseph", expires: 0 };
+    const said = await takesPart(
+      { connect: client, signal: AbortSignal.abort() } as never,
+      { deviceId: "L".repeat(43) },
+      invite,
+      {},
+      "en",
+    );
+    assert.match(said, /^You take part in the line team, with this computer\./);
+  }
 });

@@ -469,9 +469,9 @@ export async function askAboutInvites(
 }
 
 /** Accepted, with this computer: what is left, and first of all the check when one is waited for. */
-async function takesPart(
+export async function takesPart(
   ctx: CommandContext,
-  d: LanDevice,
+  d: Pick<LanDevice, "deviceId">,
   i: WaitingInvite,
   content: Record<string, unknown>,
   language: Language,
@@ -479,7 +479,7 @@ async function takesPart(
   const say = nextWords(language);
   const { open } = (content["params"] ?? {}) as { open?: { at_once?: unknown } | null };
   const given = { line: i.line, prefix: visible(i.prefix) };
-  const any = await noClaudeCode(await ctx.connect(), ctx.signal);
+  const any = await noClaudeCode(ctx.connect(), ctx.signal);
   if (open != null && open.at_once !== true) {
     const first = { ...given, user: accountName(i.inviter), code: checkCode(d.deviceId) };
     return any ? say("check_first_any", first) : say("check_first", first);
@@ -596,10 +596,9 @@ export const inviteOpen: Command = {
       what: "opening",
       done: async (content) => {
         const { open } = (content["params"] ?? {}) as { open?: { match?: unknown } };
-        const on = await ctx.connect({ line });
         return [
           result("opened", { seats: namesOpened(open?.match, out), name, line }),
-          ...(await noSeatThere(on, line, `lan:${name}`, ctx.signal, out)),
+          ...(await noSeatThere(ctx.connect({ line }), line, `lan:${name}`, ctx.signal, out)),
         ].join("\n");
       },
       failed: {

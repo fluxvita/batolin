@@ -10,6 +10,8 @@ import type { Language } from "./words/catalogue.ts";
 import { nextWords } from "./words/next-step.ts";
 
 type Asked = Pick<Client, "request">;
+/** One that may still fail to connect. */
+type Asking = Asked | Promise<Asked>;
 interface Collaborator {
   user: string;
   prefix: string;
@@ -84,36 +86,40 @@ export function notOnLine(
     : [nextWords(language)("not_on_line", { line: visible(line) })];
 }
 
-/** What `invite open` adds when `user` has no seat on the line to use what was opened. */
+/**
+ * What `invite open` adds when `user` has no seat on the line to use what was opened. Nothing when
+ * that cannot be asked, whatever the reason: it is opened, and an error now would hide that.
+ */
 export async function noSeatThere(
-  client: Asked,
+  client: Asking,
   line: string,
   user: string,
   signal: AbortSignal,
   language: Language,
 ): Promise<string[]> {
-  let objects: unknown;
   try {
-    objects = await client.request("status.get", {}, { signal });
-  } catch (err) {
-    if (err instanceof RequestError) return [];
-    throw err;
+    const on = await client;
+    const objects = await on.request("status.get", {}, { signal });
+    return (await withoutSeat(on, line, objects, signal))
+      .filter((c) => c.user === user)
+      .map((c) => nextWords(language)("no_seat_there", { line, prefix: visible(c.prefix) }));
+  } catch {
+    return [];
   }
-  return (await withoutSeat(client, line, objects, signal))
-    .filter((c) => c.user === user)
-    .map((c) => nextWords(language)("no_seat_there", { line, prefix: visible(c.prefix) }));
 }
 
-/** Whether this computer has other hosts taken in and not Claude Code. Not known: false. */
-export async function noClaudeCode(client: Asked, signal: AbortSignal): Promise<boolean> {
+/**
+ * Whether this computer has other hosts taken in and not Claude Code. False when it cannot be
+ * asked, whatever the reason: it is asked once something is done, which is to be said all the same.
+ */
+export async function noClaudeCode(client: Asking, signal: AbortSignal): Promise<boolean> {
   try {
-    const { adapters } = (await client.request("local.status", {}, { signal })) as {
+    const { adapters } = (await (await client).request("local.status", {}, { signal })) as {
       adapters?: { host?: unknown }[];
     };
     const hosts = (adapters ?? []).map((a) => a.host);
     return hosts.length > 0 && !hosts.includes("claude-code");
-  } catch (err) {
-    if (err instanceof RequestError) return false;
-    throw err;
+  } catch {
+    return false;
   }
 }
