@@ -344,6 +344,16 @@ export const SAMPLES: readonly Sample[] = [
     },
     { names: ["dev"], limits: { seat_hour: 30, line_day: INITIAL_LIMITS.line_day }, version: 3 },
   ),
+  changes(
+    "seats of the owner's opened to two people, and nothing else",
+    {},
+    {
+      open: [
+        { from: { user: "lan:bob", match: ["bob-dev"] }, to: { match: ["orch"] } },
+        { from: { user: "lan:dave", match: ["dave-dev"] }, to: { match: ["orch"] } },
+      ],
+    },
+  ),
   {
     what: "rules that cannot be compared",
     kind: "line.rules",

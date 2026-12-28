@@ -140,6 +140,7 @@ Proposal pppppppppppppppppppppp: invite.create
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   these seats of yours and all of theirs can write to each other: api, qa-*
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
   they see these seats of yours, by name and state
   lan:bob has no device yet: they see the invitation once their first one has joined
@@ -156,6 +157,7 @@ Proposal pppppppppppppppppppppp: invite.create
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   once they accept, these seats of yours and all of theirs can write to each other: api
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages do not wake a session: they come with its next turn
   they see these seats of yours, by name and state
   nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
@@ -171,6 +173,7 @@ Proposal pppppppppppppppppppppp: invite.open
   on the device named:
   │ "laptop"
   let these seats of yours and all of lan:bob's on the line "team" write to each other: api, dev
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
   ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?
   device name:
@@ -191,6 +194,7 @@ Proposal pppppppppppppppppppppp: invite.accept
   from then on these seats of lan:bob and all of yours can write to each other: api
   such messages WAKE your sessions, which uses your usage
   lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
 proposal pppppppppppppppppppppp, invite.accept
@@ -206,6 +210,7 @@ Proposal pppppppppppppppppppppp: invite.accept
   from then on these seats of lan:bob and all of yours can write to each other: api
   such messages do not wake your sessions: they come with the next turn
   lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
 proposal pppppppppppppppppppppp, invite.accept
@@ -245,6 +250,7 @@ Proposal pppppppppppppppppppppp: invite.accept
   your seats there get names that begin with "alice-"
   lan:bob sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state
   nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
 proposal pppppppppppppppppppppp, invite.accept
@@ -258,6 +264,7 @@ Proposal pppppppppppppppppppppp: invite.accept
   your seats there get names that begin with "alice-"
   lan:bob sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state
   nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   the computer "laptop" has a line "ops" of its own already, so it does NOT take part yet: its seats and messages stay as they are
 proposal pppppppppppppppppppppp, invite.accept
@@ -541,6 +548,22 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":4,"names":["dev","test"],"limits":{"seat_hour":60},"subscriptions":[{"seat":"dev","subject":"t.build.>"}]}
 proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
 
+# line.rules: seats of the owner's opened to two people, and nothing else
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  MAY GIVE MORE THAN BEFORE:
+    an opening added: "Bob" lan:bob -> the owner: (not written) -> {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}
+    an opening added: lan:dave -> the owner: (not written) -> {"from":{"user":"lan:dave","match":["dave-dev"]},"to":{"match":["orch"]}}
+  NOTE: what "Bob" lan:bob, lan:dave writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let "Bob" lan:bob, lan:dave give work to
+  new rules:
+    {"version":4,"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}},{"from":{"user":"lan:dave","match":["dave-dev"]},"to":{"match":["orch"]}}]}
+  rules now:
+    {"version":4}
+proposal pppppppppppppppppppppp, line.rules: 2 changes that MAY GIVE MORE THAN BEFORE
+
 # line.rules: rules that cannot be compared
 Proposal pppppppppppppppppppppp: line.rules
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
@@ -548,6 +571,7 @@ Proposal pppppppppppppppppppppp: line.rules
   │ "laptop"
   change the rules of line "team"
   (the rules cannot be compared: see the full texts)
+  NOTE: what other people writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let other people give work to
   new rules:
     {}
   rules now:

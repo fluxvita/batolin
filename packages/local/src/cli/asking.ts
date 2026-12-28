@@ -4,6 +4,7 @@ import { AbortedError } from "../client.ts";
 import type { CommandContext } from "./command.ts";
 import { type Choice, type Question, Steps } from "./look.ts";
 import type { Terminal } from "./picker.ts";
+import { note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { menuWords } from "./words/menu.ts";
 
@@ -27,22 +28,29 @@ export async function pickOne(
 /**
  * A yes or no question. Enter alone is `byDefault`; at the input's end it is a no. Ctrl-C ends the
  * command, as its signal does (AbortedError), rather than go on to its next question. Drawn on
- * standard error when standard output is not the terminal's, or is JSON.
+ * standard error when standard output is not the terminal's, or is JSON. `before`: what helps to
+ * answer, under the question; where no list can be drawn, above it.
  */
 export const yesNoIn =
   (language: Language) =>
-  async (ctx: CommandContext, question: string, byDefault = false): Promise<boolean> => {
+  async (
+    ctx: CommandContext,
+    question: string,
+    byDefault = false,
+    before: readonly string[] = [],
+  ): Promise<boolean> => {
     const say = menuWords(language);
     const choices: Choice[] = [
       { label: say("yes"), word: "yes" },
       { label: say("no"), word: "no" },
     ];
-    const at = await drawn(ctx, { title: question }, choices, {
+    const at = await drawn(ctx, { title: question, before }, choices, {
       cursor: byDefault ? 0 : 1,
       otherwise: 1,
       language,
     });
     if (at !== "no_raw") return at === 0;
+    for (const one of before) await note(ctx, one);
     // Answered with the same letters in every language (decision 0054, 3).
     const line = await readLine(ctx, `${question} ${byDefault ? "[Y/n]" : "[y/N]"} `, true);
     if (line === null) return false;

@@ -79,6 +79,10 @@ export const en = {
   invite_open:
     "once they accept, these seats of yours and all of theirs can write to each other: {names}",
   invite_open_later: "these seats of yours and all of theirs can write to each other: {names}",
+  // What a session may do with what it is sent (8.2): words the person in charge approved.
+  open_note:
+    "NOTE: what {user} writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let {user} give work to",
+  other_people: "other people",
   invite_seen: "they see these seats of yours, by name and state",
   invite_open_when:
     "this is opened only once you have confirmed which computer is theirs (batolin invite open {line} --to {name}); you are told when they have accepted",
@@ -101,6 +105,8 @@ export const en = {
   accept_wakes: "such messages WAKE your sessions, which uses your usage",
   accept_no_wake: "such messages do not wake your sessions: they come with the next turn",
   accept_more: "{user} can open more later, WITHOUT ASKING YOU AGAIN",
+  accept_note:
+    "NOTE: what is written to your seats there, by {user} or by others {user} opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let {user} give work to",
 
   uninvite: "take back the invitation of {user} to the line {line}: they cannot accept it any more",
   accept: "accept the invitation of {user} to the line {line}",
@@ -341,6 +347,11 @@ export const zh: Chinese<typeof en> = {
   ],
   wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话花你的额度，对方的花对方的"],
   wakes_none: ["82ca780c", "这些消息不会叫醒会话：等会话下一轮时才送到"],
+  open_note: [
+    "daf19d79",
+    "注意：{user} 写来的话，这些席位的会话可能照着做，读文件、执行命令，会话在它所在的那台电脑上能做的都算。只放开你愿意让对方使唤的席位",
+  ],
+  other_people: ["f3bd10ca", "别人"],
   open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
   open_ask: [
     "f8d09de1",
@@ -359,6 +370,10 @@ export const zh: Chinese<typeof en> = {
   accept_open: ["aa36c2a8", "从那以后，{user} 的这些席位和你的所有席位可以互相发消息：{names}"],
   accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，花你的额度"],
   accept_no_wake: ["2b88958e", "这些消息不会叫醒你的会话：等下一轮时才送到"],
+  accept_note: [
+    "78b4e356",
+    "注意：{user}，还有 {user} 以后放开给你的别人，写给你在那里的席位的话，你的会话可能照着做，读文件、执行命令，它在你电脑上能做的都算。只让你愿意给对方使唤的会话到那里当席位",
+  ],
   accept_more: ["f55cee6e", "注意：以后 {user} 可以放开更多，不会再问你"],
 
   uninvite: ["04827fd3", "收回给 {user} 的邀请（line {line}）：对方不能再接受"],

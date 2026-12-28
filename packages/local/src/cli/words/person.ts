@@ -172,12 +172,16 @@ export const en = {
   none_by_you: "none made by you",
 
   which_open: "Which of your seats on {line} can write to {name}'s, and {name}'s to them?",
+  which_note:
+    "The session of a seat you open may do what they write to it, with all it is allowed to do. Choose only seats you would let them give work to.",
   which_typed: "{question} ({seats}; Enter alone: nothing is opened) ",
   your_seats: "these are your seats on {line}: {seats}",
   open_later: "Later: in the line's rules",
   open_none: "nothing is opened",
   open_wake:
     "Can those messages wake sessions, on both sides? Each turn then uses the usage of whoever's session it is.",
+  wake_note:
+    '"No" only means later: the messages come with the session\'s next turn, and it may do what they say all the same.',
   none_to_open:
     "nothing is waiting to be opened for lan:{name} on {line}: batolin invite ls shows what there is",
   opened: "done: your seats {seats} and lan:{name}'s on {line} can write to each other",
@@ -411,10 +415,15 @@ export const zh: Chinese<typeof en> = {
   none_by_you: ["d938f6e2", "你没有发出邀请"],
 
   which_open: ["f8e86fb8", "你在 line {line} 上的哪些席位，可以和 {name} 的席位互相发消息？"],
+  which_note: [
+    "3db5e47f",
+    "放开的席位，会话可能照对方写来的话去做，它能做的都算。只选你愿意让对方使唤的。",
+  ],
   which_typed: ["f38d948e", "{question}（{seats}；直接回车：都不放开）"],
   your_seats: ["db2cf19c", "你在 line {line} 上的席位有：{seats}"],
   open_later: ["8bdd239d", "以后再放开：改这条 line 的规则"],
   open_none: ["a0da8f83", "都不放开"],
+  wake_note: ["5596b533", "选「否」只是晚一点：消息等会话下一轮时送到，它照样可能照着做。"],
   open_wake: ["ab4bd5f1", "这些消息可以叫醒两边的会话吗？叫醒之后，每一轮花会话所属的人的额度。"],
   none_to_open: [
     "a634ac56",
