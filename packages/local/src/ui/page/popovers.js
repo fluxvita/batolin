@@ -432,9 +432,11 @@ export function createPopoversController(deps) {
     });
     document.addEventListener("pointerdown", () => hideUiTooltip(), true);
     document.addEventListener("scroll", () => hideUiTooltip(), true);
-    window.addEventListener("blur", () => hideUiTooltip());
-    window.addEventListener("resize", () => hideUiTooltip());
-    window.addEventListener("keydown", () => hideUiTooltip());
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("blur", () => hideUiTooltip());
+      window.addEventListener("resize", () => hideUiTooltip());
+      window.addEventListener("keydown", () => hideUiTooltip());
+    }
   }
 
   function closeHistoryPopover() {
