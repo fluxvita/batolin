@@ -1,6 +1,6 @@
 // Floating multi-decision triage dock (#triage-dock).
 
-import { te } from "./canvas-shared.js";
+import { prefersReducedMotion, te } from "./canvas-shared.js";
 import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { quoted, visible } from "./text.js";
@@ -8,6 +8,66 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
 
 /** @type {WeakMap<Element, () => void>} */
 const pillToggleHandlers = new WeakMap();
+/** @type {WeakMap<HTMLElement, { timerId: ReturnType<typeof setTimeout>, hideDock: boolean }>} */
+const triageCloseState = new WeakMap();
+
+/** @param {HTMLElement} dockEl */
+function cancelTriageClose(dockEl) {
+  const pending = triageCloseState.get(dockEl);
+  if (pending !== undefined) {
+    clearTimeout(pending.timerId);
+    triageCloseState.delete(dockEl);
+  }
+}
+
+/** @returns {boolean} */
+function canAnimateTriageClose() {
+  return (
+    !prefersReducedMotion() &&
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function"
+  );
+}
+
+/**
+ * Collapses any visible `.triage-stack` with a quick center-inward fold before removing it.
+ * @param {HTMLElement} dockEl
+ * @param {HTMLElement | undefined} keepPill
+ * @param {boolean} hideDockAfter
+ * @returns {boolean} true if a closing animation was scheduled or is already running
+ */
+function closeTriageStackAnimated(dockEl, keepPill, hideDockAfter) {
+  const stack = [...dockEl.children].find((c) => c.classList?.contains("triage-stack"));
+  if (stack === undefined || !canAnimateTriageClose()) {
+    cancelTriageClose(dockEl);
+    for (const ch of [...dockEl.children]) {
+      if (ch !== keepPill) ch.remove();
+    }
+    if (hideDockAfter) dockEl.hidden = true;
+    return false;
+  }
+  const existing = triageCloseState.get(dockEl);
+  if (existing !== undefined && stack.classList?.contains("is-closing")) {
+    existing.hideDock = hideDockAfter;
+    return true;
+  }
+  cancelTriageClose(dockEl);
+  stack.classList?.add("is-closing");
+  const state = {
+    hideDock: hideDockAfter,
+    timerId: setTimeout(() => {
+      const cur = triageCloseState.get(dockEl);
+      if (cur !== state) return;
+      triageCloseState.delete(dockEl);
+      if (stack.classList?.contains("is-closing")) {
+        stack.remove();
+        if (state.hideDock) dockEl.hidden = true;
+      }
+    }, 155),
+  };
+  triageCloseState.set(dockEl, state);
+  return true;
+}
 
 /**
  * Floating Multi-Decision Triage Deck (`#triage-dock`).
@@ -151,15 +211,28 @@ export function renderTriageDock(ctx) {
   const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
   const showDock = !ctx.suppressDock && (totalAll > 0 || (fySupported && ctx.triageOpen));
   if (!showDock) {
+    if (!ctx.suppressDock && fySupported && !ctx.triageOpen && !dockEl.hidden) {
+      const pillEl = [...dockEl.children].find((c) => c.classList?.contains("triage-pill"));
+      if (closeTriageStackAnimated(dockEl, /** @type {HTMLElement | undefined} */ (pillEl), true)) {
+        dockEl.removeAttribute("data-sig");
+        return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
+      }
+    }
+    cancelTriageClose(dockEl);
     dockEl.hidden = true;
     if (totalAll === 0 && !fySupported) {
       dockEl.removeAttribute("data-sig");
       dockEl.replaceChildren();
+    } else {
+      for (const ch of [...dockEl.children]) {
+        if (!ch.classList?.contains("triage-pill")) ch.remove();
+      }
     }
     return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
   dockEl.hidden = false;
+  if (ctx.triageOpen) cancelTriageClose(dockEl);
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
     proposals.some((p) => p.kind === "hub.handover");
@@ -282,15 +355,17 @@ export function renderTriageDock(ctx) {
   }
 
   if (!ctx.triageOpen) {
-    for (const ch of [...dockEl.children]) {
-      if (ch !== pill) ch.remove();
-    }
+    closeTriageStackAnimated(dockEl, pill, false);
     return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
   let stack = /** @type {HTMLElement | undefined} */ (
     [...dockEl.children].find((c) => c.classList?.contains("triage-stack"))
   );
+  if (stack?.classList?.contains("is-closing")) {
+    stack.remove();
+    stack = undefined;
+  }
   if (stack === undefined) {
     stack = doc.createElement("div");
     stack.className = "triage-stack";

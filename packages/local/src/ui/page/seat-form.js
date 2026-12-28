@@ -424,8 +424,11 @@ export function createSeatFormController(deps) {
       termOpts = { runAlways: false, skipPrompts: false, customArgv: false, replace: false };
     }
     if (sheet !== null) {
-      hideOverlaySurface(sheet, backdrop, { immediate: true });
-      sheet.replaceChildren();
+      hideOverlaySurface(sheet, backdrop, {
+        onHidden: () => {
+          if (!open) sheet.replaceChildren();
+        },
+      });
     } else if (backdrop !== null) {
       backdrop.hidden = true;
     }

@@ -14440,6 +14440,109 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("flushes layout before rAF in showOverlaySurface, runs onHidden only after hide completes, and defines center-outward panel animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const events: string[] = [];
+      const timers = new Map<number, () => void>();
+      let nextTimerId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        events.push("raf-scheduled");
+        cb(16);
+        return 1;
+      };
+      g["cancelAnimationFrame"] = () => {};
+      g["window"] = {
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      Object.defineProperty(surface, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(
+            `surface-flush:hidden=${String(surface.hidden)},open=${String(surface.classList.contains("is-open"))}`,
+          );
+          return 520;
+        },
+      });
+      Object.defineProperty(backdrop, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(`backdrop-flush:hidden=${String(backdrop.hidden)}`);
+          return 1280;
+        },
+      });
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.deepEqual(events, [
+        "surface-flush:hidden=false,open=false",
+        "backdrop-flush:hidden=false",
+        "raf-scheduled",
+      ]);
+      assert.equal(surface.classList.contains("is-open"), true);
+
+      // Closing schedules hide timer and defers onHidden until hidden; reopening cancels stale onHidden.
+      let hiddenCalls = 0;
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(surface.hidden, false);
+      assert.equal(hiddenCalls, 0);
+      assert.equal(timers.size, 1);
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(timers.size, 0, "reopening cancels pending close timer");
+      assert.equal(hiddenCalls, 0);
+
+      // Normal close runs onHidden once the transition delay finishes.
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(timers.size, 1);
+      for (const fn of [...timers.values()]) fn();
+      assert.equal(surface.hidden, true);
+      assert.equal(backdrop.hidden, true);
+      assert.equal(hiddenCalls, 1);
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(
+        css.includes("lnDropIn"),
+        false,
+        "no dead @keyframes reference on history popover",
+      );
+      assert.ok(css.includes("@keyframes stackCollapse"));
+      assert.ok(css.includes(".proposal-sheet.is-open"));
+      assert.ok(css.includes("transform-origin: center center;"));
+      assert.ok(css.includes("transform-origin: top center;"));
+      assert.ok(css.includes("scaleX("));
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
   describe("0057 seat name, description, and Change session (#736)", () => {
     it("matches protocol describeProblem validation without regex v flags and pairs @seat everywhere", () => {
       const samples: Array<["title" | "about", string]> = [

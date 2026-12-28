@@ -28,7 +28,7 @@ function cancelElementAnimations(node) {
 export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
   const prevTimer = surfaceHideTimers.get(surface);
   if (prevTimer !== undefined) {
-    clearTimeout(prevTimer);
+    window.clearTimeout(prevTimer);
     surfaceHideTimers.delete(surface);
   }
   const prevRaf = surfaceShowRafs.get(surface);
@@ -45,6 +45,10 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
   if (wasHidden) {
     surface.classList.remove("is-open");
     backdrop?.classList.remove("is-open");
+    // Flush layout at the collapsed before-change state so Blink/WebKit does not coalesce
+    // display:none->flex with the first rAF and drop the CSS transition.
+    void surface.offsetWidth;
+    if (backdrop !== null) void backdrop.offsetWidth;
     const rafId = requestAnimationFrame(() => {
       surfaceShowRafs.delete(surface);
       if (!surface.hidden) {
@@ -63,7 +67,7 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
  * Smoothly closes an animated overlay surface before hiding it.
  * @param {HTMLElement} surface
  * @param {HTMLElement | null} [backdrop]
- * @param {{ immediate?: boolean, onDepthSync?: () => void }} [opts]
+ * @param {{ immediate?: boolean, onDepthSync?: () => void, onHidden?: () => void }} [opts]
  */
 export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
   const prevRaf = surfaceShowRafs.get(surface);
@@ -74,22 +78,27 @@ export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
   cancelElementAnimations(surface);
   cancelElementAnimations(backdrop);
   opts.onDepthSync?.();
-  if (surface.hidden) return;
+  if (surface.hidden) {
+    opts.onHidden?.();
+    return;
+  }
   surface.classList.remove("is-open");
   backdrop?.classList.remove("is-open");
-  const delay = prefersReducedMotion() || opts.immediate === true ? 0 : 210;
+  const delay = prefersReducedMotion() || opts.immediate === true ? 0 : 190;
   const prevTimer = surfaceHideTimers.get(surface);
-  if (prevTimer !== undefined) clearTimeout(prevTimer);
+  if (prevTimer !== undefined) window.clearTimeout(prevTimer);
   if (delay === 0) {
     surface.hidden = true;
     if (backdrop !== null) backdrop.hidden = true;
     surfaceHideTimers.delete(surface);
+    opts.onHidden?.();
     return;
   }
   const tid = window.setTimeout(() => {
     if (!surface.classList.contains("is-open")) {
       surface.hidden = true;
       if (backdrop !== null) backdrop.hidden = true;
+      opts.onHidden?.();
     }
     surfaceHideTimers.delete(surface);
   }, delay);
