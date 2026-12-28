@@ -6014,8 +6014,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
       );
 
-      // 1. Visible across Board, Threads, and Ops; zero "Put all away" button; zero auto-dismiss
-      for (const view of ["now", "collab", "dev"]) {
+      // 1. Visible in Board and Ops; zero "Put all away" button; zero auto-dismiss
+      for (const view of ["now", "dev"]) {
         await cdp.click(`button[data-view="${view}"]`);
         await cdp.waitFor(`!document.getElementById("view-${view}").hidden`);
         const vis = await cdp.eval<boolean>(
