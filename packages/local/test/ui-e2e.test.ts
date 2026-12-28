@@ -1401,6 +1401,35 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         foreignLinkCheck.detailText.includes("https://github.com/example/batolin/pull/999"),
         "foreign seat waiting_for URL must still be visible as plain text",
       );
+      const samSub = await cdp.eval<string>(
+        'document.getElementById("drawer-seat-sub")?.textContent ?? ""',
+      );
+      assert.equal(
+        samSub,
+        "team-line · claude-code · another computer",
+        `foreign seat sam-core must show another computer, got: ${samSub}`,
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Foreign seat mia-qa on team-line carries remote_reason: null so it renders `another computer` (not `alice-laptop`, #1119)
+      await cdp.clickReal('#territory-graph [data-seat="mia-qa"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const miaCheck = await cdp.eval<{ sub: string; actionButtons: string[] }>(`({
+        sub: document.getElementById("drawer-seat-sub")?.textContent ?? "",
+        actionButtons: Array.from(document.querySelectorAll("#drawer-actions button")).map((b) => (b.textContent ?? "").trim()),
+      })`);
+      assert.equal(
+        miaCheck.sub,
+        "team-line · codex · another computer",
+        `foreign seat mia-qa must show another computer instead of local device, got: ${miaCheck.sub}`,
+      );
+      assert.equal(
+        miaCheck.actionButtons.some((t) => /^(Start|Stop|Clear|Change session|Remove)$/.test(t)),
+        false,
+        `foreign seat mia-qa must not offer local lifecycle controls: ${JSON.stringify(miaCheck.actionButtons)}`,
+      );
+      await cdp.screenshot("issue-1119-team-line-mia-qa-another-computer");
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await cdp.eval(`(() => {
@@ -6003,6 +6032,224 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "list" && !document.getElementById("board-threads-drawer").hidden',
       );
+
+      // 3b. Issue #1119: Verify #tasks-status-pills filter headings ("All N", "Needs you N", "Active N", "Done N")
+      //     never overlap or lose their numbers at the initial 1440px drawer width, at the narrowest draggable
+      //     drawer width (MIN_BOARD_THREADS_WIDTH = 480px, including 2-3 digit counts), at 901px, and at 360px.
+      const auditThreadsFilterHeadings = async (tag: string) => {
+        const report = await cdp.eval<{
+          drawerWidth: number;
+          paneWidth: number;
+          labels: string[];
+          overflowingButtons: string[];
+          outsidePane: string[];
+          overlaps: string[];
+        }>(`(() => {
+          const drawer = document.getElementById("board-threads-drawer").getBoundingClientRect();
+          const pane = document.querySelector("#board-threads-drawer .btd-list-pane").getBoundingClientRect();
+          const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+          const items = pills.map((btn) => {
+            const br = btn.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(btn);
+            const tr = range.getBoundingClientRect();
+            const text = (btn.textContent ?? "").trim();
+            return {
+              text,
+              scrollW: btn.scrollWidth,
+              clientW: btn.clientWidth,
+              br: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height },
+              tr: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+            };
+          });
+          const overflowingButtons = items
+            .filter(
+              (it) =>
+                it.br.width <= 0 ||
+                it.tr.width <= 0 ||
+                it.scrollW > it.clientW + 1 ||
+                it.tr.left < it.br.left - 1 ||
+                it.tr.right > it.br.right + 1,
+            )
+            .map((it) => \`\${it.text} (scrollW=\${it.scrollW}, clientW=\${it.clientW})\`);
+          const outsidePane = items
+            .filter(
+              (it) =>
+                it.br.left < pane.left - 0.5 ||
+                it.br.right > pane.right + 0.5 ||
+                it.br.left < drawer.left - 0.5 ||
+                it.br.right > drawer.right + 0.5,
+            )
+            .map((it) => it.text);
+          const overlaps = [];
+          const rectsOverlap = (a, b) =>
+            !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+          for (let i = 0; i < items.length; i += 1) {
+            for (let j = i + 1; j < items.length; j += 1) {
+              const a = items[i];
+              const b = items[j];
+              if (rectsOverlap(a.br, b.br) || rectsOverlap(a.tr, b.tr)) {
+                overlaps.push(\`\${a.text} <-> \${b.text}\`);
+              }
+            }
+          }
+          return {
+            drawerWidth: Math.round(drawer.width),
+            paneWidth: Math.round(pane.width),
+            labels: items.map((it) => it.text),
+            overflowingButtons,
+            outsidePane,
+            overlaps,
+          };
+        })()`);
+        assert.equal(report.labels.length, 4, `${tag}: expected 4 filter headings`);
+        for (const expectedPrefix of ["All ", "Needs you ", "Active ", "Done "]) {
+          assert.ok(
+            report.labels.some((l) => l.startsWith(expectedPrefix) && /\d+$/.test(l)),
+            `${tag}: missing heading or count for ${expectedPrefix} in ${JSON.stringify(report.labels)}`,
+          );
+        }
+        assert.deepEqual(
+          report.overflowingButtons,
+          [],
+          `${tag}: button text overflowed box: ${JSON.stringify(report)}`,
+        );
+        assert.deepEqual(
+          report.outsidePane,
+          [],
+          `${tag}: headings escaped pane/drawer bounds: ${JSON.stringify(report)}`,
+        );
+        assert.deepEqual(
+          report.overlaps,
+          [],
+          `${tag}: headings overlapped: ${JSON.stringify(report)}`,
+        );
+        return report;
+      };
+
+      // First width in a 1440px window (no saved width preference)
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1440");
+      await cdp.eval(`(() => {
+        sessionStorage.removeItem("batolin.ui.boardThreadsWidth");
+        document.getElementById("board-threads-drawer")?.style.removeProperty("--btd-width");
+      })()`);
+      const firstWidthReport = await auditThreadsFilterHeadings("1440px-first-width");
+      assert.ok(
+        firstWidthReport.drawerWidth >= 640 && firstWidthReport.drawerWidth <= 660,
+        `expected initial 1440px drawer width ~648px, got ${firstWidthReport.drawerWidth}`,
+      );
+      await cdp.screenshot("issue-1119-threads-1440-first-width");
+
+      // Drag resizer all the way right to narrowest allowed desktop width (MIN_BOARD_THREADS_WIDTH = 480px)
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        const resizer = document.getElementById("board-threads-resizer");
+        const startX = Math.round(drawer.getBoundingClientRect().left + 2);
+        resizer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 11, clientX: startX }));
+        resizer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 11, clientX: startX + 600 }));
+        resizer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 11, clientX: startX + 600 }));
+      })()`);
+      const minWidthReport = await auditThreadsFilterHeadings("1440px-narrowest-480px-drawer");
+      assert.equal(minWidthReport.drawerWidth, 480, "resizer must clamp to narrowest 480px width");
+      await cdp.screenshot("issue-1119-threads-narrowest-480-width");
+
+      // Stress-test 2- and 3-digit counts ("All 148", "Needs you 24", "Active 38", "Done 86") at narrowest 480px width
+      await cdp.eval(`(() => {
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        const texts = ["All 148", "Needs you 24", "Active 38", "Done 86"];
+        pills.forEach((p, idx) => {
+          if (texts[idx]) p.textContent = texts[idx];
+        });
+      })()`);
+      await auditThreadsFilterHeadings("narrowest-480px-multi-digit-counts");
+      await cdp.screenshot("issue-1119-threads-narrowest-multi-digit");
+
+      // Smallest side-by-side desktop window (901px) and narrow stacked mobile window (360px)
+      for (const vw of [901, 360]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vw,
+          height: 800,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${vw}`);
+        await auditThreadsFilterHeadings(`viewport-${vw}px`);
+      }
+
+      // Zero-thread line (`starter`) at narrowest 480px drawer width in a 1440px window:
+      // `Needs you 0` and `Active 0` do not overlap AND right-pane `NEW THREAD` stays on one unbroken line!
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1440");
+      await cdp.chooseLine("starter");
+      await cdp.waitFor('document.getElementById("line-select").value === "starter"');
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        if (drawer?.hidden) {
+          document.querySelector('.view-switch [data-view="threads"]')?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && (document.querySelector("#thread-head .eyebrow")?.textContent ?? "").trim() === "New thread"',
+      );
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        drawer?.style.setProperty("--btd-width", "480px");
+      })()`);
+      await auditThreadsFilterHeadings("starter-zero-threads-480px");
+      const emptyHeadAudit = await cdp.eval<{
+        eyebrowText: string;
+        eyebrowHeight: number;
+        eyebrowAboveH2: boolean;
+        h2AboveHint: boolean;
+        fitsDetailPane: boolean;
+      }>(`(() => {
+        const detail = document.querySelector("#board-threads-drawer .btd-detail-pane").getBoundingClientRect();
+        const eyebrow = document.querySelector("#thread-head .eyebrow");
+        const h2 = document.querySelector("#thread-head h2");
+        const hint = document.querySelector("#thread-head .hint");
+        const er = eyebrow.getBoundingClientRect();
+        const hr = h2.getBoundingClientRect();
+        const pr = hint.getBoundingClientRect();
+        return {
+          eyebrowText: (eyebrow.textContent ?? "").trim(),
+          eyebrowHeight: Math.round(er.height),
+          eyebrowAboveH2: er.bottom <= hr.top + 1,
+          h2AboveHint: hr.bottom <= pr.top + 1,
+          fitsDetailPane:
+            er.left >= detail.left &&
+            er.right <= detail.right + 1 &&
+            hr.right <= detail.right + 1 &&
+            pr.right <= detail.right + 1,
+        };
+      })()`);
+      assert.equal(emptyHeadAudit.eyebrowText, "New thread");
+      assert.ok(
+        emptyHeadAudit.eyebrowHeight <= 20,
+        `NEW THREAD must render on a single unbroken line, got height ${emptyHeadAudit.eyebrowHeight}px: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      assert.equal(
+        emptyHeadAudit.eyebrowAboveH2 && emptyHeadAudit.h2AboveHint,
+        true,
+        `empty thread header elements must stack vertically instead of squeezing side-by-side: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      assert.equal(
+        emptyHeadAudit.fitsDetailPane,
+        true,
+        `empty thread header overflowed detail pane: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      await cdp.screenshot("issue-1119-zero-threads-new-thread-480-width");
+
       await cdp.click("#board-threads-close");
       await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
 
