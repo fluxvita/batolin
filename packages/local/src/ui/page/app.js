@@ -26,6 +26,7 @@ import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
+  mergeLocalNotDelivered,
   parseForYouCounts,
 } from "./for-you.js";
 import {
@@ -101,6 +102,7 @@ import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
 import { createSeatRebindController } from "./seat-rebind.js";
+import { createDrawerStatsBlock, createOpsStatsController } from "./stats-view.js";
 import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -550,6 +552,7 @@ export async function backfillLineState(ctx, line) {
  *   backfillLine: (line: string) => Promise<void> | void,
  *   openSeatDrawer: (seat: string, opts?: { line?: string }) => void,
  *   closeDrawer: () => void,
+ *   onAfterSeatRemoved?: (() => void) | undefined,
  *   draw: () => void,
  * }} ctx
  * @returns {Parameters<typeof createSeatFormController>[0]}
@@ -582,9 +585,151 @@ export function createAppSeatFormOptions(ctx) {
         const snap = ctx.page.allLines.get(line);
         if (snap !== undefined) snap.objRev = (snap.objRev ?? 0) + 1;
       }
+      ctx.onAfterSeatRemoved?.();
       if (line !== ctx.page.line) void ctx.backfillLine(line);
       ctx.draw();
     },
+  };
+}
+
+/** @type {Record<string, number>} */
+const PALETTE_STATE_RANK = {
+  failed: 0,
+  blocked: 1,
+  working: 2,
+  idle: 3,
+  stopped: 4,
+};
+
+/**
+ * Wraps keyboard selection index cleanly inside `#cmd-palette`.
+ * @param {number} current
+ * @param {number} delta
+ * @param {number} total
+ * @returns {number}
+ */
+export function nextPaletteIndex(current, delta, total) {
+  if (total <= 0) return -1;
+  const base = current < 0 || current >= total ? 0 : current;
+  return (((base + delta) % total) + total) % total;
+}
+
+/**
+ * Formats `#pal-use-line-btn` label and disabled state naming the viewed line explicitly
+ * (since `"default"` itself can be a line name).
+ * @param {string | null} viewedLine
+ * @param {string | null} currentLine
+ * @returns {{ text: string, disabled: boolean, title: string }}
+ */
+export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
+  const title = "Commands without a line in your terminal act on this one";
+  if (viewedLine === null || viewedLine === "") {
+    return { text: "Make default line", disabled: true, title };
+  }
+  const safeLine = visible(viewedLine);
+  if (viewedLine === currentLine) {
+    return { text: `${safeLine} is the default line`, disabled: true, title };
+  }
+  return { text: `Make ${safeLine} the default line`, disabled: false, title };
+}
+
+/**
+ * Filters and ranks cross-line seats and lines for `#cmd-palette` (⌘K).
+ * Seats on `activeLine` and seats needing attention appear first; lines appear when matching the
+ * search query or whenever multiple lines exist so users can jump straight to a line.
+ * @param {{
+ *   snaps: readonly { line: string, objects: Map<string, Record<string, unknown>> }[],
+ *   lineOrder: readonly string[],
+ *   activeLine: string | null,
+ *   currentLine?: string | null,
+ *   lineMeta: Map<string, import("./line-describe.js").LineMeta>,
+ *   localDevice: string,
+ *   adapters: readonly unknown[],
+ *   query: string,
+ *   maxSeats?: number,
+ *   maxLines?: number,
+ * }} opts
+ */
+export function buildPaletteEntries(opts) {
+  const q = opts.query.trim().toLowerCase();
+  const maxSeats = opts.maxSeats ?? 12;
+  const maxLines = opts.maxLines ?? 12;
+  const currentLine = opts.currentLine ?? null;
+  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>> }>} */
+  const snapByLine = new Map();
+  for (const snap of opts.snaps) snapByLine.set(snap.line, snap);
+
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
+  const seats = [];
+  for (const snap of opts.snaps) {
+    const lMeta = opts.lineMeta.get(snap.line) ?? null;
+    const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
+    for (const o of snap.objects.values()) {
+      if (!isSeat(o)) continue;
+      const seat = String(o["seat"]);
+      const info = seatDisplayInfo(o, seat, opts.localDevice);
+      const heading = formatSeatHeading(o, seat, opts.localDevice);
+      const hay =
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
+      if (q !== "" && !hay.includes(q)) continue;
+      seats.push({
+        line: snap.line,
+        lineLabel,
+        seat,
+        state: stateClass(o["state"]),
+        heading,
+        canAttach: hostCapabilities(o, opts.adapters).canAttach,
+        replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+      });
+    }
+  }
+  seats.sort((a, b) => {
+    const aCur = a.line === opts.activeLine ? 0 : 1;
+    const bCur = b.line === opts.activeLine ? 0 : 1;
+    if (aCur !== bCur) return aCur - bCur;
+    const aRank = PALETTE_STATE_RANK[a.state] ?? 5;
+    const bRank = PALETTE_STATE_RANK[b.state] ?? 5;
+    if (aRank !== bRank) return aRank - bRank;
+    return a.line.localeCompare(b.line) || a.seat.localeCompare(b.seat);
+  });
+
+  const allLineNames = opts.lineOrder.length > 0 ? [...opts.lineOrder] : [...snapByLine.keys()];
+  /** @type {{ line: string, lineLabel: string, seatCount: number, isViewing: boolean, isCurrent: boolean }[]} */
+  const lines = [];
+  if (q !== "" || allLineNames.length > 1) {
+    for (const ln of allLineNames) {
+      const lMeta = opts.lineMeta.get(ln) ?? null;
+      const hay = `${ln} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""}`.toLowerCase();
+      if (q !== "" && !hay.includes(q)) continue;
+      const snap = snapByLine.get(ln);
+      let seatCount = 0;
+      if (snap !== undefined) {
+        for (const o of snap.objects.values()) {
+          if (isSeat(o)) seatCount += 1;
+        }
+      }
+      lines.push({
+        line: ln,
+        lineLabel: formatLineHeading(ln, lMeta, { maxTitleChars: 28 }),
+        seatCount,
+        isViewing: ln === opts.activeLine,
+        isCurrent: ln === currentLine,
+      });
+    }
+    lines.sort((a, b) => {
+      if (lines.length > maxLines) {
+        const aPin = a.isCurrent || a.isViewing ? 0 : 1;
+        const bPin = b.isCurrent || b.isViewing ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+      }
+      if (a.isViewing !== b.isViewing) return a.isViewing ? 1 : -1;
+      return a.line.localeCompare(b.line);
+    });
+  }
+
+  return {
+    seats: seats.slice(0, maxSeats),
+    lines: lines.slice(0, maxLines),
   };
 }
 
@@ -724,6 +869,7 @@ function startBrowserApp() {
     constellationMode: false,
     paletteOpen: false,
     paletteQuery: "",
+    paletteActiveIndex: 0,
     /** @type {"pan" | "select"} */
     canvasTool: "pan",
     /** @type {"flow" | "perm"} */
@@ -1168,6 +1314,46 @@ function startBrowserApp() {
     open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
   });
 
+  const opsStatsCtrl = createOpsStatsController({
+    page,
+    el: (id) => document.getElementById(id),
+    ask,
+    onOpenSeat: (seat, line) => {
+      drawerCtrl.openSeatDrawer(seat, { line });
+    },
+  });
+
+  const drawerStatsBlock = createDrawerStatsBlock({
+    ask,
+    box: document.getElementById("drawer-stats-sec"),
+    open: () => {
+      const line = page.queueLine ?? page.line;
+      const seat = page.queueSeat;
+      const seatObj =
+        seat === null || line === null
+          ? undefined
+          : line === page.line
+            ? page.status.objects.get(seat)
+            : page.allLines.get(line)?.objects.get(seat);
+      return {
+        line,
+        seat,
+        seatObj,
+        localDevice: page.localDevice,
+        me: page.me,
+        connected: page.connected,
+      };
+    },
+    onOpenOpsStats: (targetLine) => {
+      drawerCtrl.closeDrawer();
+      if (targetLine && targetLine !== page.line) {
+        selectLine(targetLine);
+      }
+      showView("dev");
+      opsStatsCtrl.focusPanel();
+    },
+  });
+
   const wakesNote = createWakesNote({
     ask,
     box: el("wakes-note"),
@@ -1178,7 +1364,10 @@ function startBrowserApp() {
   const drawerCtrl = createSeatDrawerController({
     page,
     whyGone: (seat) => refusedNote.whyGone(seat),
-    onSubject: () => lostBlock.changed(),
+    onSubject: () => {
+      lostBlock.changed();
+      drawerStatsBlock.changed();
+    },
     el,
     ask,
     sendWs,
@@ -1203,6 +1392,12 @@ function startBrowserApp() {
     page,
     ask,
     drawerCtrl,
+    onNotDelivered: (nextNotDelivered) => {
+      page.localRawStatus = mergeLocalNotDelivered(page.localRawStatus, nextNotDelivered);
+      forYouCtrl.syncNotDeliveredExpiry();
+      el("triage-dock").removeAttribute("data-sig");
+      draw();
+    },
     onNotifyQuestion: (item) => {
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
@@ -1218,6 +1413,7 @@ function startBrowserApp() {
           page.triageOpen = true;
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
+          void forYouCtrl.refreshNotDelivered();
           draw();
         },
       });
@@ -1238,6 +1434,7 @@ function startBrowserApp() {
       backfillLine,
       openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
       closeDrawer: () => drawerCtrl.closeDrawer(),
+      onAfterSeatRemoved: () => forYouCtrl.scheduleNotDeliveredRefresh(),
       draw,
     }),
   );
@@ -1346,6 +1543,17 @@ function startBrowserApp() {
     return lineName ? (page.lineMeta.get(lineName) ?? null) : null;
   }
 
+  function syncPaletteDefaultLineButton() {
+    const btn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById("pal-use-line-btn")
+    );
+    if (btn === null) return;
+    const state = formatPaletteDefaultLineButton(page.line, page.current);
+    btn.textContent = state.text;
+    btn.disabled = state.disabled;
+    btn.title = state.title;
+  }
+
   function syncLinePickerButton() {
     const meta = currentLineMeta();
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
@@ -1357,6 +1565,7 @@ function startBrowserApp() {
     );
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
+    syncPaletteDefaultLineButton();
   }
 
   function hydrateStaticIcons() {
@@ -1526,6 +1735,7 @@ function startBrowserApp() {
     if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
     void opsCtrl.loadRules();
+    void opsStatsCtrl.refresh();
     wakesNote.lineChanged();
     void refusedNote.refresh();
     void backfillLine(line);
@@ -1593,6 +1803,8 @@ function startBrowserApp() {
       if (line === page.line) wakesNote.onRecord(record);
       refusedNote.onRecord(line, record);
       lostBlock.onRecord(line, record);
+      drawerStatsBlock.onRecord(line, record);
+      opsStatsCtrl.onRecord(line, record);
       void refreshFailedCount(line, record);
     }
     applyLogRecord(record, line, live, {
@@ -1627,6 +1839,16 @@ function startBrowserApp() {
       },
       refreshQueue: () => page.queueRefresh?.soon(),
     });
+    if (live) {
+      const recType = record["type"];
+      if (
+        ((recType === "rejected" || recType === "expired" || recType === "not_sent") &&
+          record["reason"] !== "dropped") ||
+        (recType === "line" && record["action"] === "removed")
+      ) {
+        forYouCtrl.scheduleNotDeliveredRefresh();
+      }
+    }
   }
 
   function followLineLog() {
@@ -1745,6 +1967,7 @@ function startBrowserApp() {
         // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
         // another session's by then.
         forYouCtrl.lookAtSeats();
+        forYouCtrl.scheduleNotDeliveredRefresh();
         if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
           drawerCtrl.renderSeatDrawer();
         }
@@ -1838,9 +2061,11 @@ function startBrowserApp() {
     draw();
   }
 
-  /** The lines this computer is about to clear, at the top of the page. */
+  /** The lines this computer is about to clear or no longer takes part in, at the top of the page. */
   function drawEndingLines() {
     renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+      left: page.localRawStatus?.["left_lines"],
+      cloud: page.localRawStatus?.["cloud"],
       now: Date.now(),
       copyText,
     });
@@ -1890,6 +2115,8 @@ function startBrowserApp() {
     void wakesNote.refresh();
     void refusedNote.refresh();
     void lostBlock.refresh();
+    void drawerStatsBlock.refresh();
+    void opsStatsCtrl.refresh();
     drawerCtrl.connected();
     void loadPrimarySeats();
     void refreshInbox().then(() => draw());
@@ -2071,52 +2298,90 @@ function startBrowserApp() {
     draw();
   }
 
+  /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
+  function setPaletteActiveIndex(idx, opts = {}) {
+    const rows = [...el("pal-results").querySelectorAll(".pal-res-row")];
+    if (rows.length === 0) {
+      page.paletteActiveIndex = -1;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(rows.length - 1, idx));
+    page.paletteActiveIndex = clamped;
+    rows.forEach((row, i) => {
+      const active = i === clamped;
+      row.classList.toggle("is-active", active);
+      row.setAttribute("aria-selected", String(active));
+      if (active && opts.scroll === true && typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
   function renderPaletteResults() {
     const host = el("pal-results");
-    const q = page.paletteQuery.trim().toLowerCase();
-    el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
+    syncPaletteDefaultLineButton();
+    const noteRow = document.getElementById("now-note-row");
+    const noteEl = document.getElementById("now-note");
+    if (noteEl !== null) noteEl.textContent = "";
+    if (noteRow !== null) noteRow.hidden = true;
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
-    const matches = [];
-    for (const snap of collectAllLineSnapshots()) {
-      const lMeta = page.lineMeta.get(snap.line) ?? null;
-      const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
-      for (const o of snap.objects.values()) {
-        if (!isSeat(o)) continue;
-        const seat = String(o["seat"]);
-        const info = seatDisplayInfo(o, seat, page.localDevice);
-        const heading = formatSeatHeading(o, seat, page.localDevice);
-        const hay =
-          `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
-        matches.push({
-          line: snap.line,
-          lineLabel,
-          seat,
-          state: stateClass(o["state"]),
-          heading,
-          canAttach: hostCapabilities(o, adapters).canAttach,
-          replyBlocked: describeReplyBlocked(o["reply_blocked"]),
-        });
-      }
-    }
-    if (matches.length === 0) {
-      host.replaceChildren(t("p", "No matching seats", { className: "hint" }));
+    const { seats, lines } = buildPaletteEntries({
+      snaps: collectAllLineSnapshots(),
+      lineOrder: page.lineOrder,
+      activeLine: page.line,
+      currentLine: page.current,
+      lineMeta: page.lineMeta,
+      localDevice: page.localDevice,
+      adapters,
+      query: page.paletteQuery,
+    });
+    const total = seats.length + lines.length;
+    if (total === 0) {
+      page.paletteActiveIndex = -1;
+      host.replaceChildren(t("p", "No matching seats or lines", { className: "pal-empty hint" }));
       return;
     }
-    host.replaceChildren(
-      ...matches.slice(0, 10).map((m) => {
+    const clampedActive =
+      page.paletteActiveIndex >= 0 && page.paletteActiveIndex < total ? page.paletteActiveIndex : 0;
+    page.paletteActiveIndex = clampedActive;
+
+    /** @type {HTMLElement[]} */
+    const nodes = [];
+    let rowIdx = 0;
+
+    if (seats.length > 0) {
+      nodes.push(t("div", "Seats", { className: "pal-sec-label" }));
+      for (const m of seats) {
+        const myIdx = rowIdx++;
         const row = document.createElement("div");
-        row.className = "pal-res-row";
+        row.className = `pal-res-row${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
         const openBtn = document.createElement("button");
         openBtn.type = "button";
-        openBtn.className = "btn-subtle sm";
-        openBtn.textContent = visible(
-          `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          t("span", m.lineLabel, { className: "pal-line-chip" }),
+          t("span", m.heading, { className: "pal-row-title" }),
         );
-        if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
+        if (m.replyBlocked !== null) {
+          const warn = t("span", m.replyBlocked.badge, { className: "pal-row-warn" });
+          warn.title = visible(m.replyBlocked.fullText);
+          left.append(warn);
+        }
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        const dot = document.createElement("span");
+        dot.className = `pal-st-dot is-${m.state}`;
+        meta.append(dot, t("span", m.state, { className: "pal-st-lbl" }));
+        openBtn.append(left, meta);
         openBtn.addEventListener("click", () => {
           closePalette();
           if (m.line !== page.line) selectLine(m.line);
@@ -2129,22 +2394,69 @@ function startBrowserApp() {
         if (m.canAttach) {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
-          enterBtn.className = "btn-gold sm";
-          enterBtn.textContent = "Enter";
-          enterBtn.addEventListener("click", () => {
+          enterBtn.className = "btn-subtle sm pal-row-enter";
+          enterBtn.title = "Open host session in terminal";
+          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
             void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
           });
           row.append(enterBtn);
         }
-        return row;
-      }),
-    );
+        nodes.push(row);
+      }
+    }
+
+    if (lines.length > 0) {
+      nodes.push(t("div", "Lines", { className: "pal-sec-label" }));
+      for (const ln of lines) {
+        const myIdx = rowIdx++;
+        const row = document.createElement("div");
+        row.className = `pal-res-row is-line${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          iconEl(document, "orbit", { size: 12, className: "pal-line-ic" }),
+          t("span", ln.lineLabel, { className: "pal-row-title" }),
+          ...(ln.isCurrent ? [t("span", "current", { className: "pal-cur-badge" })] : []),
+          ...(ln.isViewing ? [t("span", "viewing", { className: "pal-view-badge" })] : []),
+        );
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        meta.append(
+          t("span", `${ln.seatCount} ${ln.seatCount === 1 ? "seat" : "seats"}`, {
+            className: "pal-st-lbl",
+          }),
+        );
+        openBtn.append(left, meta);
+        openBtn.addEventListener("click", () => {
+          closePalette();
+          if (ln.line !== page.line) selectLine(ln.line);
+          showView("now");
+          setEntryMode(false);
+          setConstellationMode(false);
+        });
+        row.append(openBtn);
+        nodes.push(row);
+      }
+    }
+
+    host.replaceChildren(...nodes);
   }
 
   function openPalette() {
     popoversCtrl.closeAllTopPopovers();
     page.paletteOpen = true;
     page.paletteQuery = "";
+    page.paletteActiveIndex = 0;
     const inp = /** @type {HTMLInputElement} */ (el("now-text"));
     inp.value = "";
     showOverlaySurface(el("cmd-palette"), el("palette-backdrop"));
@@ -2154,6 +2466,7 @@ function startBrowserApp() {
 
   function closePalette() {
     if (!page.paletteOpen) return;
+    popoversCtrl.closePorcelainMenu();
     page.paletteOpen = false;
     hideOverlaySurface(el("cmd-palette"), el("palette-backdrop"));
   }
@@ -2339,6 +2652,7 @@ function startBrowserApp() {
       inbox: gov,
       forYouSupported: page.forYouSupported,
       forYouCounts: page.forYouCounts,
+      notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
       priorityOverrides: page.priorityOverrides,
@@ -2349,6 +2663,7 @@ function startBrowserApp() {
       onToggleOpen: () => {
         page.triageOpen = !page.triageOpen;
         if (!page.triageOpen) page.triageFocusForYou = false;
+        else void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -2391,9 +2706,6 @@ function startBrowserApp() {
       pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
       syncSelectionBadge();
       renderEntryDesk();
-      if (page.entryMode || page.constellationMode) {
-        el("attention-swimlane").hidden = true;
-      }
 
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
@@ -2478,8 +2790,6 @@ function startBrowserApp() {
           metaEl: el("canvas-meta"),
           accountRailEl: el("account-rail"),
           lineBadgesEl: el("line-badges"),
-          swimlaneEl: el("attention-swimlane"),
-          stageEl: el("canvas-stage"),
           clearFocusBtn: /** @type {HTMLButtonElement} */ (el("ctrl-clear-focus")),
           resetPosBtn: /** @type {HTMLButtonElement} */ (el("ctrl-reset-pos")),
           objects: page.status.objects,
@@ -2704,6 +3014,7 @@ function startBrowserApp() {
       updateSegmentedSlider("nav-slider", `nav.views button[data-view="${view}"]`, ""),
     );
     if (view === "now") ambient?.redraw();
+    if (view === "dev") void opsStatsCtrl.refresh();
     draw();
   }
 
@@ -2907,6 +3218,7 @@ function startBrowserApp() {
       } else {
         page.triageOpen = true;
         page.triageFocusForYou = true;
+        void forYouCtrl.refreshNotDelivered();
       }
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -2921,6 +3233,7 @@ function startBrowserApp() {
       setConstellationMode(false);
       page.triageOpen = !page.triageOpen;
       page.triageFocusForYou = false;
+      if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
@@ -2947,22 +3260,41 @@ function startBrowserApp() {
     el("pal-close-btn").addEventListener("click", closePalette);
     el("now-text").addEventListener("input", (e) => {
       page.paletteQuery = /** @type {HTMLInputElement} */ (e.target).value;
+      page.paletteActiveIndex = 0;
       renderPaletteResults();
+    });
+    el("now-text").addEventListener("keydown", (e) => {
+      const ke = /** @type {KeyboardEvent} */ (e);
+      if (isImeComposing(ke)) return;
+      if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
+        const count = el("pal-results").querySelectorAll(".pal-res-row").length;
+        if (count === 0) return;
+        ke.preventDefault();
+        setPaletteActiveIndex(
+          nextPaletteIndex(page.paletteActiveIndex, ke.key === "ArrowDown" ? 1 : -1, count),
+          { scroll: true },
+        );
+      }
     });
     el("now-composer").addEventListener("submit", (e) => {
       e.preventDefault();
-      const firstBtn = el("pal-results").querySelector("button");
-      if (firstBtn instanceof HTMLButtonElement) firstBtn.click();
+      const targetBtn =
+        el("pal-results").querySelector(".pal-res-row.is-active .pal-row-main") ??
+        el("pal-results").querySelector(".pal-res-row button");
+      if (targetBtn instanceof HTMLButtonElement) targetBtn.click();
     });
     el("pal-use-line-btn").addEventListener("click", async () => {
-      if (page.line === null) return;
-      const r = await ask("line.use", { line: page.line });
+      const targetLine = page.line;
+      if (targetLine === null || targetLine === page.current) return;
+      const r = await ask("line.use", { line: targetLine });
       if (r.ok) {
-        page.current = page.line;
-        showReceipt(`Set ${page.line} as active line`);
+        page.current = targetLine;
+        syncPaletteDefaultLineButton();
+        if (page.paletteOpen) renderPaletteResults();
+        showReceipt(`Made ${visible(targetLine)} the default line`);
         void loadLines();
       } else {
-        showReceipt(`line.use failed (${r.error.code})`, true);
+        showReceipt(`The default line was not changed (${r.error.code})`, true);
       }
     });
 
@@ -3207,6 +3539,17 @@ function startBrowserApp() {
       }
     });
     el("doctor-again").addEventListener("click", () => void opsCtrl.loadDoctor());
+    document.getElementById("stats-again")?.addEventListener("click", () => {
+      void opsStatsCtrl.refresh({ force: true });
+    });
+    for (const btn of document.querySelectorAll("#stats-windows button[data-stats-win]")) {
+      btn.addEventListener("click", () => {
+        const win = btn.getAttribute("data-stats-win");
+        if (win === "1h" || win === "24h" || win === "7d") {
+          opsStatsCtrl.setWindow(win);
+        }
+      });
+    }
 
     // Outside-click dismissal for top popovers
     document.addEventListener("pointerdown", (e) => {
@@ -3223,6 +3566,12 @@ function startBrowserApp() {
         target.closest("#drawer-ref-popover, #drawer-compose-at, #drawer-compose-input") === null
       ) {
         drawerCtrl.closeRefPopover();
+      }
+      if (page.triageOpen && popoversCtrl.shouldDismissTriageOutside(target)) {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
       }
     });
 
@@ -3242,7 +3591,13 @@ function startBrowserApp() {
         return;
       }
       if (e.key === "Escape") {
-        if (seatRebindCtrl.isRebindSeatOpen()) {
+        if (popoversCtrl.isPorcelainMenuOpen()) {
+          e.preventDefault();
+          popoversCtrl.closePorcelainMenu();
+        } else if (popoversCtrl.isAvatarPopoverOpen()) {
+          e.preventDefault();
+          popoversCtrl.closeAvatarPopover();
+        } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
         } else if (lineDescribeCtrl.isLineDescribeOpen()) {
@@ -3270,6 +3625,12 @@ function startBrowserApp() {
         } else if (page.queueSeat !== null) {
           e.preventDefault();
           drawerCtrl.closeDrawer();
+        } else if (page.triageOpen) {
+          e.preventDefault();
+          page.triageOpen = false;
+          page.triageFocusForYou = false;
+          el("triage-dock").removeAttribute("data-sig");
+          draw();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();
@@ -3290,6 +3651,7 @@ function startBrowserApp() {
       else if (k === "v") setCanvasTool("select");
       else if (k === "t") {
         page.triageOpen = !page.triageOpen;
+        if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }

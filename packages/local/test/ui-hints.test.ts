@@ -11,14 +11,33 @@ function page(t: TestContext, title: string) {
     attrs = new Map<string, string>();
     dataset: Record<string, string> = {};
     style: Record<string, string> = {};
+    classes = new Set<string>();
+    classList = {
+      add: (...cs: string[]) => {
+        for (const c of cs) this.classes.add(c);
+      },
+      remove: (...cs: string[]) => {
+        for (const c of cs) this.classes.delete(c);
+      },
+      toggle: (c: string, force?: boolean) => {
+        const on = force === undefined ? !this.classes.has(c) : force;
+        if (on) this.classes.add(c);
+        else this.classes.delete(c);
+        return on;
+      },
+      contains: (c: string) => this.classes.has(c),
+    };
     hidden = true;
     textContent = "";
     getAttribute = (k: string) => this.attrs.get(k) ?? null;
     setAttribute = (k: string, v: string) => void this.attrs.set(k, v);
     removeAttribute = (k: string) => void this.attrs.delete(k);
-    getBoundingClientRect = () => ({ left: 0, bottom: 0 });
+    contains = (other: unknown) => other === this;
+    getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
     closest(sel: string) {
-      const has = sel === "[title]" ? this.attrs.has("title") : "uiTip" in this.dataset;
+      const has =
+        (sel.includes("[title]") && this.attrs.has("title")) ||
+        (sel.includes("[data-ui-tip]") && "uiTip" in this.dataset);
       return has ? this : null;
     }
   }
@@ -28,9 +47,10 @@ function page(t: TestContext, title: string) {
   const heard: Record<string, (e: unknown) => void> = {};
   const g = globalThis as Record<string, unknown>;
   const fake: Record<string, unknown> = {
+    Node: Element,
     Element,
     HTMLElement: Element,
-    window: { innerWidth: 1000, innerHeight: 800 },
+    window: { innerWidth: 1000, innerHeight: 800, addEventListener: () => {} },
     document: {
       getElementById: () => hint,
       addEventListener: (type: string, fn: (e: unknown) => void) => {
@@ -48,8 +68,8 @@ function page(t: TestContext, title: string) {
   createPopoversController({ page: {}, el: () => hint } as never).wireGlobalTooltips();
   return {
     ...{ hint, button },
-    enter: () => heard["pointerenter"]?.({ target: button }),
-    leave: () => heard["pointerleave"]?.({ target: button }),
+    enter: () => heard["pointerover"]?.({ pointerType: "mouse", target: button }),
+    leave: () => heard["pointerout"]?.({ target: button, relatedTarget: null }),
     title: () => button.getAttribute("title"),
   };
 }
