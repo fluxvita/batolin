@@ -22,6 +22,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
+import { isSamePlugin } from "../../adapters/dsh/plugin-files.ts";
 import { type Check, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
@@ -1386,6 +1387,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             (await client.request("local.status", {}, { signal: ctx.signal })) as object,
           version: VERSION,
           upgraded,
+          replacedSame: dshPlugin?.same === true,
           open,
           until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
         });
@@ -1616,6 +1618,8 @@ async function findHosts(
 export interface DshPluginStep {
   dsh: { path: string; version: string } | null;
   profiles: { name: string; plugin: "installed" | "added" | "updated" | "skipped" | "failed" }[];
+  /** Some were updated, each from a plugin that is the same but for its version. */
+  same: boolean;
   failed: boolean;
 }
 
@@ -1652,15 +1656,16 @@ async function dshProfiles(
       return {
         dsh: null,
         profiles: o.named.map((name) => ({ name, plugin: "failed" })),
-        failed: true,
+        ...{ same: false, failed: true },
       };
     }
     if (names.length > 0) o.say(w("dsh_none_listed"));
-    return { dsh: null, profiles: [], failed: false };
+    return { dsh: null, profiles: [], same: false, failed: false };
   }
   const home = resolveHome(ctx.env);
   const installed = new Set(new AccountRefs(home).profilesOf("dsh", realOrSelf(o.dshHome)));
   const profiles: DshPluginStep["profiles"] = [];
+  const replaced: boolean[] = [];
   let failed = false;
   for (const name of names) {
     const has = installed.has(name);
@@ -1693,6 +1698,7 @@ async function dshProfiles(
       if (!has) o.say(w("dsh_put", { name }));
       else if (typeof before !== "string") o.say(w("dsh_back", { name }));
       else o.say(w("dsh_updated", { name, was: before, version: VERSION }));
+      if (has) replaced.push(typeof before === "string" && isSamePlugin(before, VERSION));
       profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;
@@ -1708,7 +1714,8 @@ async function dshProfiles(
       profiles.push({ name, plugin: "failed" });
     }
   }
-  return { dsh: { path: o.exe, version: o.version }, profiles, failed };
+  const same = replaced.length > 0 && replaced.every((s) => s);
+  return { dsh: { path: o.exe, version: o.version }, profiles, same, failed };
 }
 
 /** The profiles dsh makes from its own templates that no window is opened with. */

@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { declaration as dsh, HOST_PROCESS } from "../src/adapters/dsh/declaration.ts";
+import { PLUGIN_SINCE } from "../src/adapters/dsh/plugin-files.ts";
 import { openDshs, otherPlugins, pluginsAtEnd } from "../src/cli/loaded-plugins.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
@@ -47,6 +48,19 @@ describe("an open dsh with another version of batolin's plugin", () => {
           "dsh (profile tui) still runs batolin's plugin 1.0.0, which does not work with batolin 0.2.4: no message reaches its sessions until you restart it",
       },
     ]);
+    // Fails if a restart is asked for that loads nothing new (#1072), or not where it does.
+    const of = (version: string, refused = false) =>
+      otherPlugins("en", { host_plugins: [plugin({ version, refused })] }, "99.1.0").length;
+    assert.deepEqual(
+      [PLUGIN_SINCE, "99.0.9", "99.1.0"].map((v) => of(v)),
+      [0, 0, 0],
+    );
+    const others = ["0.3.0", `${PLUGIN_SINCE}-rc.1`, "99.1.1", "no version"];
+    assert.deepEqual(
+      others.map((v) => of(v)),
+      [1, 1, 1, 1],
+    );
+    assert.equal(of("99.0.9", true), 1, "turned away, whatever it is");
     // An older local process does not say.
     assert.deepEqual(otherPlugins("en", {}, "0.2.4"), []);
   });
@@ -101,6 +115,7 @@ describe("start's word on an open dsh after an upgrade", () => {
   const at = (o: Partial<Parameters<typeof pluginsAtEnd>[1]>) =>
     pluginsAtEnd("en", {
       ...{ ask: after(1), version: "0.2.4", upgraded: true, open: 1, until: Date.now() + 5_000 },
+      replacedSame: false,
       ...o,
     });
   const OLD = "dsh (profile web) still runs batolin's plugin 0.2.1: restart it to load 0.2.4";
@@ -120,6 +135,9 @@ describe("start's word on an open dsh after an upgrade", () => {
     assert.deepEqual(await at({ ask: after(1_000), until }), [MAY]);
     const one = after(1, plugin({ version: "0.2.4" }));
     assert.deepEqual(await at({ ask: one, open: 2, until }), [MAY]);
+    // Not when the plugin put in is the one there was (#1072); one that comes back old is told of.
+    assert.deepEqual(await at({ ask: after(1_000), until, replacedSame: true }), []);
+    assert.deepEqual(await at({ ask: after(4, plugin()), replacedSame: true }), [OLD]);
   });
 
   // Fails if start waits, or speaks of restarting, with no dsh open or nothing upgraded.

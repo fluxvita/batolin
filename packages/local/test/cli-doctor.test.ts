@@ -12,6 +12,7 @@ import { describe, it, type TestContext } from "node:test";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
+import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { doctor } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
@@ -241,6 +242,26 @@ describe("batolin doctor: the adapters", () => {
     assert.match(message, /^info: .*of 2 caller\(s\).*: ps did not finish within 2000 ms;/);
     failed(2, "ops", "ps failed");
     assert.match((await said())[0], /^warning: .*of 3 caller\(s\)/);
+  });
+
+  // Fails if a session's doctor says nothing of what it is not given (#1072: an open dsh with an old
+  // plugin passed for none), or a person's does.
+  it("asked by a session: says that it does not see all, and a person's sees it", async (t) => {
+    const about = async (env: NodeJS.ProcessEnv) =>
+      JSON.parse((await cli(["doctor", "--json"], env)).stdout)
+        .checks.filter((c: { code: string }) => /^(asked_by|plugin_not)/.test(c.code))
+        .map((c: { level: string; code: string }) => `${c.level}: ${c.code}`);
+    const person = await serve(t, []);
+    const link = await online(t, person.sb.home, dshDeclaration());
+    const old = { version: "0.2.3", profile: "web", home: "/work", refused: false };
+    await link.request("adapter.sessions", { listed: [], sessions: [], host_plugins: [old] });
+    assert.deepEqual(await about(person.env), ["info: plugin_not_reloaded"]);
+    const at = `${process.geteuid?.() ?? 0} Wed Dec 23 10:00:00 2026`;
+    const table = `690 1 ${at} claude claude\n${process.pid} 690 ${at} node node`;
+    const session = await serve(t, [], {
+      snapshots: new ProcessSnapshots({ read: async () => table }),
+    });
+    assert.deepEqual(await about(session.env), ["info: asked_by_session"]);
   });
 
   // Fails if what was left out of a dsh seat's PATH is not said, a wildcard seat's too, or is for

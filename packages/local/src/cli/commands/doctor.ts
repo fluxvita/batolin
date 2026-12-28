@@ -1496,7 +1496,13 @@ export async function doctorReport(
     const message = say("old_values", { why });
     checks.push({ level: "info", code: "old_values", host: "local", message });
   }
-  // An open dsh that goes on with the plugin of another version (4.13).
+  // Seats taken out by hand, old values, loaded plugins and joins refused are given to the operator
+  // alone (4.14): said, or a session's doctor passes for one that found nothing.
+  if (client.caller.kind !== "operator") {
+    const message = doctorWords(language)("asked_by_session");
+    checks.push({ level: "info", code: "asked_by_session", host: "local", message });
+  }
+  // An open dsh that goes on with another plugin than this batolin's (4.13).
   for (const { refused, message } of otherPlugins(language, local, VERSION)) {
     checks.push({
       level: refused ? "warning" : "info",
