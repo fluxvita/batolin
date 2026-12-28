@@ -842,7 +842,7 @@ export const zh: Chinese<typeof en> = {
   ],
   hub_restored: [
     "a2ca993c",
-    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（撤销电脑、改规则、共享或删除 line），可能要再做一遍",
+    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（吊销电脑、改规则、共享或删除 line），可能要再做一遍",
   ],
   hub_no_backup: [
     "102b3a24",
