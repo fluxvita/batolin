@@ -799,10 +799,14 @@ describe("batolin join, batolin leave", () => {
     assert.equal((await s.cli(["join", "taem:dev", "--new-line"])).code, 0);
     assert.equal((await s.cli(["join", "dev"])).code, 2);
     s.state.inside = null;
-    for (const argv of [["join", "team:dev"], ["leave"]]) {
-      const person = await s.cli(argv);
+    for (const [argv, said] of [
+      // What to say, and where: it is somebody new who types it (#1114).
+      [["join", "team:dev"], /not in the terminal: .*"join batolin's line team as dev"/],
+      [["leave"], /batolin leave is run by a session, for itself/],
+    ] as const) {
+      const person = await s.cli([...argv]);
       assert.equal(person.code, 2);
-      assert.match(person.stderr, /seat rebind/);
+      assert.match(person.stderr, said);
     }
   });
 });

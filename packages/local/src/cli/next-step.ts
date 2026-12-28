@@ -1,0 +1,115 @@
+// Which step is left once a person takes part in another's line (#1114, words/next-step.ts): who of
+// a line's collaborators has no seat there yet, and what whoever accepted is to do.
+
+import { type Client, RequestError } from "../client.ts";
+import { waitingOpenings } from "./opened.ts";
+import { visible } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { nextWords } from "./words/next-step.ts";
+
+type Asked = Pick<Client, "request">;
+interface Collaborator {
+  user: string;
+  prefix: string;
+}
+
+const seatNames = (objects: unknown): string[] =>
+  (Array.isArray(objects) ? (objects as { seat?: unknown }[]) : [])
+    // A source has its name there too, and no `instance`; a seat has the key, null or not (4.14).
+    .filter((o) => typeof o.seat === "string" && "instance" in o)
+    .map((o) => o.seat as string);
+
+/**
+ * The collaborators of one's own line that have no seat among `objects`. None where that is not
+ * known: to a session, on a line of this computer's alone, of an owner who is somebody else, or
+ * while the hub is not reached.
+ */
+export async function withoutSeat(
+  client: Asked,
+  line: string | undefined,
+  objects: unknown,
+  signal: AbortSignal,
+): Promise<(Collaborator & { line: string })[]> {
+  let r: { line: string; view?: unknown; stale?: unknown; collaborators?: Collaborator[] };
+  try {
+    r = (await client.request("collaborator.list", line === undefined ? {} : { line }, {
+      signal,
+    })) as typeof r;
+  } catch (err) {
+    if (err instanceof RequestError) return [];
+    throw err;
+  }
+  if (r.view !== "owner" || r.stale === true) return [];
+  const names = seatNames(objects);
+  return (r.collaborators ?? [])
+    .filter((c) => !names.some((n) => n.startsWith(c.prefix)))
+    .map((c) => ({ line: r.line, user: c.user, prefix: c.prefix }));
+}
+
+/** status's lines of them; not of one whose computer is still to be checked: that is said already. */
+export async function noSeatLines(
+  client: Asked,
+  line: string | undefined,
+  objects: unknown,
+  local: { openings?: unknown },
+  signal: AbortSignal,
+  language: Language,
+): Promise<string[]> {
+  const waits = waitingOpenings(local).filter((o) => o.role !== "invited");
+  return (await withoutSeat(client, line, objects, signal))
+    .filter((c) => !waits.some((o) => o.line === c.line && o.user === c.user))
+    .map((c) =>
+      nextWords(language)("no_seat_yet", { user: visible(c.user), prefix: visible(c.prefix) }),
+    );
+}
+
+/**
+ * status's line of a line asked about by name that has nothing on it here, while the hub is reached
+ * and this computer does not take part in it: whoever was invited looks there first.
+ */
+export function notOnLine(
+  line: string | undefined,
+  objects: readonly unknown[],
+  cloud: { state?: unknown; lines?: unknown } | undefined,
+  language: Language,
+): string[] {
+  if (line === undefined || line === "default" || objects.length > 0) return [];
+  if (cloud?.state !== "connected" || !Array.isArray(cloud.lines)) return [];
+  return cloud.lines.includes(line)
+    ? []
+    : [nextWords(language)("not_on_line", { line: visible(line) })];
+}
+
+/** What `invite open` adds when `user` has no seat on the line to use what was opened. */
+export async function noSeatThere(
+  client: Asked,
+  line: string,
+  user: string,
+  signal: AbortSignal,
+  language: Language,
+): Promise<string[]> {
+  let objects: unknown;
+  try {
+    objects = await client.request("status.get", {}, { signal });
+  } catch (err) {
+    if (err instanceof RequestError) return [];
+    throw err;
+  }
+  return (await withoutSeat(client, line, objects, signal))
+    .filter((c) => c.user === user)
+    .map((c) => nextWords(language)("no_seat_there", { line, prefix: visible(c.prefix) }));
+}
+
+/** Whether this computer has other hosts taken in and not Claude Code. Not known: false. */
+export async function noClaudeCode(client: Asked, signal: AbortSignal): Promise<boolean> {
+  try {
+    const { adapters } = (await client.request("local.status", {}, { signal })) as {
+      adapters?: { host?: unknown }[];
+    };
+    const hosts = (adapters ?? []).map((a) => a.host);
+    return hosts.length > 0 && !hosts.includes("claude-code");
+  } catch (err) {
+    if (err instanceof RequestError) return false;
+    throw err;
+  }
+}
