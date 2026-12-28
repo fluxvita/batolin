@@ -1900,7 +1900,7 @@ body.has-depth-layer main {
    ===================================================================== */
 .canvas-top-bar {
   position: absolute;
-  top: 64px;
+  top: var(--board-top-offset, 64px);
   bottom: 12px;
   left: 12px;
   right: 16px;
@@ -3965,7 +3965,7 @@ button.skydive-pill:not(:disabled):active {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 64px 18px 4px;
+  padding: var(--board-top-offset, 64px) 18px 4px;
 }
 .const-title {
   display: inline-flex;
@@ -12925,6 +12925,17 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .top-note .btn-subtle {
   margin-left: 8px;
+}
+.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell)) {
+  z-index: 20;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell:not([hidden]))) {
+  margin-bottom: 8px;
+}
+.top-notes:has(> :not([hidden])) + .workspace-shell {
+  --board-top-offset: 8px;
 }
 .live-nudge-bar {
   position: fixed;
