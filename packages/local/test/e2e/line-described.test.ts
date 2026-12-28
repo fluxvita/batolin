@@ -179,7 +179,10 @@ describe("a line's name and description on two computers", { skip: NOT_AMONG_FEW
       assert.ok(id, asked.all);
       const r = await laptop.ok(["confirm", "--reject", "--", id], {
         answers: [
-          { when: /Your batolin passphrase on this computer, to reject it: $/, type: PASS },
+          {
+            when: /on this computer, to reject it \(Enter alone: not now\): $/,
+            type: PASS,
+          },
         ],
       });
       assert.match(r.stdout, /rejected/);
