@@ -1771,6 +1771,28 @@ function localStatusSnapshot(): Obj {
         transcript: true,
         start_options: ["model", "batolin_socket"],
       },
+      {
+        host: "opencode",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: [],
+        accounts: "single",
+        instances: "per_batch",
+        permission_modes: ["read-only", "edit", "full"],
+        default_permission_mode: "read-only",
+        read_only_permission_modes: ["read-only"],
+        session_permission_modes: ["read-only"],
+        guarded_write_modes: ["edit"],
+        skip_permission_modes: ["full"],
+        seat_socket_modes: ["read-only", "edit", "full"],
+        seat_socket_for: "tool",
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+        start_options: ["model"],
+      },
     ],
     accounts: [
       {
@@ -2453,6 +2475,21 @@ const backend: UiBackend = {
               mode_default: null,
               options: {},
             },
+            {
+              host: "opencode",
+              accounts: [
+                {
+                  config_dir: null,
+                  label: null,
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { model: ["opencode-go/claude-sonnet-4-6"] },
+            },
           ],
           directories: ["/srv/batolin", "/srv/docs"],
         };
@@ -2482,9 +2519,11 @@ const backend: UiBackend = {
             ? ["dsh", "--profile", "batolin"]
             : host === "codex"
               ? ["codex"]
-              : host === "antigravity"
-                ? ["agy"]
-                : ["claude"];
+              : host === "opencode"
+                ? ["opencode", "acp"]
+                : host === "antigravity"
+                  ? ["agy"]
+                  : ["claude"];
         const acctDir =
           typeof params["account"] === "string" && params["account"].trim() !== ""
             ? params["account"].trim()
@@ -2522,7 +2561,7 @@ const backend: UiBackend = {
           account_label: acctLabel,
           ...(params["permission_mode"]
             ? { permission_mode: params["permission_mode"] }
-            : host === "codex"
+            : host === "codex" || host === "opencode"
               ? { permission_mode: "read-only" }
               : {}),
           session_name: null,

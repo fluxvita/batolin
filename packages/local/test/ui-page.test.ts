@@ -187,7 +187,11 @@ import {
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
-import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import {
+  createSeatDrawerController,
+  NO_TRANSCRIPT_HOST_NOTE,
+  TX_STREAM_THROTTLE_MS,
+} from "../src/ui/page/seat-drawer.js";
 import {
   buildSeatAddParams,
   buildTerminalAddCommand,
@@ -17791,6 +17795,575 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         true,
       );
       assert.equal(scrolledCalls, 1);
+    });
+
+    it("coalesces rapid seat.transcript.follow entry bursts within TX_STREAM_THROTTLE_MS, preserves fold & scroll state, and flushes/cleans timers on lifecycle transitions", async (t) => {
+      t.mock.timers.enable({
+        apis: ["Date", "setTimeout"],
+        now: Date.parse("2026-12-27T12:00:00Z"),
+      });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "triage-dock",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              host: "claude-code",
+              state: "working",
+              user: "alice",
+              instance: "1.1",
+              session_id: "s1",
+            },
+          ],
+          [
+            "other",
+            {
+              seat: "other",
+              host: "claude-code",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "s2",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "default",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: { adapters: [{ host: "claude-code", transcript: true }] },
+        };
+
+        const txList = dom.el("drawer-tx-list") as unknown as {
+          replaceChildren: (...ns: unknown[]) => void;
+          scrollTop: number;
+          scrollHeight?: number;
+          clientHeight?: number;
+        };
+        txList.scrollHeight = 900;
+        txList.clientHeight = 300;
+        let listRenders = 0;
+        const origReplace = txList.replaceChildren.bind(txList);
+        txList.replaceChildren = (...ns: unknown[]) => {
+          listRenders += 1;
+          origReplace(...ns);
+        };
+
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawer.openSeatDrawer("dev", { tab: "transcript" });
+        const afterOpenRenders = listRenders;
+
+        // 1. Pre-synced replay of 20 historical entries + synced coalesces into 1 DOM render
+        for (let i = 1; i <= 20; i++) {
+          drawer.transcriptEvent({
+            event: "entry",
+            entry: {
+              at: new Date(Date.now() + i * 100).toISOString(),
+              kind: i === 1 ? "batolin" : "tool_call",
+              ...(i > 1 ? { tool: "read_file" } : {}),
+              text: `history-${i}`,
+            },
+          });
+        }
+        assert.equal(
+          listRenders,
+          afterOpenRenders,
+          "initial tail entries before synced do not rebuild DOM one by one",
+        );
+        drawer.transcriptEvent({ event: "synced" });
+        assert.equal(
+          listRenders,
+          afterOpenRenders + 1,
+          "synced renders the 20-entry tail in 1 pass",
+        );
+
+        // Open a <details> fold and scroll user up (`scrollTop = 120`, far from bottom 900 - 300)
+        const fold = dom.findAll(dom.el("drawer-tx-list"), (n) => n.tag === "details")[0];
+        assert.ok(fold !== undefined);
+        fold.open = true;
+        txList.scrollTop = 120;
+
+        // 2. Live burst of 20 rapid entries arriving 2ms apart (< 85ms window):
+        //    only 1 leading render + 1 trailing render (= 2 total instead of 20)!
+        const beforeBurstRenders = listRenders;
+        for (let i = 1; i <= 20; i++) {
+          if (i > 1) t.mock.timers.tick(2);
+          drawer.transcriptEvent({
+            event: "entry",
+            entry: {
+              at: new Date(Date.now() + 5000 + i * 10).toISOString(),
+              kind: i === 20 ? "assistant" : "tool_call",
+              ...(i < 20 ? { tool: "grep" } : {}),
+              text: `burst-entry-${i}`,
+            },
+          });
+        }
+        assert.equal(
+          listRenders - beforeBurstRenders,
+          1,
+          "entries #2..#20 within 85ms window must coalesce behind the single leading render",
+        );
+        t.mock.timers.tick(TX_STREAM_THROTTLE_MS);
+        assert.equal(
+          listRenders - beforeBurstRenders,
+          2,
+          "20 rapid entries render in 2 passes total (1 leading + 1 coalesced trailing)",
+        );
+        const allDomText = dom
+          .findAll(dom.el("drawer-tx-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(allDomText.includes("burst-entry-20"), "final streamed content is complete");
+        const foldAfter = dom.findAll(dom.el("drawer-tx-list"), (n) => n.tag === "details")[0];
+        assert.equal(foldAfter?.open, true, "#622 expanded fold state preserved across burst");
+        assert.equal(txList.scrollTop, 120, "scrolled-up position preserved without jumping");
+
+        // 3. Pending entries flush immediately on disconnect and leave zero stray timers
+        t.mock.timers.tick(TX_STREAM_THROTTLE_MS + 10);
+        const beforeDisc = listRenders;
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "lead-before-disc" },
+        });
+        t.mock.timers.tick(5);
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "buffered-before-disc" },
+        });
+        assert.equal(listRenders - beforeDisc, 1);
+        page["connected"] = false;
+        drawer.disconnected();
+        assert.equal(
+          listRenders - beforeDisc,
+          2,
+          "disconnected() immediately flushes buffered entry",
+        );
+        const afterDiscText = dom
+          .findAll(dom.el("drawer-tx-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(afterDiscText.includes("buffered-before-disc"));
+        const settledRenders = listRenders;
+        t.mock.timers.tick(5_000);
+        assert.equal(
+          listRenders,
+          settledRenders,
+          "no leaked throttle timer fires after disconnect",
+        );
+
+        // 4. Seat switch / closeDrawer cancels any pending throttle timer cleanly
+        page["connected"] = true;
+        drawer.openSeatDrawer("other", { tab: "transcript" });
+        drawer.transcriptEvent({ event: "synced" });
+        const beforeClose = listRenders;
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "other-1" },
+        });
+        t.mock.timers.tick(5);
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "other-2" },
+        });
+        drawer.closeDrawer();
+        const afterClose = listRenders;
+        assert.equal(afterClose - beforeClose, 1);
+        t.mock.timers.tick(5_000);
+        assert.equal(listRenders, afterClose, "closeDrawer() cancels pending throttle timer");
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("distinguishes non-sandboxed permission modes (OpenCode Mode: read-only) from OS sandboxes and collapses no-transcript hosts to a single-column drawer", async () => {
+      const fullAdapters = [
+        {
+          host: "opencode",
+          accounts: "single",
+          instances: "per_batch",
+          permission_modes: ["read-only", "edit", "full"],
+          default_permission_mode: "read-only",
+          read_only_permission_modes: ["read-only"],
+          session_permission_modes: ["read-only"],
+          guarded_write_modes: ["edit"],
+          skip_permission_modes: ["full"],
+          seat_socket_modes: ["read-only", "edit", "full"],
+          seat_socket_for: "tool",
+          transcript: false,
+        },
+        {
+          host: "codex",
+          accounts: "config_dir",
+          instances: "per_batch",
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          sandbox_write_modes: ["workspace-write"],
+          seat_socket_modes: ["read-only", "workspace-write"],
+          default_permission_mode: "read-only",
+          transcript: true,
+        },
+      ];
+      // Also test minimal wire shape from local/process.ts (without transcript or seat_socket_for)
+      const wireAdapters = [
+        {
+          host: "opencode",
+          accounts: "single",
+          instances: "per_batch",
+          permission_modes: ["read-only", "edit", "full"],
+          skip_permission_modes: ["full"],
+          session_permission_modes: ["read-only"],
+        },
+        {
+          host: "codex",
+          accounts: "config_dir",
+          instances: "per_batch",
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          skip_permission_modes: ["danger-full-access"],
+          session_permission_modes: ["read-only"],
+        },
+      ];
+
+      // 1. OpenCode never fabricates a mode when unreported, and reports isSandbox: false for read-only / edit / full
+      assert.equal(
+        resolveSeatSandbox(
+          { seat: "oc", host: "opencode", state: "idle" },
+          { adapters: fullAdapters },
+        ),
+        null,
+      );
+      for (const adSet of [fullAdapters, wireAdapters, []]) {
+        for (const mode of ["read-only", "edit", "full"]) {
+          assert.deepEqual(
+            resolveSeatSandbox(
+              { seat: "oc", host: "opencode", permission_mode: mode },
+              { adapters: adSet },
+            ),
+            { mode, isSandbox: false },
+            `OpenCode ${mode} must be a permission mode (not a sandbox)`,
+          );
+        }
+        assert.deepEqual(
+          resolveSeatSandbox(
+            { seat: "cx", host: "codex", permission_mode: "read-only" },
+            { adapters: adSet },
+          ),
+          { mode: "read-only", isSandbox: true },
+          "Codex read-only remains an OS sandbox",
+        );
+      }
+
+      const ocRow = seatRow(
+        {
+          seat: "oc",
+          state: "idle",
+          host: "opencode",
+          permission_mode: "read-only",
+          reply_blocked: "platform",
+          instance: "1.1",
+          undelivered: 0,
+          unconfirmed: 0,
+          usage: [],
+          waiting_for: null,
+          launcher: null,
+        } as never,
+        { line: "default", adapters: fullAdapters },
+      );
+      assert.ok(
+        ocRow.cells.some(([k, v]) => k === "permission mode" && v === "read-only"),
+        "seatRow labels OpenCode read-only as 'permission mode', never 'sandbox'",
+      );
+      assert.equal(
+        ocRow.cells.some(([k]) => k === "sandbox"),
+        false,
+      );
+      const replyCell = ocRow.cells.find(([k]) => k === "reply")?.[1] ?? "";
+      assert.match(replyCell, /this system has no such endpoint/);
+      assert.doesNotMatch(replyCell, /sandbox/);
+
+      // 2. Seat Drawer layout: collapses cleanly for both `transcript: false` AND runtime `not_available`
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "triage-dock",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        // Put `#drawer-health-sec` inside `#drawer-overview-pane` as in real DOM
+        dom.el("drawer-overview-pane").append(dom.el("drawer-health-sec"));
+
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "oc-declared",
+            {
+              seat: "oc-declared",
+              host: "opencode",
+              state: "idle",
+              user: "alice",
+              permission_mode: "read-only",
+              instance: "1.1",
+              session_id: "s1",
+            },
+          ],
+          [
+            "acp-wire",
+            {
+              seat: "acp-wire",
+              host: "wire-no-tx",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "s2",
+            },
+          ],
+          [
+            "cx-seat",
+            {
+              seat: "cx-seat",
+              host: "codex",
+              state: "idle",
+              user: "alice",
+              permission_mode: "read-only",
+              instance: "1.3",
+              session_id: "s3",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "default",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "overview",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: {
+            adapters: [
+              ...fullAdapters,
+              // Wire adapter omitting `transcript` (discovered via `not_available` on first open)
+              {
+                host: "wire-no-tx",
+                accounts: "single",
+                instances: "per_batch",
+                permission_modes: [],
+              },
+            ],
+          },
+        };
+
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        // Case A: `transcript: false` in adapter declaration -> immediate single-column layout + Mode: read-only
+        drawer.openSeatDrawer("oc-declared");
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        assert.equal(dom.el("drawer-tabs").hidden, true);
+        assert.equal(dom.el("drawer-transcript-pane").hidden, true);
+        assert.equal(
+          frames.filter((f) => f["follow"] === "seat.transcript.follow").length,
+          0,
+          "never opens seat.transcript.follow when adapter declares transcript: false",
+        );
+        const modeText = dom
+          .findAll(dom.el("drawer-health-sec"), () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.equal(modeText, "Mode: read-only");
+        const noTxNote = dom.findAll(
+          dom.el("drawer-overview-pane"),
+          (n) => n.id === "drawer-no-tx-note",
+        )[0];
+        assert.ok(noTxNote !== undefined && !noTxNote.hidden);
+        assert.ok(
+          dom
+            .findAll(noTxNote, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .includes(NO_TRANSCRIPT_HOST_NOTE),
+        );
+
+        // Case B: Switching to Codex (`transcript: true`) restores 2-column split, tabs, and Sandbox: read-only
+        drawer.openSeatDrawer("cx-seat");
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        assert.equal(dom.el("drawer-tabs").hidden, false);
+        assert.equal(noTxNote.hidden, true);
+        const cxModeText = dom
+          .findAll(dom.el("drawer-health-sec"), () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.equal(cxModeText, "Sandbox: read-only");
+
+        // Case C: Wire adapter omitting `transcript` whose `seat.transcript.follow` ends with `not_available`
+        // ("the wire-no-tx adapter does not read its sessions' records") collapses cleanly too!
+        drawer.openSeatDrawer("acp-wire");
+        drawer.transcriptEnded({
+          error: {
+            code: "not_available",
+            message: "the wire-no-tx adapter does not read its sessions' records",
+          },
+        });
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        assert.equal(dom.el("drawer-tabs").hidden, true);
+        assert.equal(dom.el("drawer-transcript-pane").hidden, true);
+        assert.equal(noTxNote.hidden, false);
+        drawer.closeDrawer();
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
     });
   });
 });

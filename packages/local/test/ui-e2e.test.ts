@@ -3188,6 +3188,146 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("collapses no-transcript hosts (OpenCode) to a clean single-column drawer without right-pane void, shows Mode: read-only, and restores split layout on transcript hosts", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // Add an OpenCode seat via the Add Seat dialog on `default`
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "default";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null",
+      );
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "opencode";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-host").value === "opencode"');
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "oc-bench";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("oc-bench")',
+      );
+
+      const ocLayout = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        splitWidth: number;
+        overviewWidth: number;
+        modePill: string | null;
+        noTxNote: string;
+        detailText: string;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const split = drawer.querySelector(".drawer-split");
+        const overview = document.getElementById("drawer-overview-pane");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          splitWidth: Math.round(split.getBoundingClientRect().width),
+          overviewWidth: Math.round(overview.getBoundingClientRect().width),
+          modePill: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+          noTxNote: note && !note.hidden ? (note.textContent ?? "") : "",
+          detailText: document.getElementById("drawer-detail")?.textContent ?? "",
+        };
+      })()`);
+
+      assert.equal(ocLayout.noTxClass, true, "drawer collapses into .is-no-transcript mode");
+      assert.equal(ocLayout.tabsHidden, true, "single-tab bar hidden when transcript unsupported");
+      assert.equal(ocLayout.txPaneHidden, true);
+      assert.ok(
+        ocLayout.drawerWidth <= 580,
+        `expected compact single-column drawer width <= 580px, got ${ocLayout.drawerWidth}`,
+      );
+      assert.ok(
+        Math.abs(ocLayout.overviewWidth - ocLayout.splitWidth) <= 4,
+        `overview pane must fill full inner split width with zero empty right column (overview=${ocLayout.overviewWidth}, split=${ocLayout.splitWidth})`,
+      );
+      assert.equal(
+        ocLayout.modePill,
+        "Mode: read-only",
+        "OpenCode read-only must display 'Mode: read-only', never 'Sandbox: read-only'",
+      );
+      assert.ok(
+        ocLayout.noTxNote.includes("does not provide a live session transcript"),
+        `expected concise no-transcript explanation, got: ${ocLayout.noTxNote}`,
+      );
+      assert.ok(
+        ocLayout.detailText.includes("permission moderead-only") &&
+          !ocLayout.detailText.includes("sandboxread-only"),
+        `expected 'permission mode' in state object fields: ${ocLayout.detailText}`,
+      );
+
+      // Clean up temporary OpenCode seat and verify opening `@alpha` restores full 2-column split drawer
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
+      await cdp.clickReal('#territory-graph [data-seat="alpha"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+      );
+      const restored = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        noteHidden: boolean;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          noteHidden: note === null || note.hidden,
+        };
+      })()`);
+      assert.equal(restored.noTxClass, false);
+      assert.equal(restored.tabsHidden, false);
+      assert.equal(restored.txPaneHidden, false);
+      assert.ok(
+        restored.drawerWidth >= 850,
+        `expected restored 2-column width >= 850, got ${restored.drawerWidth}`,
+      );
+      assert.equal(restored.noteHidden, true);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {
