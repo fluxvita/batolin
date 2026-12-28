@@ -518,12 +518,6 @@ test("`claude --version` gives up after its own short timeout", async (t) => {
 
 // ---- entry points ----
 
-/**
- * `done` waits for the end of the process and of its output. It fails after `LIMIT_MS`, before the
- * test's own limit, saying how far that was: a test that is only cut off does not (#1013).
- */
-const LIMIT_MS = 15_000;
-
 function run(
   script: string,
   env: NodeJS.ProcessEnv,
@@ -533,6 +527,8 @@ function run(
   kill: () => void;
   /** Stderr so far. */
   stderr: () => string;
+  /** How far it is: what is known of it, for the message when it does not end. */
+  sofar: () => string;
 } {
   const child = spawn(process.execPath, [script, "hook", "claude-code", "UserPromptSubmit"], {
     env,
@@ -548,24 +544,60 @@ function run(
   });
   if (input !== undefined) child.stdin.end(input);
   else child.stdin.end();
-  let exited = "still running";
+  let state = "still running";
   child.on("exit", (code, signal) => {
-    exited = `it exited (${code ?? signal}), its output still open`;
+    // Another process may have its output still.
+    state = `ended (${code ?? signal}), its output still open`;
   });
   return {
-    done: new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error(`pid ${child.pid}: ${exited}; ${JSON.stringify({ stdout, stderr })}`));
-        child.kill("SIGKILL");
-      }, LIMIT_MS);
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve({ code, stdout, stderr });
-      });
-    }),
+    done: new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout, stderr }))),
     kill: () => child.kill("SIGTERM"),
     stderr: () => stderr,
+    sofar: () => `pid ${child.pid} ${state}, wrote ${JSON.stringify({ stdout, stderr })}`,
   };
+}
+
+/**
+ * Waits for one step of a test, 12 s at most, and fails with its name: a test that is only cut off
+ * at its own limit does not say which it was (#1013).
+ */
+async function step<T>(
+  name: string,
+  done: Promise<T>,
+  { limitMs = 12_000, late = () => "" }: { limitMs?: number; late?: () => string } = {},
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`"${name}" did not end in ${limitMs} ms. ${late()}`)),
+      limitMs,
+    );
+  });
+  try {
+    return await Promise.race([done, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The end of the local process's log: whether it says it started, and when. */
+function logOf(home: string): string {
+  try {
+    return `Its log ends:\n${readFileSync(join(home, "local.log"), "utf8").slice(-1500)}`;
+  } catch {
+    return "It has no log.";
+  }
+}
+
+/** One run of the hook, as a step. */
+function hookStep(name: string, env: NodeJS.ProcessEnv, input: string, limitMs?: number) {
+  const p = run(HOOK_MAIN, env, input);
+  const late = () => {
+    const text = p.sofar();
+    p.kill();
+    return text;
+  };
+  return step(name, p.done, { late, ...(limitMs === undefined ? {} : { limitMs }) });
 }
 
 test("the adapter's entry point starts, attaches and scans, and stops on SIGTERM", async (t) => {
@@ -600,28 +632,31 @@ test("the hook's entry point is silent and exits 0, with or without a local proc
   const sb = new Sandbox(t);
   const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
   const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
-  // Which step it was, when one does not end.
-  const step = async <T>(name: string, done: Promise<T>): Promise<T> => {
-    const from = Date.now();
-    try {
-      return await done;
-    } catch (err) {
-      throw new Error(`${name}, after ${Date.now() - from} ms`, { cause: err });
-    }
-  };
-  const none = await step("no local process", run(HOOK_MAIN, env, input).done);
+  const none = await hookStep("no local process", env, input);
   assert.deepEqual(none, { code: 0, stdout: "", stderr: "" });
   assert.equal(sb.localPidOrNull(), null, "the hook did not start a local process");
-  await step("the local process starts", sb.hello());
+  await step("the local process starts", sb.hello(), { late: () => logOf(sb.home) });
   const session = { ...env, BATOLIN: "1", BATOLIN_CREDENTIAL: "c" };
-  const refused = await step("refused", run(HOOK_MAIN, session, input).done);
+  const refused = await hookStep("a session's, refused", session, input);
   assert.deepEqual(refused, { code: 0, stdout: "", stderr: "" });
-  const operator = await step("the operator's", run(HOOK_MAIN, env, input).done);
+  const operator = await hookStep("the operator's", env, input);
   assert.deepEqual(operator, { code: 0, stdout: "", stderr: "" });
   // No input at all: still silent.
-  const empty = await step("no input", run(HOOK_MAIN, env, "").done);
+  const empty = await hookStep("no input", env, "");
   assert.equal(empty.code, 0);
   assert.equal(empty.stdout, "");
+});
+
+// Fails if a step that does not end is not told by its name, or not how far it was.
+test("a step that does not end says which it was", async (t) => {
+  const dir = tempHome(t);
+  await assert.rejects(
+    step("never", new Promise(() => {}), { limitMs: 20, late: () => "so far: nothing" }),
+    /"never" did not end in 20 ms\. so far: nothing/,
+  );
+  // It is not there yet when the limit is over.
+  const env = { [HOME_ENV]: dir, PATH: NODE_ONLY_PATH };
+  await assert.rejects(hookStep("a hook", env, "", 1), /"a hook" did not .* pid \d+ still running/);
 });
 
 // Fails if the CLI's own handling of a command line it does not understand (exit 2 and a usage
