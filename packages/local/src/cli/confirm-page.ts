@@ -190,6 +190,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
       );
       break;
     case "invite.create":
+      // Its own first is the first line of this page.
+      lines.push(...invitePage(kind, content, draw).slice(1));
+      break;
     case "invite.accept":
     case "invite.revoke":
     case "invite.open":
@@ -587,7 +590,8 @@ export function wideningLines(content: Record<string, unknown>, language: Langua
 
 function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   const { say } = draw;
-  const lines = [`  ${say("rules", { line: draw.line(params["line"]) })}`];
+  // Whose rules: the first line of the page says it.
+  const lines: string[] = [];
   let changes: ReturnType<typeof rulesChanges>;
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));

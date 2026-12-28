@@ -182,7 +182,6 @@ export const en = {
   names_starting: "names starting {prefix}",
   nothing_by_name: "nothing: every name has the default rights",
 
-  rules: "change the rules of line {line}",
   widens: "MAY GIVE MORE THAN BEFORE:",
   widens_nothing: "nothing that may give more than before",
   other_changes: "other changes:",
@@ -493,7 +492,6 @@ export const zh: Chinese<typeof en> = {
   names_starting: ["34e2020c", "以 {prefix} 开头的名字"],
   nothing_by_name: ["d1e24fc5", "没有：每个名字都是默认的权限"],
 
-  rules: ["fe16fefe", "修改 line {line} 的规则"],
   widens: ["e74fe71e", "可能比以前给出更多权限："],
   widens_nothing: ["957c31c7", "没有哪处可能给出更多权限"],
   other_changes: ["6fd4ea23", "其他改动："],

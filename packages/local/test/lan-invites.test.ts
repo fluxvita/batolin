@@ -51,7 +51,8 @@ describe("the pages of an invitation", () => {
 
   it("made: whom, their names, and that nothing is opened by it", () => {
     const text = page("invite.create", created);
-    assert.match(text, /\n {2}invite lan:bob to the line "ops"\n/);
+    assert.match(text, /^Invite lan:bob to the line "ops"\n/);
+    assert.equal(text.match(/nvite lan:bob to the line/g)?.length, 1, "said once");
     assert.match(text, /names that begin with "bob-"\n/);
     assert.match(
       text,

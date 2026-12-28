@@ -536,7 +536,6 @@ It shows the proposal and asks for your batolin passphrase, which confirms it (E
 ```
 Change the rules of the line "team"
   ...
-  change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...

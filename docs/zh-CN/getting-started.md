@@ -538,7 +538,6 @@ btl rules push team
 ```
 Change the rules of the line "team"
   ...
-  change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...
