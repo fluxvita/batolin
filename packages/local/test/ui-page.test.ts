@@ -5935,7 +5935,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6067,8 +6066,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6137,9 +6134,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "overview rail must not fabricate ~/.codex for unknown account",
       );
 
-      // Left attention swimlane stays hidden; unprioritized blocked seat stays in place without a P1 tag
-      const lane = dom.el("attention-swimlane");
-      assert.equal(lane.hidden, true);
+      // Unprioritized blocked seat stays in place on the board without a P1 tag
       const graphTexts = dom
         .findAll(dom.el("territory-graph"), (n) => n.tag === "text")
         .map((n) => n.textContent);
@@ -6354,8 +6349,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6491,7 +6484,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6581,8 +6573,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -6769,7 +6759,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -6962,7 +6951,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ]);
 
       // 1. Overview #account-rail distinguishes "work · laptop" (81%) from local "work" (42%) & "personal" (18%)
-      //    and #attention-swimlane displays 99% (never 100%) for 99.6% context
+      //    and in-place board card displays 99% (never 100%) for 99.6% context
       renderTerritoryCanvas({
         doc: (globalThis as Record<string, unknown>)["document"] as never,
         viewportEl: tvp as never,
@@ -6972,8 +6961,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -7029,7 +7016,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(chipMap.get("personal")?.quota.includes("18%"));
       assert.ok(chipMap.get("personal")?.title.includes(personalPath));
 
-      assert.equal(dom.el("attention-swimlane").hidden, true);
       const ctxNode = dom.findAll(
         dom.el("territory-graph"),
         (n) => n.attrs["data-seat"] === "s-near-full",
@@ -11003,7 +10989,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             outerRect: { left: 250, top: 88, right: 462, bottom: 192, width: 212, height: 104 },
           }),
           makeNode({
-            attrs: { "data-ghost-seat": "ui" },
+            attrs: { "data-drag-key": "pool:mac:worker-" },
             boxRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
             outerRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
           }),
@@ -11015,7 +11001,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ],
       };
 
-      // Marquee encloses architect + ui + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
+      // Marquee encloses architect + pool:mac:worker- + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
       const selected = collectMarqueeContainedKeys(
         host as unknown as Parameters<typeof collectMarqueeContainedKeys>[0],
         {
@@ -11025,7 +11011,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           bottom: 322,
         },
       );
-      assert.deepEqual(selected, ["architect", "ui", "src:github"]);
+      assert.deepEqual(selected, ["architect", "pool:mac:worker-", "src:github"]);
     });
 
     it("syncToolMode toggles .is-select-mode on the board viewport when switching pan/select tools", () => {
@@ -12912,7 +12898,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -12955,8 +12940,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -12997,17 +12980,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
       drawOnce("r1");
-      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane remains hidden
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; seats stay in place
       drawOnce("r1");
 
       const graph = dom.el("territory-graph");
-      const swim = dom.el("attention-swimlane");
-      assert.equal(swim.hidden, true, "left Needs-you swimlane must stay hidden");
-      assert.equal(
-        dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] !== undefined).length,
-        0,
-        "no grey ghost placeholders should replace seats on the board",
-      );
       const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
       assert.ok(apiNode !== undefined, "@api must render in place on the board");
       assert.ok(
@@ -13138,8 +13114,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -14167,7 +14141,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -14230,8 +14203,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects: objs,
@@ -14525,7 +14496,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "canvas-meta",
       "account-rail",
       "line-badges",
-      "attention-swimlane",
       "canvas-stage",
       "ctrl-clear-focus",
       "ctrl-reset-pos",
@@ -14686,8 +14656,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects,
@@ -14974,8 +14942,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         metaEl: dom.el("canvas-meta") as never,
         accountRailEl: dom.el("account-rail") as never,
         lineBadgesEl: dom.el("line-badges") as never,
-        swimlaneEl: dom.el("attention-swimlane") as never,
-        stageEl: dom.el("canvas-stage") as never,
         clearFocusBtn: dom.el("ctrl-clear-focus") as never,
         resetPosBtn: dom.el("ctrl-reset-pos") as never,
         objects,
@@ -15657,8 +15623,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -15698,8 +15662,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           onClickAccount: () => {},
         });
 
-        const lane = dom.el("attention-swimlane");
-        assert.equal(lane.hidden, true, "Needs-you seats stay in place on the board");
         const graph = dom.el("territory-graph");
         const nodeOf = (seat: string) =>
           dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
@@ -15836,8 +15798,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -16000,8 +15960,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           metaEl: dom.el("canvas-meta") as never,
           accountRailEl: dom.el("account-rail") as never,
           lineBadgesEl: dom.el("line-badges") as never,
-          swimlaneEl: dom.el("attention-swimlane") as never,
-          stageEl: dom.el("canvas-stage") as never,
           clearFocusBtn: dom.el("ctrl-clear-focus") as never,
           resetPosBtn: dom.el("ctrl-reset-pos") as never,
           objects: objs,
@@ -18229,6 +18187,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     it("renders focusable overview islands with keyboard Enter/Space actions, 'need you' labels, touch CSS, and no dead .c-seat-overflow rule", () => {
       const css = readFileSync(new URL("app.css", PAGE), "utf8");
       assert.equal(css.includes(".c-seat-overflow"), false, "dead .c-seat-overflow rule removed");
+      assert.equal(css.includes(".attn-swimlane"), false, "retired .attn-swimlane rules removed");
+      assert.equal(css.includes(".t-ghost-slot"), false, "retired .t-ghost-slot rules removed");
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.equal(
+        html.includes("attention-swimlane"),
+        false,
+        "retired #attention-swimlane slot removed from index HTML",
+      );
       assert.ok(
         css.includes("@media (hover: none), (pointer: coarse)"),
         "touch screens reveal .c-isl-actions without hover",
@@ -18335,13 +18301,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(fleetMetaText, "9 seats · 3 busy 4 need you");
         assert.equal(fleetMetaText.includes("…"), false);
 
-        // Focusable with accessible names and unambiguous "1 needs you" / "2 need you" text
+        // Focusable with accessible names, Enter-to-open hint, and unambiguous "1 needs you" / "2 need you" text
         assert.equal(oneIsl.attrs["tabindex"], "0");
         assert.ok((oneIsl.attrs["aria-label"] ?? "").includes("1 needs you"));
+        assert.ok((oneIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
         assert.equal((oneIsl.attrs["aria-label"] ?? "").includes("1 wait"), false);
         assert.equal(twoIsl.attrs["tabindex"], "0");
         assert.ok((twoIsl.attrs["aria-label"] ?? "").includes("2 need you"));
+        assert.ok((twoIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
         assert.equal((twoIsl.attrs["aria-label"] ?? "").includes("2 wait"), false);
+        assert.ok((fleetIsl.attrs["aria-label"] ?? "").endsWith(", press Enter to open"));
 
         // Keyboard Enter on island selects line; Enter on Jump / Edit / New line triggers each action
         const fireKey = (el: FakeEl, key: string) => {

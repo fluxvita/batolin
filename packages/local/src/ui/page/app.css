@@ -4325,244 +4325,6 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: none;
 }
 
-/* ── Scheme 1: Docked Left Vertical "Needs You" Swimlane + Fixed Spatial Ghost Footprints ── */
-.attn-swimlane {
-  position: absolute;
-  top: 56px;
-  left: 0;
-  bottom: 0;
-  z-index: 13;
-  width: var(--attn-lane-w, 252px);
-  padding: 12px 12px 14px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 250, 238, 0.95) 0%,
-    rgba(255, 252, 246, 0.93) 58%,
-    rgba(255, 250, 242, 0.91) 100%
-  );
-  border-top: 1px solid rgba(17, 19, 24, 0.055);
-  border-right: 1px solid rgba(229, 161, 25, 0.2);
-}
-.attn-head {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 2px 2px 9px;
-  border-bottom: 1px solid rgba(17, 19, 24, 0.065);
-}
-.attn-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--gold);
-  box-shadow: 0 0 0 3px rgba(229, 161, 25, 0.2);
-  flex: none;
-}
-.attn-dot.is-bad {
-  background: var(--bad);
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18);
-}
-.attn-title {
-  font: 600 12px var(--sans);
-  color: var(--gold-ink);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-}
-.attn-cnt {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 19px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(229, 161, 25, 0.14);
-  font: 600 10.5px var(--mono);
-  color: var(--gold-ink);
-}
-.attn-hint {
-  margin-left: auto;
-  font: 500 10px var(--sans);
-  color: var(--ink-3);
-  opacity: 0.74;
-  white-space: nowrap;
-}
-.attn-rail {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  overflow-y: auto;
-  padding: 1px 2px 8px 0;
-  scrollbar-width: thin;
-}
-.attn-card {
-  position: relative;
-  flex: 0 0 auto;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 9px 11px 10px;
-  border: 1px solid rgba(17, 19, 24, 0.068);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow:
-    0 1px 2px rgba(17, 19, 24, 0.04),
-    0 6px 14px -8px rgba(17, 19, 24, 0.09);
-  text-align: left;
-  overflow: hidden;
-  transition:
-    transform 0.14s var(--ease),
-    border-color 0.16s var(--ease),
-    box-shadow 0.16s var(--ease),
-    background 0.16s var(--ease);
-}
-.attn-card.is-blocked,
-.attn-card.is-ask {
-  border-color: rgba(229, 161, 25, 0.28);
-}
-.attn-card.is-failed,
-.attn-card.is-critical {
-  border-color: rgba(220, 38, 38, 0.22);
-}
-.attn-card:hover,
-.attn-card:focus-visible,
-.attn-card.is-hi {
-  outline: none;
-  transform: translateX(2px);
-  background: #ffffff;
-  border-color: rgba(229, 161, 25, 0.56);
-  box-shadow:
-    0 4px 12px -3px rgba(229, 161, 25, 0.16),
-    0 0 0 1px rgba(229, 161, 25, 0.16);
-}
-.attn-card.is-failed:hover,
-.attn-card.is-critical:hover,
-.attn-card.is-failed:focus-visible,
-.attn-card.is-critical:focus-visible,
-.attn-card.is-failed.is-hi,
-.attn-card.is-critical.is-hi {
-  border-color: rgba(220, 38, 38, 0.48);
-  box-shadow:
-    0 4px 12px -3px rgba(220, 38, 38, 0.14),
-    0 0 0 1px rgba(220, 38, 38, 0.12);
-}
-@keyframes bat-attn-jump {
-  0% {
-    box-shadow:
-      0 0 0 0 rgba(229, 161, 25, 0.48),
-      0 4px 12px -3px rgba(229, 161, 25, 0.22);
-  }
-  50% {
-    box-shadow:
-      0 0 0 4px rgba(229, 161, 25, 0.26),
-      0 6px 16px -3px rgba(229, 161, 25, 0.28);
-  }
-  100% {
-    box-shadow:
-      0 4px 12px -3px rgba(229, 161, 25, 0.16),
-      0 0 0 1px rgba(229, 161, 25, 0.16);
-  }
-}
-.attn-card.is-jump-target {
-  animation: bat-attn-jump 0.52s var(--ease);
-}
-.attn-card-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.attn-st-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--gold);
-}
-.attn-card.is-failed .attn-st-dot,
-.attn-card.is-critical .attn-st-dot {
-  background: var(--bad);
-}
-.attn-card.is-ask .attn-st-dot {
-  background: var(--ok-dot);
-}
-.attn-card-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  font: 600 12px / 1.32 var(--sans);
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.attn-tag {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font: 600 10px / 1.45 var(--mono);
-  background: rgba(229, 161, 25, 0.14);
-  color: var(--gold-ink);
-}
-.attn-card.is-failed .attn-tag,
-.attn-card.is-critical .attn-tag {
-  background: rgba(220, 38, 38, 0.1);
-  color: var(--bad);
-}
-.attn-card-sub {
-  font: 500 11px / 1.42 var(--sans);
-  color: var(--ink-3);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.attn-card-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: rgba(17, 19, 24, 0.05);
-}
-.attn-card-bar > i {
-  display: block;
-  height: 100%;
-  background: var(--gold);
-}
-.canvas-stage.has-attn-lane {
-  --attn-lane-w: 252px;
-}
-@media (max-width: 1180px) {
-  .canvas-stage.has-attn-lane {
-    --attn-lane-w: 224px;
-  }
-}
-.canvas-stage.has-attn-lane .territory-viewport {
-  margin-left: var(--attn-lane-w, 252px);
-}
-.canvas-stage.has-attn-lane .canvas-top-bar {
-  left: calc(var(--attn-lane-w, 252px) + 14px);
-}
-.canvas-stage.has-attn-lane .triage-dock {
-  max-width: min(490px, 100%);
-}
-@media (max-width: 1040px) {
-  .canvas-stage.has-attn-lane .canvas-top-bar {
-    flex-direction: column;
-    justify-content: flex-start;
-  }
-  .canvas-stage.has-attn-lane .canvas-float-tr {
-    order: -1;
-    width: 100%;
-  }
-}
 @media (max-width: 880px) {
   .canvas-top-bar {
     flex-direction: column;
@@ -4574,14 +4336,12 @@ button.skydive-pill:not(:disabled):active {
   }
 }
 @media (max-width: 820px) {
-  .canvas-top-bar,
-  .canvas-stage.has-attn-lane .canvas-top-bar {
+  .canvas-top-bar {
     left: 12px;
     right: 12px;
   }
   .canvas-top-left,
-  .triage-dock,
-  .canvas-stage.has-attn-lane .triage-dock {
+  .triage-dock {
     width: 100%;
     max-width: 100%;
   }
@@ -4589,20 +4349,6 @@ button.skydive-pill:not(:disabled):active {
     width: 100%;
     max-width: 100%;
   }
-  .attn-swimlane {
-    top: 144px;
-  }
-}
-@media (max-width: 470px) {
-  .attn-swimlane {
-    top: 178px;
-  }
-}
-.canvas-stage.has-attn-lane .canvas-left-dock {
-  left: calc(var(--attn-lane-w, 252px) + 14px);
-}
-.canvas-stage.has-attn-lane .skydive-pill {
-  left: calc(50% + var(--attn-lane-w, 252px) / 2);
 }
 .canvas-stage:has(> #account-rail[hidden]) .canvas-left-dock,
 .canvas-stage:has(> #account-rail[hidden]) .skydive-pill,
@@ -4611,89 +4357,6 @@ button.skydive-pill:not(:disabled):active {
 }
 .canvas-stage:has(> #account-rail[hidden]) .canvas-minimap {
   bottom: 54px;
-}
-@media (max-width: 980px) {
-  .canvas-stage.has-attn-lane .skydive-pill .sk-kbd {
-    display: none;
-  }
-  .canvas-stage.has-attn-lane .skydive-pill .sk-label {
-    max-width: 124px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-}
-.t-ghost-slot {
-  cursor: pointer;
-  outline: none;
-  transition: opacity 0.18s var(--ease);
-}
-.t-ghost-box {
-  fill: rgba(238, 241, 246, 0.88);
-  stroke: rgba(100, 116, 139, 0.34);
-  stroke-width: 1.1;
-  stroke-dasharray: 4 3;
-  transition:
-    fill 0.16s var(--ease),
-    stroke 0.16s var(--ease);
-}
-.t-ghost-avatar {
-  filter: grayscale(0.85);
-  opacity: 0.72;
-  transition:
-    filter 0.16s var(--ease),
-    opacity 0.16s var(--ease);
-}
-.t-ghost-ic {
-  color: var(--ink-3);
-  opacity: 0.52;
-}
-.t-ghost-name {
-  font: 600 11.5px var(--sans);
-  fill: #475569;
-  transition: fill 0.16s var(--ease);
-}
-.t-ghost-lbl {
-  font: 500 8.9px var(--sans);
-  letter-spacing: -0.01em;
-  fill: #64748b;
-  opacity: 0.92;
-  transition:
-    fill 0.16s var(--ease),
-    opacity 0.16s var(--ease);
-}
-.t-ghost-slot:hover .t-ghost-box,
-.t-ghost-slot:focus-visible .t-ghost-box,
-.t-ghost-slot.is-hi .t-ghost-box {
-  fill: rgba(255, 250, 236, 0.86);
-  stroke: rgba(229, 161, 25, 0.62);
-}
-.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-box,
-.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-box,
-.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-box {
-  fill: rgba(254, 242, 242, 0.86);
-  stroke: rgba(220, 38, 38, 0.52);
-}
-.t-ghost-slot:hover .t-ghost-avatar,
-.t-ghost-slot:focus-visible .t-ghost-avatar,
-.t-ghost-slot.is-hi .t-ghost-avatar {
-  filter: grayscale(0.25);
-  opacity: 0.95;
-}
-.t-ghost-slot:hover .t-ghost-name,
-.t-ghost-slot:focus-visible .t-ghost-name,
-.t-ghost-slot.is-hi .t-ghost-name {
-  fill: var(--ink);
-}
-.t-ghost-slot:hover .t-ghost-lbl,
-.t-ghost-slot:focus-visible .t-ghost-lbl,
-.t-ghost-slot.is-hi .t-ghost-lbl {
-  fill: var(--gold-ink);
-  opacity: 1;
-}
-.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-lbl,
-.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-lbl,
-.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-lbl {
-  fill: var(--bad);
 }
 
 /* ── Empty-Line Canvas Card ── */
@@ -10586,7 +10249,6 @@ body.is-entry-mode #overview-toggle-btn,
 body.is-entry-mode #quick-dispatch-btn,
 body.is-entry-mode .canvas-stage .canvas-top-bar,
 body.is-entry-mode .canvas-float-tr,
-body.is-entry-mode #attention-swimlane,
 body.is-entry-mode #canvas-tools,
 body.is-entry-mode #skydive-pill,
 body.is-entry-mode #canvas-minimap,
@@ -14050,12 +13712,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: transparent;
   color: #fafaf8;
 }
-.t-ghost-slot.is-multi-sel .t-ghost-box {
-  fill: rgba(14, 165, 233, 0.12);
-  stroke: var(--blue);
-  stroke-width: 1.6;
-  stroke-dasharray: none;
-}
 .territory-viewport.is-dragging-node * {
   cursor: grabbing;
 }
@@ -14191,14 +13847,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .ov-vessel.tone-done .ov-pill-progress i {
   background: linear-gradient(90deg, #38bdf8, #10b981);
-}
-.attn-card.is-critical .attn-card-bar > i,
-.attn-card.is-failed .attn-card-bar > i,
-.attn-card .attn-card-bar.is-critical > i {
-  background: var(--bad);
-}
-.canvas-stage.has-attn-lane .account-rail {
-  padding-left: calc(var(--attn-lane-w, 252px) + 18px);
 }
 .drawer-pane-right > .drawer-result-sec,
 .drawer-pane-right > .tx-toolbar,
@@ -14440,7 +14088,6 @@ html[data-batolin-surface="overlay"] .undo-toast {
 body.is-constellation-mode #territory-viewport,
 body.is-constellation-mode .canvas-stage .canvas-top-bar,
 body.is-constellation-mode .canvas-float-tr,
-body.is-constellation-mode #attention-swimlane,
 body.is-constellation-mode #canvas-left-dock,
 body.is-constellation-mode #canvas-minimap,
 body.is-constellation-mode #zoom-hud,

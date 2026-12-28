@@ -149,9 +149,6 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 
-<!-- Needs-Attention Swimlane -->
-<div id="attention-swimlane" class="attn-swimlane" role="region" aria-label="Seats and proposals needing attention" hidden></div>
-
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom">
 <div id="territory-world" class="territory-world">

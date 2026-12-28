@@ -104,8 +104,6 @@ const TOOLTIP_STATE = new WeakMap();
  *   metaEl: HTMLElement,
  *   accountRailEl: HTMLElement,
  *   lineBadgesEl: HTMLElement,
- *   swimlaneEl?: HTMLElement | null,
- *   stageEl?: HTMLElement | null,
  *   clearFocusBtn: HTMLButtonElement,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
@@ -160,31 +158,9 @@ const TOOLTIP_STATE = new WeakMap();
  * @returns {import("./graph.js").TerritoryLayout}
  */
 export function renderTerritoryCanvas(ctx) {
-  const {
-    doc,
-    graphHost,
-    viewportEl,
-    minimapEl,
-    tooltipEl,
-    metaEl,
-    accountRailEl,
-    lineBadgesEl,
-    swimlaneEl = null,
-    stageEl = null,
-  } = ctx;
+  const { doc, graphHost, viewportEl, minimapEl, tooltipEl, metaEl, accountRailEl, lineBadgesEl } =
+    ctx;
   const isPerm = ctx.lens === "perm";
-
-  /**
-   * Ensures the legacy `#attention-swimlane` slot stays hidden so seats remain in place on the board.
-   * @param {import("./graph.js").TerritoryLayout} _lay
-   */
-  const syncAttentionSwimlane = (_lay) => {
-    if (swimlaneEl !== null) {
-      swimlaneEl.hidden = true;
-      swimlaneEl.replaceChildren();
-    }
-    stageEl?.classList.remove("has-attn-lane");
-  };
 
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const allObjs = [...ctx.objects.values()];
@@ -480,7 +456,6 @@ export function renderTerritoryCanvas(ctx) {
   const hit = TERRITORY_RENDER_CACHE.get(graphHost);
   if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
     hit.ctxRef.current = ctx;
-    syncAttentionSwimlane(hit.lay);
     syncHudChrome(hit.lay, hit.ctxRef);
     ctx.clearFocusBtn.hidden =
       ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
@@ -822,7 +797,7 @@ export function renderTerritoryCanvas(ctx) {
         let maxY = Number.NEGATIVE_INFINITY;
         const sel = live().selectedNodes;
         for (const n of nextLay.nodes) {
-          if (n.elevated || !sel.has(n.name)) continue;
+          if (!sel.has(n.name)) continue;
           minX = Math.min(minX, n.x);
           minY = Math.min(minY, n.y);
           maxX = Math.max(maxX, n.x + n.w);
@@ -1034,10 +1009,8 @@ export function renderTerritoryCanvas(ctx) {
           if (dragged) {
             live().onInteractionChange(false);
             const finalLay = mountLiveSvg([]);
-            const finalSig = buildCanvasSig(live());
-            if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = finalSig;
             TERRITORY_RENDER_CACHE.set(graphHost, {
-              sig: finalSig,
+              sig: buildCanvasSig(live()),
               lay: finalLay,
               ctxRef,
             });
@@ -1962,7 +1935,6 @@ export function renderTerritoryCanvas(ctx) {
 
     // 10. Hub Command Core (Octagonal Nucleus) & Seat Pods (Tactile Capsules)
     for (const n of lay.nodes) {
-      if (n.elevated && !isPerm) continue;
       const st = stateClass(n.obj["state"]);
       const isSel = ctx.selectedSeat === n.name;
       const isMulti = ctx.selectedNodes.has(n.name);
@@ -2012,7 +1984,6 @@ export function renderTerritoryCanvas(ctx) {
           "t-node",
           `st-${st}`,
           n.isHub ? "is-hub" : "",
-          n.elevated ? "is-elevated" : "",
           n.isBlackbox ? "is-blackbox" : "",
           isEphemeral ? "is-ephemeral" : "",
           rb !== null ? "is-reply-blocked" : "",
@@ -2731,31 +2702,21 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(port);
       }
 
-      if (n.elevated) {
-        ng.addEventListener("click", (ev) => {
-          if (ev.target instanceof Element && ev.target.closest(".t-port") !== null) return;
-          ev.stopPropagation();
+      bindDraggable(ng, {
+        offsetKey: n.name,
+        multiSelectable: true,
+        leadBox: n,
+        ...(!n.isHub && !n.isForeign ? { seatName: n.name } : {}),
+        onClick: (upEv) => {
           hideTip();
-          if (isPerm) live().onSelectPermActor(n.name);
+          if (isPerm) {
+            live().onSelectPermActor(n.name);
+            return;
+          }
+          if (upEv.shiftKey) live().onToggleNodeSelect(n.name);
           else live().onSelectSeat(n.name);
-        });
-      } else {
-        bindDraggable(ng, {
-          offsetKey: n.name,
-          multiSelectable: true,
-          leadBox: n,
-          ...(!n.isHub && !n.isForeign ? { seatName: n.name } : {}),
-          onClick: (upEv) => {
-            hideTip();
-            if (isPerm) {
-              live().onSelectPermActor(n.name);
-              return;
-            }
-            if (upEv.shiftKey) live().onToggleNodeSelect(n.name);
-            else live().onSelectSeat(n.name);
-          },
-        });
-      }
+        },
+      });
 
       let nodeTipHead = "";
       let nodeTipSub = "";
@@ -2815,18 +2776,11 @@ export function renderTerritoryCanvas(ctx) {
       let maxX = Number.NEGATIVE_INFINITY;
       let maxY = Number.NEGATIVE_INFINITY;
       for (const n of lay.nodes) {
-        if (n.elevated || !ctx.selectedNodes.has(n.name)) continue;
+        if (!ctx.selectedNodes.has(n.name)) continue;
         minX = Math.min(minX, n.x);
         minY = Math.min(minY, n.y);
         maxX = Math.max(maxX, n.x + n.w);
         maxY = Math.max(maxY, n.y + n.h);
-      }
-      for (const gh of lay.attentionGhosts) {
-        if (!ctx.selectedNodes.has(gh.seat)) continue;
-        minX = Math.min(minX, gh.x);
-        minY = Math.min(minY, gh.y);
-        maxX = Math.max(maxX, gh.x + gh.w);
-        maxY = Math.max(maxY, gh.y + gh.h);
       }
       for (const s of lay.sources) {
         if (!ctx.selectedNodes.has(`src:${s.name}`)) continue;
@@ -2918,9 +2872,7 @@ export function renderTerritoryCanvas(ctx) {
   };
 
   const lay = mountLiveSvg([]);
-  syncAttentionSwimlane(lay);
   syncHudChrome(lay, ctxRef);
-  if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = sig;
   TERRITORY_RENDER_CACHE.set(graphHost, { sig, lay, ctxRef });
   return lay;
 }
