@@ -22496,6 +22496,81 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .map((n) => n.textContent)
           .join(" ");
         assert.match(reversePiText, /Isolated · @alice-desk ✕ @bob-qa/);
+
+        // #5 (#1112 @xihera review): neither `user: null` (#1134) nor an absent `user` (older local
+        // process) on an off-computer seat is taken for `me`; only seats of this computer are mine without it.
+        const mixedLegacyAndNullSeats = new Map<string, Record<string, unknown>>([
+          ["local-null", { seat: "local-null", user: null, state: "idle", instance: "i1" }],
+          ["local-legacy", { seat: "local-legacy", state: "working", instance: "i2" }],
+          [
+            "remote-null",
+            {
+              seat: "remote-null",
+              user: null,
+              device_name: null,
+              remote_reason: null,
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "remote-legacy",
+            {
+              seat: "remote-legacy",
+              device_name: "mystery-box",
+              remote_reason: null,
+              account: "~/.claude-secret",
+              state: "working",
+              instance: "i4",
+              signals: { quota_level: "at" },
+            },
+          ],
+        ]);
+        renderCanvas(
+          rulesClosed,
+          mixedLegacyAndNullSeats,
+          "lan:joseph",
+          "owner",
+          "r-1101-legacy-null",
+        );
+        const badges = dom.findAll(dom.el("line-badges"), (n) => n.className.includes("lb-chip"));
+        assert.equal(
+          badges.some((b) => b.title.includes("devices")),
+          false,
+          "off-computer seats without user===me must not inflate own device count badge",
+        );
+        const collabChip = badges.find((b) => b.title.includes("collaborators"));
+        assert.equal(
+          collabChip?.title,
+          "2 collaborators (isolated + open gates)",
+          "me + unknown off-computer seats must count as 2 parties, never collapsed into me",
+        );
+        const railText = dom
+          .findAll(dom.el("account-rail"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(
+          railText.includes("claude-secret"),
+          false,
+          "off-computer seats without user===me must not leak accounts into own #account-rail",
+        );
+        const legacyProbe = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesClosed,
+          objects: mixedLegacyAndNullSeats,
+          me: "lan:joseph",
+          localDevice: "joseph-mac",
+          lineRole: "owner",
+          actor: "local-null",
+          dryTarget: "remote-legacy",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(legacyProbe.verdict, "deny");
       } finally {
         dom.restore();
       }

@@ -104,6 +104,7 @@ import {
   recipient,
   relations,
   resolveLineOwner,
+  resolveSeatUser,
   rootOf,
   STALE_QUIET_MIN,
   seatAttentionKey,
@@ -1025,10 +1026,11 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
     // 2. Scale multi-device: pools fold >=4 normal wildcard seats while abnormal seat pops out
     const scaleObjs = [
-      { seat: "dispatch", state: "idle", instance: {} },
-      { seat: "ops", device_name: "linux-box", state: "blocked", instance: {} },
+      { seat: "dispatch", user: "alice", state: "idle", instance: {} },
+      { seat: "ops", user: "alice", device_name: "linux-box", state: "blocked", instance: {} },
       ...Array.from({ length: 6 }, (_, i) => ({
         seat: `worker-${i + 1}`,
+        user: "alice",
         device_name: "linux-box",
         state: i < 4 ? "working" : "idle",
         instance: {},
@@ -1183,11 +1185,11 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
     // 6. Dragging enclosures, child seats (auto-hugging), and sources keeps siblings & viewBox stable
     const multiObjs = [
-      { seat: "orch", state: "idle", instance: {} },
+      { seat: "orch", user: "alice", state: "idle", instance: {} },
       { seat: "feishu", state: "connected" },
-      { seat: "ui", state: "working", instance: {} },
-      { seat: "build", device_name: "linux-box", state: "working", instance: {} },
-      { seat: "bench", device_name: "linux-box", state: "idle", instance: {} },
+      { seat: "ui", user: "alice", state: "working", instance: {} },
+      { seat: "build", user: "alice", device_name: "linux-box", state: "working", instance: {} },
+      { seat: "bench", user: "alice", device_name: "linux-box", state: "idle", instance: {} },
     ];
     const baseMulti = territoryLayout({
       objects: multiObjs,
@@ -1301,6 +1303,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             "orch",
             {
               seat: "orch",
+              user: "alice",
               device_name: "dev-desktop",
               account: "~/.claude-work",
               state: "working",
@@ -1312,6 +1315,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             "build",
             {
               seat: "build",
+              user: "alice",
               device_name: "linux-box",
               account: "~/.codex",
               state: "working",
@@ -4204,5 +4208,140 @@ describe("§4.15 & §6.2 cross-user openGates and evaluatePermissions (#1101)", 
     );
     assert.deepEqual(checked.problems, []);
     assert.ok(checked.rules !== null);
+  });
+
+  it("never takes user: null or an absent user (older local process) for mine unless the seat is on this computer (#1100, #1112)", () => {
+    const ME = "lan:joseph";
+    const LOCAL = "joseph-mac";
+
+    const localOmitted = { seat: "here-legacy", state: "idle", instance: "1.1" };
+    const localNull = { seat: "here-null", user: null, state: "idle", instance: "1.2" };
+    const localExplicitDevice = {
+      seat: "here-named",
+      user: null,
+      device_name: LOCAL,
+      state: "idle",
+      instance: "1.3",
+    };
+    const remoteNullUnnamed = {
+      seat: "ext-null",
+      user: null,
+      device_name: null,
+      remote_reason: null,
+      state: "idle",
+      instance: "2.1",
+    };
+    const remoteOmittedUnnamed = {
+      seat: "ext-legacy",
+      device_name: null,
+      remote_reason: null,
+      state: "working",
+      instance: "3.1",
+    };
+    const remoteOmittedOtherDev = {
+      seat: "ext-box",
+      device_name: "other-box",
+      remote_reason: null,
+      account: "secret@other",
+      state: "working",
+      instance: "4.1",
+      signals: { quota_level: "at" },
+    };
+
+    // 1. resolveSeatUser: only seats on this computer default to `me` without a `user` string
+    assert.equal(resolveSeatUser(localOmitted, ME, LOCAL), ME);
+    assert.equal(resolveSeatUser(localNull, ME, LOCAL), ME);
+    assert.equal(resolveSeatUser(localExplicitDevice, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteNullUnnamed, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteOmittedUnnamed, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteOmittedOtherDev, ME, LOCAL), ME);
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["here-legacy", localOmitted],
+      ["here-null", localNull],
+      ["here-named", localExplicitDevice],
+      ["ext-null", remoteNullUnnamed],
+      ["ext-legacy", remoteOmittedUnnamed],
+      ["ext-box", remoteOmittedOtherDev],
+    ]);
+
+    // 2. territoryLayout: all 3 local seats stay in own left zone; all 3 off-computer seats go to right "unknown" zone
+    const lay = territoryLayout({
+      objects: [...states.values()],
+      rules: { version: 3 },
+      localDevice: LOCAL,
+      me: ME,
+      width: 1100,
+    });
+    assert.equal(lay.team, true);
+    const foreignZone = lay.zones.find((z) => z.isForeign);
+    assert.equal(foreignZone?.user, "unknown");
+    assert.equal(foreignZone?.seatCount, 3);
+    for (const ownName of ["here-legacy", "here-null", "here-named"]) {
+      assert.equal(lay.nodes.find((n) => n.name === ownName)?.isForeign, false, ownName);
+    }
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      assert.equal(lay.nodes.find((n) => n.name === extName)?.isForeign, true, extName);
+    }
+
+    // 3. evaluatePermissions: person & local seat cannot manage or message unknown off-computer seats without `open`
+    const personPerm = evaluatePermissions({ version: 3 }, states, ME, "__person__", {
+      localDevice: LOCAL,
+    });
+    assert.equal(personPerm.outgoing.get("here-legacy")?.effect, "allow");
+    assert.equal(personPerm.outgoing.get("here-null")?.effect, "allow");
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      const rel = personPerm.outgoing.get(extName);
+      assert.equal(rel?.boundary, "cross_user", extName);
+      assert.equal(rel?.canManage, false, extName);
+      assert.equal(rel?.effect, "isolated", extName);
+    }
+    const seatPerm = evaluatePermissions({ version: 3 }, states, ME, "here-null", {
+      localDevice: LOCAL,
+    });
+    assert.equal(seatPerm.outgoing.get("here-legacy")?.effect, "allow");
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      assert.equal(seatPerm.outgoing.get(extName)?.effect, "isolated", extName);
+    }
+
+    // 4. activeFlowEdges & subtreeImpact: messages to unknown off-computer seats are `cross_user` and `foreignSeats`
+    const rawMsgs = [
+      msg({
+        id: "m-ext-1",
+        ts: "2026-12-28T10:00:00Z",
+        subject: "seat.ext-legacy",
+        from: seat("here-null"),
+        body: "ping legacy remote",
+      }),
+      msg({
+        id: "m-ext-2",
+        ts: "2026-12-28T10:01:00Z",
+        subject: "seat.ext-null",
+        from: seat("here-legacy"),
+        body: "ping null remote",
+      }),
+    ];
+    const ths = buildThreads(rawMsgs, states);
+    const flows = activeFlowEdges(rawMsgs, ths, null, states, ME, LOCAL);
+    assert.equal(flows.find((f) => f.id === "here-null->ext-legacy")?.boundary, "cross_user");
+    assert.equal(flows.find((f) => f.id === "here-legacy->ext-null")?.boundary, "cross_user");
+    const imp = subtreeImpact("m-ext-1", ths, states, ME, LOCAL);
+    assert.deepEqual(imp.foreignSeats, ["ext-legacy"]);
+    assert.deepEqual(imp.workingSeats, []);
+
+    // 5. sharedResourceGraph & accountQuotaPools: off-computer unknown/legacy seats never leak into own devices or quotas
+    const res = sharedResourceGraph([{ line: "shared", objects: states }], LOCAL, ME);
+    assert.deepEqual(
+      res.devices.map((d) => d.label),
+      [LOCAL],
+      "must not merge other-box without user===me into own devices",
+    );
+    assert.deepEqual(res.quotas, [], "must not merge off-computer unknown seat accounts");
+    const pools = accountQuotaPools(states.values(), ME, [], Date.now(), LOCAL);
+    assert.deepEqual(
+      pools.map((p) => p.seats),
+      [["here-legacy", "here-null", "here-named"]],
+      "only local own seats enter accountQuotaPools; off-computer unknown/legacy seats are excluded",
+    );
   });
 });

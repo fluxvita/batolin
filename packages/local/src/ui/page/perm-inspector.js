@@ -16,6 +16,7 @@ import { dryRunDispatch, evaluatePermissions } from "./threads.js";
  *   rules: Record<string, unknown> | null,
  *   objects: Map<string, Record<string, unknown>>,
  *   me: string,
+ *   localDevice?: string | null,
  *   lineRole?: "owner" | "collaborator" | "unknown",
  *   actor: string,
  *   dryTarget: string,
@@ -61,8 +62,10 @@ export function renderPermissionInspector(ctx) {
   } else {
     el.classList.add("is-open");
   }
-  const ruleOpts =
-    ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {};
+  const ruleOpts = {
+    localDevice: ctx.localDevice ?? null,
+    ...(ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {}),
+  };
   const mat = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.actor, ruleOpts);
   const allSeats = [...ctx.objects.values()]
     .filter((o) => "instance" in o)

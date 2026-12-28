@@ -18,9 +18,12 @@ import {
   context,
   floorSubHundredPercent,
   isSeat,
+  isSeatOnThisComputer,
   normalizePriority,
   seatQuestion,
 } from "./graph.js";
+
+export { isSeatOnThisComputer };
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -1971,17 +1974,23 @@ function resolveSeatAccount(o, localAccounts) {
  * @param {string} me current operator user name
  * @param {readonly Record<string, unknown>[]} [localAccounts]
  * @param {number} [nowMs]
+ * @param {string | null} [localDevice]
  * @returns {AccountPool[]}
  */
-export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.now()) {
+export function accountQuotaPools(
+  objects,
+  me,
+  localAccounts = [],
+  nowMs = Date.now(),
+  localDevice = null,
+) {
   /** @type {Map<string, AccountPool>} */
   const pools = new Map();
   const levelRank = { ok: 0, near: 1, at: 2 };
   for (const o of objects) {
     if (!isSeat(o)) continue;
-    const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : null;
-    // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
-    if (owner !== null && owner !== me) continue;
+    // Never reveal or aggregate foreign or unknown off-computer seats' accounts (§6.2, #1100).
+    if (!isOwnSeat(o, me, localDevice)) continue;
     const { host, label, preferredLabel, accountPath, key, matchedRec } = resolveSeatAccount(
       o,
       localAccounts,
@@ -2093,21 +2102,35 @@ function formatRuleNameList(rawMatch) {
 }
 
 /**
- * Resolves the user identifier a seat state object belongs to (spec §4.14 `user`).
- * Off-device seats with `user: null` and `device_name: null` have an unknown owner and are never
- * treated as the viewer's own.
- * @param {Record<string, unknown> | undefined} seatObj
+ * Resolves the user identifier a seat state object belongs to (spec §4.13, §4.14 `user`).
+ * Neither `user: null` nor an absent `user` (from an older local process) may be taken for `me`
+ * unless the seat is on this computer.
+ * @param {Record<string, unknown> | null | undefined} seatObj
  * @param {string} me
+ * @param {string | null | undefined} [localDevice]
  * @returns {string}
  */
-export function resolveSeatUser(seatObj, me) {
-  if (seatObj === undefined) return me;
+export function resolveSeatUser(seatObj, me, localDevice = null) {
+  if (seatObj === null || seatObj === undefined) return me;
   const u = seatObj["user"];
   if (typeof u === "string" && u !== "") return u;
-  if (u === null && ("remote_reason" in seatObj || seatObj["device_name"] === null)) {
-    return `\0unknown:${String(seatObj["seat"] ?? "")}`;
+  if (isSeatOnThisComputer(seatObj, localDevice)) return me;
+  return `\0unknown:${String(seatObj["seat"] ?? "")}`;
+}
+
+/**
+ * Whether `seatObj` belongs to `me` (`user === me`, or lacking a `user` string while residing on
+ * this computer).
+ * @param {Record<string, unknown> | null | undefined} seatObj
+ * @param {string} me
+ * @param {string | null | undefined} [localDevice]
+ * @returns {boolean}
+ */
+export function isOwnSeat(seatObj, me, localDevice = null) {
+  if (typeof me === "string" && me !== "") {
+    return resolveSeatUser(seatObj, me, localDevice) === me;
   }
-  return me;
+  return isSeatOnThisComputer(seatObj, localDevice);
 }
 
 /**
@@ -2115,7 +2138,7 @@ export function resolveSeatUser(seatObj, me) {
  * means the line's owner (not the viewer) and explicit `user` values in `grants` / `open` always
  * name collaborators.
  *
- * @typedef {{ owner?: string | null, role?: "owner" | "collaborator" | "unknown" }} RuleContextOptions
+ * @typedef {{ owner?: string | null, role?: "owner" | "collaborator" | "unknown", localDevice?: string | null }} RuleContextOptions
  * @param {Record<string, unknown> | null} rules
  * @param {readonly Record<string, unknown>[]} seats
  * @param {string} me
@@ -2123,6 +2146,7 @@ export function resolveSeatUser(seatObj, me) {
  * @returns {string}
  */
 export function resolveLineOwner(rules, seats, me, opts = {}) {
+  const localDev = opts.localDevice ?? null;
   if (typeof opts.owner === "string" && opts.owner !== "") return opts.owner;
   if (opts.role === "owner" && me !== "") return me;
 
@@ -2161,7 +2185,7 @@ export function resolveLineOwner(rules, seats, me, opts = {}) {
       if (side.user !== undefined && side.user !== null) continue;
       for (const s of seats) {
         if (!matchesRuleNameList(side.match, String(s["seat"] ?? ""))) continue;
-        const u = resolveSeatUser(s, me);
+        const u = resolveSeatUser(s, me, localDev);
         if (isEligibleOwner(u)) return u;
       }
     }
@@ -2172,7 +2196,7 @@ export function resolveLineOwner(rules, seats, me, opts = {}) {
   if (typeof starHub === "string" && starHub !== "") {
     const hubSeat = seats.find((s) => String(s["seat"] ?? "") === starHub);
     if (hubSeat !== undefined) {
-      const u = resolveSeatUser(hubSeat, me);
+      const u = resolveSeatUser(hubSeat, me, localDev);
       if (isEligibleOwner(u)) return u;
     }
   }
@@ -2181,7 +2205,7 @@ export function resolveLineOwner(rules, seats, me, opts = {}) {
   /** @type {string[]} */
   const candidates = [];
   for (const s of seats) {
-    const u = resolveSeatUser(s, me);
+    const u = resolveSeatUser(s, me, localDev);
     if (isEligibleOwner(u) && !candidates.includes(u)) candidates.push(u);
   }
   if (!collaboratorUsers.has(me) && opts.role !== "collaborator") {
@@ -2206,10 +2230,11 @@ export function resolveLineOwner(rules, seats, me, opts = {}) {
  */
 export function openGates(rules, objects, me, opts = {}) {
   const seats = [...objects].filter(isSeat);
+  const localDev = opts.localDevice ?? null;
   /** @type {Map<string, string[]>} */
   const byUser = new Map();
   for (const s of seats) {
-    const u = resolveSeatUser(s, me);
+    const u = resolveSeatUser(s, me, localDev);
     const list = byUser.get(u) ?? [];
     list.push(String(s["seat"]));
     byUser.set(u, list);
@@ -2287,9 +2312,10 @@ export function openGates(rules, objects, me, opts = {}) {
  * @param {Map<string, Thread>} threads
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
+ * @param {string | null} [localDevice]
  * @returns {SubtreeImpact}
  */
-export function subtreeImpact(rootId, threads, states, me) {
+export function subtreeImpact(rootId, threads, states, me, localDevice = null) {
   const root = threads.get(rootId);
   if (root === undefined) {
     return {
@@ -2313,8 +2339,7 @@ export function subtreeImpact(rootId, threads, states, me) {
     for (const name of th.assignees) {
       const o = states.get(name);
       if (o === undefined) continue;
-      const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
-      if (owner !== me) {
+      if (!isOwnSeat(o, me, localDevice)) {
         foreign.add(name);
         continue;
       }
@@ -2389,10 +2414,8 @@ export function activeFlowEdges(
   }
 
   /** @param {string} name */
-  const userOf = (name) => {
-    const u = states.get(name)?.["user"];
-    return typeof u === "string" && u !== "" ? u : me;
-  };
+  const userOf = (name) =>
+    name === PERSON ? me : resolveSeatUser(states.get(name), me, localDevice);
   /** @param {string} name */
   const devOf = (name) => {
     const d = states.get(name)?.["device_name"];
@@ -2676,11 +2699,13 @@ function deliverRank(d) {
  */
 export function evaluatePermissions(rules, states, me, actor, opts = {}) {
   const isPerson = actor === "__person__";
+  const localDev = opts.localDevice ?? null;
   const allSeats = [...states.values()].filter(isSeat);
   const lineOwner = resolveLineOwner(rules, allSeats, me, opts);
   const star = /** @type {{ hub?: unknown } | undefined} */ (rules?.["star"]);
   const hubName = typeof star?.hub === "string" && star.hub !== "" ? star.hub : null;
-  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) => resolveSeatUser(o, me);
+  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) =>
+    resolveSeatUser(o, me, localDev);
   const actorObj = isPerson ? undefined : states.get(actor);
   const actorUser = isPerson ? me : userOf(actorObj);
 
@@ -3220,8 +3245,7 @@ export function sharedResourceGraph(
   for (const snap of lineSnapshots) {
     for (const o of snap.objects.values()) {
       if (!isSeat(o)) continue;
-      const user = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
-      if (user !== me) continue; // Strict §6.2: never expose collaborator hardware or credentials!
+      if (!isOwnSeat(o, me, localDevice)) continue; // Strict §6.2: never expose collaborator or unknown remote hardware/credentials!
 
       const st = String(o["state"] ?? "");
       const working = st === "working" || st === "running" ? 1 : 0;
@@ -3692,8 +3716,7 @@ export function wildcardPrefixesByDevice(pools, objects = [], opts = {}) {
     if (o === null || typeof o !== "object" || !("instance" in o)) continue;
     const seat = typeof o["seat"] === "string" ? o["seat"] : "";
     if (!isValidSeatName(seat)) continue;
-    const seatUser = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
-    if (me !== null && seatUser !== null && seatUser !== me) continue;
+    if (me !== null && !isOwnSeat(o, me, localDev)) continue;
     const dev = typeof o["device_name"] === "string" ? o["device_name"] : "";
     if (dev === "" || (localDev !== null && dev === localDev)) continue;
     remoteSeats.push({ seat, deviceName: dev });

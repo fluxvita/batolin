@@ -61,7 +61,9 @@ import {
   descendants,
   evaluatePermissions,
   formatWildcardTagTitle,
+  isOwnSeat,
   openGates,
+  resolveSeatUser,
   rootOf,
 } from "./threads.js";
 
@@ -166,8 +168,10 @@ export function renderTerritoryCanvas(ctx) {
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
-  const ruleOpts =
-    ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {};
+  const ruleOpts = {
+    localDevice: ctx.localDevice,
+    ...(ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {}),
+  };
   const gates = openGates(ctx.rules, allObjs, ctx.me, ruleOpts);
   const flowEdges = activeFlowEdges(
     ctx.messages.values(),
@@ -178,7 +182,13 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
     { sent: ctx.sent ?? [] },
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
+  const acctPools = accountQuotaPools(
+    allObjs,
+    ctx.me,
+    ctx.localAccounts,
+    undefined,
+    ctx.localDevice,
+  );
 
   /**
    * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
@@ -260,7 +270,15 @@ export function renderTerritoryCanvas(ctx) {
       )
       .join(";");
     const curPools =
-      c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
+      c === ctx
+        ? acctPools
+        : accountQuotaPools(
+            [...c.objects.values()],
+            c.me,
+            c.localAccounts,
+            undefined,
+            c.localDevice,
+          );
     const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
     const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
     return [
@@ -324,8 +342,12 @@ export function renderTerritoryCanvas(ctx) {
 
     const ownDevCount = new Set(
       seats
-        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+        .filter((s) => isOwnSeat(s, ctx.me, ctx.localDevice))
+        .map((s) =>
+          typeof s["device_name"] === "string" && s["device_name"] !== ""
+            ? s["device_name"]
+            : ctx.localDevice,
+        ),
     ).size;
     if (ownDevCount > 1) {
       const dc = doc.createElement("span");
@@ -335,7 +357,12 @@ export function renderTerritoryCanvas(ctx) {
       lineBadgesEl.append(dc);
     }
     if (curLay.team) {
-      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+      const uCount = new Set(
+        seats.map((s) => {
+          const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
+          return u.startsWith("\0") ? "\0unknown" : u;
+        }),
+      ).size;
       const uc = doc.createElement("span");
       uc.className = "lb-chip";
       uc.title = `${uCount} collaborators (isolated + open gates)`;

@@ -120,6 +120,7 @@ function knownCtx(usedPercent: number, windowTokens = 200_000): Obj {
 function seat(name: string, o: Obj = {}): Obj {
   return {
     seat: name,
+    user: ME,
     state: "idle",
     host: "claude-code",
     account: "~/.claude",

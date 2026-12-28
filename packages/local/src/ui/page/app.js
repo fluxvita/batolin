@@ -122,6 +122,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  resolveSeatUser,
   STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -2999,10 +3000,12 @@ function startBrowserApp() {
       }
 
       const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
-      const activeRuleOpts =
-        activeLineRole === "owner" || activeLineRole === "collaborator"
+      const activeRuleOpts = {
+        localDevice: page.localDevice,
+        ...(activeLineRole === "owner" || activeLineRole === "collaborator"
           ? { role: activeLineRole }
-          : {};
+          : {}),
+      };
 
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
@@ -3015,9 +3018,7 @@ function startBrowserApp() {
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
           const users = new Set(
-            seats
-              .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
-              .filter((u) => u !== ""),
+            seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
@@ -3189,6 +3190,7 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          localDevice: page.localDevice,
           lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,

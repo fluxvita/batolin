@@ -54,6 +54,24 @@ export function isSeat(o) {
 }
 
 /**
+ * Whether `seatObj` is a seat of this computer (spec §4.13, §4.14): no `remote_reason`,
+ * `device_name` not `null`, and either no `device_name` or `device_name === localDevice`.
+ * @param {Record<string, unknown> | null | undefined} seatObj
+ * @param {string | null | undefined} [localDevice]
+ * @returns {boolean}
+ */
+export function isSeatOnThisComputer(seatObj, localDevice = null) {
+  if (seatObj === null || seatObj === undefined || typeof seatObj !== "object") return false;
+  if ("remote_reason" in seatObj && seatObj["remote_reason"] !== undefined) return false;
+  const dev = seatObj["device_name"];
+  if (dev === null) return false;
+  if (typeof dev === "string" && dev !== "") {
+    return typeof localDevice === "string" && localDevice !== "" && dev === localDevice;
+  }
+  return true;
+}
+
+/**
  * Returns true if the seat is marked archived (`signals.archived === true`).
  * @param {StateObject | null | undefined} obj
  * @returns {boolean}
@@ -2006,8 +2024,7 @@ export function territoryLayout(opts) {
   const userOf = (/** @type {StateObject} */ o) => {
     const u = str(o["user"]);
     if (u !== null) return u;
-    if (o["user"] === null && ("remote_reason" in o || o["device_name"] === null)) return "unknown";
-    return me;
+    return isSeatOnThisComputer(o, opts.localDevice) ? me : "unknown";
   };
   const users = new Set(seats.map(userOf));
   const team = users.size > 1;
