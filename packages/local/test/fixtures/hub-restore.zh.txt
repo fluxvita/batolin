@@ -1,5 +1,5 @@
 # box lost: every question, then given up at the last
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -38,7 +38,7 @@
 batolin: 什么都没有变
 
 # the old hub said to be gone, and nobody removed since
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -63,7 +63,7 @@ batolin: 什么都没有变
 batolin: 什么都没有变
 
 # the old hub runs, and is not in other hands
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -87,7 +87,7 @@ batolin: 中枢还在，在 https://192.0.2.7:7443：不用恢复
 它在别人手里：带 --old-hub-taken
 
 # the old hub runs, in other hands
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -111,7 +111,7 @@ batolin: 中枢还在，在 https://192.0.2.7:7443：不用恢复
 batolin: 什么都没有变
 
 # another made with its key, theirs
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -131,7 +131,7 @@ batolin: 这个网络已经有中枢了：什么都没有变
 别的电脑会跟着它。要搬到这台来：在那边执行 batolin hub handover <this device>
 
 # another made with its key, not theirs
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -161,7 +161,7 @@ batolin: 这台电脑在另一个中枢里（https://192.0.2.7:7443）
 换到备份的那个网络里的电脑，或者哪个中枢都没加入的电脑上恢复
 
 # a clock behind the backup
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉
@@ -177,7 +177,7 @@ batolin: 这台电脑在另一个中枢里（https://192.0.2.7:7443）
 batolin: 什么都没有变
 
 # an address this computer has not
-这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 julian，4 台电脑，1 条 line。
+这是网络 <network> 的备份，2026-12-26 10:05 由 batolin <version> 做的：管理员 joseph，4 台电脑，1 条 line。
 网络会回到那个时候。之后的改动都不在里面，要重新做：
 - 吊销过的电脑、移除过的人、收紧过的规则：都回到改之前，要再做一次
 - 删掉过的账号：它和它的电脑又都有效。问到时说出来（或者用 --removed-user），中枢启动之前就会再删掉

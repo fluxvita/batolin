@@ -19,7 +19,7 @@ describe("device join without --lan, to a LAN hub (5.11)", () => {
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--passphrase-file",
       box.passFile,
       "--same-user",

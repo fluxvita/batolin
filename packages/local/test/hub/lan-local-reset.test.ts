@@ -26,7 +26,7 @@ function newJwk() {
   };
 }
 
-/** The notices recorded for julian (the administrator), as kept. */
+/** The notices recorded for joseph (the administrator), as kept. */
 function recordedFor(
   db: ReturnType<Awaited<ReturnType<typeof rig>>["reopen"]>,
 ): Record<string, unknown>[] {
@@ -34,19 +34,19 @@ function recordedFor(
     db
       .prepare(
         `SELECT n.event FROM user_notices n JOIN lan_accounts a ON a.user_id = n.user_id
-         WHERE a.name = 'julian' ORDER BY n.id`,
+         WHERE a.name = 'joseph' ORDER BY n.id`,
       )
       .all() as { event: string }[]
   ).map((r) => JSON.parse(r.event) as Record<string, unknown>);
 }
 
-/** The notices recorded for julian (the administrator), their events in order. */
+/** The notices recorded for joseph (the administrator), their events in order. */
 function noticesOf(db: ReturnType<Awaited<ReturnType<typeof rig>>["reopen"]>): string[] {
   return (
     db
       .prepare(
         `SELECT n.event FROM user_notices n JOIN lan_accounts a ON a.user_id = n.user_id
-         WHERE a.name = 'julian' ORDER BY n.id`,
+         WHERE a.name = 'joseph' ORDER BY n.id`,
       )
       .all() as { event: string }[]
   ).map((r) => (JSON.parse(r.event) as { event: string }).event);
@@ -61,7 +61,7 @@ describe("the administrator's confirm key reset on the hub's machine (5.11)", ()
     const before = noticesOf(r.reopen()).length;
     const k = newJwk();
     const answer = await userResetViaHub(r.dir, {
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: k.jwk,
     });
@@ -123,12 +123,12 @@ describe("the administrator's confirm key reset on the hub's machine (5.11)", ()
       ["no such account", { name: "nobody", device_id: r.members.admin.device.id }, "not_admin"],
       [
         "another account's device",
-        { name: "julian", device_id: r.members.other.device.id },
+        { name: "joseph", device_id: r.members.other.device.id },
         "not_their_device",
       ],
       [
         "not connected",
-        { name: "julian", device_id: r.members.spare.device.id },
+        { name: "joseph", device_id: r.members.spare.device.id },
         "not_on_this_machine",
       ],
     ] as const) {
@@ -151,7 +151,7 @@ describe("the reset route's guard", () => {
     await r.connect(r.members.admin);
     const k = newJwk();
     const payload = JSON.stringify({
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: k.jwk,
     });
@@ -279,7 +279,7 @@ describe("the reset: where the device and the request come from (#196's review)"
     await r.connect(r.members.admin);
     const before = currentConfirmKey(r.reopen(), r.members.admin.device.id)?.thumbprint;
     const answer = await userResetViaHub(r.dir, {
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: newJwk().jwk,
     });
@@ -293,7 +293,7 @@ describe("the reset: where the device and the request come from (#196's review)"
     const r = await rig(t);
     await r.connect(r.members.admin, { localAddress: "127.0.0.2" });
     const answer = await userResetViaHub(r.dir, {
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: newJwk().jwk,
     });
@@ -306,7 +306,7 @@ describe("the reset: where the device and the request come from (#196's review)"
     const r = await rig(t, { lanAddress: "127.0.0.2" });
     await r.connect(r.members.admin);
     const key = recordedKey(r.dir)?.key as string;
-    const body = { name: "julian", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
+    const body = { name: "joseph", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
     assert.equal(
       await post(r, "127.0.0.2", holderAuthorization(key, "POST", HUB_USER_RESET_PATH), body),
       404,
@@ -319,7 +319,7 @@ describe("the reset: where the device and the request come from (#196's review)"
     const r = await rig(t);
     await r.connect(r.members.admin);
     const key = recordedKey(r.dir)?.key as string;
-    const body = { name: "julian", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
+    const body = { name: "joseph", device_id: r.members.admin.device.id, public_jwk: newJwk().jwk };
     assert.equal(
       await post(r, "127.0.0.1", holderAuthorization(key, "POST", HUB_STATUS_PATH), body),
       401,
@@ -341,7 +341,7 @@ describe("the reset: where the device and the request come from (#196's review)"
       .prepare("UPDATE devices SET revoked_at = 'now' WHERE id = ?")
       .run(r.members.admin.device.id);
     const answer = await userResetViaHub(r.dir, {
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: newJwk().jwk,
     });
@@ -362,7 +362,7 @@ describe("the reset: where the device and the request come from (#196's review)"
     const before = keys();
     const notices = noticesOf(db).length;
     const answer = await userResetViaHub(r.dir, {
-      name: "julian",
+      name: "joseph",
       device_id: r.members.admin.device.id,
       public_jwk: theirs,
     });

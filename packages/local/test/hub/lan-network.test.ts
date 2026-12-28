@@ -20,7 +20,7 @@ describe("several computers of a LAN network on one machine (#188's helper)", ()
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--passphrase-file",
       a.passFile,
       "--same-user",
@@ -39,7 +39,7 @@ describe("several computers of a LAN network on one machine (#188's helper)", ()
         "--lan",
         `127.0.0.1:${status.port}`,
         "--account",
-        "lan:julian",
+        "lan:joseph",
         "--name",
         "laptop",
         "--passphrase-file",
@@ -72,7 +72,7 @@ describe("several computers of a LAN network on one machine (#188's helper)", ()
   }, async (t) => {
     const port = await freePort();
     const box = await computer(t, "box");
-    const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+    const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "joseph", "--same-user"];
     const started = await box.cli(["hub", "start", ...listen, "--passphrase-file", box.passFile]);
     assert.equal(started.code, EXIT.ok, started.stderr);
     assert.ok(await box.connected(), box.cloudState());

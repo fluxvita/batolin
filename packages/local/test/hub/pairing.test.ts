@@ -145,11 +145,11 @@ describe("user.add", () => {
         u["devices"],
         u["pairing_until"] !== null,
       ]);
-    const julian = ["julian", true, 2, false];
+    const joseph = ["joseph", true, 2, false];
     const maria = ["maria", false, 1, false];
-    assert.deepEqual(await list(), [["alice", false, 0, true], julian, maria]);
+    assert.deepEqual(await list(), [["alice", false, 0, true], joseph, maria]);
     await h.pair(pair_code as string, await h.device());
-    assert.deepEqual(await list(), [["alice", false, 1, false], julian, maria]);
+    assert.deepEqual(await list(), [["alice", false, 1, false], joseph, maria]);
     const other = await h.r.connect(h.r.members.other);
     assert.equal(code(await other.ask("user.list")), "not_allowed");
   });
@@ -182,7 +182,7 @@ describe("user.add", () => {
     assert.deepEqual(await inUse(), ["not_allowed", 0], "revoked since, too");
     // Also when no device of theirs has connected yet, as right after hub start.
     h.db.prepare("UPDATE devices SET last_seen = NULL").run();
-    assert.equal(code(await h.add("julian")), "not_allowed");
+    assert.equal(code(await h.add("joseph")), "not_allowed");
   });
 
   // Fails if a device that never connected keeps its person out: its record stays or is revoked (a
@@ -234,7 +234,7 @@ describe("a device by a pairing code", () => {
     assert.deepEqual(more, []);
     assert.deepEqual(
       [told?.["to"], told?.["account"], told?.["device_name"], told?.["check_code"]],
-      ["julian", "lan:alice", "alice-laptop", checkCode(device.id)],
+      ["joseph", "lan:alice", "alice-laptop", checkCode(device.id)],
     );
     const key = h.db.prepare("SELECT thumbprint FROM confirm_keys WHERE device = ?").get(device.id);
     assert.deepEqual({ ...key }, { thumbprint: thumbprint(got.confirm) });

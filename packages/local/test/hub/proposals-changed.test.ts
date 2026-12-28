@@ -20,7 +20,7 @@ describe("proposals.changed (5.11)", () => {
     const a = await r.connect(admin);
     const s = await r.connect(spare);
     const o = await r.connect(other);
-    // julian's device.revoke of spare: julian's to confirm.
+    // joseph's device.revoke of spare: joseph's to confirm.
     const first = result(await r.submit(a, admin, "device.revoke", { device_name: "spare" }));
     assert.ok(await a.event((f) => f["event"] === "proposals.changed"), "admin told");
     assert.ok(await s.event((f) => f["event"] === "proposals.changed"), "spare told");

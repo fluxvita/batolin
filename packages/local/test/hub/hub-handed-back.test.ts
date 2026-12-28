@@ -102,7 +102,7 @@ it("handed back at once: the device that was off all along comes back by itself"
     "--listen",
     at(boxAt),
     "--admin",
-    "julian",
+    "joseph",
     "--passphrase-file",
     box.passFile,
     "--same-user",

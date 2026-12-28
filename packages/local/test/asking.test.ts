@@ -116,13 +116,13 @@ test("a proposal's page: its times as the person's clock shows them", () => {
     confirmPage(
       {
         ...{ proposal_id: "p1", kind: "device.rejoin", created, exp, params: {} },
-        initiator: { user: "lan:julian", device_name: "box" },
+        initiator: { user: "lan:joseph", device_name: "box" },
       },
       "en",
     )[1];
   assert.equal(
     page(at(9, 5), at(9, 20)),
-    "  proposed by lan:julian, asked for at 09:05, open until 09:20",
+    "  proposed by lan:joseph, asked for at 09:05, open until 09:20",
   );
   const next = new Date(at(0, 10, 1) * 1000);
   const two = (n: number) => String(n).padStart(2, "0");

@@ -67,7 +67,7 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
       ],
       {
         answers: [
-          { when: /The administrator's account name: $/, type: "julian" },
+          { when: /The administrator's account name: $/, type: "joseph" },
           {
             when: /(New batolin passphrase for this computer|Passphrase for this device's confirm key): $/,
             type: PASS,
@@ -165,7 +165,7 @@ export function joined(
         {
           when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
           type: (m) => {
-            assert.equal(m[1], "lan:julian");
+            assert.equal(m[1], "lan:joseph");
             return "y";
           },
         },

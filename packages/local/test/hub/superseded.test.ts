@@ -54,7 +54,7 @@ async function place(t: TestContext) {
   initializeHub(box.home, {
     port: await freePort("127.0.0.1", "::1"),
     listen: where,
-    admin: "julian",
+    admin: "joseph",
     device: { id: "A".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   const dir = hubDir(box.home);

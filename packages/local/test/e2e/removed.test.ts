@@ -6,7 +6,7 @@ import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
 
 // An account removed from a LAN hub (5.11 "删除账号", decision 0053), every part a process of its own:
-// box is julian's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
+// box is joseph's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
 
 const NEW_PASS = [
   { when: /New batolin passphrase for this computer: $/, type: PASS },
@@ -67,7 +67,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       });
       return /FOR GOOD/.test(r.stderr) ? true : null;
     });
-    assert.deepEqual(await users(box), ["alice", "julian", "maria"], "nothing on Enter alone");
+    assert.deepEqual(await users(box), ["alice", "joseph", "maria"], "nothing on Enter alone");
 
     const gone = await box.ok(["hub", "user", "remove", "alice"], { answers: MINE });
     assert.match(
@@ -78,7 +78,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       gone.stdout,
       /^removed the account lan:alice: 1 device, 1 line of its own \(docs\), and on no line of others\. Told of it: the people whose seats went$/m,
     );
-    assert.deepEqual(await users(box), ["julian", "maria"]);
+    assert.deepEqual(await users(box), ["joseph", "maria"]);
     const again = await box.cli(["hub", "user", "add", "alice"], { answers: [] });
     assert.match(again.stderr, /the name "alice" belonged to an account that owned a line/);
     const nobody = await box.cli(["hub", "user", "remove", "alice"], { answers: [] });

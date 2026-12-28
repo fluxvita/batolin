@@ -41,7 +41,7 @@ const OTHER = fileURLToPath(new URL("./other-version.mjs", import.meta.url));
 async function hubOf(t: TestContext, version: string): Promise<{ c: Computer; port: number }> {
   const c = await computer(t, "box");
   const port = await freePort();
-  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "joseph", "--same-user"];
   const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
   assert.equal(r.code, EXIT.ok, r.stderr);
   await runAs(c, version);

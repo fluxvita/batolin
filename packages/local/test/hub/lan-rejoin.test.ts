@@ -82,8 +82,8 @@ async function setup(t: TestContext, o: { noKey?: string[] } = {}) {
 }
 
 describe("device.rejoin (5.11)", () => {
-  // Fails if the whole rejoin does not hold: julian marks his `spare` by name; it commits a
-  // rejoin with its own keys; join.list says it is a rejoin; julian claims it and the approval
+  // Fails if the whole rejoin does not hold: joseph marks his `spare` by name; it commits a
+  // rejoin with its own keys; join.list says it is a rejoin; joseph claims it and the approval
   // says so with the account; once confirmed the device gets its token, its record, name and
   // confirm key as they were, its mark cleared.
   it("marked, committed, claimed, approved: the same device, its mark gone", async (t) => {
@@ -108,10 +108,10 @@ describe("device.rejoin (5.11)", () => {
     const shown = result(await admin.ask("proposal.show", { proposal_id: id }));
     const params = (shown["content"] as { params: Record<string, unknown> }).params;
     assert.equal(params["rejoin"], true);
-    assert.equal(params["account"], "lan:julian");
+    assert.equal(params["account"], "lan:joseph");
     // The name it registered with, not the one its commit said ("ignored").
     assert.equal(params["device_name"], "spare");
-    assert.equal(params["on_behalf"], false, "julian approves his own device");
+    assert.equal(params["on_behalf"], false, "joseph approves his own device");
     assert.equal(params["device"], spare.device.id);
     assert.deepEqual(await confirm(r, admin, r.members.admin, id), { state: "confirmed" });
     const token = await r.post(
@@ -124,7 +124,7 @@ describe("device.rejoin (5.11)", () => {
       spare.device,
     );
     assert.equal(token.status, 200, JSON.stringify(token.json));
-    assert.equal(token.json["account"], "lan:julian");
+    assert.equal(token.json["account"], "lan:joseph");
     assert.deepEqual(
       r
         .reopen()
@@ -152,9 +152,9 @@ describe("device.rejoin (5.11)", () => {
       "bad_request",
     );
     assert.equal(code(await submit(admin, a, { device: "short" })), "bad_request");
-    // maria's `other` is not a device of julian's: by name, not found for him.
+    // maria's `other` is not a device of joseph's: by name, not found for him.
     assert.equal(code(await submit(admin, a, { device_name: "other" })), "not_found");
-    // julian's box (with a confirm key), by maria: not hers, and she is not the administrator;
+    // joseph's box (with a confirm key), by maria: not hers, and she is not the administrator;
     // as a device that is not there (she learns nothing of others' ids).
     assert.equal(code(await submit(maria, other, { device: a.device.id })), "not_found");
     assert.equal(code(await submit(maria, other, { device: "Z".repeat(43) })), "not_found");

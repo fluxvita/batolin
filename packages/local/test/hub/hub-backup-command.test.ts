@@ -36,7 +36,7 @@ function place(t: TestContext, o: { hub?: boolean } = {}) {
     initializeHub(sb.home, {
       port: 7443,
       listen,
-      admin: "julian",
+      admin: "joseph",
       device: { id: "A".repeat(43), name: "box", confirmKey: confirmJwk() },
     });
   }
