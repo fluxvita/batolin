@@ -18,7 +18,9 @@ import { confirmPage, proposalFrom, proposalWhat } from "../confirm-page.ts";
 import {
   type Control,
   decide,
+  LISTED_MAX,
   lanDevice,
+  listedContent,
   pendingContent,
   refuseHandoverHere,
   whoConfirms,
@@ -164,7 +166,7 @@ async function choose(
   let id = listed[0]?.proposal_id;
   if (listed.length > 1) {
     const choices = await Promise.all(
-      listed.map((p, i) => described(control, p, kind, language, i < SHOWN_MAX)),
+      listed.map((p, i) => described(control, p, kind, language, i < LISTED_MAX)),
     );
     const picked = await pickOne(
       ctx,
@@ -187,14 +189,9 @@ async function choose(
   return id;
 }
 
-/** How many of the proposals listed are asked for by content, and how long each is waited for. */
-const SHOWN_MAX = 20;
-const SHOWN_WAIT_MS = 3_000;
-
 /**
  * A listed proposal as a choice: what it does, and where it was asked for. One whose content is not
- * to be had now (past SHOWN_MAX, decided meanwhile, the hub slow) by its kind and time: chosen, its
- * content is asked for again.
+ * to be had now (or not asked for: `ask`) by its kind and time: chosen, it is asked for again.
  */
 async function described(
   control: Control,
@@ -203,23 +200,9 @@ async function described(
   language: Language,
   ask: boolean,
 ): Promise<Choice> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const content = !ask
-      ? null
-      : await Promise.race([
-          pendingContent(control, String(p.proposal_id), kind, language),
-          new Promise<null>((done) => {
-            timer = setTimeout(() => done(null), SHOWN_WAIT_MS);
-          }),
-        ]);
-    if (content !== null) {
-      return { label: proposalWhat(content, language), below: proposalFrom(content, language) };
-    }
-  } catch {
-    // Said when it is chosen.
-  } finally {
-    clearTimeout(timer);
+  const content = ask ? await listedContent(control, String(p.proposal_id), kind, language) : null;
+  if (content !== null) {
+    return { label: proposalWhat(content, language), below: proposalFrom(content, language) };
   }
   const until = proposalFrom({ exp: Number(p.expires_at) / 1000 }, language);
   return { label: visible(String(p.kind)), below: until };

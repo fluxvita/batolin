@@ -25,6 +25,8 @@ import { confirmPage, confirmSummary, proposalWhat, wideningLines } from "../cli
 import {
   answerChallenge,
   type Control,
+  LISTED_MAX,
+  listedContent,
   pendingContent,
   refuseHandoverHere,
 } from "../cli/confirming.ts";
@@ -250,16 +252,16 @@ export class UiInbox {
     for (const id of titles.keys()) {
       if (!listed.some((p) => p.proposal_id === id)) titles.delete(id);
     }
+    const unknown = listed
+      .map((p) => p.proposal_id)
+      .filter((id): id is string => typeof id === "string" && PROPOSAL_ID.test(id))
+      .filter((id) => !titles.has(id));
     await Promise.all(
-      listed.map(async ({ proposal_id: id }) => {
-        if (typeof id !== "string" || !PROPOSAL_ID.test(id) || titles.has(id)) return;
-        try {
-          // A proposal's content does not change. What is signed is fetched again all the same.
-          const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
-          titles.set(id, proposalWhat(content, LANGUAGE));
-        } catch {
-          // Decided meanwhile, or not to be had now: listed by its kind.
-        }
+      unknown.slice(0, LISTED_MAX).map(async (id) => {
+        // A proposal's content does not change. What is signed is fetched again all the same. One
+        // not to be had now is listed by its kind: the list is there without it.
+        const content = await listedContent(this.o.control, id, "show", LANGUAGE);
+        if (content !== null) titles.set(id, proposalWhat(content, LANGUAGE));
       }),
     );
     return listed.map((p) => {
