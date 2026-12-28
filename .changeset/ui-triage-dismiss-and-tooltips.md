@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Dismiss the floating Needs you / For you panel on outside clicks and Escape, and make global hover tooltips visible on icon buttons without flickering over child SVG nodes or clipping at the bottom edge.
+On the page, a click beside the "Needs you" and "For you" panel, or Escape, closes it, and what you had begun to write is kept.
