@@ -199,7 +199,11 @@ import {
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
-import { createPopoversController } from "../src/ui/page/popovers.js";
+import {
+  computeUiTooltipPosition,
+  createPopoversController,
+  shouldDismissTriageOutside,
+} from "../src/ui/page/popovers.js";
 import {
   createSeatDrawerController,
   NO_TRANSCRIPT_HOST_NOTE,
@@ -4663,6 +4667,214 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       if (prevWin === undefined) delete (globalThis as Record<string, unknown>)["window"];
       else (globalThis as Record<string, unknown>)["window"] = prevWin;
+      dom.restore();
+    }
+  });
+
+  it("positions global hover tooltips visibly without child-node flicker, flips above bottom controls, and distinguishes triage outside clicks", () => {
+    // 1. Positioning: centers below top-bar controls, clamps horizontally, and flips above bottom controls
+    const topPos = computeUiTooltipPosition(
+      { left: 1230, top: 8, right: 1260, bottom: 36, width: 30, height: 28 },
+      { width: 180, height: 26 },
+      { width: 1280, height: 800 },
+    );
+    assert.equal(topPos.above, false);
+    assert.equal(topPos.top, 42);
+    assert.equal(topPos.left, 1092, "clamped inside right viewport edge with 8px margin");
+
+    const bottomPos = computeUiTooltipPosition(
+      { left: 1120, top: 762, right: 1148, bottom: 790, width: 28, height: 28 },
+      { width: 150, height: 28 },
+      { width: 1280, height: 800 },
+    );
+    assert.equal(bottomPos.above, true, "bottom-edge control flips tooltip above");
+    assert.equal(bottomPos.top, 728);
+    assert.equal(bottomPos.left, 1059);
+
+    // 2. Outside-click triage dismissal boundary rules
+    const makeClosest = (matched: string | null) =>
+      ({
+        closest: (sel: string) =>
+          matched !== null && sel.split(",").some((s) => s.trim() === matched) ? {} : null,
+      }) as never;
+    assert.equal(shouldDismissTriageOutside(null), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest(null)), true, "blank canvas dismisses");
+    assert.equal(shouldDismissTriageOutside(makeClosest("#triage-dock")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#for-you-pill")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#needs-pill")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#link-confirm-sheet")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#link-confirm-backdrop")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#proposal-sheet")), false);
+    assert.equal(shouldDismissTriageOutside(makeClosest("#proposal-backdrop")), false);
+
+    // 3. wireGlobalTooltips lifecycle: adds .is-visible, ignores child pointerout, updates on live title change, restores on leave/click
+    const dom = installFakeDom(["ui-tooltip"]);
+    const g = globalThis as Record<string, unknown>;
+    const prevWin = g["window"];
+    const prevNode = g["Node"];
+    const prevEl = g["Element"];
+    const prevHtml = g["HTMLElement"];
+    try {
+      class StubNode {
+        parentNode: StubNode | null = null;
+        children: StubNode[] = [];
+        contains(other: unknown): boolean {
+          let cur = other as StubNode | null;
+          while (cur !== null && cur !== undefined) {
+            if (cur === this) return true;
+            cur = cur.parentNode ?? null;
+          }
+          return false;
+        }
+      }
+      class StubElement extends StubNode {
+        attrs: Record<string, string> = {};
+        dataset: Record<string, string | undefined> = {};
+        rect = { left: 100, top: 10, right: 130, bottom: 38, width: 30, height: 28 };
+        getAttribute(k: string) {
+          return this.attrs[k] ?? null;
+        }
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        }
+        removeAttribute(k: string) {
+          delete this.attrs[k];
+        }
+        getBoundingClientRect() {
+          return this.rect;
+        }
+        closest(sel: string): StubElement | null {
+          const wantTitle = sel.includes("[title]");
+          const wantTip = sel.includes("[data-ui-tip]");
+          let cur: StubNode | null = this;
+          while (cur !== null) {
+            if (cur instanceof StubElement) {
+              if (
+                (wantTitle && cur.getAttribute("title") !== null) ||
+                (wantTip && cur.dataset["uiTip"] !== undefined)
+              ) {
+                return cur;
+              }
+            }
+            cur = cur.parentNode;
+          }
+          return null;
+        }
+      }
+      class StubHtmlElement extends StubElement {}
+
+      const docListeners: Record<string, ((e: Record<string, unknown>) => void)[]> = {};
+      const winListeners: Record<string, ((e: Record<string, unknown>) => void)[]> = {};
+      (dom.doc as unknown as Record<string, unknown>)["addEventListener"] = (
+        ev: string,
+        fn: (e: Record<string, unknown>) => void,
+      ) => {
+        const list = docListeners[ev] ?? [];
+        list.push(fn);
+        docListeners[ev] = list;
+      };
+      const tip = dom.el("ui-tooltip") as unknown as Record<string, unknown> & {
+        hidden: boolean;
+        textContent: string;
+        style: Record<string, string>;
+        classList: { contains: (c: string) => boolean };
+      };
+      tip.hidden = true;
+      tip["getBoundingClientRect"] = () => ({ width: 160, height: 28 });
+
+      g["Node"] = StubNode;
+      g["Element"] = StubElement;
+      g["HTMLElement"] = StubHtmlElement;
+      g["window"] = {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          const list = winListeners[ev] ?? [];
+          list.push(fn);
+          winListeners[ev] = list;
+        },
+      };
+
+      const ctrl = createPopoversController({
+        page: {},
+        el: dom.el as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+      ctrl.wireGlobalTooltips();
+
+      const btn = new StubHtmlElement();
+      btn.setAttribute("title", "Quiet mode (P0 alerts only)");
+      const iconChild = new StubElement();
+      iconChild.parentNode = btn;
+      btn.children.push(iconChild);
+      const canvasEl = new StubHtmlElement();
+
+      const fireDoc = (ev: string, payload: Record<string, unknown>) => {
+        for (const fn of docListeners[ev] ?? []) fn(payload);
+      };
+
+      // Touch pointerover stays silent
+      fireDoc("pointerover", { pointerType: "touch", target: btn });
+      assert.equal(tip.hidden, true);
+
+      // Mouse pointerover onto child SVG icon shows tooltip with .is-visible and strips native title
+      fireDoc("pointerover", { pointerType: "mouse", target: iconChild });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+      assert.equal(tip.classList.contains("is-above"), false);
+      assert.equal(tip.textContent, "Quiet mode (P0 alerts only)");
+      assert.equal(btn.getAttribute("title"), null);
+      assert.equal(btn.dataset["uiTip"], "Quiet mode (P0 alerts only)");
+
+      // Moving from button edge onto child SVG inside same button must NOT dismiss tooltip
+      fireDoc("pointerout", { target: btn, relatedTarget: iconChild });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+
+      // Live re-render mutating title while hovered syncs tooltip text on next pointerover
+      btn.setAttribute("title", "Quiet mode enabled");
+      fireDoc("pointerover", { pointerType: "mouse", target: iconChild });
+      assert.equal(tip.textContent, "Quiet mode enabled");
+
+      // Leaving button to blank canvas hides tooltip and restores latest title
+      fireDoc("pointerout", { target: btn, relatedTarget: canvasEl });
+      assert.equal(tip.hidden, true);
+      assert.equal(tip.classList.contains("is-visible"), false);
+      assert.equal(btn.getAttribute("title"), "Quiet mode enabled");
+      assert.equal(btn.dataset["uiTip"], undefined);
+
+      // Bottom-edge button flips tooltip above with .is-above and pointerdown dismisses immediately
+      const zoomBtn = new StubHtmlElement();
+      zoomBtn.rect = { left: 1120, top: 764, right: 1148, bottom: 792, width: 28, height: 28 };
+      zoomBtn.setAttribute("title", "Fit to viewport (F)");
+      fireDoc("pointerover", { pointerType: "mouse", target: zoomBtn });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.classList.contains("is-visible"), true);
+      assert.equal(tip.classList.contains("is-above"), true);
+      assert.equal(tip.style["top"], "730px");
+
+      fireDoc("pointerdown", { target: zoomBtn });
+      assert.equal(tip.hidden, true);
+      assert.equal(tip.classList.contains("is-visible"), false);
+      assert.equal(zoomBtn.getAttribute("title"), "Fit to viewport (F)");
+    } finally {
+      if (prevWin === undefined) delete g["window"];
+      else g["window"] = prevWin;
+      if (prevNode === undefined) delete g["Node"];
+      else g["Node"] = prevNode;
+      if (prevEl === undefined) delete g["Element"];
+      else g["Element"] = prevEl;
+      if (prevHtml === undefined) delete g["HTMLElement"];
+      else g["HTMLElement"] = prevHtml;
       dom.restore();
     }
   });

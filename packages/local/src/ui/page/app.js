@@ -3282,6 +3282,12 @@ function startBrowserApp() {
       ) {
         drawerCtrl.closeRefPopover();
       }
+      if (page.triageOpen && popoversCtrl.shouldDismissTriageOutside(target)) {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      }
     });
 
     // Global keyboard shortcuts
@@ -3328,6 +3334,12 @@ function startBrowserApp() {
         } else if (page.queueSeat !== null) {
           e.preventDefault();
           drawerCtrl.closeDrawer();
+        } else if (page.triageOpen) {
+          e.preventDefault();
+          page.triageOpen = false;
+          page.triageFocusForYou = false;
+          el("triage-dock").removeAttribute("data-sig");
+          draw();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();
