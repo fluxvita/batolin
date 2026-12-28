@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-On the page, the line menu and avatar customizer open visibly instead of staying transparent, and pressing Escape closes them before closing the panel behind them.
+On the page, the menu of lines and the panel of a seat's avatar can be seen when opened; before, they opened invisible. Escape closes them first, and then what is behind them.
