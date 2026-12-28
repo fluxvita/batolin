@@ -81,6 +81,10 @@ Proposal pppppppppppppppppppppp: invite.create              |
       name and state                                        |
   once they accept, these seats of yours and all of         |
       theirs can write to each other: api                   |
+  NOTE: what lan:bob writes there, the sessions of these    |
+      seats may do, with all they are allowed to do on the  |
+      computer they run on: read files, run commands. Open  |
+      only seats that you would let lan:bob give work to    |
   such messages do not wake a session: they come with       |
       its next turn                                         |
   they see these seats of yours, by name and state          |
@@ -315,6 +319,9 @@ Proposal pppppppppppppppppppppp: invite.create                                  
   once they accept, you see their seats on this line, by name and state         |
   once they accept, these seats of yours and all of theirs can write to each    |
       other: api                                                                |
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with     |
+      all they are allowed to do on the computer they run on: read files, run   |
+      commands. Open only seats that you would let lan:bob give work to         |
   such messages do not wake a session: they come with its next turn             |
   they see these seats of yours, by name and state                              |
   nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST,    |
