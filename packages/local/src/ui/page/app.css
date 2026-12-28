@@ -14852,3 +14852,216 @@ body.is-panning.is-panning .c-sat-pulse {
 .drawer-stats-jump {
   flex: 0 0 auto;
 }
+
+/* Hub & Cloud Notices (#1004): top-notes banner + Ops 90-day history panel */
+.hub-notices {
+  min-width: 0;
+}
+.hn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 12px;
+}
+.hn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hn-title-wrap,
+.hn-ops-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.hn-ic {
+  flex: none;
+  color: inherit;
+}
+.hn-title {
+  font: 600 12.5px var(--sans);
+  color: var(--ink);
+}
+.hn-card.is-warn .hn-title {
+  color: var(--gold-ink);
+}
+.hn-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(17, 19, 24, 0.065);
+  color: var(--ink-2);
+}
+.hn-card.is-warn .hn-count {
+  background: rgba(229, 161, 25, 0.18);
+  color: var(--gold-ink);
+}
+.hn-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.hn-list,
+.hn-hist-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hn-item,
+.hn-hist-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.07);
+  min-width: 0;
+}
+.hn-item.is-account,
+.hn-hist-item.is-account {
+  background: rgba(255, 253, 246, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
+}
+.hn-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.hn-item-meta,
+.hn-item-copy,
+.hn-hist-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.hn-item-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.hn-card .btn-subtle,
+.hn-card .btn-gold {
+  margin-left: 0;
+}
+.hn-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: 600 10.5px var(--sans);
+  flex: none;
+}
+.hn-tag.is-account {
+  background: rgba(229, 161, 25, 0.2);
+  color: var(--gold-ink);
+}
+.hn-time,
+.hn-hist-state {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  flex: none;
+}
+.hn-hist-state {
+  margin-left: auto;
+}
+.hn-preview {
+  font-size: 12px;
+  color: var(--ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hn-detail-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 14px;
+  min-width: 0;
+}
+.hn-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink);
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hn-not-you {
+  flex: 1 1 240px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--r-xs);
+  background: rgba(255, 248, 224, 0.96);
+  box-shadow: inset 2px 0 0 rgba(217, 119, 6, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hn-not-you-lbl {
+  font: 700 10.5px var(--sans);
+  color: var(--gold-ink);
+}
+.hn-not-you-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.hn-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}
+.hn-empty,
+.hn-ops-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+.hn-empty.is-err {
+  color: var(--bad);
+}
+.hn-more-btn {
+  align-self: flex-start;
+}
+.hub-notices-ops .hn-history {
+  border-top: 0;
+  padding-top: 4px;
+}
+@media (max-width: 600px) {
+  .hn-item,
+  .hn-hist-item {
+    padding: 7px 8px;
+  }
+  .hn-item-meta,
+  .hn-item-copy,
+  .hn-hist-meta,
+  .hn-text,
+  .hn-not-you {
+    flex-basis: 100%;
+  }
+}

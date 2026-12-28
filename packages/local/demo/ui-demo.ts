@@ -29,6 +29,7 @@ import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import type { Party, SeatStats, Stats } from "../src/local/stats.ts";
 import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
+import { enrichNotice, noticeDismissParams, noticeListParams } from "../src/ui/notices.ts";
 import { queueDropParams, rebindParams } from "../src/ui/seats.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
@@ -969,6 +970,93 @@ function emitDemoForYou(): void {
   const counts = demoForYouCounts();
   for (const onBoard of boardListeners) {
     onBoard({ type: "for_you", ...counts });
+  }
+}
+
+interface DemoHubNotice {
+  id: string;
+  seq: number;
+  at: number;
+  action: string;
+  said_at: number | null;
+  put_away_at: number | null;
+  device?: string;
+  reason?: string;
+  account?: string;
+  line?: string;
+}
+
+const demoNoticeNowSec = Math.floor(Date.now() / 1000);
+let demoNoticesRev = 1;
+const demoHubNotices: DemoHubNotice[] = [
+  {
+    id: "hn-demo-1",
+    seq: 15,
+    at: demoNoticeNowSec - 1800,
+    action: "device.added",
+    device: "alice-studio",
+    reason: "device_code",
+    said_at: null,
+    put_away_at: null,
+  },
+  {
+    id: "hn-demo-2",
+    seq: 14,
+    at: demoNoticeNowSec - 5400,
+    action: "collaborator.left",
+    account: "lan:bob",
+    line: "team-line",
+    said_at: null,
+    put_away_at: null,
+  },
+  {
+    id: "hn-demo-3",
+    seq: 13,
+    at: demoNoticeNowSec - 86_400 * 2,
+    action: "confirm_key.added",
+    device: "alice-laptop",
+    reason: "alice-desktop",
+    said_at: demoNoticeNowSec - 86_400 * 2 + 120,
+    put_away_at: demoNoticeNowSec - 86_400 * 2 + 120,
+  },
+  {
+    id: "hn-demo-4",
+    seq: 12,
+    at: demoNoticeNowSec - 86_400 * 6,
+    action: "invite.accepted",
+    account: "lan:carol",
+    line: "team-line",
+    said_at: demoNoticeNowSec - 86_400 * 6 + 45,
+    put_away_at: null,
+  },
+  {
+    id: "hn-demo-5",
+    seq: 11,
+    at: demoNoticeNowSec - 86_400 * 14,
+    action: "line.removed",
+    line: "old-sprint",
+    device: "alice-desktop",
+    said_at: demoNoticeNowSec - 86_400 * 14 + 300,
+    put_away_at: demoNoticeNowSec - 86_400 * 14 + 300,
+  },
+];
+
+function demoNoticesSummary(): { waiting: number; rev: number } {
+  return {
+    waiting: demoHubNotices.filter((n) => n.said_at === null).length,
+    rev: demoNoticesRev,
+  };
+}
+
+const localListeners = new Set<(event: Obj) => void>();
+
+function emitDemoNotices(): void {
+  const counts = demoNoticesSummary();
+  for (const onBoard of boardListeners) {
+    onBoard({ type: "notices", ...counts });
+  }
+  for (const onLocal of localListeners) {
+    onLocal({ status: { notices: counts } });
   }
 }
 
@@ -1957,6 +2045,7 @@ function localStatusSnapshot(): Obj {
       inbox_rev: inboxRev,
     },
     for_you: demoForYouCounts(),
+    notices: demoNoticesSummary(),
     not_delivered: {
       count: demoNotDelivered.length,
       messages: demoNotDelivered.slice(0, 20).map((m) => ({ ...m })),
@@ -2308,6 +2397,41 @@ const backend: UiBackend = {
           }
         }
         emitDemoForYou();
+        return {};
+      }
+      case "notice.list": {
+        const asked = noticeListParams(params);
+        const includeSaid = asked.said === true;
+        const limit = asked.limit ?? 50;
+        let list = [...demoHubNotices];
+        if (asked.before !== undefined) {
+          const at = list.findIndex((x) => x.id === asked.before);
+          if (at === -1) throw reqErr("bad_request", "before must be a next from notice.list");
+          list = list.slice(at + 1);
+        }
+        if (!includeSaid) list = list.filter((x) => x.said_at === null);
+        const slice = list.slice(0, limit);
+        const next = list.length > limit ? (slice[slice.length - 1]?.id ?? null) : null;
+        return {
+          notices: slice.map((x) => enrichNotice({ ...x }, "the hub")),
+          next,
+        };
+      }
+      case "notice.dismiss": {
+        const { ids } = noticeDismissParams(params);
+        const nowSec = Math.floor(Date.now() / 1000);
+        let changed = false;
+        for (const id of new Set(ids)) {
+          const item = demoHubNotices.find((x) => x.id === id && x.said_at === null);
+          if (item === undefined) continue;
+          item.said_at = nowSec;
+          item.put_away_at = nowSec;
+          changed = true;
+        }
+        if (changed) {
+          demoNoticesRev += 1;
+          emitDemoNotices();
+        }
         return {};
       }
       case "msg.sent": {
@@ -3349,7 +3473,12 @@ const backend: UiBackend = {
         }
       }, 10);
       return {
-        result: { lines: lines.map((x) => x.name), inbox, for_you: demoForYouCounts() },
+        result: {
+          lines: lines.map((x) => x.name),
+          inbox,
+          for_you: demoForYouCounts(),
+          notices: demoNoticesSummary(),
+        },
         ended,
         close() {
           boardListeners.delete(onEvent);
@@ -3359,10 +3488,12 @@ const backend: UiBackend = {
       };
     }
     if (op === "local.follow") {
+      localListeners.add(onEvent);
       return {
         result: localStatusSnapshot(),
         ended,
         close() {
+          localListeners.delete(onEvent);
           endIt({ reason: "closed" });
         },
       };

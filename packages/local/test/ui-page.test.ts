@@ -297,6 +297,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "ending-lines.js",
   "for-you.js",
   "graph.js",
+  "hub-notices.js",
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
