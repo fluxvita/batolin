@@ -13077,7 +13077,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const clickedBySecond: string[] = [];
       let offsetsCommitted = 0;
 
-      const renderWith = (onSelect: (seat: string) => void) =>
+      const renderWith = (
+        onSelect: (seat: string) => void,
+        localAccounts: readonly Record<string, unknown>[] = [],
+      ) =>
         renderTerritoryCanvas({
           doc: dom.doc as never,
           viewportEl: tvp as never,
@@ -13099,6 +13102,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           seenPairs: new Set(),
           localDevice: "desktop",
           me: "alice",
+          localAccounts,
           lens: "flow",
           permActor: "__person__",
           permDryVerdict: null,
@@ -13135,13 +13139,33 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const svg1 = graph.children[0];
       assert.ok(svg1 !== undefined);
 
-      renderWith((s) => clickedBySecond.push(s));
+      dom.el("line-badges").replaceChildren();
+      renderWith(
+        (s) => clickedBySecond.push(s),
+        [
+          {
+            host: "claude-code",
+            config_dir: "/Users/alice/.claude-work",
+            account_label: "claude-work",
+            quota: {
+              state: "known",
+              level: "ok",
+              observed_at: "2026-12-27T10:00:00Z",
+              windows: [{ name: "5h", used_percent: 42, resets_at: "2026-12-27T12:00:00Z" }],
+            },
+          },
+        ],
+      );
       assert.equal(
         graphReplaces,
         1,
-        "identical board inputs must hit TERRITORY_RENDER_CACHE without renderRev",
+        "identical board inputs and async account-rail refreshes must hit TERRITORY_RENDER_CACHE without renderRev",
       );
       assert.equal(graph.children[0], svg1);
+      assert.ok(
+        dom.el("line-badges").children.length >= 1,
+        "cache hit must restore topology line badges after app.js resets #line-badges",
+      );
 
       const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
       assert.ok(apiNode !== undefined);

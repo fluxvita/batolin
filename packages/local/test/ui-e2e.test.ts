@@ -318,9 +318,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       ],
       { stdio: "ignore" },
     );
+    const startupTimeoutMs =
+      Number(process.env["BATOLIN_E2E_STARTUP_TIMEOUT_MS"] ?? 30_000) || 30_000;
     await Promise.all([
-      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 30_000),
-      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 30_000),
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, startupTimeoutMs),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, startupTimeoutMs),
     ]);
   });
 
@@ -3013,7 +3015,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
-        'document.querySelectorAll("#territory-graph .t-node[data-seat]").length >= 5',
+        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 1 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+      );
+      await cdp.eval(
+        "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
       );
 
       await cdp.eval(`(() => {
@@ -3026,7 +3031,43 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         obs.observe(document.getElementById("territory-graph"), { childList: true });
       })()`);
 
-      // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds)
+      // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds) across 3 fresh page loads
+      for (let extraTab = 0; extraTab < 2; extraTab += 1) {
+        const extra = await openPage(`http://127.0.0.1:${demoPort}/`);
+        try {
+          await extra.cdp.waitFor(
+            'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+          );
+          await extra.cdp.chooseLine("my-fleet");
+          await extra.cdp.waitFor(
+            'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 1 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+          );
+          await extra.cdp.eval(
+            "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+          );
+          await extra.cdp.eval(`(() => {
+            window.__perfSvgReplaces = 0;
+            const obs = new MutationObserver((muts) => {
+              for (const m of muts) {
+                if (m.type === "childList" && m.addedNodes.length > 0) window.__perfSvgReplaces += 1;
+              }
+            });
+            obs.observe(document.getElementById("territory-graph"), { childList: true });
+          })()`);
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+          assert.equal(
+            await extra.cdp.eval<number>("window.__perfSvgReplaces"),
+            0,
+            `fresh tab ${extraTab + 1}: opening and closing #triage-dock must not rebuild #territory-graph SVG`,
+          );
+        } finally {
+          await closePage(extra.cdp, extra.targetId);
+        }
+      }
+
       await cdp.clickReal("#triage-dock .triage-pill");
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
       await cdp.clickReal("#triage-dock .triage-pill");

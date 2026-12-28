@@ -254,12 +254,10 @@ export function renderTerritoryCanvas(ctx) {
       .join(";");
     const curPools =
       c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
-    const poolSig = curPools
-      .map(
-        (p) =>
-          `${p.id}:${p.label}:${p.accountPath ?? ""}:${p.level}:${p.usedPct ?? ""}:${p.sub}:${p.observedLabel ?? ""}:${p.detail}:${p.seats.join("+")}`,
-      )
-      .join(";");
+    const hiAcctSig =
+      c.lens !== "perm" && c.highlightAccount !== null
+        ? (curPools.find((p) => p.id === c.highlightAccount)?.seats.join("+") ?? "")
+        : "";
     return [
       c.renderRev ?? "",
       getAvatarRevision(),
@@ -299,8 +297,157 @@ export function renderTerritoryCanvas(ctx) {
       typeof c.onCustomizeAvatar === "function" ? 1 : 0,
       objsSig,
       flowSig,
-      poolSig,
+      hiAcctSig,
     ].join("|");
+  };
+
+  /**
+   * Keeps lightweight HTML HUD elements (`#line-badges`, `#canvas-meta`, `#account-rail`) in sync
+   * across both SVG cache hits and full mounts so async quota refreshes never rebuild the SVG.
+   * @param {import("./graph.js").TerritoryLayout} curLay
+   * @param {{ current: typeof ctx }} activeCtxRef
+   */
+  const syncHudChrome = (curLay, activeCtxRef) => {
+    const activeLive = () => /** @type {typeof ctx} */ (activeCtxRef.current);
+    // app.js resets `#line-badges` before each renderTerritoryCanvas call; always restore icon chips.
+    lineBadgesEl.replaceChildren();
+    const modeChip = doc.createElement("span");
+    modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
+    modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
+    modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
+    lineBadgesEl.append(modeChip);
+
+    const ownDevCount = new Set(
+      seats
+        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
+        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+    ).size;
+    if (ownDevCount > 1) {
+      const dc = doc.createElement("span");
+      dc.className = "lb-chip";
+      dc.title = `${ownDevCount} devices`;
+      dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
+      lineBadgesEl.append(dc);
+    }
+    if (curLay.team) {
+      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+      const uc = doc.createElement("span");
+      uc.className = "lb-chip";
+      uc.title = `${uCount} collaborators (isolated + open gates)`;
+      uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
+      lineBadgesEl.append(uc);
+    }
+
+    let cWork = 0;
+    let cIdle = 0;
+    let cBlock = 0;
+    let cFail = 0;
+    for (const s of seats) {
+      const st = stateClass(s["state"]);
+      if (st === "working") cWork++;
+      else if (st === "idle") cIdle++;
+      else if (st === "blocked") cBlock++;
+      else if (st === "failed") cFail++;
+    }
+    const canFold = ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function";
+    const metaSig = `${cWork}:${cIdle}:${cBlock}:${cFail}:${canFold ? ctx.expandedPools.size : 0}`;
+    if (metaEl.dataset["metaSig"] !== metaSig) {
+      metaEl.dataset["metaSig"] = metaSig;
+      metaEl.replaceChildren();
+      const addPill = (
+        /** @type {string} */ cls,
+        /** @type {number} */ n,
+        /** @type {string} */ tip,
+      ) => {
+        if (n <= 0) return;
+        const p = doc.createElement("span");
+        p.className = "cm-pill";
+        p.title = tip;
+        const d = doc.createElement("i");
+        d.className = `cm-dot ${cls}`;
+        p.append(d, te(doc, "span", String(n)));
+        metaEl.append(p);
+      };
+      addPill("working", cWork, `${cWork} working`);
+      addPill("idle", cIdle, `${cIdle} idle`);
+      addPill("blocked", cBlock, `${cBlock} blocked`);
+      addPill("failed", cFail, `${cFail} failed`);
+      if (canFold) {
+        const foldBtn = doc.createElement("button");
+        foldBtn.type = "button";
+        foldBtn.className = "pool-collapse-pill";
+        foldBtn.title = "Collapse expanded pools";
+        foldBtn.textContent = `Collapse pools (${ctx.expandedPools.size}) ×`;
+        foldBtn.addEventListener("click", () => activeLive().onCollapseAllPools?.());
+        metaEl.append(foldBtn);
+      }
+    }
+
+    const railSig =
+      acctPools.length === 0
+        ? "empty"
+        : `${ctx.highlightAccount ?? ""}|${acctPools
+            .map(
+              (p) =>
+                `${p.id}:${p.label}:${p.accountPath ?? ""}:${p.level}:${p.usedPct ?? ""}:${p.sub}:${p.observedLabel ?? ""}:${p.detail}:${p.seats.join("+")}`,
+            )
+            .join(";")}`;
+    if (accountRailEl.dataset["railSig"] !== railSig) {
+      accountRailEl.dataset["railSig"] = railSig;
+      if (acctPools.length === 0) {
+        accountRailEl.hidden = true;
+        accountRailEl.replaceChildren();
+      } else {
+        accountRailEl.hidden = false;
+        accountRailEl.replaceChildren();
+        const lbl = doc.createElement("span");
+        lbl.className = "ar-label";
+        lbl.title = "Shared account quota pools (hover or click to highlight)";
+        lbl.append(iconEl(doc, "fuel", { size: 12 }));
+        accountRailEl.append(lbl);
+
+        for (const pool of acctPools) {
+          const chip = doc.createElement("button");
+          chip.type = "button";
+          chip.className = [
+            "ar-chip",
+            pool.level === "at" ? "is-at" : pool.level === "near" ? "is-near" : "",
+            ctx.highlightAccount === pool.id ? "is-active" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const pathNote =
+            pool.accountPath !== null && pool.accountPath !== pool.label
+              ? ` (${pool.accountPath})`
+              : "";
+          chip.title = visible(
+            `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
+          );
+          const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
+          const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
+          chip.append(
+            iconEl(doc, hostIconName(pool.host), { size: 12 }),
+            te(doc, "span", shortLbl),
+          );
+          if (pool.usedPct !== null) {
+            const meter = doc.createElement("span");
+            meter.className = "ar-meter";
+            const fill = doc.createElement("i");
+            fill.style.width = `${pool.usedPct}%`;
+            meter.append(fill);
+            chip.append(meter);
+          }
+          chip.append(
+            te(doc, "span", quotaText, { className: "ar-quota" }),
+            te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
+          );
+          chip.addEventListener("mouseenter", () => activeLive().onHoverAccount(pool.id));
+          chip.addEventListener("mouseleave", () => activeLive().onHoverAccount(null));
+          chip.addEventListener("click", () => activeLive().onClickAccount(pool.id));
+          accountRailEl.append(chip);
+        }
+      }
+    }
   };
 
   const sig = buildCanvasSig(ctx);
@@ -308,6 +455,7 @@ export function renderTerritoryCanvas(ctx) {
   if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
     hit.ctxRef.current = ctx;
     syncAttentionSwimlane(hit.lay);
+    syncHudChrome(hit.lay, hit.ctxRef);
     ctx.clearFocusBtn.hidden =
       ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
     ctx.resetPosBtn.hidden = ctx.nodeOffsets.size === 0;
@@ -2660,128 +2808,7 @@ export function renderTerritoryCanvas(ctx) {
 
   const lay = mountLiveSvg([]);
   syncAttentionSwimlane(lay);
-
-  // Top header line badges (icon-first!)
-  lineBadgesEl.replaceChildren();
-  const modeChip = doc.createElement("span");
-  modeChip.className = `lb-chip ${lay.mode === "star" ? "is-star" : "is-mesh"}`;
-  modeChip.title = lay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
-  modeChip.append(iconEl(doc, lay.mode === "star" ? "hub" : "mesh", { size: 11 }));
-  lineBadgesEl.append(modeChip);
-
-  const ownDevCount = new Set(
-    seats
-      .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-      .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
-  ).size;
-  if (ownDevCount > 1) {
-    const dc = doc.createElement("span");
-    dc.className = "lb-chip";
-    dc.title = `${ownDevCount} devices`;
-    dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
-    lineBadgesEl.append(dc);
-  }
-  if (lay.team) {
-    const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
-    const uc = doc.createElement("span");
-    uc.className = "lb-chip";
-    uc.title = `${uCount} collaborators (isolated + open gates)`;
-    uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
-    lineBadgesEl.append(uc);
-  }
-
-  // Canvas floating top-right numeric status pills
-  let cWork = 0;
-  let cIdle = 0;
-  let cBlock = 0;
-  let cFail = 0;
-  for (const s of seats) {
-    const st = stateClass(s["state"]);
-    if (st === "working") cWork++;
-    else if (st === "idle") cIdle++;
-    else if (st === "blocked") cBlock++;
-    else if (st === "failed") cFail++;
-  }
-  metaEl.replaceChildren();
-  const addPill = (
-    /** @type {string} */ cls,
-    /** @type {number} */ n,
-    /** @type {string} */ tip,
-  ) => {
-    if (n <= 0) return;
-    const p = doc.createElement("span");
-    p.className = "cm-pill";
-    p.title = tip;
-    const d = doc.createElement("i");
-    d.className = `cm-dot ${cls}`;
-    p.append(d, te(doc, "span", String(n)));
-    metaEl.append(p);
-  };
-  addPill("working", cWork, `${cWork} working`);
-  addPill("idle", cIdle, `${cIdle} idle`);
-  addPill("blocked", cBlock, `${cBlock} blocked`);
-  addPill("failed", cFail, `${cFail} failed`);
-  if (ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function") {
-    const foldBtn = doc.createElement("button");
-    foldBtn.type = "button";
-    foldBtn.className = "pool-collapse-pill";
-    foldBtn.title = "Collapse expanded pools";
-    foldBtn.textContent = `Collapse pools (${ctx.expandedPools.size}) ×`;
-    foldBtn.addEventListener("click", () => live().onCollapseAllPools?.());
-    metaEl.append(foldBtn);
-  }
-
-  // Docked Shared Account Quota Rail
-  if (acctPools.length === 0) {
-    accountRailEl.hidden = true;
-    accountRailEl.replaceChildren();
-  } else {
-    accountRailEl.hidden = false;
-    accountRailEl.replaceChildren();
-    const lbl = doc.createElement("span");
-    lbl.className = "ar-label";
-    lbl.title = "Shared account quota pools (hover or click to highlight)";
-    lbl.append(iconEl(doc, "fuel", { size: 12 }));
-    accountRailEl.append(lbl);
-
-    for (const pool of acctPools) {
-      const chip = doc.createElement("button");
-      chip.type = "button";
-      chip.className = [
-        "ar-chip",
-        pool.level === "at" ? "is-at" : pool.level === "near" ? "is-near" : "",
-        ctx.highlightAccount === pool.id ? "is-active" : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const pathNote =
-        pool.accountPath !== null && pool.accountPath !== pool.label
-          ? ` (${pool.accountPath})`
-          : "";
-      chip.title = visible(
-        `${pool.label}${pathNote} · ${pool.detail} · seats: ${pool.seats.join(", ")} (click to lock highlight)`,
-      );
-      const shortLbl = pool.label.replace(/^~\/\.?/, "").replace(/^gemini\//, "");
-      const quotaText = pool.observedLabel ? `${pool.sub} · ${pool.observedLabel}` : pool.sub;
-      chip.append(iconEl(doc, hostIconName(pool.host), { size: 12 }), te(doc, "span", shortLbl));
-      if (pool.usedPct !== null) {
-        const meter = doc.createElement("span");
-        meter.className = "ar-meter";
-        const fill = doc.createElement("i");
-        fill.style.width = `${pool.usedPct}%`;
-        meter.append(fill);
-        chip.append(meter);
-      }
-      chip.append(
-        te(doc, "span", quotaText, { className: "ar-quota" }),
-        te(doc, "span", `×${pool.seats.length}`, { className: "ar-cnt" }),
-      );
-      chip.addEventListener("mouseenter", () => live().onHoverAccount(pool.id));
-      chip.addEventListener("mouseleave", () => live().onHoverAccount(null));
-      chip.addEventListener("click", () => live().onClickAccount(pool.id));
-      accountRailEl.append(chip);
-    }
-  }
+  syncHudChrome(lay, ctxRef);
   TERRITORY_RENDER_CACHE.set(graphHost, { sig, lay, ctxRef });
   return lay;
 }
