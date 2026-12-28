@@ -23,16 +23,17 @@ export function isReservedName(name: unknown): boolean {
 export const RESERVED_REASON = "system is reserved: batolin's own notices come from system";
 
 /**
- * Whether `name` is reserved as a seat name (4.3, 4.6 as of decision record 0037): `system`, and
- * `source`, as `From source <name>` in the text delivered into a session names a source.
+ * Whether `name` is reserved as a seat name (4.3, 4.6 as of decision records 0037 and 0042):
+ * `system`, and `source` and `person`, as `From source <name>` and `From person <user>` in the text
+ * delivered into a session name a source and a person.
  */
 export function isReservedSeatName(name: unknown): boolean {
-  return isReservedName(name) || name === "source";
+  return isReservedName(name) || name === "source" || name === "person";
 }
 
 /** Why a reserved seat name is refused. */
 export const RESERVED_SEAT_REASON =
-  "system and source are reserved: batolin's own notices come from system, sources from source <name>";
+  "system, source and person are reserved: batolin's own notices come from system, sources from source <name>, a person's messages from person <user>";
 
 /**
  * A ULID in canonical form: 26 characters of uppercase Crockford base32 (no I, L, O, U),

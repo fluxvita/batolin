@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import type { Client, RequestError } from "../../src/client.ts";
+import { isSeatHere, refusedSeats, refusedText } from "../../src/ui/page/not-delivered.js";
 import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import { type Computer, computer, freePort, until } from "./lan-network.ts";
 
@@ -16,7 +17,7 @@ import { type Computer, computer, freePort, until } from "./lan-network.ts";
 async function box(t: TestContext): Promise<{ c: Computer; port: number }> {
   const c = await computer(t, "box");
   const port = await freePort();
-  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "joseph", "--same-user"];
   const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
   assert.equal(r.code, EXIT.ok, r.stderr);
   assert.ok(await c.connected(30_000), c.cloudState());
@@ -88,7 +89,7 @@ async function share(c: Computer): Promise<{ stdout: string; stderr: string }> {
 /** `b` joins the hub at `port`, approved on `a`. */
 async function joinTo(b: Computer, a: Computer, port: number): Promise<void> {
   const approvals: Promise<unknown>[] = [];
-  const argv = ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:julian"];
+  const argv = ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:joseph"];
   const r = await b.cli(
     [...argv, "--name", b.name, "--passphrase-file", b.passFile, "--timeout", "30", "--json"],
     {
@@ -288,12 +289,30 @@ describe("a line shared while seats run on it", () => {
     assert.deepEqual(await waiting, ["delivery_failed", "delivery_unconfirmed"]);
     const told = async () => (await d.queuedFor("team", "dev")).join("");
     assert.ok(await soon(async () => (await told()).includes(id)), await told());
-    assert.match(await told(), /refused for seat rev \(unregistered\)/);
+    assert.match(await told(), /seat rev is no longer there \(unregistered\)/);
     assert.ok(!(await told()).includes(handed), "it may be in its session");
     // The other one goes on, and rev is the other device's now.
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
     assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));
     assert.equal(dev.closed(), false);
+    // The page says it, though the other device's rev is among the seats it shows (#731).
+    const page = await connect(d.home, {
+      client: { kind: "cli", version: "0.0.0-test" },
+      line: "team",
+    });
+    t.after(() => page.close());
+    const { events } = (await page.request("log.query", {
+      types: ["registration", "claimed"],
+    })) as { events: Record<string, unknown>[] };
+    const shown = async () =>
+      ((await page.request("status.get", {})) as Record<string, unknown>[]).find(
+        (o) => o["seat"] === "rev",
+      );
+    assert.ok(await soon(async () => (await shown()) !== undefined), "the page shows a rev");
+    const here = isSeatHere(await shown(), "desk");
+    const said = refusedSeats("team", events, () => here, Date.now()).map(refusedText);
+    assert.equal(said.length, 1);
+    assert.match(said[0] ?? "", /^@rev is no longer a seat of this line here: your computer "/);
   });
 
   // Fails if a source registered here before the line was shared is lost to it: one the rules bind
@@ -324,7 +343,7 @@ describe("a line shared while seats run on it", () => {
     // Said before it is submitted, and what came of each after.
     const said = await share(c);
     assert.match(said.stderr, /^its seats here go on the hub too: dev$/m);
-    assert.match(said.stderr, /^its sources here go on the hub too: ci$/m);
+    assert.doesNotMatch(said.stderr, /its sources here go on the hub too/);
     assert.match(said.stderr, /^not registered by the rules of team as they are, .*: ci \(/m);
     assert.match(said.stdout, /^registered on the hub: 1 \(dev\)$/m);
     assert.match(said.stdout, /^not registered on the hub: source ci: not_allowed$/m);

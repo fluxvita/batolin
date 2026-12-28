@@ -17,8 +17,8 @@ import { request as httpsRequest } from "node:https";
 import type { Socket } from "node:net";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
+import type { PinnedTls } from "../hub/lan/observe.ts";
 import { acceptOf, CLOSE, WebSocketConnection } from "../websocket.ts";
-import type { PinnedTls } from "./pinned.ts";
 
 export { CLOSE, CLOSE_TIMEOUT_MS, MAX_BUFFERED_BYTES, MAX_FRAGMENTS } from "../websocket.ts";
 

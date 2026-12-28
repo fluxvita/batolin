@@ -35,7 +35,7 @@ function contentOf(over: Record<string, unknown> = {}): Record<string, unknown> 
     proposal_id: ID,
     kind: "device.revoke",
     params: { device_name: "laptop", device: "D".repeat(43) },
-    initiator: { user: "lan:julian", device_name: "box", device: "E".repeat(43) },
+    initiator: { user: "lan:joseph", device_name: "box", device: "E".repeat(43) },
     exp: 1_800_000_900,
     created: 1_800_000_000,
     ...over,
@@ -256,7 +256,7 @@ describe("the decision inbox (4.13)", () => {
         page: { widens: string[]; lines: string[] };
       }
     ).page;
-    assert.deepEqual(page.widens, wideningLines(rules));
+    assert.deepEqual(page.widens, wideningLines(rules, "en"));
     assert.ok(page.widens.length > 0, "a source added may give more");
     for (const w of page.widens) assert.ok(!page.lines.includes(w), w);
   });

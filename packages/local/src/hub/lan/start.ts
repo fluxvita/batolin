@@ -5,10 +5,8 @@
 // start` before this runs; this only reads them.
 
 import { rmSync } from "node:fs";
-import type { IncomingMessage } from "node:http";
-import { createServer, type Server } from "node:https";
-import type { AddressInfo } from "node:net";
-import { networkInterfaces } from "node:os";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
@@ -18,7 +16,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { DeviceAuth } from "../device/auth.ts";
-import { Notices } from "../device/notices.ts";
+import { addNotice, Notices } from "../device/notices.ts";
 import { Registration } from "../device/registration.ts";
 import type { LanOps } from "../device/server.ts";
 import { DeviceServer } from "../device/server.ts";
@@ -30,7 +28,6 @@ import {
   HolderRequests,
   handle,
   holderAnswers,
-  hostForUrl,
   LOCK_FILE,
   newHolderKey,
   type Route,
@@ -41,14 +38,12 @@ import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { readAcceptRecord } from "./accept-record.ts";
-import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
+import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { keepAwake } from "./awake.ts";
-import { pemOf } from "./certificate.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
-import { FOLLOW_MS, followAddress } from "./follow.ts";
 import {
   HANDED_OVER_FILE,
   type HandedOver,
@@ -58,19 +53,42 @@ import {
 } from "./handed-over.ts";
 import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { ownStart } from "./holder.ts";
-import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
+import { readHub } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
+import {
+  accepted,
+  checkAccept,
+  checkAlong,
+  checkInvite,
+  checkRevoke,
+  Invites,
+  invite,
+  openSeats,
+  stillOpen,
+  sweepInvites,
+} from "./invites.ts";
 import { Joining } from "./joining.ts";
 import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LineContentsOps } from "./line-contents.ts";
 import { LinesAvailable } from "./lines-available.ts";
+import { LanHubStartError, Listening } from "./listening.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
-import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
+import { advertisable, discover, type Found, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
+import { type ObservedHub, observeHub } from "./observe.ts";
+import { approvedBy, checkOpen, leftLine, rulesConfirmed, unknownIn } from "./openings.ts";
+import { PAIR_CODE_GRANT } from "./pair-grant.ts";
+import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { Rekey, settleRekey } from "./rekey.ts";
+import { checkUserRemove, forgetUser, toRemove } from "./removal.ts";
+import { checkUserReset, ResetCodes, resetUser } from "./reset-codes.ts";
+import { LOOK_MS, lookForOthers, type Other, othersSeen, unanswered } from "./superseded.ts";
+import { Users } from "./users.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
+export const STATUS_REQUEST = { method: "GET", path: HUB_STATUS_PATH };
 
 /**
  * `batolin hub user reset --local` (5.11 "忘了口令"): 127.0.0.1 only, the holder's request; the
@@ -84,8 +102,15 @@ export const LAN_SWEEP_MS = 10_000;
 /** How often decisions made by another process are looked for, to tell their devices. */
 export const LAN_ANNOUNCE_MS = 1_000;
 
-/** The LAN hub cannot start: a refusal, with the reason. */
-export class LanHubStartError extends Error {}
+/**
+ * It has seen another hub made with its key, and a person answers first (0052): what runs until
+ * then is waiting.ts.
+ */
+export class LanHubWaits extends LanHubStartError {}
+
+/** Why a hub does not start that has seen another made with its key: a person answers first. */
+export const supersededWhy = (others: readonly Other[]): string =>
+  `another hub of this network was made with this one's key (${others.map((o) => `certificate ${o.code}, at ${o.origin}`).join("; ")}): batolin hub superseded asks whether it is yours`;
 
 export interface LanHub {
   /** The data directory's real path. */
@@ -118,6 +143,11 @@ export interface LanHubOptions {
    * state. The process exits then (main.ts).
    */
   onRetired?: () => void;
+  /**
+   * Its certificate replaced (hub.rekey, rekey.ts), its devices told: to be closed and started
+   * anew, in the same process (main.ts).
+   */
+  onRekeyed?: () => void;
   /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
   peerAddress?: (req: IncomingMessage) => string;
   /**
@@ -133,6 +163,17 @@ export interface LanHubOptions {
   /** Tests only: the interfaces as the system gives them, and how often they are looked at. */
   interfaces?: () => ReturnType<typeof networkInterfaces>;
   followMs?: number;
+  /**
+   * Started by the hub that waited, a person having just answered (waiting.ts): it does not look
+   * first, so that its devices do not miss it meanwhile. It looks while it runs.
+   */
+  answered?: boolean;
+  /** Tests only: how other hubs of this network are found and seen, and how often. */
+  others?: {
+    discover?: () => Promise<Found[]>;
+    observe?: (origin: string) => Promise<ObservedHub>;
+    everyMs?: number;
+  };
 }
 
 /**
@@ -169,6 +210,66 @@ export function hubDeviceName(dir: string): string | null {
 }
 
 /**
+ * The hub's directory `dir`, checked, its lock this process's until `release`. Throws when another
+ * process holds it: nothing is written in the directory before the lock is ours.
+ */
+export async function holdHub(dir: string): Promise<{ path: string; release: () => void }> {
+  const { path } = prepareHome(dir, undefined, { socket: false });
+  const lockPath = join(path, LOCK_FILE);
+  const start = await ownStart();
+  const locked = await acquirePidLock({
+    path: lockPath,
+    answers: (pid) => holderAnswers(path, pid),
+    ...(start === undefined ? {} : { start }),
+  });
+  if (!locked) throw new LanHubStartError(`another hub process holds ${lockPath}`);
+  return { path, release: () => releasePidLock(lockPath) };
+}
+
+/**
+ * A route of the holder's own (a process of this user, with the recorded key: process.ts), on
+ * 127.0.0.1 alone: `path`, asked with `method`.
+ */
+export function holderRoute(
+  requests: HolderRequests,
+  at: { method: string; path: string },
+  answer: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
+): Route {
+  return async (req, res, path) => {
+    if (path !== at.path) return false;
+    if (req.method !== at.method) sendJson(res, 405, { error: "method_not_allowed" });
+    else if (!requests.check(req.headers.authorization, req.method, req.url ?? "/")) {
+      sendJson(res, 401, { error: "unauthorized" });
+    } else await answer(req, res);
+    return true;
+  };
+}
+
+/**
+ * GET /lan/moved (5.11 "地址变了"): the hub.moved of the hub in `dir` itself (a new hub's after a
+ * hand-over, a restored one's), as written in its directory; no token (a device asking has none
+ * for this hub yet). None: 404. Read at each request: it is written while the hub runs.
+ */
+export function movedRoute(dir: string, now: () => number): Route {
+  return (req, res, path) => {
+    if (path !== "/lan/moved") return false;
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "method_not_allowed" });
+      return true;
+    }
+    const moved = readKeptMoved(dir);
+    if (moved === null) {
+      sendJson(res, 404, { error: "not_found" });
+      return true;
+    }
+    // Signed by an earlier certificate too (handed back here), until the content's exp.
+    const { also, ...own } = moved;
+    sendJson(res, 200, also !== undefined && expOf(moved) * 1000 > now() ? moved : own);
+    return true;
+  };
+}
+
+/**
  * Starts the LAN hub whose files are in `dir`. Refuses (throws) when the directory fails its
  * check, another process holds its lock, the hub is not initialized or its files do not agree,
  * a database fails to open, or an address cannot be listened on. Nothing is left held after a
@@ -177,35 +278,16 @@ export function hubDeviceName(dir: string): string | null {
 export async function startLanHub(dir: string, options: LanHubOptions = {}): Promise<LanHub> {
   const log = options.log ?? ((line: string) => process.stderr.write(`batolin hub: ${line}\n`));
   const now = options.now === undefined ? {} : { now: options.now };
-  const checked = prepareHome(dir, undefined, { socket: false });
-  const lockPath = join(checked.path, LOCK_FILE);
-  const start = await ownStart();
-  // Nothing is written in the data directory before the lock is ours.
-  const locked = await acquirePidLock({
-    path: lockPath,
-    answers: (pid) => holderAnswers(checked.path, pid),
-    ...(start === undefined ? {} : { start }),
-  });
-  if (!locked) throw new LanHubStartError(`another hub process holds ${lockPath}`);
-  const cleanup: (() => void)[] = [() => releasePidLock(lockPath)];
+  const checked = await holdHub(dir);
+  const cleanup: (() => void)[] = [checked.release];
   const undo = () => {
     for (const f of cleanup.reverse()) f();
   };
-  const servers: Server[] = [];
-  /** Stops every server and drops its connections (device connections are closed before). */
-  const closeServers = () =>
-    Promise.all(
-      servers.map(
-        (s) =>
-          new Promise<void>((resolve) => {
-            s.close(() => resolve());
-            s.closeAllConnections();
-          }),
-      ),
-    ).then(() => {});
+  let listening: Listening | null = null;
   // Everything from here on is undone if any of it fails: nothing is left held.
   try {
     sweepReplaceTemps(checked.path, ADDR_FILE);
+    settleRekey(checked.path, log);
     const hub = readHub(checked.path);
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
@@ -244,16 +326,50 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     if (pastExp(db, options.now?.() ?? Date.now())) {
       throw new Retiring(handedOverRecord(db, hub.file.network_id));
     }
+    // Another hub made with this one's key (0052): seen before and not answered for, or seen now,
+    // before anything listens. One handed over has a successor by right.
+    const lookingFor = {
+      discover: options.others?.discover ?? (() => startHooks.discover()),
+      observe: options.others?.observe ?? ((origin: string) => observeHub(origin)),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
+      ...now,
+    };
+    const handedOver =
+      db.prepare("SELECT 1 FROM lan_handovers WHERE state IN ('moving', 'moved')").get() !==
+      undefined;
+    if (!handedOver) {
+      const waiting = () => unanswered(othersSeen(checked.path, hub, options.addressCheck));
+      if (options.answered !== true && waiting().length === 0 && advertisable(lanAddress)) {
+        // Not kept from starting by a look that fails: what it finds is a guardrail.
+        await lookForOthers(checked.path, hub, lookingFor).catch((err: unknown) =>
+          log(`looking for another hub of this network: ${String(err)}`),
+        );
+      }
+      const others = waiting();
+      if (others.length > 0) throw new LanHubWaits(supersededWhy(others));
+    }
     // The holder's key (process.ts ADDR_FILE): in the recorded address only, never sent.
     const key = newHolderKey();
     const holderRequests = new HolderRequests(key, options.now);
     // 127.0.0.1 and the LAN address (none while it is gone, 5.11), at one port.
-    const hosts = ["127.0.0.1", ...(lanAddress === null ? [] : [lanAddress])];
-    let port = hub.file.port;
-    const origins = () => hosts.map((h) => `https://${hostForUrl(h)}:${port}`);
+    const network = new Listening({
+      ...{ dir: checked.path, hub, log },
+      answer: (host, req, res) => {
+        // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
+        // user judges the lock; on the LAN address, {ok} alone.
+        const own = host === "127.0.0.1";
+        void handle(req, res, own ? key : null, own ? [status, userReset, ...routes] : routes, log);
+      },
+      attach: (s) => deviceServer.attach(s),
+      ...(options.mdns === undefined ? {} : { mdns: options.mdns }),
+      ...(options.interfaces === undefined ? {} : { interfaces: options.interfaces }),
+      ...(options.followMs === undefined ? {} : { followMs: options.followMs }),
+    });
+    listening = network;
+    const origins = () => network.origins();
     const admission = lanAdmission(db);
     const deviceAuth = new DeviceAuth({
-      origin: `https://127.0.0.1:${port}`,
+      origin: `https://127.0.0.1:${hub.file.port}`,
       origins,
       // A renewal names the network, not an address (5.11).
       audience: `lan:${hub.file.network_id}`,
@@ -305,6 +421,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
     let handover: Handover | null = null;
     const handing = (): Handover => handover as Handover;
+    let rekey: Rekey | null = null;
+    const rekeying = (): Rekey => rekey as Rekey;
+    // Whether this computer is one of those: its local process is connected over 127.0.0.1. While it is
+    // not, that cannot be told (a guardrail).
+    const hubIsOn = (ids: readonly string[]) => ids.some((d) => devices?.fromLoopback(d) === true);
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,
@@ -312,14 +433,46 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       control: controlPlane,
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       // A joined device's confirm key, registered with it (5.11 "设备加入").
-      approvingIn: (id, params, by) => joining.approvingIn(id, params, by),
+      approvingIn: (id, params, by) => {
+        joining.approvingIn(id, params, by);
+        // The same device again (5.11 "移交中枢") is known to whom it was.
+        if (params.rejoin !== true) approvedBy(db, params.device, by);
+      },
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),
+        checkRekey: (by, params) => rekeying().check(by, params),
+        rekey: (id, by, at) => rekeying().prepare(id, by, at),
         // device.rejoin (5.11 "移交中枢", rejoins.ts).
         checkRejoin: (by, params) => checkRejoin(db, by, params),
         rejoin: (id, params, at) => markRejoin(db, id, params, at),
         rejoined: (device, at) => rejoined(db, device, at),
+        // user.add (5.11 "人", pairing.ts).
+        checkUserAdd: (by, params) => checkUserAdd(db, by, params),
+        addUser: (params, at) => addUser(db, params, hub.file.certificate.fingerprint, at),
+        // user.reset (5.11 "忘了口令", reset-codes.ts).
+        checkUserReset: (by, params) => checkUserReset(db, by, params),
+        resetUser: (params, at, by) =>
+          resetUser(db, params, hub.file.certificate.fingerprint, at, by),
+        // user.remove (5.11 "删除账号", removal.ts).
+        checkUserRemove: (by, params) => checkUserRemove(db, by, params, hubIsOn),
+        toRemove: (params) => toRemove(db, params, hubIsOn),
+        forgetUser: (r, by, at) => forgetUser(db, r, by, at),
+        // 5.11 "邀请", invites.ts.
+        invites: {
+          check: (by, params, at) => checkInvite(db, by, params, at),
+          checkAlong: (by, params, at) => checkAlong(db, by, params, at),
+          invite: (ops, user, params, id, at) => invite(db, ops, user, params, id, at),
+          checkRevoke: (params, at) => checkRevoke(db, params, at),
+          stillOpen: (id, at) => stillOpen(db, id, at),
+          checkAccept: (by, params, at) => checkAccept(db, by, params, at),
+          accepted: (ops, id, at) => accepted(db, ops, id, at),
+          checkOpen: (user, p, at) => checkOpen(db, user, p, at),
+          open: (ops, user, p, at) => openSeats(db, ops, user, p, at),
+          left: (line, user) => leftLine(db, line, user),
+          unknownIn: (user, previous, rules) => unknownIn(db, user, previous, rules),
+          rulesConfirmed: (user, p, at) => rulesConfirmed(db, user, p, at),
+        },
       },
       log,
       ...now,
@@ -344,6 +497,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...now,
     });
     const handOver = handover;
+    rekey = new Rekey({
+      ...{ db, dir: checked.path, hub, proposals, log },
+      handing: () => handOver.frozen(),
+      movedAll: (event) => devices?.movedAll(event),
+      again: () => options.onRekeyed?.(),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
+      ...now,
+    });
+    const newKey = rekey;
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
     // Proposals confirmed on the devices (5.11 "人在场").
@@ -352,12 +514,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       proposals,
       networkId: hub.file.network_id,
       handover: handOver,
+      rekeyed: (id) => newKey.carryOut(id),
       ...now,
     });
     // Devices join with a committed check code (5.11): its endpoints, the device code they poll
     // with, join.claim on a member's device. No device authorization, no join key.
     const registration = new Registration({
-      origin: `https://127.0.0.1:${port}`,
+      origin: `https://127.0.0.1:${hub.file.port}`,
       origins,
       db,
       auth: deviceAuth,
@@ -367,6 +530,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       lan: {
         tokenExtras: (device) => joining.tokenExtras(device),
         voided: (hash) => joining.voided(hash),
+        grant: (grant, req, form) =>
+          grant === PAIR_CODE_GRANT
+            ? pairCodeGrant(
+                {
+                  db,
+                  registration,
+                  fingerprint: hub.file.certificate.fingerprint,
+                  extras: (device) => joining.tokenExtras(device),
+                  frozen: () => handing().frozen(),
+                  now: options.now ?? Date.now,
+                },
+                req,
+                form,
+              )
+            : null,
       },
       ...now,
     });
@@ -391,7 +569,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db: relayDb,
       view: controlPlane,
       log,
-      paused: () => handOver.frozen(),
+      paused: () => handOver.frozen() || newKey.done(),
       ...now,
     });
     const deviceServer = new DeviceServer({
@@ -399,7 +577,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       authenticate: (req) => deviceAuth.authenticate(req),
       auth: deviceAuth,
       proposals: {
-        submit: (device, jws) => proposals.submitProposal(device, jws),
+        submit: (device, jws, versions) => proposals.submitProposal(device, jws, versions),
         state: async (device, id) => proposals.proposalState(device, id),
         onDecided: (listener) => proposals.onDecided(listener),
       },
@@ -417,6 +595,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Invites(db, options.now ?? Date.now),
+        new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
+        new ResetCodes({
+          db,
+          fingerprint: hub.file.certificate.fingerprint,
+          now: options.now ?? Date.now,
+        }),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,
@@ -444,8 +629,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           ),
       },
       // Handing over: every change refused; handed over: hub.moved to whoever connects.
-      frozen: () => handOver.frozen(),
-      movedEvent: () => handOver.movedEvent(),
+      frozen: () => handOver.frozen() || newKey.done(),
+      movedEvent: () => handOver.movedEvent() ?? newKey.movedEvent(),
       relay,
       notices,
       log,
@@ -457,30 +642,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const closeDevices = once(() => deviceServer.close("shutdown"));
     cleanup.push(closeDevices);
     // 5.11: no web pages and no login on a LAN hub.
-    // GET /lan/moved (5.11 "地址变了"): this hub's own hub.moved (a new hub's after a hand-over,
-    // a restored one's), as written in its directory; no token (a device asking has none for
-    // this hub yet). None: 404. Read at each request: it is written while the hub runs.
-    const ownMoved: Route = (req, res, path) => {
-      if (path !== "/lan/moved") return false;
-      if (req.method !== "GET") {
-        sendJson(res, 405, { error: "method_not_allowed" });
-        return true;
-      }
-      const moved = readKeptMoved(checked.path);
-      if (moved === null) {
-        sendJson(res, 404, { error: "not_found" });
-        return true;
-      }
-      // Signed by an earlier certificate too (handed back here), until the content's exp.
-      const { also, ...own } = moved;
-      const live = also !== undefined && expOf(moved) * 1000 > (options.now?.() ?? Date.now());
-      sendJson(res, 200, live ? moved : own);
-      return true;
-    };
     const routes: Route[] = [
       (q, r, path) => tokens.handle(q, r, path),
       (q, r, path) => joining.route(q, r, path),
-      ownMoved,
+      movedRoute(checked.path, () => options.now?.() ?? Date.now()),
     ];
     // What only the process knows, for `batolin hub status`: on 127.0.0.1 only, to a request
     // authorized with the holder's key (process.ts holderAuthorization: a MAC over the method,
@@ -489,16 +654,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // Not to sleep while idle, unless hub.json allows it (5.11): as long as this process runs.
     const awake = keepAwake({ allow: hub.file.allow_idle_sleep === true, log });
     cleanup.push(() => awake.stop());
-    const status: Route = (req, res, path) => {
-      if (path !== HUB_STATUS_PATH) return false;
-      if (req.method !== "GET") {
-        sendJson(res, 405, { error: "method_not_allowed" });
-        return true;
-      }
-      if (!holderRequests.check(req.headers.authorization, req.method ?? "", req.url ?? "/")) {
-        sendJson(res, 401, { error: "unauthorized" });
-        return true;
-      }
+    const status = holderRoute(holderRequests, STATUS_REQUEST, (_req, res) => {
       sendJson(res, 200, {
         pid: process.pid,
         // What this process runs: an update of batolin does not change it until it is restarted.
@@ -510,18 +666,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         pending_joins: joining.waitingCount(),
         idle_sleep: awake.status(),
       });
-      return true;
-    };
-    const userReset: Route = async (req, res, path) => {
-      if (path !== HUB_USER_RESET_PATH) return false;
-      if (req.method !== "POST") {
-        sendJson(res, 405, { error: "method_not_allowed" });
-        return true;
-      }
-      if (!holderRequests.check(req.headers.authorization, req.method ?? "", req.url ?? "/")) {
-        sendJson(res, 401, { error: "unauthorized" });
-        return true;
-      }
+    });
+    const resetRequest = { method: "POST", path: HUB_USER_RESET_PATH };
+    const userReset = holderRoute(holderRequests, resetRequest, async (req, res) => {
       const body = await readJson(req, 16 * 1024);
       const name = body?.["name"];
       const device = body?.["device_id"];
@@ -533,11 +680,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           error: "bad_request",
           message: "public_jwk is not a P-256 public JWK",
         });
-        return true;
+        return;
       }
       if (typeof name !== "string" || typeof device !== "string") {
         sendJson(res, 400, { error: "bad_request", message: "name and device_id are strings" });
-        return true;
+        return;
       }
       try {
         const done = resetAdminLocally(db, {
@@ -553,164 +700,36 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         if (!(e instanceof LocalResetRefused)) throw e;
         sendJson(res, 409, { error: e.code, message: e.message });
       }
-      return true;
-    };
-    /** A server on `host` at the port (the first picks it for 0), in `servers`. Throws. */
-    const openServer = async (host: string): Promise<Server> => {
-      // The health check answers a nonce (the holder's MAC) on 127.0.0.1, where a process of this
-      // user judges the lock; on the LAN address, {ok} alone.
-      const healthKey = host === "127.0.0.1" ? key : null;
-      const server = createServer(
-        // Only batolin's own clients connect: TLS 1.3 alone (5.11).
-        { cert: pemOf(hub.der), key: hub.keyPem, minVersion: "TLSv1.3" },
-        (req, res) => {
-          void handle(
-            req,
-            res,
-            healthKey,
-            host === "127.0.0.1" ? [status, userReset, ...routes] : routes,
-            log,
-          );
-        },
-      );
+    });
+    await network.open();
+    cleanup.push(() => void network.stopAdvertising());
+    // The same while it runs: it goes on as it is, and the administrator is told, once for each.
+    let looked: Promise<void> | null = null;
+    const lookOut = async (): Promise<void> => {
+      if (network.closed || handOver.frozen() || newKey.done()) return;
+      if (!advertisable(network.now.address)) return;
       try {
-        await new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          // The first listen picks the port for 0; the others take the same one.
-          server.listen(port, host, () => {
-            server.off("error", reject);
-            resolve();
-          });
-        });
+        for (const o of await lookForOthers(checked.path, hub, lookingFor)) {
+          log(`another hub made with this one's key: certificate ${o.code}, at ${o.origin}`);
+          const admin = lanAdmin(db);
+          if (network.closed || admin === null) continue;
+          const { code, origin: address, at: since } = o;
+          const of = hub.file.certificate.fingerprint;
+          const event = { event: "hub.superseded", of, code, address, since };
+          addNotice(db, admin, event, options.now?.() ?? Date.now());
+        }
       } catch (err) {
-        throw new LanHubStartError(
-          `cannot listen on ${hostForUrl(host)}:${port}: ${(err as Error).message}`,
-        );
+        log(`looking for another hub of this network: ${String(err)}`);
       }
-      servers.push(server);
-      if (servers.length === 1) port = (server.address() as AddressInfo).port;
-      return server;
     };
-    for (const host of [...hosts]) await openServer(host);
-    // Port 0: the system picks one the first time, and it is kept from then on (5.11): written
-    // back to hub.json, so that cloud.json and the join command stay right after a restart.
-    if (hub.file.port === 0) writeHubFile(checked.path, { ...hub.file, port });
-    for (const s of servers) deviceServer.attach(s);
-    // Advertised on the LAN (5.11 "发现"): only with a LAN address, never one on loopback (a
-    // trial or a test does not send to the LAN).
-    const advertiser = new Advertiser({
-      ...(options.mdns === undefined ? {} : { transport: options.mdns }),
-      log,
-    });
-    // What it advertises for a listen: its address, and its network and interface (who it
-    // answers, where it speaks: mdns/service.ts).
-    const advertised = (listen: Listen & { address: string }) => ({
-      networkId: hub.file.network_id,
-      fingerprint: hub.file.certificate.fingerprint,
-      port,
-      addresses: [listen.address],
-      network: listen.network,
-      interface: listen.interface,
-    });
-    let advertising = false;
-    if (advertisable(lanAddress)) {
-      await advertiser.start(advertised({ ...hub.file.listen, address: lanAddress }));
-      advertising = true;
-    }
-    cleanup.push(() => void advertiser.stop());
-    // Following the interface's address (5.11 "地址与监听", follow.ts): looked at every
-    // FOLLOW_MS; moved, the LAN server opened anew on the new address (the same port) before the
-    // old one closes, hub.json and the advertisement updated; lost, 127.0.0.1 only.
-    let stopFollowing: () => Promise<void> = async () => {};
-    let listenNow: Listen = hub.file.listen;
-    // Closing: a look under way is waited for, and none acts after (no server opened, hub.json
-    // written or advertisement started for a hub that is closed or retired).
-    let closed = false;
-    let looking: Promise<void> | null = null;
-    const follow = (): Promise<void> => {
-      if (closed || looking !== null) return looking ?? Promise.resolve();
-      looking = followOnce().finally(() => {
-        looking = null;
+    const lookTimer = setInterval(() => {
+      looked ??= lookOut().finally(() => {
+        looked = null;
       });
-      return looking;
-    };
-    stopFollowing = async () => {
-      closed = true;
-      await looking;
-    };
-    const followOnce = async (): Promise<void> => {
-      try {
-        const d = followAddress(listenNow, (options.interfaces ?? networkInterfaces)());
-        if (closed || d.kind === "keep") return;
-        if (d.kind === "network") {
-          // The same address, its mask changed: who it answers follows (no server opened anew).
-          listenNow = d.listen;
-          const now = readHub(checked.path);
-          if (now !== null) writeHubFile(checked.path, { ...now.file, listen: d.listen });
-          if (advertising && advertisable(d.listen.address)) {
-            advertiser.update(advertised({ ...d.listen, address: d.listen.address }));
-          }
-          log(`the LAN network is ${d.listen.network ?? "?"} now`);
-          return;
-        }
-        const old = servers[1] ?? null;
-        let next: Listen;
-        if (d.kind === "move") {
-          const address = d.listen.address as string;
-          try {
-            const opened = await openServer(address);
-            if (closed) {
-              servers.splice(servers.indexOf(opened), 1);
-              opened.close();
-              return;
-            }
-            deviceServer.attach(opened);
-            // Listening on a LAN again: nothing lost any more.
-            const { lost: _gone, ...moved } = d.listen;
-            next = moved;
-            log(`the LAN address is ${address} now (was ${listenNow.address ?? "none"})`);
-          } catch (err) {
-            log(`cannot listen on the new LAN address ${address}: ${String(err)}`);
-            return;
-          }
-        } else {
-          // What it stopped listening on, recorded (doctor's error, 5.11).
-          const lost = listenNow.address ?? listenNow.lost;
-          next = { ...listenNow, address: null, ...(lost === undefined ? {} : { lost }) };
-          log(`not listening on the LAN: ${d.why}`);
-        }
-        if (old !== null) {
-          servers.splice(servers.indexOf(old), 1);
-          old.closeAllConnections();
-          old.close();
-        }
-        hosts.splice(1, hosts.length - 1, ...(next.address === null ? [] : [next.address]));
-        listenNow = next;
-        const now = readHub(checked.path);
-        if (now !== null) writeHubFile(checked.path, { ...now.file, listen: next });
-        if (advertisable(next.address)) {
-          const ad = advertised({ ...next, address: next.address });
-          if (advertising) advertiser.update(ad);
-          else {
-            await advertiser.start(ad);
-            // Closed meanwhile: what was just started goes too.
-            if (closed) {
-              await advertiser.stop();
-              return;
-            }
-          }
-          advertising = true;
-        } else if (advertising) {
-          await advertiser.stop();
-          advertising = false;
-        }
-      } catch (err) {
-        log(`following the LAN address: ${String(err)}`);
-      }
-    };
-    const followTimer = setInterval(() => void follow(), options.followMs ?? FOLLOW_MS);
-    followTimer.unref();
-    cleanup.push(() => clearInterval(followTimer));
+    }, options.others?.everyMs ?? LOOK_MS);
+    lookTimer.unref();
+    cleanup.push(() => clearInterval(lookTimer));
+    const { port } = network;
     recordAddr(checked.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
     cleanup.push(() => removeOwnAddr(checked.path, key));
     return running();
@@ -728,6 +747,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
             ? []
             : ([
                 ["proposals", () => proposals.sweep()],
+                ["invites", () => sweepInvites(db, options.now?.() ?? Date.now())],
                 ["notices", () => notices.purge()],
                 ["relay", () => relay.sweep()],
               ] as [string, () => void][])),
@@ -755,11 +775,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         dataDir: checked.path,
         port,
         origins,
-        bound: () =>
-          servers.map((s) => {
-            const a = s.address() as AddressInfo;
-            return `${hostForUrl(a.address)}:${a.port}`;
-          }),
+        bound: () => network.bound(),
         control: db,
         relay: relayDb,
         deviceAuth,
@@ -769,17 +785,18 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         close() {
           clearInterval(sweeping);
           clearInterval(announcing);
-          clearInterval(followTimer);
           // The device connections end first (their own close, 5.10), then the servers: an open
           // wss connection is not one closeAllConnections drops, and server.close() would wait.
           closing ??= (async () => {
             // A look at the LAN address under way, waited for (none starts after).
-            await stopFollowing();
+            await network.stopFollowing();
+            clearInterval(lookTimer);
+            await looked;
             closeProposals();
             closeDevices();
             // Its goodbye sent before its sockets close (5.11).
-            await advertiser.stop();
-            await closeServers();
+            await network.stopAdvertising();
+            await network.closeServers();
             undo();
           })();
           return closing;
@@ -788,7 +805,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       return self;
     }
   } catch (err) {
-    await closeServers();
+    await listening?.stopFollowing();
+    await listening?.closeServers();
     undo();
     if (err instanceof Retiring) {
       leaveRecord(checked.path, err.record, log);
@@ -855,6 +873,8 @@ const RETIRED_FILES = [
   // with the hub gone, this machine may take a hub over again.
   "handover.json",
   "moved.json",
+  "rekey.json",
+  "superseded.json",
 ];
 
 /** The epoch a recorded hand-over's hub.moved moves to, or null when there is none to read. */
@@ -879,8 +899,11 @@ function once(f: () => void): () => void {
   };
 }
 
-/** Test-only: runs once the databases are open, before anything else is put together. */
-export const startHooks = { afterStores: () => {} };
+/**
+ * Test-only: `afterStores` runs once the databases are open, before anything else is put together;
+ * `discover` finds the hubs of the network, by mDNS.
+ */
+export const startHooks = { afterStores: () => {}, discover: () => discover() };
 
 /** One LanOps of several: each op to the part that has it, a connection's end to all. */
 function lanOpsOf(...parts: LanOps[]): LanOps {

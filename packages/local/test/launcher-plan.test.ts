@@ -15,6 +15,7 @@ import {
   type SeatSpec,
   startFingerprint,
 } from "../src/launcher/plan.ts";
+import { digestWith } from "../src/launcher/start-env.ts";
 
 const T = 1_800_000_000_000; // a fixed "now"
 const START = "start-v1";
@@ -214,6 +215,18 @@ test("more than 5 restarts in 10 minutes: failed", () => {
     seat: "dev",
     reason: { code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
   });
+  // With why, when the last of them was a launch that failed; so too while it backs off.
+  const startFailed = { at: T - 60_000, reason: "not_started", message: "no such file" };
+  const { reason } = only([seat({ history: { ...five, startFailed } })]) as { reason: object };
+  assert.deepEqual(reason, {
+    ...{ code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
+    ...startFailed,
+  });
+  const lastExit = { at: T - 500, abnormal: true };
+  assert.deepEqual(
+    (only([seat({ history: history({ lastExit, startFailed }) })]) as { reason: object }).reason,
+    { code: "backoff", until: T + 500, restarts: 0, ...startFailed },
+  );
   const fourInWindow = history({
     lastExit: { at: T - 60_000, abnormal: true },
     restarts: [T - 11 * 60_000, ...[1, 2, 3, 4].map((i) => T - i * 60_000)],
@@ -491,6 +504,7 @@ test("nothing waits: next_at is null; several waits: the earliest", () => {
 // ---- the fingerprint ----
 
 test("the start fingerprint: kind and the declared fields; env and env_pass in any order", () => {
+  const digest = digestWith(new Uint8Array(32));
   const base = {
     argv: ["claude"],
     cwd: "/srv",
@@ -500,12 +514,16 @@ test("the start fingerprint: kind and the declared fields; env and env_pass in a
     env_pass: ["X", "Y"],
     requires: [],
   };
-  const fp = startFingerprint("claude-code", base);
+  const fp = startFingerprint("claude-code", base, digest);
   assert.equal(
-    startFingerprint("claude-code", { ...base, env: { B: "2", A: "1" }, env_pass: ["Y", "X"] }),
+    startFingerprint(
+      "claude-code",
+      { ...base, env: { B: "2", A: "1" }, env_pass: ["Y", "X"] },
+      digest,
+    ),
     fp,
   );
-  assert.notEqual(startFingerprint("dsh", base), fp, "the kind is part of it");
+  assert.notEqual(startFingerprint("dsh", base, digest), fp, "the kind is part of it");
   for (const change of [
     { argv: ["claude", "-v"] },
     { cwd: "/srv2" },
@@ -516,7 +534,7 @@ test("the start fingerprint: kind and the declared fields; env and env_pass in a
     { requires: ["/x"] },
   ]) {
     assert.notEqual(
-      startFingerprint("claude-code", { ...base, ...change }),
+      startFingerprint("claude-code", { ...base, ...change }, digest),
       fp,
       JSON.stringify(change),
     );
@@ -607,6 +625,12 @@ test("no adapter online for the host: no launch, reported, no start spent, no ba
     },
   ]);
   assert.equal(p.next_at, null, "the adapter coming online triggers the next plan");
+  // With the program that was not found, when that is why (#924).
+  const missing = run([seat()], { hostReady: offline, programMissing: () => "claude" });
+  assert.deepEqual(
+    missing.actions.map((a) => ("reason" in a ? a.reason : null)),
+    [{ code: "no_adapter", kind: "claude-code", command: "claude" }],
+  );
   // A seat of another host still starts, and is not limited by the one that could not.
   const other = seat({ spec: spec({ name: "ops", kind: "dsh" }), name: "ops" });
   const both = run([seat(), other], {

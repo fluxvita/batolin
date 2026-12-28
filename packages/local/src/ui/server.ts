@@ -46,8 +46,12 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_LARGE_BODY_BYTES = 1024 * 1024;
 /** How long a refused request's body is still thrown away before the connection is cut. */
 const UNREAD_MS = 500;
-/** The requests that carry a rules file's text. */
-export const LARGE_OPS: ReadonlySet<string> = new Set(["rules.check", "rules.write"]);
+/** The requests that carry a rules file's text, or a person's files (0059). */
+export const LARGE_OPS: ReadonlySet<string> = new Set([
+  "rules.check",
+  "rules.write",
+  "msg.publish",
+]);
 /** The streams one WebSocket may follow at once (guardrail). */
 export const MAX_FOLLOWS = 16;
 /** The WebSockets one session may have open at once (initial value, guardrail; 4.13). */
@@ -56,7 +60,8 @@ export const MAX_SOCKETS_PER_SESSION = 4;
 /**
  * The reading requests (4.13 "页面的接口"): the local protocol's, as they are, and those this
  * process answers itself: `ui.info`, `account.list` (account ls's rows), `primary.list` (the
- * board's primary seats) and `doctor` (doctor --json's checks).
+ * board's primary seats), `seat.choices` (what a new seat may be given) and `doctor` (doctor
+ * --json's checks).
  */
 export const READ_ONLY: ReadonlySet<string> = new Set([
   "ui.info",
@@ -65,12 +70,19 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "status.get",
   "queue.list",
   "msg.get",
+  "msg.sent",
+  // What seats wrote to the person (0055), over every line.
+  "person.inbox",
   "log.query",
+  "log.stats",
   "rules.show",
   "rules.check",
   "rules.read",
   "account.list",
   "primary.list",
+  "seat.choices",
+  // The sessions a seat can be given to (0057).
+  "session.list",
   "doctor",
 ]);
 
@@ -78,6 +90,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
  * The requests that change this device (4.13 "页面的接口"), the local protocol's as they are, and
  * `seat.enter`, this process's own: it may open a terminal running the seat's attach command,
  * taken only from the state object it reads itself (the page names a seat, never a command).
+ * seat.add and seat.remove go through writeSeat: a session's limits, and only what was looked at.
  */
 export const CHANGES: ReadonlySet<string> = new Set([
   "rules.write",
@@ -88,6 +101,19 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.stop",
   "seat.clear",
   "seat.enter",
+  "seat.add",
+  "seat.remove",
+  // A seat's name and description, and its session changed: four things only (0057, rebindSeat).
+  "seat.describe",
+  // A line's: the page is its person's (0058). Without either of the two, it only reads.
+  "line.describe",
+  "seat.rebind",
+  // A person's message to a seat (0042): the local process holds it to that.
+  "msg.publish",
+  // Taking one waiting message out of a seat's queue (#966, queueDropParams).
+  "queue.drop",
+  // What the person has read of what seats wrote to them.
+  "person.mark",
 ]);
 
 /**

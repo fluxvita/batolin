@@ -31,7 +31,7 @@ import {
 import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { type Candidate, candidates, DEFAULT_PORT } from "../hub/lan/addresses.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 import type { Presence } from "./presence.ts";
@@ -51,6 +51,13 @@ export const INBOX_OPS: ReadonlySet<string> = new Set([
 
 /** The proofs of presence taken (ui.info's `presence`). */
 export const PRESENCE: readonly string[] = ["passphrase"];
+
+/**
+ * The page's other words are English only so far: this one's too, wherever batolin ui was started
+ * from (decision 0054). One for all that is drawn of a proposal: what is listed apart is told from
+ * the rest by its lines being the same.
+ */
+const LANGUAGE = "en";
 
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 const HASH = /^[A-Za-z0-9_-]{43}$/;
@@ -111,7 +118,7 @@ export class UiInbox {
 
   /** The LAN hub's network id; not_lan when this device is not on one. */
   private lan(): string {
-    const c = this.o.home === null ? null : readCloudFile(this.o.home);
+    const c = this.o.home === null ? null : theRegistration(this.o.home).cloud;
     if (c?.kind !== "present" || c.file.mode !== "lan" || !c.file.network_id) {
       throw new RequestError({
         code: "not_lan",
@@ -160,7 +167,7 @@ export class UiInbox {
       throw new RequestError({
         code: "not_allowed",
         message:
-          "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: give same_user once the person has seen this (8.1)",
+          "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: give same_user once the person has seen this",
       });
     }
     const me = this.deviceId();
@@ -180,7 +187,7 @@ export class UiInbox {
     if (under === null) {
       const control: Control = (operation, p) =>
         onceConnected(this.o.local, () => this.o.control(operation, p));
-      const content = await pendingContent(control, id, "confirm");
+      const content = await pendingContent(control, id, "confirm", LANGUAGE);
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
       const refused =
         content["kind"] !== "hub.handover"
@@ -230,7 +237,7 @@ export class UiInbox {
   }
 
   private deviceId(): string {
-    const c = readCloudFile(this.o.home as string);
+    const c = theRegistration(this.o.home as string).cloud;
     return c.kind === "present" ? c.file.device_id : "";
   }
 
@@ -264,9 +271,9 @@ export class UiInbox {
    */
   private async show(params: Record<string, unknown>): Promise<unknown> {
     const id = proposalId(params);
-    const content = await pendingContent(this.o.control, id, "show");
+    const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
     const listed = (await this.proposals()) as { proposal_id: unknown; may_confirm: boolean }[];
-    const widens = wideningLines(content);
+    const widens = wideningLines(content, LANGUAGE);
     const apart = new Set(widens);
     return {
       proposal_id: id,
@@ -276,9 +283,9 @@ export class UiInbox {
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
-        title: confirmSummary(content),
+        title: confirmSummary(content, LANGUAGE),
         widens,
-        lines: confirmPage(content).filter((l) => !apart.has(l)),
+        lines: confirmPage(content, LANGUAGE).filter((l) => !apart.has(l)),
       },
     };
   }
@@ -305,8 +312,19 @@ export class UiInbox {
     const id = proposalId(params);
     const given = hashOf(params);
     const passphrase = passphraseOf(params["proof"]);
-    const content = await pendingContent(this.o.control, id, kind);
-    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept");
+    const content = await pendingContent(this.o.control, id, kind, LANGUAGE);
+    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept", LANGUAGE);
+    // Its code is in the answer alone (5.11), which the page has no place to show yet.
+    if (
+      kind === "confirm" &&
+      (content["kind"] === "user.add" || content["kind"] === "user.reset")
+    ) {
+      throw new RequestError({
+        code: "not_allowed",
+        message:
+          "an account is added or reset in a terminal, where its code is shown: batolin confirm",
+      });
+    }
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);
     return {
@@ -327,9 +345,13 @@ export class UiInbox {
     networkId: string,
     control: Control = this.o.control,
   ): Promise<Record<string, unknown>> {
-    const key = await this.o.presence.unlock(this.o.session, this.o.home as string, passphrase);
+    const key = await this.o.presence.unlock(
+      this.o.session,
+      theRegistration(this.o.home as string).dir,
+      passphrase,
+    );
     const hash = createHash("sha256").update(canonicalize(content)).digest();
-    return answerChallenge({ networkId, control }, { id, kind, hash, key });
+    return answerChallenge({ networkId, control }, { id, kind, hash, key, language: LANGUAGE });
   }
 }
 

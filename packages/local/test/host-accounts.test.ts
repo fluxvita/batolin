@@ -16,6 +16,8 @@ test("runningAccounts: hosts' processes; account variables only; each once", asy
     [3, row("node", "node /srv/app/server.js")],
     [4, row("node", "node /n/node_modules/@deepseek-ai/dsh/lib/bin.js")],
     [5, row("claude", "claude bg-pty-host")],
+    [6, row("codex", "/c/bin/codex resume")],
+    [7, row("codex", "/c/bin/codex app-server --listen unix://")],
   ]);
   const envs: Record<number, Record<string, string>> = {
     1: { CLAUDE_CONFIG_DIR: "/a", OPENAI_API_KEY: "sk-x", HOME: "/h" },
@@ -23,6 +25,8 @@ test("runningAccounts: hosts' processes; account variables only; each once", asy
     3: { DSH_HOME: "/not-dsh" },
     4: { DSH_HOME: "/d", DEEPSEEK_API_KEY: "sk-y" },
     5: { CLAUDE_CONFIG_DIR: "/helper" },
+    6: { CODEX_HOME: "/x", OPENAI_API_KEY: "sk-z" },
+    7: { CODEX_HOME: "/daemon" },
   };
   const got = await runningAccounts(table, 501, async (pid) =>
     envs[pid] === undefined ? null : { env: envs[pid], certain: true },
@@ -30,6 +34,7 @@ test("runningAccounts: hosts' processes; account variables only; each once", asy
   assert.deepEqual(got, [
     { host: "claude-code", env: { CLAUDE_CONFIG_DIR: "/a" }, certain: true },
     { host: "dsh", env: { DSH_HOME: "/d" }, certain: true },
+    { host: "codex", env: { CODEX_HOME: "/x" }, certain: true },
   ]);
   // A relative value is no account directory: left out (a process's cwd would decide it).
   assert.deepEqual(accountEnvOf({ CLAUDE_CONFIG_DIR: "work" }, ["CLAUDE_CONFIG_DIR"]), null);

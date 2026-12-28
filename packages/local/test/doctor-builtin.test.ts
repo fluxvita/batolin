@@ -18,10 +18,10 @@ const entry = (state: string) => ({
 // reported, or the message does not say how to use an external adapter instead.
 test("builtinChecks: error with declared seats, warning without, nothing when fine", () => {
   for (const state of ["running", "starting", "stopping", "disabled", "waiting_external"]) {
-    assert.deepEqual(builtinChecks([entry(state)], ["claude-code"]), [], state);
+    assert.deepEqual(builtinChecks("en", [entry(state)], ["claude-code"]), [], state);
   }
   for (const state of ["backoff", "unavailable"]) {
-    const declared = builtinChecks([entry(state)], ["claude-code"]);
+    const declared = builtinChecks("en", [entry(state)], ["claude-code"]);
     assert.deepEqual(
       declared.map((f) => f.level),
       ["error"],
@@ -29,14 +29,14 @@ test("builtinChecks: error with declared seats, warning without, nothing when fi
     );
     assert.match(declared[0]?.message ?? "", /adapters\.claude-code\.builtin to false/);
     assert.deepEqual(
-      builtinChecks([entry(state)], []).map((f) => f.level),
+      builtinChecks("en", [entry(state)], []).map((f) => f.level),
       ["warning"],
       state,
     );
   }
-  assert.match(builtinChecks([entry("backoff")], [])[0]?.message ?? "", /exited \(1\)/);
+  assert.match(builtinChecks("en", [entry("backoff")], [])[0]?.message ?? "", /exited \(1\)/);
   // Its recorded executable gone: which, and what looks for it again.
-  const gone = builtinChecks([entry("unavailable")], [], () => "/old/bin/claude")[0]?.message;
+  const gone = builtinChecks("en", [entry("unavailable")], [], () => "/old/bin/claude")[0]?.message;
   assert.match(gone ?? "", /\/old\/bin\/claude, .*is not there any more.*batolin start looks/);
-  assert.match(builtinChecks([entry("unavailable")], [])[0]?.message ?? "", /not on PATH/);
+  assert.match(builtinChecks("en", [entry("unavailable")], [])[0]?.message ?? "", /not on PATH/);
 });

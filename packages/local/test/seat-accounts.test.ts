@@ -43,6 +43,8 @@ async function rig(t: TestContext, dsh: unknown, env: Record<string, string> = {
     const path = join(sb.home, "config.json");
     const start = {
       argv: ["dsh", "--profile", "batolin"],
+      // A test's data directory is in a temporary one, which dsh's sandbox writes (4.8).
+      permission_mode: "danger-full-access",
       cwd: dir,
       prompt: "begin",
       env: seatEnv,
@@ -73,11 +75,13 @@ async function rig(t: TestContext, dsh: unknown, env: Record<string, string> = {
         const at = o.env["DSH_HOME"] || home;
         mkdirSync(join(at, "sessions", "-w-", o.sessionId), { recursive: true });
         o.onRead?.();
+        o.onEvent?.("assistant/message", {});
         await hold;
         return {
           read: true,
           failure: null,
           turnEnd: "completed",
+          turnError: null,
           timedOut: false,
           exit: 0,
           signal: null,

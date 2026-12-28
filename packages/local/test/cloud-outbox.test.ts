@@ -73,6 +73,7 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
   });
   const c = clock();
   let up = true;
+  let takes = true;
   const sent: string[] = [];
   const outcomes: OutboxOutcome[] = [];
   const logs: string[] = [];
@@ -88,6 +89,7 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
       return a;
     },
     connected: () => up,
+    takesParts: () => takes,
     log: (l) => logs.push(l),
     now: c.now,
     timers: c.timers,
@@ -97,7 +99,7 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
   void outbox.ready();
   let n = 0;
   /** A message accepted at `at` for the relay. */
-  const put = (at = c.now()) => {
+  const put = (at = c.now(), over: Partial<StoredMessage> = {}) => {
     n++;
     const m: StoredMessage = {
       id: `01JF${String(n).padStart(22, "0")}`,
@@ -111,6 +113,7 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
       refs: [],
       body: `m${n}`,
       sig: null,
+      ...over,
     };
     store.accept(m, [], [], () => store.cloudLines.outboxAdd(m.id, "ops", m.ts));
     return m.id;
@@ -126,10 +129,40 @@ function rig(t: TestContext, answer: (id: string) => Answer | Promise<Answer>, r
     setUp: (v: boolean) => {
       up = v;
     },
+    setTakes: (v: boolean) => {
+      takes = v;
+    },
   };
 }
 
 const ACCEPTED = { id: "1", ok: true, result: { accepted: true } };
+
+describe("a message with quotes or files, for a hub that takes none (0059)", () => {
+  // Fails if it is sent all the same, where an earlier hub would drop the parts and say nothing;
+  // if it is sent without them; or if the messages behind it wait for it.
+  it("written before the hub went back to an earlier batolin: not sent, and said", async (t) => {
+    const r = rig(t, () => ACCEPTED);
+    r.setUp(false);
+    const parts = [{ kind: "file" as const, name: "a", text: "x" }];
+    const from = { kind: "person" as const, user: "corp:alice" };
+    const person = { from, origin: "person", subject: "seat.far" };
+    const withParts = r.put(undefined, { ...person, parts });
+    const plain = r.put(undefined, { ...person, also_to: ["qa"] });
+    r.setTakes(false);
+    r.setUp(true);
+    await r.outbox.ready();
+    assert.deepEqual(r.sent, [plain]);
+    assert.deepEqual(
+      r.outcomes.map((o) => [o.kind, o.message.id, (o as { why?: string }).why]),
+      [["left", withParts, "hub_unsupported"]],
+    );
+    assert.deepEqual(r.store.cloudLines.outbox(), []);
+    r.setTakes(true);
+    const later = r.put(undefined, { ...person, parts });
+    await r.outbox.send();
+    assert.deepEqual(r.sent, [plain, later]);
+  });
+});
 
 describe("a line left while a message of it is out for the relay (0035)", () => {
   // Fails if a message whose line is left while it is out is not marked as out (a leave would

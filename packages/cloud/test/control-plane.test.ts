@@ -12,6 +12,7 @@ import {
   type ReleasedName,
   rulesFor,
 } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import { FROZEN_OPS } from "@fluxvita/batolin/src/hub/device/server.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
@@ -659,6 +660,9 @@ describe("sync.pull (5.10)", () => {
         owner: "alice",
         rules_version: rulesVersion(r),
         retention_days: 14,
+        title: null,
+        about: null,
+        described: null,
         // A line with collaborators: its rules at version 3 (4.15).
         rules: { ...rules, version: 3 },
         collaborators: [{ user: "corp:bob", name: null, prefix: "bobs" }],
@@ -1943,6 +1947,61 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
     f.close();
   });
 
+  const SAID = {
+    ...{ title: "API work", title_by: "person" },
+    ...{ about: "Owns the public API.", about_by: "session" },
+  };
+  const saidOf = (s: object) =>
+    Object.fromEntries(Object.entries(s).filter(([k]) => Object.hasOwn(SAID, k)));
+
+  // Fails if the user's own other device is not given a seat's name and description (0057), or a
+  // collaborator's is, by status.get, status.list or status.follow, or is told that they changed.
+  it("a seat's name and description: the user's own devices only", (t) => {
+    const { r, report } = seated(t);
+    report();
+    const theirs: object[] = [];
+    const own: object[] = [];
+    r.cp.statusFollow(A1, bobs, { status: (s) => theirs.push(s), end() {} });
+    r.cp.statusFollow(B2, bobs, { status: (s) => own.push(s), end() {} });
+    report(SAID);
+    const list = (c: typeof B2) =>
+      r.cp.statusList(c, { line: "team" }).find((s) => s.seat === "bobs") ?? {};
+    for (const s of [r.cp.statusGet(B2, bobs), list(B2), own.at(-1) ?? {}]) {
+      assert.deepEqual(saidOf(s), SAID);
+    }
+    assert.equal(theirs.length, 0, "not told of it");
+    report({ ...SAID, state: "working" });
+    assert.equal(theirs.length, 1);
+    for (const s of [r.cp.statusGet(A1, bobs), list(A1), theirs.at(-1) ?? {}]) {
+      assert.deepEqual(saidOf(s), {});
+      assert.ok(!JSON.stringify(s).includes("API"), JSON.stringify(s));
+    }
+    report();
+    assert.deepEqual(saidOf(r.cp.statusGet(B2, bobs)), {}, "taken away");
+  });
+
+  // Fails if one that is not right has the whole report refused, is kept, or takes the other one
+  // with it; or if they go when the device does, or come back to life for the next holder.
+  it("not right: only that one dropped; the device gone: they stay; released: gone", (t) => {
+    const { r, report } = seated(t);
+    const now = () => saidOf(r.cp.statusGet(B2, bobs));
+    for (const title of ["a\nb", "", "\u200d", "x\u202ey", "a".repeat(65), 7, null]) {
+      report({ ...SAID, title });
+      assert.deepEqual(now(), { about: SAID.about, about_by: "session" }, JSON.stringify(title));
+    }
+    report({ ...SAID, about: "字".repeat(501), title_by: "root" });
+    assert.deepEqual(now(), { title: SAID.title }, "who wrote it, not known");
+    report(SAID);
+    r.cp.deviceLost("b1");
+    assert.equal(r.cp.statusGet(B2, bobs).state, "unknown");
+    assert.deepEqual(now(), SAID);
+    assert.deepEqual(saidOf(r.cp.statusGet(A1, bobs)), {}, "still not a collaborator's");
+    assert.equal(r.cp.statusGet(A1, bobs).lost, true, "but told why it is unknown");
+    r.cp.nameUnregister(B1, { line: "team", kind: "seat", name: "bobs" });
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    assert.deepEqual(now(), {});
+  });
+
   // Fails if a follower is sent (and so told of) a change of what it is not given: a
   // collaborator's follow must stay quiet when only the question's text changed, and still get a
   // change it is given; the user's own device gets both.
@@ -2138,5 +2197,72 @@ describe("device.lines.leave (5.10, 0035)", () => {
       code(() => r.cp.deviceLinesLeave(A1, { line: "Not A Line" })),
       "bad_request",
     );
+  });
+});
+
+describe("a line's name and description (5.10 line.describe, 0058)", () => {
+  const SAID = { title: "Release team", about: "Ships the CLI." };
+  /** team, alice's, with a second device of hers on it, and bob, a collaborator. */
+  function shared(t: TestContext) {
+    const r = rig(t);
+    team(r, { version: 1 });
+    bobJoins(r);
+    const of = (c: typeof A1) => {
+      const [s] = r.cp.syncPull(c, { lines: ["team"] }).snapshots;
+      return { title: s?.title, about: s?.about, described: s?.described, version: s?.version };
+    };
+    return { r, of };
+  }
+
+  // Fails if the owner cannot set, change one of, or take away a line's name and description; if
+  // every device of the line, a collaborator's too, is not given them; if a collaborator is told on
+  // which device they were changed; or if the line's devices are not told of a change.
+  it("set by the owner, given to all who take part", (t) => {
+    const { r, of } = shared(t);
+    const none = { title: null, about: null, described: null };
+    const before = of(A1);
+    assert.deepEqual({ ...before, version: undefined }, { ...none, version: undefined });
+    const told: string[] = [];
+    r.cp.onChange((line) => told.push(line));
+    const set = r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    const device = r.cp.deviceInfo(A1.device)?.name;
+    assert.deepEqual({ ...set, at: typeof set.at }, { ...SAID, by: device, at: "string" });
+    assert.deepEqual(told, ["team"]);
+    assert.notEqual(of(A1).version, before.version);
+    assert.deepEqual(of(A1).described, { by: device, at: set.at });
+    const bob = of(B1);
+    assert.deepEqual([bob.title, bob.about], [SAID.title, SAID.about]);
+    assert.deepEqual(bob.described, { by: null, at: set.at });
+    r.cp.lineDescribe(A1, { line: "team", title: null });
+    assert.deepEqual([of(B1).title, of(B1).about], [null, SAID.about]);
+    r.cp.lineDescribe(A1, { line: "team", about: null });
+    assert.notEqual(of(A1).described, null, "changed once: not as if never set");
+  });
+
+  // Fails if anyone but the owner's devices that take part can change or ask for them so; if one
+  // part that is not right changes the other; or if the same again is a change.
+  it("only the owner's; not right, or the same: nothing changed", (t) => {
+    const { r, of } = shared(t);
+    r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    const { version } = of(A1);
+    const no = (c: typeof A1, p: object) =>
+      code(() => r.cp.lineDescribe(c, { line: "team", ...p }));
+    assert.equal(no(B1, { title: "Bob's" }), "not_allowed");
+    assert.equal(no(B1, {}), "not_allowed");
+    assert.equal(
+      code(() => r.cp.lineDescribe(A1, { line: "nowhere", title: "x" })),
+      "not_joined",
+    );
+    for (const about of ["a\nb", "", "\u200d", "字".repeat(501), 7]) {
+      assert.equal(no(A1, { title: "New", about }), "bad_request", JSON.stringify(about));
+    }
+    r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    r.cp.lineDescribe(A1, { line: "team" });
+    assert.deepEqual([of(A1).title, of(A1).version], [SAID.title, version]);
+  });
+
+  // Fails if a hub handing over takes a change: it would be lost (5.11).
+  it("not while the hub is handed over", () => {
+    assert.ok(FROZEN_OPS.has("line.describe"));
   });
 });

@@ -36,8 +36,6 @@ export interface JoinVerdict {
   superseded: { record: JoinRecord; by: string }[];
   /** Records of no more use: long not seen, or superseded and since told so. */
   drop: { record: JoinRecord; why: "told" | "old" }[];
-  /** Named as another seat since (also while closed): the record goes with the name (4.2). */
-  renamed: { record: JoinRecord; line: string; seat: string }[];
   /** For each seat, the sessions to be it, in the order they take it. */
   waiting: { line: string; seat: string; records: JoinRecord[] }[];
 }
@@ -54,7 +52,7 @@ export function seatNamed(name: string | null): { line: string; seat: string } |
 }
 
 export function judgeJoins(records: readonly JoinRecord[], v: JoinView): JoinVerdict {
-  const verdict: JoinVerdict = { superseded: [], drop: [], renamed: [], waiting: [] };
+  const verdict: JoinVerdict = { superseded: [], drop: [], waiting: [] };
   const seats = new Map<string, JoinVerdict["waiting"][number]>();
   // In the order they were first seen open; those seen at once, in the order of the list.
   const place = (r: JoinRecord) => v.open.findIndex((o) => same(o, r));
@@ -83,11 +81,7 @@ export function judgeJoins(records: readonly JoinRecord[], v: JoinView): JoinVer
     if (record.supersededBy !== null) continue;
     // A seat already: this one, or the one its environment says for this run (BATOLIN_SEAT).
     if (v.seatOf(record) !== null) continue;
-    const named = open.name === record.name ? null : seatNamed(open.name);
-    if (named !== null && (named.line !== line || named.seat !== seat)) {
-      verdict.renamed.push({ record, ...named });
-      continue;
-    }
+    // Whatever it is named now (0057): its name is the session's, not the seat's.
     const k = `${line}\u0000${seat}`;
     const at = seats.get(k) ?? { line, seat, records: [] };
     at.records.push(record);

@@ -20,7 +20,8 @@ assertNotRoot();
 // launcher asks for on_message seats (4.8).
 
 const DAY = 24 * 60 * 60 * 1000;
-const NOW = Date.parse("2026-12-20T00:00:00.000Z");
+// The day it is run on: the local process itself clears away by the real clock.
+const NOW = Date.now();
 const RETENTION: Retention = {
   dedup_days: 14,
   log_days: 14,
@@ -314,8 +315,10 @@ describe("WakeSource (4.8 on_message)", () => {
     assert.equal(limited.canWake("default", "dev"), false, "the usage limits apply");
   });
 
-  // Fails if a seat is woken for a message its host cannot deliver by now or turn, or when its
-  // host's defaults are unknown (it would be started only to hold it, again and again).
+  // Fails if a seat is woken for a message its host cannot deliver by now or turn; or if, no adapter
+  // of its host having ever said what it can (its program not here, say), it is said to wait for a
+  // message with one there (#924). It is not started for that: only an adapter online starts it,
+  // which has said so (launcher-plan.test.ts, `no_adapter`).
   it("the host's default capabilities decide", async (t) => {
     const w = await world(t);
     await w.seat("dev");
@@ -328,7 +331,14 @@ describe("WakeSource (4.8 on_message)", () => {
     );
     assert.equal(
       wakeSource(w.store, { capabilities: () => undefined }).canWake("default", "dev"),
+      true,
+    );
+    await w.seat("quiet");
+    ok(await orch.request("msg.publish", { subject: "seat.quiet", body: "p", deliver: "passive" }));
+    assert.equal(
+      wakeSource(w.store, { capabilities: () => undefined }).canWake("default", "quiet"),
       false,
+      "by the message's own ceiling",
     );
   });
 
@@ -361,7 +371,8 @@ describe("WakeSource (4.8 on_message)", () => {
     const wake = (
       parts.launcher as unknown as { o: { wake: { canWake(l: string, s: string): boolean } } }
     ).o.wake;
-    assert.equal(wake.canWake("default", "ondemand"), false, "no adapter has said hello yet");
+    // No adapter has said hello yet: by the message, and then what is missing is the adapter.
+    assert.equal(wake.canWake("default", "ondemand"), true);
     parts.declarations.record(testDeclaration("claude-code", { default_capabilities: ALL }));
     assert.equal(wake.canWake("default", "ondemand"), true);
     parts.declarations.record(
@@ -392,7 +403,11 @@ describe("WakeSource (4.8 on_message)", () => {
   // Fails if a new delivery does not poke the launcher (an on_message seat may start for it).
   it("new deliveries poke the launcher", async (t) => {
     let pokes = 0;
-    const launcher = { start() {}, stop() {}, poke: () => pokes++ } as unknown as Launcher;
+    const nothing = () => {};
+    const launcher = {
+      ...{ start: nothing, stop: nothing, useSeatAccess: nothing },
+      poke: () => pokes++,
+    } as unknown as Launcher;
     const w = await world(t, { version: 1 }, { launcher });
     await w.seat("dev");
     const orch = await w.seat("orch");

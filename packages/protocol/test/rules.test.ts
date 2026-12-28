@@ -137,7 +137,7 @@ test("rejected: unknown keys, missing required keys, wrong types, out-of-range n
     [{ version: 1, nams: [] }, "/nams"],
     [{ version: 1, seats: [{ match: ["a"], publish: { alow: [] } }] }, "/seats/0/publish/alow"],
     [{}, ""], // version is required
-    [{ version: 4 }, "/version"],
+    [{ version: 5 }, "/version"],
     [{ version: "1" }, "/version"],
     [{ version: 1, star: {} }, "/star"],
     [{ version: 1, seats: [{}] }, "/seats/0"],
@@ -492,7 +492,10 @@ test("publish: defaults, unions across matched entries, deny first, allow: []", 
     "deny with the default allow",
   );
   assert.equal(ok(mayPublishByRules(r, seat("solo"), "t.x.y")), true);
-  assert.deepEqual(listsFor(r, "solo", "publish"), { allow: ["seat.*", "t.>"], deny: ["seat.*"] });
+  assert.deepEqual(listsFor(r, "solo", "publish"), {
+    allow: ["seat.*", "t.>", "person.*"],
+    deny: ["seat.*"],
+  });
 });
 
 test("publish: the star preset, the hard-coded rules, sources", () => {
@@ -550,7 +553,7 @@ test("subscribe: containment by a single allow, deny containment vs intersection
   assert.deepEqual(sub("foo.>"), {
     ok: false,
     code: "bad_request",
-    reason: "foo.> matches no subject of the four forms of 4.3",
+    reason: "foo.> matches no subject of the five forms of 4.3",
   });
   const open = rules({ version: 1, seats: [{ match: ["dev"], subscribe: { allow: [">"] } }] });
   assert.equal(
@@ -736,12 +739,12 @@ test("names and explain", () => {
 // later version's `devices` taken for an unknown key) rather than as a version not supported
 // (4.15: the version is read first; such a file is not adopted, the last good one stays).
 test("a later version: not supported, whatever keys it has", () => {
-  const e = rejected({ version: 4, future: { orch: "x" }, seats: [{ match: ["a"] }] });
+  const e = rejected({ version: 5, future: { orch: "x" }, seats: [{ match: ["a"] }] });
   assert.deepEqual(
     e.map((p) => p.path),
     ["/version"],
   );
-  assert.match(e[0]?.message ?? "", /version 4 is not supported .*reads versions 1, 2 and 3\)/);
+  assert.match(e[0]?.message ?? "", /version 5 is not supported .*reads versions 1, 2, 3 and 4\)/);
 });
 
 // ---- grants and open (version 3, 4.15, 6.2) ----
@@ -1211,4 +1214,48 @@ test("the reserved name system (4.3): refused written out; a prefix that would m
   rules({ version: 1, names: [{ prefix: "s" }], seats: [{ match: [{ prefix: "sys" }] }] });
   // A source may be named source: only a seat's name is read as `From <seat>`.
   rules({ version: 1, sources: { source: { publish: ["t.a.b.>"] } } });
+});
+
+// Fails if what version 4 added (0042) is taken in a file of an earlier version, which a batolin of
+// that time would refuse; is not taken in one of version 4; or does not do what it says.
+test("version 4: people in publish lists, and their limit", () => {
+  const doc = (version: number, more: object) => ({ version, ...more });
+  const entry = { match: ["dev"] };
+  for (const [path, more] of [
+    ["/limits/person_seat_hour", { limits: { person_seat_hour: 5 } }],
+    [
+      "/seats/0/limits/person_seat_hour",
+      { seats: [{ ...entry, limits: { person_seat_hour: 5 } }] },
+    ],
+    ["/seats/0/publish/allow/0", { seats: [{ ...entry, publish: { allow: ["person.*"] } }] }],
+    ["/seats/0/publish/deny/0", { seats: [{ ...entry, publish: { deny: ["person.local"] } }] }],
+  ] as const) {
+    for (const version of [1, 2, 3]) {
+      const [e, ...rest] = rejected(doc(version, more));
+      assert.deepEqual([e?.path, rest], [path, []], `${version} ${path}`);
+      assert.match(e?.message ?? "", /needs version 4/);
+    }
+    rules(doc(4, more));
+  }
+  const grant = { user: BOB, publish: { allow: ["person.*"] }, limits: { person_seat_hour: 1 } };
+  assert.equal(rejected(doc(3, { grants: [grant] })).length, 2);
+  rules(doc(4, { grants: [grant] }));
+  const r = rules(
+    doc(4, {
+      limits: { person_seat_hour: 20 },
+      seats: [
+        {
+          match: ["dev"],
+          publish: { allow: ["seat.*", "person.*"] },
+          limits: { person_seat_hour: 5 },
+        },
+        { match: ["qa"], publish: { allow: ["seat.*"] }, limits: { person_seat_hour: 50 } },
+        { match: ["ops"], publish: { deny: ["person.*"] } },
+      ],
+    }),
+  );
+  const answers = (name: string) => mayPublishByRules(r, { kind: "seat", name }, "person.local").ok;
+  assert.deepEqual(["dev", "qa", "ops", "other"].map(answers), [true, false, false, true]);
+  assert.equal(limitsFor(r, "dev").person_seat_hour, 5);
+  assert.equal(limitsFor(r, "qa").person_seat_hour, 20, "an entry only tightens");
 });

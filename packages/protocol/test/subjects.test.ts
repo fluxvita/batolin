@@ -237,7 +237,8 @@ const LOCAL: Actor = { kind: "local" };
 const ok = (v: { ok: boolean }) => v.ok;
 
 test("publishing: seat.*, t.…, $sys", () => {
-  // Only seats publish to seat.*.
+  // Seats, and an operator as a person (0042), publish to seat.*.
+  assert.equal(ok(mayPublish({ kind: "operator" }, "seat.dev")), true);
   assert.equal(ok(mayPublish(ORCH, "seat.dev")), true);
   assert.equal(ok(mayPublish(GITHUB, "seat.dev")), false);
   assert.equal(ok(mayPublish(LOCAL, "seat.dev")), false);
@@ -252,8 +253,14 @@ test("publishing: seat.*, t.…, $sys", () => {
       assert.equal(ok(mayPublish(client, s)), false, `${client.kind} → ${s}`);
     }
   }
-  // Unclaimed sessions, operators and adapters do not publish at all.
-  for (const a of [{ kind: "unclaimed" }, { kind: "operator" }, { kind: "adapter" }] as Actor[]) {
+  // Only seats publish to person.*, a person to nothing but seats.
+  assert.equal(ok(mayPublish(DEV, "person.local")), true);
+  for (const a of [GITHUB, LOCAL, { kind: "operator" }] as Actor[]) {
+    assert.equal(ok(mayPublish(a, "person.local")), false, a.kind);
+  }
+  assert.equal(ok(mayPublish({ kind: "operator" }, "t.github.x")), false);
+  // Unclaimed sessions and adapters do not publish at all.
+  for (const a of [{ kind: "unclaimed" }, { kind: "adapter" }] as Actor[]) {
     assert.equal(ok(mayPublish(a, "t.github.x")), false, a.kind);
     assert.equal(ok(mayPublish(a, "seat.dev")), false, a.kind);
   }
@@ -266,6 +273,8 @@ test("subscribing: only seat x to seat.<x> and $sys.notice.<x>, wildcards includ
   assert.equal(ok(maySubscribe(DEV, "seat.dev")), true);
   assert.equal(ok(maySubscribe(DEV, "$sys.notice.dev")), true);
   for (const p of [
+    "person.local",
+    "person.*",
     "seat.orch",
     "seat.*",
     "seat.>",

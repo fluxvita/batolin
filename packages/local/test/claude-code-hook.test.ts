@@ -203,10 +203,23 @@ test("UserPromptSubmit: report the turn start, take at turn start", () => {
         seq: 1796186303123,
         observed: { turn: "start", permission_mode: "auto" },
         capabilities: { take: ["passive"] },
+        entered: [],
       },
       { op: "inbox.take", at: "turn_start", max_bytes: TAKE_MAX_BYTES },
     ],
   });
+});
+
+// Fails if what went into the session is not reported by its markers, or its text goes along; or a
+// host that gives no text makes the hook claim that nothing went in.
+test("UserPromptSubmit: the markers of what the prompt holds, never its text", () => {
+  const env = { BATOLIN: "1", BATOLIN_CREDENTIAL: "c1" };
+  const prompt = "[batolin] 1 message\n\nFrom orch\n<<< 0a1b2c3d\nthe secret\n>>> 0a1b2c3d\n";
+  const p = plan("UserPromptSubmit", { ...USER_PROMPT_SUBMIT, prompt }, env);
+  assert.deepEqual((p?.requests[0] as { entered?: string[] } | undefined)?.entered, ["0a1b2c3d"]);
+  assert.doesNotMatch(JSON.stringify(p), /secret/);
+  const { prompt: _, ...without } = USER_PROMPT_SUBMIT as Record<string, unknown>;
+  assert.equal("entered" in (plan("UserPromptSubmit", without, env)?.requests[0] ?? {}), false);
 });
 
 test("Stop: report the turn end with the background tasks still running", () => {
@@ -542,7 +555,8 @@ test("SessionStart: opened again, its seat another session's now", async () => {
   assert.match(told, /batolin guide/);
   for (const source of ["startup", "compact"])
     assert.doesNotMatch(await start(source, saying(seat)), /another session took/, source);
-  assert.equal(asked, 1);
+  // A compacted one asks too (`was_seat`), and says nothing of this.
+  assert.equal(asked, 2);
   const generic = await start("startup", saying(null));
   for (const none of [null, undefined, "x", { line: "team" }, { line: "a b", seat: "dev" }])
     assert.equal(await start("resume", saying(none)), generic, JSON.stringify(none));

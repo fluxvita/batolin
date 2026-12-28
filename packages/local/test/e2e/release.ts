@@ -17,7 +17,16 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.2.0": "4a2bd76e934ccebae0b8130893825c3f12536683",
   "v0.2.1": "2d1eefe91dd83708156129aa2431c7f08b7f70ff",
   "v0.2.2": "33a9405b7ef8fc17b66858f8ef04cb9d6746e091",
+  "v0.2.3": "bc1564ea929792e297e5fd109e780c888941ef14",
+  "v0.2.4": "19e6978f24ba7c6a5e7f84528bb2c8de0e46796b",
+  "v0.3.0": "9cf9af85526778164a800cd264dd58750fbe4354",
+  "v0.4.0": "e0ce773b768c4c7fbdbbf124acdbc04124ef8c80",
+  "v0.4.1": "c749d456a27a48a8b47b98e47c4aaf52cffd58bd",
+  "v0.4.2": "5f550d48b11ee79b3a8e4c42fd21c8d157edbe3c",
 };
+
+/** The release before what is here. */
+export const LATEST = Object.keys(RELEASES).at(-1) as string;
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
 function commitOf(tag: string): string | null {
@@ -58,14 +67,11 @@ export function released(root: string, tag: string): string {
   const commit = checkedCommit(tag, commitOf(tag));
   const dir = join(root, tag);
   mkdirSync(dir);
-  const tar = execFileSync(
-    "git",
-    ["-C", REPO, "archive", commit, "packages/local/src", "packages/local/package.json"].concat(
-      "packages/protocol",
-    ),
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
-  execFileSync("tar", ["-x", "-C", dir], { input: tar });
+  // By a file: tar may be done before it has read a pipe to its end, which then breaks.
+  const tar = join(root, `${tag}.tar`);
+  const paths = ["packages/local/src", "packages/local/package.json", "packages/protocol"];
+  execFileSync("git", ["-C", REPO, "archive", "-o", tar, commit, ...paths]);
+  execFileSync("tar", ["-xf", tar, "-C", dir]);
   // As pnpm links it.
   const link = join(dir, "packages/local/node_modules/@fluxvita/batolin-protocol");
   mkdirSync(dirname(link), { recursive: true });

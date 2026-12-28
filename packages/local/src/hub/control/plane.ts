@@ -21,19 +21,24 @@ import {
   maySubscribeByRules,
   nameListed,
   nameMatches,
+  namesPeople,
   type OpenSide,
   type Parties,
+  PERSON_VERSION,
   partyOf,
   RULES_TEXT_MAX_BYTES,
+  RULES_VERSIONS,
   type Rules,
   rulesFor as rulesOfName,
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { type Description, describedIn, describeProblem } from "../../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
 import type { DeviceListed } from "../device/server.ts";
 import {
+  type Collaborator,
   checkPartiesRules,
   collaboratorOn,
   collaboratorsOf,
@@ -79,8 +84,14 @@ export interface ConfirmedOps {
   revokeInvite(user: string, p: { line: string; invite_id: string }): void;
   /** `invite.accept`, confirmed by `user` (5.10): they become a collaborator of the line. */
   acceptInvite(user: string, p: { line: string; invite_id: string }): void;
+  /**
+   * What an invitation opens (5.11 "放开"), written into the rules: the owner's names `match` and all
+   * of collaborator `user`'s may write to each other. rules_changed when the rules now have no
+   * place for it.
+   */
+  openBetween(p: OpenedBetween): void;
   /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
-  removeCollaborator(user: string, p: { line: string; user: string }): void;
+  removeCollaborator(user: string, p: { line: string; user: string }): RemovedCollaborator;
   /**
    * `line.remove`, confirmed by `user` (5.10, decision 0047): the line goes, with everything on
    * it. Only while who takes part is as in `shown`: lines_changed otherwise. Returns what the
@@ -101,6 +112,16 @@ export interface ConfirmedOps {
 export interface ShownOfLine {
   devices: string[];
   collaborators: { user: string; devices: number }[];
+}
+
+/** A person taken off a line, or gone from it, as the notices say it (5.10 collaborator.remove). */
+export interface RemovedCollaborator {
+  /** The line's version from then on. */
+  version: number;
+  owner: string;
+  user: string;
+  /** Their devices that took part in the line. */
+  devices: string[];
 }
 
 /** A line as it was when it was removed: whom to tell, and the version it had last. */
@@ -170,7 +191,7 @@ export type SeatState = (typeof SEAT_STATES)[number];
  * object (4.14) a device reports. Kept in memory only: after a restart every seat is `unknown`
  * until its device reports again.
  */
-export interface SeatStatus {
+export interface SeatStatus extends Partial<Description> {
   line: string;
   seat: string;
   state: SeatState;
@@ -250,7 +271,11 @@ export interface ControlView {
   /** The devices taking part in the line (a revoked one takes part in none). */
   devicesOf(line: string): string[];
   /** A device's user and whether it is revoked, or null if there is no such device. */
-  deviceInfo(device: string): { user: string; revoked: boolean } | null;
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null;
+  /** A user's stable identifier (`<provider>:<account>`), or null: who a person is (0042). */
+  stableUser(user: string): string | null;
+  /** The stable identifier of a line's owner, or null: no such line, or none recorded. */
+  ownerOf(line: string): string | null;
   /** A line's collaborators, as the rules functions take them (6.1): whose names are whose. */
   parties(line: string): Parties;
   /** A line's version changed (rules, names, subscriptions, retention). */
@@ -268,11 +293,13 @@ export interface ControlView {
    * A message is sent to seat `name` of `line`, registered by no device (5.10 "发给持有前缀下的
    * 新名字"): registered now for the device holding a prefix it falls under, as name.register
    * would (its checks, and that device's names under the prefix below its max_names). Null when
-   * no prefix is held over it; the refusal's code otherwise (nothing registered).
+   * no prefix is held over it; the refusal's code otherwise (nothing registered). `takes`: whether
+   * the holding device can take the message at all (unsupported_target when not, 0042).
    */
   registerHeld?(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null;
   /**
    * A collaborator was removed from a line, or left it (5.10 collaborator.remove): what their
@@ -336,6 +363,10 @@ export interface SnapshotPart {
   owner?: string;
   rules_version?: string;
   retention_days?: number;
+  /** The line's name and description (0058), and who last changed them; in its first part only. */
+  title?: string | null;
+  about?: string | null;
+  described?: LineDescribed | null;
   rules?: unknown;
   collaborators?: { user: string; name: string | null; prefix: string }[];
   /** The prefixes held on the line (name.hold), in the line's first part only. */
@@ -366,8 +397,18 @@ export interface PulledName {
   user: string;
 }
 
+/** Who last changed a line's name or description, and when (0058). */
+export interface LineDescribed {
+  /** The device's name; null for a collaborator, who is not told the owner's devices (6.2). */
+  by: string | null;
+  at: string;
+}
+
 /** A line's snapshot as one user sees it, before it is paged. */
 interface PulledSnapshot {
+  title: string | null;
+  about: string | null;
+  described: LineDescribed | null;
   line: string;
   version: number;
   retention_days: number;
@@ -379,6 +420,14 @@ interface PulledSnapshot {
   holds: PulledHold[];
   subscriptions: SubscriptionRecord[];
   collaborators: { user: string; name: string | null; prefix: string }[];
+}
+
+/** The columns of LINE_DESCRIPTIONS. */
+interface DescribedRow {
+  title: string | null;
+  about: string | null;
+  described_by: string | null;
+  described_at: string | null;
 }
 
 /** Where a paged sync.pull goes on (the opaque `next`, decoded). */
@@ -396,12 +445,18 @@ const PAGE_OVERHEAD = 1024;
 export const RULES_TEXT_MAX = RULES_TEXT_MAX_BYTES;
 
 /**
- * A collaborator's view of the rules (6.2 协作者看到的规则): version (3), the top-level limits,
- * their own grants entry, and the open entries that name them. Nothing else of the owner's.
+ * A collaborator's view of the rules (6.2 协作者看到的规则): version (3, or 4 when the rules are and
+ * the device reads it), the top-level limits, their own grants entry, and the open entries that name
+ * them. Nothing else of the owner's.
  */
-export function collaboratorView(text: string, user: string): Record<string, unknown> {
+export function collaboratorView(
+  text: string,
+  user: string,
+  versions: readonly number[] = RULES_VERSIONS,
+): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
-  const view: Record<string, unknown> = { version: 3 };
+  const people = peopleKept(doc, versions);
+  const view: Record<string, unknown> = { version: people ? PERSON_VERSION : 3 };
   // The line's numbers only: no $comment or anything else of the owner's comes along.
   const limits = doc["limits"] as Record<string, unknown> | undefined;
   if (limits !== undefined && limits !== null && typeof limits === "object") {
@@ -587,7 +642,12 @@ export class ControlPlane implements ControlView {
       createInvite: (user, p, proposalId) => this.createInviteIn(user, p, proposalId),
       revokeInvite: (user, p) => this.revokeInviteIn(user, p),
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
-      removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
+      openBetween: (p) => after.push(this.openBetweenIn(p)),
+      removeCollaborator: (user, p) => {
+        const { removed, announce } = this.removeCollaboratorIn(user, p);
+        after.push(announce);
+        return removed;
+      },
       removeLine: (user, p) => {
         const { removed, announce } = this.removeLineIn(user, p);
         after.push(announce);
@@ -630,15 +690,20 @@ export class ControlPlane implements ControlView {
     const taken = this.db.prepare("SELECT 1 FROM lines WHERE name = ?").get(line.name);
     // In use: whose is not said (5.10).
     if (taken !== undefined) throw new ControlError("line_taken", "the line name is in use");
-    // A name used before goes on from the removed line's version (decision 0047).
+    // A name used before goes on from the removed line's version (decision 0047); on a hub restored
+    // from a backup, any line from where the restore put it (0052).
     const before = this.db
-      .prepare("SELECT version FROM removed_lines WHERE line = ?")
-      .get(line.name) as { version: number } | undefined;
+      .prepare(
+        `SELECT max(version) AS version FROM (
+           SELECT version FROM removed_lines WHERE line = ?
+           UNION ALL SELECT version FROM versions_floor)`,
+      )
+      .get(line.name) as { version: number | null };
     this.db
       .prepare(
         "INSERT INTO lines (name, owner, version, rules_version, created) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(line.name, user, Number(before?.version ?? 0) + 1, newRulesVersion(), ts);
+      .run(line.name, user, Number(before.version ?? 0) + 1, newRulesVersion(), ts);
     this.db
       .prepare("INSERT INTO line_rules (line, text, adopted) VALUES (?, ?, ?)")
       .run(line.name, line.rules, ts);
@@ -826,6 +891,31 @@ export class ControlPlane implements ControlView {
     return () => this.changed(p.line, version, []);
   }
 
+  private openBetweenIn(p: OpenedBetween): () => void {
+    const r = this.db.prepare("SELECT text FROM line_rules WHERE line = ?").get(p.line) as {
+      text: string;
+    };
+    const them = collaboratorsOf(this.db, p.line).find((c) => c.user === p.user);
+    if (them === undefined) {
+      throw new ControlError("not_found", `${p.user} is not a collaborator of ${p.line}`);
+    }
+    const next = withOpening(r.text, them, p);
+    try {
+      checkRulesAgainstList(this.db, next, p.line);
+    } catch (err) {
+      if (!(err instanceof ControlError)) throw err;
+      throw new ControlError("rules_changed", `the rules have no place for it now: ${err.message}`);
+    }
+    this.db
+      .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+      .run(next, this.ts(), p.line);
+    this.db
+      .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+      .run(newRulesVersion(), p.line);
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, []);
+  }
+
   /**
    * `collaborator.remove`, in the confirmation's transaction (5.10): the confirming user the
    * owner or the one leaving (not_allowed), then still a collaborator (not_found). Off the list;
@@ -834,7 +924,10 @@ export class ControlPlane implements ControlView {
    * without them (internal if that fails: nothing changes, and it is logged loudly). The line's
    * version always moves. Their inbound channels: none yet (5.7 is not built).
    */
-  private removeCollaboratorIn(user: string, p: { line: string; user: string }): () => void {
+  private removeCollaboratorIn(
+    user: string,
+    p: { line: string; user: string },
+  ): { removed: RemovedCollaborator; announce: () => void } {
     const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as
       | { owner: string }
       | undefined;
@@ -911,7 +1004,7 @@ export class ControlPlane implements ControlView {
         id: string;
       }[]
     ).map((r) => r.id);
-    return () => {
+    const announce = () => {
       this.changed(p.line, version, released);
       for (const a of after) {
         this.endFollowsOf(a.device, a.lines, "not_joined");
@@ -925,6 +1018,7 @@ export class ControlPlane implements ControlView {
         }
       }
     };
+    return { removed: { version, owner: l.owner, user: target, devices }, announce };
   }
 
   /**
@@ -1104,7 +1198,9 @@ export class ControlPlane implements ControlView {
     );
     const since = this.ts();
     for (const { line, name } of seats) {
-      this.setStatus({ ...unknownStatus(line, name, since), lost: true });
+      // Whose it is does not change with its device gone: its name and description stay (0057).
+      const described = describedIn({ ...this.statusOf(line, name) });
+      this.setStatus({ ...unknownStatus(line, name, since), ...described, lost: true });
     }
   }
 
@@ -1270,6 +1366,56 @@ export class ControlPlane implements ControlView {
       version = this.bump(p.line);
     });
     if (version !== null) this.changed(p.line, version, []);
+  }
+
+  /**
+   * `line.describe` (5.10, decision 0058): the name and description of `line`, changed by a device of
+   * its owner that takes part in it, without a proposal: it gives nobody any right. Nothing given,
+   * or the same again, changes nothing. The line's devices are told as of any change of it.
+   */
+  lineDescribe(
+    c: Caller,
+    p: { line: string; title?: unknown; about?: unknown },
+  ): { title: string | null; about: string | null } & { by: string | null; at: string | null } {
+    let version: number | null = null;
+    const now = this.tx(() => {
+      this.joinedRules(c, p.line);
+      const read = () =>
+        this.db
+          .prepare(
+            "SELECT owner, title, about, described_by, described_at FROM lines WHERE name = ?",
+          )
+          .get(p.line) as unknown as { owner: string } & DescribedRow;
+      const was = read();
+      if (was.owner !== c.user) {
+        throw new ControlError(
+          "not_allowed",
+          `only the owner of ${p.line} changes its name and description`,
+        );
+      }
+      const next = { title: was.title, about: was.about };
+      for (const what of ["title", "about"] as const) {
+        const v = p[what];
+        if (v === undefined) continue;
+        if (v !== null && typeof v !== "string") {
+          throw new ControlError("bad_request", `${what} must be a string or null`);
+        }
+        const problem = v === null ? null : describeProblem(what, v);
+        if (problem !== null) throw new ControlError("bad_request", problem);
+        next[what] = v;
+      }
+      if (next.title === was.title && next.about === was.about) return was;
+      this.db
+        .prepare(
+          `UPDATE lines SET title = ?, about = ?, described_at = ?,
+             described_by = (SELECT name FROM devices WHERE id = ?) WHERE name = ?`,
+        )
+        .run(next.title, next.about, this.ts(), c.device, p.line);
+      version = this.bump(p.line);
+      return read();
+    });
+    if (version !== null) this.changed(p.line, version, []);
+    return { title: now.title, about: now.about, by: now.described_by, at: now.described_at };
   }
 
   /** `name.unhold`: the caller's device lets its prefix go; the names under it stay. */
@@ -1494,8 +1640,10 @@ export class ControlPlane implements ControlView {
 
   /**
    * `s` as `c` is given it (5.10): to `c`'s user's own devices with the holding device's name,
-   * whole; to anyone else (a collaborator, or a seat with no holder now) without the device's
-   * name, the attach command and the account, and with the question as `{kind, since}` only.
+   * whole; to anyone else (a collaborator, or a seat with no holder now) only what is named here,
+   * the question as `{kind, since}`: not the device's name, the attach command, the account, or
+   * the seat's name and description (0057). A boundary: what a status gets later is not given to
+   * them until it is named here.
    */
   private shown(c: Caller, s: SeatStatus): ShownStatus {
     const holder = this.db
@@ -1505,8 +1653,17 @@ export class ControlPlane implements ControlView {
       )
       .get(s.line, s.seat) as { user: string; name: string } | undefined;
     if (holder !== undefined && holder.user === c.user) return { ...s, device_name: holder.name };
-    const { signals, attach_argv: _a, account_ref: _r, ...rest } = s;
-    return signals === undefined ? rest : { ...rest, signals: signalsForCollaborator(signals) };
+    return {
+      line: s.line,
+      seat: s.seat,
+      state: s.state,
+      since: s.since,
+      instance: s.instance,
+      waiting_for: s.waiting_for,
+      capabilities: s.capabilities,
+      ...(s.lost === true ? { lost: true } : {}),
+      ...(s.signals === undefined ? {} : { signals: signalsForCollaborator(s.signals) }),
+    };
   }
 
   // ---- the accounts' quotas (5.10 account.report, account.list; 0033) ----
@@ -1681,6 +1838,9 @@ export class ControlPlane implements ControlView {
               owner: full.owner,
               rules_version: full.rules_version,
               retention_days: full.retention_days,
+              title: full.title,
+              about: full.about,
+              described: full.described,
               rules: full.rulesDoc,
               collaborators: full.collaborators,
             }
@@ -1775,11 +1935,18 @@ export class ControlPlane implements ControlView {
     return partiesOf(this.db, line);
   }
 
-  deviceInfo(device: string): { user: string; revoked: boolean } | null {
-    const d = this.db.prepare("SELECT user, revoked_at FROM devices WHERE id = ?").get(device) as
-      | { user: string; revoked_at: string | null }
+  ownerOf(line: string): string | null {
+    const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+      | { owner: string }
       | undefined;
-    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null };
+    return l === undefined ? null : stableIdOf(this.db, l.owner);
+  }
+
+  deviceInfo(device: string): { user: string; revoked: boolean; name: string } | null {
+    const d = this.db
+      .prepare("SELECT user, revoked_at, name FROM devices WHERE id = ?")
+      .get(device) as { user: string; revoked_at: string | null; name: string } | undefined;
+    return d === undefined ? null : { user: d.user, revoked: d.revoked_at !== null, name: d.name };
   }
 
   onChange(listener: (line: string, version: number) => void): () => void {
@@ -1875,8 +2042,10 @@ export class ControlPlane implements ControlView {
   private visibleSnapshot(c: Caller, line: string): PulledSnapshot {
     const full = this.snapshotNow(line) as LineSnapshot;
     const l = this.db
-      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
-      .get(line) as { owner: string; rules_version: string };
+      .prepare(
+        "SELECT owner, rules_version, title, about, described_by, described_at FROM lines WHERE name = ?",
+      )
+      .get(line) as unknown as { owner: string; rules_version: string } & DescribedRow;
     const stable = memoStable(this.db);
     const owner = stable(l.owner);
     const me = stable(c.user);
@@ -1907,6 +2076,12 @@ export class ControlPlane implements ControlView {
       line,
       version: full.version,
       retention_days: full.retention_days,
+      title: l.title,
+      about: l.about,
+      described:
+        l.described_at === null
+          ? null
+          : { by: isOwner ? l.described_by : null, at: l.described_at },
       view: isOwner ? "owner" : "collaborator",
       owner,
       rules_version: l.rules_version,
@@ -1916,7 +2091,7 @@ export class ControlPlane implements ControlView {
             versions: c.rulesVersions ?? [1],
             shared: all.length > 0,
           })
-        : collaboratorView(full.rules_text, me),
+        : collaboratorView(full.rules_text, me, c.rulesVersions ?? [1]),
       names,
       holds,
       // Only the subscriptions of this user's own seats.
@@ -2115,6 +2290,7 @@ export class ControlPlane implements ControlView {
   registerHeld(
     line: string,
     name: string,
+    takes?: (device: string) => boolean,
   ): { holder: number } | { refused: string; message: string } | null {
     if (!isName(name)) return null;
     let result: { holder: number } | { refused: string; message: string } | null = null;
@@ -2160,6 +2336,13 @@ export class ControlPlane implements ControlView {
         .get(line, hold.device, hold.prefix.length, hold.prefix, hold.prefix.length) as {
         n: number;
       };
+      if (takes?.(hold.device) === false) {
+        result = {
+          refused: "unsupported_target",
+          message: `the batolin on the device of ${name} does not take this message yet`,
+        };
+        return;
+      }
       if (Number(under.n) >= Number(hold.max_names)) {
         result = {
           refused: "limit_reached",
@@ -2375,7 +2558,7 @@ export function checkCloudRules(
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
     throw new ControlError(
       "bad_request",
-      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices (5.0)`,
+      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices`,
     );
   }
   for (const [i, d] of rules.devices.entries()) {
@@ -2396,13 +2579,64 @@ export function checkCloudRules(
   return rules;
 }
 
+/** A name, or all that begin with a prefix, as a rules file writes it (4.15). */
+export type MatchItem = string | { prefix: string };
+
+/** What is opened between a line's owner and a collaborator (5.11 "放开"). */
+export interface OpenedBetween {
+  line: string;
+  /** The collaborator, by their stable identifier. */
+  user: string;
+  /** The owner's names and prefixes, as `match` has them (4.15). */
+  match: readonly MatchItem[];
+  /** Whether messages wake the other side: `turn`, else `passive`; never `now`. */
+  wake: boolean;
+}
+
+/** Rules with two more entries of `open`, one for each way; of version 3 at least, which has it. */
+function withOpening(
+  text: string,
+  them: { user: string; prefix: string },
+  o: Pick<OpenedBetween, "match" | "wake">,
+): string {
+  const doc = JSON.parse(text) as { version?: number; open?: unknown[] };
+  const ours = { match: [...o.match] };
+  const theirs = { user: them.user, match: [{ prefix: them.prefix }] };
+  const deliver = o.wake ? "turn" : "passive";
+  const open = [
+    ...(doc.open ?? []),
+    { from: ours, to: theirs, deliver },
+    { from: theirs, to: ours, deliver },
+  ];
+  const next = { ...doc, version: Math.max(3, Number(doc.version ?? 1)), open };
+  return `${JSON.stringify(next, null, 2)}\n`;
+}
+
+/** Whether `o` would fit the line's rules now, were `them` a collaborator: else bad_request. */
+export function openingFits(
+  db: DatabaseSync,
+  line: string,
+  them: Collaborator,
+  o: Pick<OpenedBetween, "match" | "wake">,
+): void {
+  const { text } = db.prepare("SELECT text FROM line_rules WHERE line = ?").get(line) as {
+    text: string;
+  };
+  checkRulesAgainstList(db, withOpening(text, them, o), line, [...collaboratorsOf(db, line), them]);
+}
+
 /**
  * Rules checked by 4.15's format and by what depends on the collaborator list (5.10): the owner's
  * keys keep off collaborators' names; grants and open name collaborators now, and only names
  * within their prefixes. Not whether the devices in `devices` qualify: what collaborator.remove
  * rewrites is checked by this alone (a revoked device left in the rules does not stop it).
  */
-export function checkRulesAgainstList(db: DatabaseSync, text: string, line: string): Rules {
+export function checkRulesAgainstList(
+  db: DatabaseSync,
+  text: string,
+  line: string,
+  list: readonly Collaborator[] = collaboratorsOf(db, line),
+): Rules {
   if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
     throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
   }
@@ -2411,12 +2645,12 @@ export function checkRulesAgainstList(db: DatabaseSync, text: string, line: stri
     const first = validated.problems.find((p) => p.severity === "error");
     throw new ControlError(
       "bad_request",
-      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      `the rules are not valid: ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
       { problems: validated.problems },
     );
   }
   const rules = validated.rules;
-  checkPartiesRules(rules, collaboratorsOf(db, line));
+  checkPartiesRules(rules, list);
   return rules;
 }
 
@@ -2497,6 +2731,37 @@ export function namesLost<T extends { name: string; kind: NameKind; device: stri
 }
 
 /**
+ * What version 4 added taken out of `doc` for a device that does not read it (4.15, 0042):
+ * `person_seat_hour`, and `person.…` in publish lists. Such a device takes no person's messages
+ * (5.10 envelope_versions), so nothing that limits it goes. An `allow` left empty stays, empty:
+ * without the key the default would hold, which allows more. The document is then of version 3.
+ * Returns whether it is still of version 4.
+ */
+function peopleKept(doc: Record<string, unknown>, versions: readonly number[]): boolean {
+  if (doc["version"] !== PERSON_VERSION) return false;
+  if (versions.includes(PERSON_VERSION)) return true;
+  const without = (limits: unknown) => {
+    if (typeof limits === "object" && limits !== null) {
+      delete (limits as Record<string, unknown>)["person_seat_hour"];
+    }
+  };
+  without(doc["limits"]);
+  for (const key of ["seats", "grants"]) {
+    for (const entry of (doc[key] as Record<string, unknown>[] | undefined) ?? []) {
+      without(entry["limits"]);
+      const publish = entry["publish"] as Record<string, unknown> | undefined;
+      for (const list of ["allow", "deny"]) {
+        const patterns = publish?.[list];
+        if (publish === undefined || !Array.isArray(patterns)) continue;
+        publish[list] = patterns.filter((p) => !namesPeople(String(p)));
+      }
+    }
+  }
+  doc["version"] = PERSON_VERSION - 1;
+  return false;
+}
+
+/**
  * The rules as a device is given them (5.10 sync.pull, 4.15): the parsed document, `devices`
  * only for the owner's devices (6.2: a collaborator does not see the owner's devices) and, for a
  * device that reads version 1 only, without `devices` and at version 1 (the same meaning: devices
@@ -2508,13 +2773,14 @@ export function rulesFor(
   to: { owner: boolean; versions: readonly number[]; shared?: boolean },
 ): Record<string, unknown> {
   const doc = JSON.parse(text) as Record<string, unknown>;
+  const people = peopleKept(doc, to.versions);
   if (!to.owner || !to.versions.includes(2)) delete doc["devices"];
   // grants and open are never taken out (4.15, 5.10, 6.2): without them a device would judge a
   // collaborator's names by the owner's keys and defaults, more than they are given. Rules that
   // have them, and every line with collaborators, go out at version 3 as they are; a device that
   // does not read 3 keeps the rules it had and says so (4.15).
   const some = (key: string) => Array.isArray(doc[key]) && (doc[key] as unknown[]).length > 0;
-  if (to.shared === true) return { ...doc, version: 3 };
+  if (to.shared === true) return { ...doc, version: people ? PERSON_VERSION : 3 };
   if (some("grants") || some("open")) return doc;
   if (!to.versions.includes(3)) {
     // Both empty, and no collaborators: the same meaning without them.
@@ -2527,6 +2793,23 @@ export function rulesFor(
     doc["version"] = Math.max(1, ...to.versions.filter((v) => v < version));
   }
   return doc;
+}
+
+/**
+ * Whether the owner's device that reads `versions` is given `text` without some of what it says
+ * (rulesFor): rules it sends back are then without it too, which would open up again what that part
+ * kept shut. An empty `grants` or `open` says nothing.
+ */
+export function leftOutFor(text: string, versions: readonly number[]): boolean {
+  const said = (doc: Record<string, unknown>) => {
+    const { version: _version, ...rest } = doc;
+    for (const key of ["grants", "open"]) {
+      if (Array.isArray(rest[key]) && rest[key].length === 0) delete rest[key];
+    }
+    return JSON.stringify(rest);
+  };
+  const whole = JSON.parse(text) as Record<string, unknown>;
+  return said(whole) !== said(rulesFor(text, { owner: true, versions }));
 }
 
 /** 5.10 name.hold: the shortest prefix, and the most names under one (4.15's bounds). */
@@ -2622,6 +2905,8 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
     ...extra,
+    // 0057: one that is not right is dropped, not the whole report with it.
+    ...describedIn(p),
   };
 }
 

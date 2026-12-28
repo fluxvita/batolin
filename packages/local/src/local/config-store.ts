@@ -101,6 +101,8 @@ export class ConfigStore implements ConfigPeer {
   private entry: Entry | null = null;
   private peeked: Peek | null = null;
   private declaredRevision = 0;
+  /** The declared seats of the version in effect changed (called from within view()). */
+  onDeclared: (() => void) | null = null;
   private declaredSignature = "";
   private readonly derived: ((config: Config) => DeclaredSeat[]) | null;
   /** Set while the derived seats are being made (withDerived). */
@@ -377,6 +379,7 @@ export class ConfigStore implements ConfigPeer {
     if (signature !== this.declaredSignature) {
       this.declaredSignature = signature;
       this.declaredRevision++;
+      this.onDeclared?.();
     }
   }
 

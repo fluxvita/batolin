@@ -50,6 +50,18 @@ describe("a session whose line was removed (4.13)", () => {
     assert.equal(await s.take("a"), "not_allowed", "said once");
   });
 
+  // Fails if a line removed as a person does it (line.remove) leaves the session without a word:
+  // not noted, or cleared with the rest of the line.
+  it("told after a real removal", async (t) => {
+    const s = await rig(t);
+    ok(await s.join("a", "team:dev"));
+    ok(await s.from("terminal", "line.remove", { line: "team" }));
+    assert.equal(s.store.identities.seat("team", "dev"), null);
+    const [text] = (await s.take("a")) as string[];
+    assert.ok(text?.includes(`\n${SAID}\n`), text);
+    assert.equal(await s.take("a"), "not_allowed", "said once");
+  });
+
   // Fails if a command the session runs does not say it on standard error, once, its output as it
   // is; if a person's own terminal is told it; or if a hook's hello uses it up without a word.
   it("told by a command it runs, beside its output", async (t) => {

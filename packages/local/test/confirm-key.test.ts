@@ -104,7 +104,8 @@ describe("the confirm key file (4.15)", () => {
       ["another nonce", { ...good, nonce: fileOf(other).nonce }],
       ["the ciphertext", { ...good, ciphertext: flip(good.ciphertext) }],
     ];
-    const message = /the passphrase is not this device's, or the confirm key file was changed/;
+    const message =
+      /that is not the batolin passphrase of this computer \(it is not the one you log in with\), or the confirm key file was changed/;
     assert.throws(() => unlockConfirmKey(good, OTHER), message);
     for (const [what, doc] of changed) {
       write(h, doc);
@@ -304,7 +305,7 @@ describe("the confirm key file (4.15)", () => {
     assert.ok(f);
     assert.throws(
       () => unlockConfirmKey(f, PASS),
-      /not this device's, or the confirm key file was changed/,
+      /not the batolin passphrase of this computer \(it is not the one you log in with\), or the confirm key file was changed/,
     );
   });
 
@@ -400,7 +401,7 @@ describe("asking for a passphrase (5.11)", () => {
       [` ${PASS} \n`, ` ${PASS} `],
     ] as const) {
       put(data);
-      assert.equal(passphraseFromFile(path), got, JSON.stringify(data));
+      assert.equal(passphraseFromFile(path, "en"), got, JSON.stringify(data));
     }
     for (const [data, why] of [
       ["", /is empty/],
@@ -413,14 +414,14 @@ describe("asking for a passphrase (5.11)", () => {
       [Buffer.from([0x70, 0x61, 0xff, 0x0a]), /not UTF-8/],
     ] as const) {
       put(data);
-      assert.throws(() => passphraseFromFile(path), why, JSON.stringify(String(data)));
+      assert.throws(() => passphraseFromFile(path, "en"), why, JSON.stringify(String(data)));
     }
     put(`${PASS}\n`);
     chmodSync(path, 0o640);
-    assert.throws(() => passphraseFromFile(path), /may be read by others/);
+    assert.throws(() => passphraseFromFile(path, "en"), /may be read by others/);
     chmodSync(path, 0o600);
     symlinkSync(path, join(dir, "link.txt"));
-    assert.throws(() => passphraseFromFile(join(dir, "link.txt")), /symbolic link/);
+    assert.throws(() => passphraseFromFile(join(dir, "link.txt"), "en"), /symbolic link/);
   });
 
   // Fails if, not in a terminal and with no file, a passphrase is read from anywhere else
@@ -432,7 +433,7 @@ describe("asking for a passphrase (5.11)", () => {
       signal: new AbortController().signal,
     } as never;
     await assert.rejects(
-      askPassphrase(ctx, { prompt: "Passphrase", option: "--passphrase-file" }),
+      askPassphrase(ctx, { language: "en", prompt: "Passphrase", option: "--passphrase-file" }),
       /not in a terminal: .*--passphrase-file/,
     );
   });
@@ -478,7 +479,7 @@ describe("batolin device passphrase (4.13)", () => {
     writeFileSync(wrongFile, `${OTHER}\n`, { mode: 0o600 });
     const wrong = await cli(["device", "passphrase", "--passphrase-file", wrongFile], env);
     assert.equal(wrong.code, EXIT.error, wrong.stderr);
-    assert.match(wrong.stderr, /not this device's/);
+    assert.match(wrong.stderr, /not the batolin passphrase of this computer/);
     // A new passphrase too short: a usage error, nothing changed.
     const shortFile = join(dir, "short");
     writeFileSync(shortFile, "short\n", { mode: 0o600 });

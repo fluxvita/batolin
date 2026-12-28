@@ -7,11 +7,22 @@
 //   - Doctor (`doctor` grouped by `error` / `warning` / `info`)
 // Pure DOM nodes only; 100% CSP safe.
 
-import { accountEnvPayload } from "./capabilities.js";
+import {
+  accountEnvPayload,
+  collectAccountHostOptions,
+  extractHandedLogRecord,
+  extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
+  isSingleAccountHost,
+  parseCannotAnswer,
+} from "./capabilities.js";
+import { renderMessageExtras } from "./drawer-compose.js";
 import { hostIconName, iconEl } from "./icons.js";
+import { classifyLineRole } from "./line-describe.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
+import { matchLocalAccountRecord, normalizeAccountQuota } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -41,12 +52,38 @@ function t(tag, text, o) {
  *   queueSeat: string | null,
  *   addLogRow: (record: Record<string, unknown>) => void,
  *   queueMsgFetch: (id: string, line: string) => void,
+ *   onRejected?: (rej: { type?: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
+ *   onHanded?: (handed: { messageId: string, line: string, seat: string | null, ts: string }) => void,
+ *   onTurnEnded?: (ended: import("./capabilities.js").TurnEndedLogRecord) => void,
+ *   onReplyBlockedCause?: (info: { line: string, seat: string, cause: string }) => void,
  *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
  *   refreshQueue: () => void,
  * }} ctx
  */
 export function applyLogRecord(record, line, live, ctx) {
   if (line === ctx.currentLine) ctx.addLogRow(record);
+  const rej = extractRejectedLogRecord(record);
+  if (rej !== null) ctx.onRejected?.({ ...rej, line: rej.line || line });
+  const handed = extractHandedLogRecord(record);
+  if (handed !== null) ctx.onHanded?.({ ...handed, line: handed.line || line });
+  const ended = extractTurnEndedLogRecord(record);
+  if (ended !== null) ctx.onTurnEnded?.({ ...ended, line: ended.line || line });
+  if (
+    record["type"] === "degraded" &&
+    record["reason"] === "reply_blocked" &&
+    typeof record["seat"] === "string" &&
+    record["seat"] !== "" &&
+    typeof record["message"] === "string" &&
+    record["message"].trim() !== ""
+  ) {
+    const rLine =
+      typeof record["line"] === "string" && record["line"] !== "" ? record["line"] : line;
+    ctx.onReplyBlockedCause?.({
+      line: rLine,
+      seat: record["seat"],
+      cause: record["message"].trim(),
+    });
+  }
   const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
   if (msgId !== null) ctx.queueMsgFetch(msgId, line);
   if (!live) return;
@@ -256,12 +293,21 @@ export function createOpsViewController(deps) {
     close.append(iconEl(document, "close", { size: 12 }));
     close.addEventListener("click", closeMessageInspector);
     head.append(t("strong", `${String(m["subject"] ?? "")} (${id.slice(0, 10)})`), close);
-    target.replaceChildren(
-      head,
-      t("pre", typeof m["body"] === "string" ? m["body"] : JSON.stringify(m, null, 2), {
-        multiline: true,
-      }),
-    );
+    const allLineIds = page.messages instanceof Map ? [...page.messages.keys()] : [];
+    const extras = renderMessageExtras(document, m, { allLineIds });
+    const hasBody = typeof m["body"] === "string";
+    /** @type {HTMLElement[]} */
+    const nodes = [head];
+    if (hasBody) {
+      if (String(m["body"]).trim() !== "" || extras === null) {
+        nodes.push(t("pre", m["body"], { multiline: true }));
+      }
+      if (extras !== null) nodes.push(extras);
+    } else {
+      if (extras !== null) nodes.push(extras);
+      nodes.push(t("pre", JSON.stringify(m, null, 2), { multiline: true }));
+    }
+    target.replaceChildren(...nodes);
   }
 
   /** @param {boolean} ok @param {string} msg @param {string} [detail] */
@@ -966,11 +1012,22 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("rules.show", { line }, line);
     if (loadSeq !== myLoad || page.line !== line) return;
     if (!r.ok) {
+      if (page.lineRoles instanceof Map) {
+        page.lineRoles.set(line, "unknown");
+        deps.draw();
+      }
       if (!isEditorMountedFor(line)) deps.showError(target, r);
       return;
     }
+    if (page.lineRoles instanceof Map) {
+      page.lineRoles.set(line, classifyLineRole(r.result));
+    }
     const shown = /** @type {{ rules: Record<string, unknown> | null }} */ (r.result);
     page.rules = shown.rules;
+    const cannot = parseCannotAnswer(r.result);
+    if (cannot !== null && page.cannotAnswerByLine instanceof Map) {
+      page.cannotAnswerByLine.set(line, cannot);
+    }
     page.rulesRev++;
     const v = rulesView(/** @type {never} */ (r.result));
     lastShownLine = line;
@@ -1004,8 +1061,51 @@ export function createOpsViewController(deps) {
     deps.draw();
   }
 
+  function syncAccountHostSelect() {
+    const hostSel = /** @type {HTMLSelectElement | null} */ (
+      document.getElementById("acct-add-host")
+    );
+    const dirInp = /** @type {HTMLInputElement | null} */ (document.getElementById("acct-add-dir"));
+    if (hostSel === null) return;
+    const prev = hostSel.value;
+    const hosts = collectAccountHostOptions(page.localRawStatus, page.rawAccountsList);
+    if (prev !== "" && !hosts.includes(prev)) hosts.push(prev);
+    const currentOpts = Array.from(hostSel.options ?? []).map((o) => o.value);
+    if (currentOpts.length !== hosts.length || currentOpts.some((val, idx) => val !== hosts[idx])) {
+      hostSel.replaceChildren(
+        ...hosts.map((h) => {
+          const opt = document.createElement("option");
+          opt.value = h;
+          opt.textContent = h;
+          opt.selected = h === prev;
+          return opt;
+        }),
+      );
+      if (prev !== "" && hosts.includes(prev)) hostSel.value = prev;
+      else if (hosts[0] !== undefined) hostSel.value = hosts[0];
+    }
+    if (dirInp !== null) {
+      const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+        ? page.localRawStatus["adapters"]
+        : [];
+      const single = isSingleAccountHost(hostSel.value || hosts[0] || "", adapters);
+      dirInp.disabled = single;
+      if (single) {
+        dirInp.value = "";
+        dirInp.placeholder = "(single login — no directory)";
+      } else {
+        dirInp.placeholder = "/path/to/config-dir";
+      }
+    }
+  }
+
   function renderAccountsRack() {
+    syncAccountHostSelect();
     const target = el("accounts");
+    /**
+     * As local.status gives them; each is looked at before it is used.
+     * @type {{ host?: unknown, config_dir?: unknown, hook?: unknown, sessions?: unknown, account_ref?: unknown, account_label?: unknown, label?: unknown, quota?: unknown, default?: unknown }[]}
+     */
     const list = page.rawAccountsList;
     page.localAccounts = list.map((a) => ({
       host: typeof a.host === "string" && a.host !== "" ? a.host : "unknown",
@@ -1025,6 +1125,9 @@ export function createOpsViewController(deps) {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
+    const liveAccounts = Array.isArray(page.localRawStatus?.["accounts"])
+      ? /** @type {Record<string, unknown>[]} */ (page.localRawStatus["accounts"])
+      : [];
 
     const nodes = [];
     for (const [host, items] of byHost) {
@@ -1036,11 +1139,44 @@ export function createOpsViewController(deps) {
         const hookStr = typeof acc.hook === "string" ? acc.hook : "";
         const hookOk = hookStr.includes("installed") && !hookStr.includes("not");
         const sessRaw = acc.sessions !== undefined ? String(acc.sessions) : "";
+        const accRef =
+          typeof acc.account_ref === "string" && acc.account_ref.trim() !== ""
+            ? acc.account_ref.trim()
+            : null;
+        const rawAccLabel =
+          typeof acc.account_label === "string" && acc.account_label.trim() !== ""
+            ? acc.account_label.trim()
+            : typeof acc.label === "string" && acc.label.trim() !== ""
+              ? acc.label.trim()
+              : null;
+        const matchedRec = matchLocalAccountRecord(
+          host,
+          dir !== "" ? dir : null,
+          accRef,
+          liveAccounts,
+          { allowSingleLogin: dir === "", accountLabel: rawAccLabel },
+        );
+        const recLabel =
+          typeof matchedRec?.["account_label"] === "string" &&
+          matchedRec["account_label"].trim() !== ""
+            ? matchedRec["account_label"].trim()
+            : null;
+        const acctLabel = rawAccLabel ?? recLabel;
+        const quotaInfo =
+          matchedRec !== null
+            ? normalizeAccountQuota(matchedRec["quota"], Date.now())
+            : acc.quota !== undefined && acc.quota !== null
+              ? normalizeAccountQuota(acc.quota, Date.now())
+              : null;
 
         const row = document.createElement("div");
         row.className = "acct-row-item";
+        const acctTitle =
+          acctLabel !== null && dir !== "" && acctLabel !== dir
+            ? `${acctLabel} (${dir})`
+            : (acctLabel ?? (dir || "single"));
         row.title = visible(
-          `${host} · ${dir || "single"} · ${hookStr || "unknown"} · ${sessRaw || "none"}`,
+          `${host} · ${acctTitle} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
         );
 
         const left = document.createElement("div");
@@ -1050,7 +1186,7 @@ export function createOpsViewController(deps) {
         left.append(
           led,
           iconEl(document, hostIconName(host), { size: 12 }),
-          t("span", dir || "(single login)", { className: "acct-dir" }),
+          t("span", acctLabel ?? (dir || "(single login)"), { className: "acct-dir" }),
         );
 
         const right = document.createElement("div");
@@ -1069,6 +1205,24 @@ export function createOpsViewController(deps) {
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }
+        const qCls =
+          quotaInfo !== null && (quotaInfo.state === "limited" || quotaInfo.level === "at")
+            ? "acct-tag is-bad"
+            : quotaInfo !== null && quotaInfo.level === "near"
+              ? "acct-tag is-warn"
+              : quotaInfo !== null && quotaInfo.state === "known"
+                ? "acct-tag is-ok"
+                : "acct-tag is-muted";
+        const qText =
+          quotaInfo !== null && (quotaInfo.state === "known" || quotaInfo.state === "limited")
+            ? quotaInfo.observedLabel
+              ? `${quotaInfo.summary} · ${quotaInfo.observedLabel}`
+              : quotaInfo.summary
+            : "unreported";
+        const qTag = t("span", qText, { className: qCls });
+        qTag.setAttribute("data-acct-quota", "1");
+        qTag.title = visible(quotaInfo?.detail ?? "Quota unreported");
+        right.append(qTag);
         right.append(t("span", sessRaw || "—", { className: "acct-tag" }));
 
         const rmBtn = document.createElement("button");
@@ -1113,7 +1267,7 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("account.list");
     if (!r.ok) return deps.showError(target, r);
     page.rawAccountsList = Array.isArray(r.result)
-      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number }[]} */ (
+      ? /** @type {{ host?: string, config_dir?: string, default?: boolean, hook?: string, sessions?: string | number, label?: string | null, account_label?: string | null, account_ref?: string | null, quota?: unknown }[]} */ (
           r.result
         )
       : [];
@@ -1176,6 +1330,7 @@ export function createOpsViewController(deps) {
     saveEditedRules,
     loadAccounts,
     renderAccountsRack,
+    syncAccountHostSelect,
     addAccount,
     loadDoctor,
   };

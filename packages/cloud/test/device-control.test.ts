@@ -43,6 +43,7 @@ async function rig(
   cp.addUser("bob");
   cp.addDevice({ id: "a1", user: "alice", name: "laptop" });
   cp.addDevice({ id: "a2", user: "alice", name: "desktop" });
+  cp.addDevice({ id: "b1", user: "bob", name: "bobs" });
   cp.createLine("alice", { name: "team", rules: '{"version": 1}' });
   cp.setDeviceLines("a1", ["team"]);
   cp.setDeviceLines("a2", ["team"]);
@@ -66,7 +67,16 @@ async function rig(
     stores.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { cp, port };
+  /** Makes `user` a collaborator of `line`, as an accepted invitation does (6.1). */
+  const addCollaborator = (line: string, user: string, prefix: string) => {
+    stores.control
+      .prepare("INSERT INTO user_ids (user_id, stable, name) VALUES (?, ?, NULL)")
+      .run(user, `corp:${user}`);
+    stores.control
+      .prepare("INSERT INTO collaborators (line, user_id, prefix, added) VALUES (?, ?, ?, ?)")
+      .run(line, user, prefix, NOW);
+  };
+  return { cp, port, addCollaborator };
 }
 
 type Rig = Awaited<ReturnType<typeof rig>>;
@@ -129,6 +139,38 @@ describe("the rules versions a device reads (5.10 hello rules_versions)", () => 
       await versionOf(await connect(r, "a2", { version: "0.1.0", rules_versions: [1, 2] })),
       2,
     );
+  });
+
+  // Fails if the versions in the hello do not reach a collaborator's view, or the owner's rules on a
+  // line with collaborators: an earlier device would get version 4 (0042), which it cannot read, and
+  // keep the rules it had.
+  it("on a line with a collaborator: 4 to who reads it, 3 without people to who does not", async (t) => {
+    const r = await rig(t);
+    const rules = JSON.stringify({ version: 4, limits: { seat_hour: 9, person_seat_hour: 5 } });
+    r.cp.createLine("alice", { name: "ours", rules });
+    r.addCollaborator("ours", "bob", "b-");
+    for (const d of ["a1", "b1"]) r.cp.setDeviceLines(d, ["ours"]);
+    const all = { version: "0.3.0", rules_versions: [1, 2, 3, 4] };
+    const some = { version: "0.2.3", rules_versions: [1, 2, 3] };
+    for (const [device, view] of [
+      ["a1", "owner"],
+      ["b1", "collaborator"],
+    ] as const) {
+      for (const [info, version, limits] of [
+        [all, 4, { seat_hour: 9, person_seat_hour: 5 }],
+        [some, 3, { seat_hour: 9 }],
+      ] as const) {
+        const c = await connect(r, device, info);
+        const pulled = (await c.ask("sync.pull", { lines: ["ours"] }))["result"] as {
+          snapshots: { view: string; rules: { version: number; limits: object } }[];
+        };
+        const got = pulled.snapshots[0];
+        assert.deepEqual(
+          [got?.view, got?.rules.version, got?.rules.limits],
+          [view, version, limits],
+        );
+      }
+    }
   });
 });
 

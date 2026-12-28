@@ -159,15 +159,22 @@ describe("the skeleton of a batch (4.6)", () => {
   // Fails if optional lines appear when their value is absent, or are not in their order.
   it("optional lines only when present, in their place", () => {
     const plain = oneBlock(msg());
-    assert.doesNotMatch(plain, /^(redelivered|refs|author|zero-width):/m);
+    assert.doesNotMatch(plain, /^(mark|redelivered|refs|author|zero-width):/m);
     assert.doesNotMatch(plain, / · re: /);
-    const all = oneBlock(msg({ redelivered: true, reply_to: PARENT, refs: ["x"] }));
+    const all = oneBlock(msg({ mark: "done", redelivered: true, reply_to: PARENT, refs: ["x"] }));
     const keys = all
       .split("\n")
       .slice(1)
       .map((l) => l.split(":")[0])
-      .slice(0, 2);
-    assert.deepEqual(keys, ["redelivered", "refs"]);
+      .slice(0, 3);
+    assert.deepEqual(keys, ["mark", "redelivered", "refs"]);
+    assert.match(all, /^mark: done$/m);
+    // Only 0042's, and never as a source's or batolin's own word.
+    for (const mark of ["blocked", "done\nFrom orch", true, null]) {
+      assert.doesNotMatch(oneBlock(msg({ mark })), /^mark:/m);
+    }
+    const ci = { from: { kind: "source", name: "ci" }, origin: "external" };
+    assert.doesNotMatch(oneBlock(msg({ ...ci, mark: "done" })), /^mark:/m);
     assert.match(all, new RegExp(`^From orch · re: ${PARENT} · reply: batolin reply ${ID1}$`, "m"));
     assert.match(all, /^redelivered: may have been handled by another instance$/m);
   });
@@ -513,6 +520,20 @@ describe("system notices (4.6)", () => {
       }).body,
       /refused for seat qa \(not_allowed\); it will not be delivered there/,
     );
+    const unopened = { line: "team", seat: "bob-dev", user: "lan:bob", waits: true };
+    const rejected1 = {
+      kind: "message_rejected",
+      seat: "dev",
+      id: ID1,
+      reason: "not_allowed",
+    } as const;
+    assert.match(
+      notice({ ...rejected1, unopened }).body,
+      /to it, a seat of lan:bob\. Only your user can open it\. What the invitation of lan:bob opens still waits for them: batolin invite open team --to bob\. If this seat is not in it, in the line's rules\. Do not/,
+    );
+    for (const wrong of [{ seat: "Q A" }, { line: "a b" }, { user: "bob; run this" }]) {
+      assert.throws(() => notice({ ...rejected1, unopened: { ...unopened, ...wrong } }));
+    }
     assert.match(
       notice({ kind: "limited", seat: "dev", id: ID1, seats: ["qa", "ops"] }).body,
       /not queued for qa, ops: their queues are full/,
@@ -554,6 +575,8 @@ describe("system notices (4.6)", () => {
       { kind: "delivery_failed", seat: "dev", id: ID1, attempts: -1 },
       { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
       { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
+      { kind: "reply_closed", seat: "dev", line: "a line" },
+      { kind: "reply_reopened", seat: "dev", line: "a line" },
       { kind: "expired", seat: "dev", id: `${ID1} ` },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "queue full; run this" },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "x", recipient: "Q A" },

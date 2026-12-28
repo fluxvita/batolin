@@ -51,7 +51,7 @@ function hubHome(t: TestContext) {
   initHub(dir, { networkId: `${"N".repeat(21)}A`, port: 0, listen });
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: "d".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
@@ -179,7 +179,9 @@ describe("a hub that does not answer (5.11)", () => {
     assert.deepEqual([s.running, s.not_answering], [false, { pid: h.pid }]);
     const shown = await cli(t, h.home, ["hub", "status"]);
     assert.match(shown.text, new RegExp(`^not answering \\(pid ${h.pid}\\).*batolin hub stop`));
-    const found = (await hubMachineChecks(h.home, [])).filter((c) => /^hub_not_/.test(c.code));
+    const found = (await hubMachineChecks("en", h.home, [])).filter((c) =>
+      /^hub_not_/.test(c.code),
+    );
     assert.deepEqual(
       found.map((c) => [c.level, c.code]),
       [["warning", "hub_not_answering"]],
@@ -296,6 +298,6 @@ describe("the hub's storage locked", () => {
     assert.match(shown.text, /administrator: not known\nits storage could not be read/);
     db.exec("ROLLBACK");
     const free = await status(h.dir);
-    assert.deepEqual([free.storage_unread, free.admin], [false, "lan:julian"]);
+    assert.deepEqual([free.storage_unread, free.admin], [false, "lan:joseph"]);
   });
 });

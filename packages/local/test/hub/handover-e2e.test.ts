@@ -1,7 +1,7 @@
 // #131's acceptance (5.11 "移交中枢"): a LAN hub handed over to another computer, and the devices
 // keep sending and receiving. Two hubs: the old one started in this process (the rig's), the new
 // one started by the target's local process as `hub accept` starts it (its real process). Three
-// devices: julian's two (`box`, the administrator's, and `spare`) as their real cloud links
+// devices: joseph's two (`box`, the administrator's, and `spare`) as their real cloud links
 // (TLS, the certificate pinned, hub.moved followed), and maria's `other`, the target, a complete
 // local process that takes the hub over through the local request hub.accept. The line and its
 // seats are put into the old hub's store before (as the rig puts accounts and devices).
@@ -59,29 +59,29 @@ async function confirm(ask: Ask, m: Member, id: string): Promise<Record<string, 
 
 describe("a LAN hub handed over, the devices still sending and receiving (#131)", () => {
   // Fails if any of these breaks: the hand-over confirmed by both accounts and taken over through
-  // hub.accept; the new hub started by it at epoch 2; julian's devices following the old hub's
+  // hub.accept; the new hub started by it at epoch 2; joseph's devices following the old hub's
   // hub.moved to the new hub's address, maria's (the target) to 127.0.0.1; all three connected
   // to the new hub; messages sent both ways before and after; and a message delivered but not
   // acked before the freeze delivered again by the new hub at its place in the queue (its
   // sequence number), once.
-  it("handed over to maria's device; julian's two keep sending and receiving", async (t) => {
+  it("handed over to maria's device; joseph's two keep sending and receiving", async (t) => {
     const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const { admin, spare, other } = r.members;
     const db = r.reopen();
-    const julian = (
+    const joseph = (
       db.prepare("SELECT user FROM devices WHERE id = ?").get(admin.device.id) as { user: string }
     ).user;
-    // The line and a seat on each of julian's devices: box's `dev`, spare's `ops`.
+    // The line and a seat on each of joseph's devices: box's `dev`, spare's `ops`.
     const cp = r.cloud.controlPlane;
-    cp.createLine(julian, { name: "team", rules: '{"version": 1}' });
+    cp.createLine(joseph, { name: "team", rules: '{"version": 1}' });
     cp.setDeviceLines(admin.device.id, ["team"]);
     cp.setDeviceLines(spare.device.id, ["team"]);
     cp.nameRegister(
-      { device: admin.device.id, user: julian },
+      { device: admin.device.id, user: joseph },
       { line: "team", kind: "seat", name: "dev" },
     );
     cp.nameRegister(
-      { device: spare.device.id, user: julian },
+      { device: spare.device.id, user: joseph },
       { line: "team", kind: "seat", name: "ops" },
     );
 
@@ -105,7 +105,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
       return sb;
     };
     const logs: string[] = [];
-    /** One of julian's devices: its real cloud link; what the relay delivered to it. */
+    /** One of joseph's devices: its real cloud link; what the relay delivered to it. */
     const device = (m: Member, name: string) => {
       const sb = homeOf(m, name);
       const delivered: Record<string, unknown>[] = [];
@@ -195,7 +195,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
     const viaLocal: Ask = async (operation, params) =>
       ok(await conn.request("cloud.control", { operation, params }));
 
-    // The hand-over: julian (the administrator) proposes and confirms, maria confirms.
+    // The hand-over: joseph (the administrator) proposes and confirms, maria confirms.
     const iat = Math.floor(Date.now() / 1000);
     const proposal = await admin.device.submission({
       kind: "hub.handover",
@@ -241,7 +241,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
     const lan = place.address.includes(":") ? `[${place.address}]` : place.address;
     assert.deepEqual([accepted.address, accepted.epoch], [`https://${lan}:${place.port}`, 2]);
 
-    // Every device on the new hub: julian's at its address, maria's at 127.0.0.1.
+    // Every device on the new hub: joseph's at its address, maria's at 127.0.0.1.
     const onNew = (f: ReturnType<typeof box.file>, origin: string) =>
       f?.epoch === 2 && f.origin === origin && f.fingerprint === accepted.fingerprint;
     const target = () => {
@@ -276,7 +276,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
     assert.equal(old?.epoch, 2);
     assert.ok((old?.exp ?? 0) * 1000 > Date.now(), "an exp ahead");
     // And hub status says so, right after whether it runs.
-    const shown = hubStatusLines((await hubStatus(r.dir)) as HubStatus);
+    const shown = hubStatusLines((await hubStatus(r.dir)) as HubStatus, "en");
     assert.match(
       shown[1] ?? "",
       new RegExp(

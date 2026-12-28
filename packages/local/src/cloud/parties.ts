@@ -29,11 +29,26 @@ export function whose(o: PartyLookup, line: string, name: string): string | null
   const listed = cached.names.find((n) => n.name === name);
   if (listed?.user !== undefined) return listed.user === owner ? null : listed.user;
   if (o.here(line, name)) {
-    const self = o.lines.selfUser();
+    const self = o.lines.selfUserOn(line);
     if (self === null) return undefined;
     return self === owner ? null : self;
   }
   return undefined;
+}
+
+/**
+ * The party (rules.ts partyOf) of `user` on `line`: null for its owner, themselves for one of its
+ * collaborators, undefined for one this device knows as neither.
+ */
+export function partyOfUser(
+  o: Pick<PartyLookup, "lines">,
+  line: string,
+  user: string,
+): string | null | undefined {
+  const cached = o.lines.get(line);
+  // Not shared: every name is the owner's, and this device's user is the owner (6.2).
+  if (cached === null || !shared(o, line) || cached.owner === user) return null;
+  return cached.collaborators.some((c) => c.user === user) ? user : undefined;
 }
 
 /**

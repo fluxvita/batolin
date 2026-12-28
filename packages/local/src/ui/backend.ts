@@ -15,20 +15,36 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
+import type { Control } from "../cli/confirming.ts";
 import { visible } from "../cli/picker.ts";
+import { takesPartIn } from "../cli/proposal-wait.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
 import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { type Config, validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
-import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
+import {
+  BOARD_LINES_MAX,
+  type BoardSource,
+  Boards,
+  type ForYou,
+  type Inbox,
+  linesParam,
+} from "./board.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
+import {
+  queueDropParams,
+  rebindParams,
+  type StatusForChoices,
+  seatChoices,
+  writeSeat,
+} from "./seats.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -142,14 +158,31 @@ export class CliBackend implements UiBackend {
     if (INBOX_OPS.has(op)) return this.decisions(session).request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
+    if (op === "seat.rebind") {
+      const { line: on, ...asked } = rebindParams(params);
+      const { client } = await this.clientFor(on);
+      return client.request(op, asked, { signal: this.o.ctx.signal });
+    }
+    const asked = op === "queue.drop" ? queueDropParams(params) : params;
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
     if (op === "primary.list") return this.primary(client);
+    if (op === "seat.choices") {
+      const signal = this.o.ctx.signal;
+      const status = (await client.request("local.status", {}, { signal })) as StatusForChoices;
+      return seatChoices(status, this.config());
+    }
+    if (op === "seat.add" || op === "seat.remove") {
+      const request = (o: string, p: Record<string, unknown>) =>
+        client.request(o, p, { signal: this.o.ctx.signal });
+      const file = this.o.home === null ? null : join(this.o.home, "config.json");
+      return writeSeat({ request, file }, op, params);
+    }
     if (op === "rules.write") return this.rulesGuard(client).write(params);
     if (op === "rules.check" && RulesGuard.asks(params)) {
       return this.rulesGuard(client).check(params);
     }
-    return client.request(op, params, { signal: this.o.ctx.signal });
+    return client.request(op, asked, { signal: this.o.ctx.signal });
   }
 
   async follow(
@@ -274,9 +307,12 @@ export class CliBackend implements UiBackend {
   private boardSource(): BoardSource {
     let inboxRev: unknown;
     const listeners = new Set<() => void>();
+    const forYou = new Set<(now: ForYou) => void>();
     let following: { close(): void } | null = null;
     const followLocal = async () => {
       const s = await this.localFollow((e) => {
+        const now = (e["status"] as { for_you?: ForYou } | undefined)?.for_you;
+        if (now !== undefined && now !== null) for (const l of [...forYou]) l(now);
         const cloud = (e["status"] as { cloud?: { inbox_rev?: unknown } } | undefined)?.cloud;
         if (cloud === undefined || cloud.inbox_rev === inboxRev) return;
         inboxRev = cloud.inbox_rev;
@@ -284,6 +320,11 @@ export class CliBackend implements UiBackend {
       });
       inboxRev = (s.result as { cloud?: { inbox_rev?: unknown } } | null)?.cloud?.inbox_rev;
       following = s;
+    };
+    const unwatched = () => {
+      if (listeners.size > 0 || forYou.size > 0) return;
+      following?.close();
+      following = null;
     };
     return {
       follow: async (line, onEvent) => {
@@ -310,10 +351,22 @@ export class CliBackend implements UiBackend {
         if (following === null) void followLocal().catch(() => {});
         return () => {
           listeners.delete(listener);
-          if (listeners.size === 0) {
-            following?.close();
-            following = null;
-          }
+          unwatched();
+        };
+      },
+      forYou: async () => {
+        const { client } = await this.clientFor(null);
+        const s = (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as {
+          for_you?: ForYou;
+        };
+        return s.for_you ?? null;
+      },
+      // On the same local.follow as the inbox's: a board follows both.
+      onForYou: (listener) => {
+        forYou.add(listener);
+        return () => {
+          forYou.delete(listener);
+          unwatched();
         };
       },
     };
@@ -517,18 +570,21 @@ export class CliBackend implements UiBackend {
 
   /** The decision inbox's requests (4.13): cloud.control on the main connection. */
   private decisions(session: string): UiInbox {
+    const control: Control = async (operation, params = {}) => {
+      const { client } = await this.clientFor(null);
+      return (await client.request(
+        "cloud.control",
+        { operation, params },
+        { signal: this.o.ctx.signal },
+      )) as Record<string, unknown>;
+    };
+    control.takesPart = async (line) =>
+      takesPartIn((await this.clientFor(null)).client, line, this.o.ctx.signal);
     return new UiInbox({
       home: this.o.home,
       presence: this.presence,
       session,
-      control: async (operation, params = {}) => {
-        const { client } = await this.clientFor(null);
-        return (await client.request(
-          "cloud.control",
-          { operation, params },
-          { signal: this.o.ctx.signal },
-        )) as Record<string, unknown>;
-      },
+      control,
       local: async (op, params) => {
         const { client } = await this.clientFor(null);
         return client.request(op, params, { signal: this.o.ctx.signal });
@@ -540,7 +596,7 @@ export class CliBackend implements UiBackend {
   /** This device's name (cloud.json's), or null when it has joined nothing. */
   private deviceName(): string | null {
     if (this.o.home === null) return null;
-    const c = readCloudFile(this.o.home);
+    const c = theRegistration(this.o.home).cloud;
     return c.kind === "present" ? c.file.device_name : null;
   }
 
@@ -557,7 +613,7 @@ export class CliBackend implements UiBackend {
       },
     };
     try {
-      return (await doctorReport(ctx, false)).json.checks;
+      return (await doctorReport("en", ctx, false)).json.checks;
     } finally {
       for (const c of opened) c.close();
     }

@@ -5,7 +5,7 @@
 这份指南分两部分，外加一个附录：
 
 - **第一部分：一台电脑**（第 1–7 节）。两个 Claude Code 会话互相派活，其中一个用第二个 Claude 账号；第三个席位有消息给它时 batolin 才把它拉起来；Antigravity 的对话、dsh 的会话和 Claude Code 的会话一起参与。
-- **第二部分：几台电脑**（第 8 节）。同一个局域网里的几台电脑经局域网中枢连起来，每台上都可以有 Claude Code 和 Antigravity。
+- **第二部分：几台电脑**（第 8、9 节）。同一个局域网里的几台电脑经局域网中枢连起来，每台上都可以有 Claude Code 和 Antigravity。第 9 节讲另一个人怎么用自己的电脑和账号，在你的一条 line 上和你一起干活。
 - **附录：交给你的 Agent。** 可以交给你自己的 Agent（例如 Claude Code）的提示词，让它把它能做的那部分装好；每一部分、每种电脑各一段。
 
 每一节开头写明**谁来做**：哪些 Agent 可以替你做，哪些要你自己做。属于你的那些步骤，会话来执行时 batolin 会拒绝；这种拒绝是防止会话出错的护栏，不是安全边界。
@@ -14,15 +14,15 @@
 - **席位**是一个会话参与时用的名字，在一条 **line** 上（line 是一组席位；默认的 line 叫 `default`）。
 - **本机进程**是 batolin 在这台机器上、为你这个用户跑的后台进程。命令在需要时把它拉起来；它再拉起 batolin 自带的适配器（Claude Code 的，以及你接入 Antigravity、dsh 之后它们的），由适配器去找、去起会话。
 
-下面的 `batolin` 命令都在你自己的终端里执行。Claude Code 会话可以替你执行几条接入命令（`start`、`account`、`hook`、`line use`、`line init`）；要让它这样做，见 README 的 [For agents](../../README.md#for-agents-installing-batolin-for-your-user)。其余只给你用的命令照旧只给你用，会话里执行会被 batolin 拒绝，例如 `uninstall`、`ui`、`local stop`、`seat rebind` 和 `doctor --probe`。会话也不能接入看起来不像账号目录的目录、不能接入版本库工作区（git、Mercurial、Jujutsu、Subversion）里的目录，你执行过 `btl uninstall` 之后也不能执行 `btl start`。
+下面的 `batolin` 命令都在你自己的终端里执行。Claude Code 会话可以替你执行几条接入命令（`start`、`account`、`hook`、`line use`、`line init`）；要让它这样做，见写给 Agent 的[安装步骤](../install-for-agents.md)（英文）。其余只给你用的命令照旧只给你用，会话里执行会被 batolin 拒绝，例如 `uninstall`、`ui`、`local stop`、`seat rebind` 和 `doctor --probe`。会话也不能接入看起来不像账号目录的目录、不能接入版本库工作区（git、Mercurial、Jujutsu、Subversion）里的目录，你执行过 `btl uninstall` 之后也不能执行 `btl start`。
 
 # 第一部分：一台电脑
 
 ## 1. 安装
 
-**谁来做**：Agent 可以替你做（见 README 的 [For agents](../../README.md#for-agents-installing-batolin-for-your-user)）。
+**谁来做**：Agent 可以替你做（见写给 Agent 的[安装步骤](../install-for-agents.md)（英文））。
 
-需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在你的 `PATH` 上）。Antigravity 可有可无：它的桌面应用、命令行 `agy`，或者两样都有。dsh 0.3 也可有可无（第 7.2 节）。
+需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在你的 `PATH` 上），而且已经打开过一次、登录好了：还没有用过的账号，`btl start` 会跳过。Antigravity 可有可无：它的桌面应用、命令行 `agy`，或者两样都有。dsh 0.3 也可有可无（第 7.2 节）。
 
 ```sh
 npm install --global @fluxvita/batolin
@@ -53,7 +53,7 @@ btl start
 
 不在终端里时（例如 Claude Code 会话替你执行时），它什么都不问：`btl start --yes` 接入它本来会勾选的那些（默认账号、之前接入过的、正在跑的 Claude Code 会话用的账号），`--account <配置目录>`（可以重复）指定账号，`--line <line>` 指定 line。不在终端里时它从不接入 Antigravity；要接入用 `btl account add --host antigravity --yes`（第 7 节）。
 
-以后：`btl account add <配置目录>`、`btl account rm <配置目录>` 接入或拿掉一个账号；`btl line use <line>` 换当前 line；`btl uninstall` 拿掉 hook、停掉 batolin（`--purge` 连数据目录一起删）。
+以后：`btl account add <配置目录>`、`btl account rm <配置目录>` 接入或拿掉一个账号；`btl line use <line>` 换当前 line；`btl language zh`、`en` 或 `system` 选 batolin 在终端里对你用哪种语言（0.4.0 起）；`btl uninstall` 拿掉 hook、停掉 batolin（`--purge` 连数据目录一起删）。
 
 ## 3. 起会话之前：信任和权限
 
@@ -77,11 +77,20 @@ btl start
 
 **谁来做**：会话由你打开，每个当哪个席位由你说；命令由会话里的 Agent 执行。
 
-在两个终端里：
+**只有一个账号的**，在两个终端里都执行 `claude`，接着往下做。
+
+**有第二个账号的**，要先让 batolin 接入它：没有接入的账号，消息送不进它的会话。先用那个账号打开一次、登录、退出，再在你自己的终端里接入：
 
 ```sh
-claude                                              # your usual account
-CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
+CLAUDE_CONFIG_DIR=~/.claude-work claude   # once: log in, then exit
+btl account add ~/.claude-work
+```
+
+然后在两个终端里：
+
+```sh
+claude                                    # your usual account
+CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 ```
 
 在第一个会话里说：
@@ -94,15 +103,19 @@ CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
 batolin status
 ```
 
-会列出 `orch` 和 `review` 和它们的状态（等你时是 `idle`）。
+会列出 `orch` 和 `review` 和它们的状态（等你时是 `idle`）。表头在中文终端里是中文：`UNDELIVERED`（未送达）是有几条消息在等这个席位；`USAGE`（额度）是消息这一小时还能叫醒它几次（`seat_hour`）、今天还能叫醒这条 line 上的席位几次（`line_day`）；`SAME`（同名）是还有哪些开着的会话和它同名；`NOTE`（备注）写的是不寻常的地方。
+
+- **席位一直是 `unknown`、消息又在等**，可能是它那个会话的账号没有接入：`btl account ls` 列出已经接入的。用 `btl account add <配置目录>` 接入，再让那个会话重新加入。
 
 - **关掉再打开**（`claude --resume`），会话还是那个席位；`/clear` 之后也还是（它的账号里装了 batolin 的 hook 时，见第 2 节）。
 - **已经有别的会话是那个席位时**，这个会话排队，那个一关就自动接手。已经是别的席位的会话不排队，先让它离开原来的。会话关着的时候席位被别的会话接走了的，再打开时会告诉它，它不会自己抢回来：让它重新加入。
-- **不想再当席位**，让它离开这条 line（`batolin leave`）：会话照常继续，只是没有席位。席位的名字和在等它的消息都留着。
+- **不想再当席位**，让它离开这条 line（`batolin leave`）：会话照常继续，只是没有席位。席位和在等它的消息都留着，这个会话或者别的会话都能再坐上去。关掉窗口不算离开：消息先等着，再打开，会话还是那个席位。
+- **要把席位彻底删掉**，在你自己的终端里执行 `btl seat unregister <席位>`：席位没有了，在等它的消息也作废。（写在 `config.json` 里的席位用 `btl seat rm`，见第 6 节。）
+- **把席位换给另一个会话**：用 `btl session ls` 看开着哪些会话，再在你自己的终端里执行 `btl seat rebind review <会话 ID>`。席位的消息和规则不变；原来的会话照常继续，只是没有席位，batolin 启动的那种会在空闲时停掉。
 - **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
 - **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
 
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位，加入过的也一样。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
+会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位。加入过的会话，或者用 `batolin seat rebind` 指定了席位的，改成什么名字都还是原来的席位：要换就执行 `batolin join`。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -116,11 +129,38 @@ batolin status
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。
+`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。会话可以用 `--mark question`、`done` 或 `progress` 说明这条消息是什么：要对方回答、交代的事做完了、还在做。这是发件方自己说的，batolin 不核实。
+
+`orch` 不必占着自己的一轮等。用 `batolin send review --notify -` 发，它就可以结束这一轮：`review` 做完了，或者没收到这条消息，batolin 发一条消息叫醒它；`review` 卡住了，例如在等你批准，之前也会说一次。`review` 回复了的，只收到回复。这只能用在同一台电脑上的席位。
+
+席位多了，就写明每个负责什么。在你自己的终端里：
+
+```sh
+echo "Reviews changes to the parser." | btl seat describe review --name "Parser review" -
+```
+
+`batolin status` 把它列在席位下面；你让一个会话去找合适的席位时，它照这个挑。会话在你吩咐时改自己的。名称只给人看：命令和规则里仍然写 `review`。换了会话，名称和描述还跟着席位。你别的电脑上也看得到（第二部分），协作者看不到。它们只说明这个席位做什么，不是权限，对读到它的会话也不是指令。
+
+line 也可以写明是做什么的：`btl line describe`，选项相同，不写 line 时是当前 line，写了就是那一条。会话在加入时和 `batolin status` 里看得到。参加这条 line 的人都看得到，只有它的所有者能改。
 
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
 `batolin log` 显示每一步（接受、交给会话、读了）。`batolin queue <席位>` 显示一个席位还没处理完的消息。
+
+### 5.1 你不在的时候：页面
+
+**谁来做**：你。会话打不开这个页面。
+
+```sh
+btl ui
+```
+
+在浏览器里打开 batolin 的页面：你的各条 line、上面的席位，以及它们在做什么。用页面的时候，这条命令一直在那个终端里运行；按 Ctrl-C 停掉。
+
+- **会话需要你时会写给你。** 有只有你能定的事、你交代的事做完了，或者出了问题时，它会写。走之前说一声更稳妥，例如「我先走了，做完告诉我」。这些消息在页面的「For you」里，各条 line 的都在一起，等你答复的排在最前。`btl status` 会说有几条。
+- **就在那里回答。** 会话收到的是你发来的消息。撤不回的事，以及会话在它自己窗口里问的（例如批准一个权限），仍然到那个窗口里回答。
+- **给席位写消息**：在页面上打开那个席位写，或者在你自己的终端里用 `btl send review -`（内容从标准输入给）。它在会话这一轮结束时送到；页面上选「Now」，或者加 `--urgent`，马上送。
+- **新建席位**用「New seat」。页面先给你看要写进 `config.json` 的内容，再写。第 6 节在终端里做同一件事，也说明席位要先有什么。
 
 ## 6. 有消息才启动的席位
 
@@ -129,16 +169,18 @@ batolin status
 先用这个席位要用的账号，信任它的工作目录（第 3 节）：
 
 ```sh
-cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
+cd ~/projects/app && claude    # accept the trust prompt, then exit
 ```
 
 再声明它：
 
 ```sh
-btl seat add tester --host claude-code --cwd /home/alice/projects/app
+btl seat add tester --host claude-code --cwd ~/projects/app
 ```
 
-它先列出要写什么、问一次（不在终端里要带 `--yes`），备份 `config.json`，batolin 立即采用这个席位。不带 `--cwd` 时是当前目录；`--run always` 或 `manual` 改它什么时候起；`--prompt`、`--account <配置目录>` 设其余的；自己的启动命令写在 `--` 之后。`btl seat add` 往 `~/.batolin/config.json` 里写的是下面这些，你也可以手写：
+它先列出要写什么、问一次（不在终端里要带 `--yes`），备份 `config.json`，batolin 立即采用这个席位。不带 `--cwd` 时是当前目录；`--run always` 或 `manual` 改它什么时候起；`--prompt`、`--account <配置目录>` 设其余的；自己的启动命令写在 `--` 之后。`btl seat add` 往 `~/.batolin/config.json` 里写的是下面这些，你也可以手写。由会话执行时，它不写 `--allowedTools`：会话能不问就执行什么，由你来定。要是你没有为那个账号放开 batolin 的命令（第 3 节），这样的席位要回消息时可能没有人批准；你自己加上这一项，或者放开那些命令。
+
+不要这个席位了：`btl seat rm tester`。它先说明会没掉什么、问一次；正在做的一轮先做完，新消息马上不收，没送到的消息会告诉发件方。
 
 ```json
 {
@@ -149,7 +191,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
       "run": "on_message",
       "start": {
         "argv": ["claude", "--allowedTools", "Bash(batolin:*)"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the tester seat. Run batolin guide, then do what the messages ask."
       }
     }
@@ -157,7 +199,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 }
 ```
 
-手写的话，执行 `batolin status`，让它马上被采用。在 `orch` 里说：
+手写的话，执行 `batolin status`，让它马上被采用。要暂停一个席位，用 `btl seat stop`；从文件里删掉它，10 分钟后它没送到的消息就作废了。在 `orch` 里说：
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -165,7 +207,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 如果它的目录没被信任过，`tester` 显示为失败，`batolin doctor` 也会指出：照上面信任这个目录，再执行 `batolin seat clear tester`。
 
-## 7. 同一台电脑上的 Antigravity 和 dsh
+## 7. 同一台电脑上的 Antigravity、dsh、Codex 和 OpenCode
 
 ### 7.1 Antigravity
 
@@ -197,8 +239,15 @@ batolin join default:dev
 对话在 batolin 带给它的第一条消息里得知自己是哪个席位，在它下一轮开始时。它的子代理不算这个席位：`batolin join`、`send`、`reply` 都由对话自己来执行。
 
 **什么送得到对话里，什么时候送到。**
-- 命令行（`agy`）的对话，不论是 batolin 启动的、加入的，还是标题是 `<line>:<席位>` 的：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面另跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。你正开着这个对话的窗口时，窗口不显示那一轮，重新进入对话才看得到。
+- 命令行（`agy`）的对话，不论是 batolin 启动的、加入的，还是标题是 `<line>:<席位>` 的：给它的消息会叫醒它。它空闲时，batolin 带着这条消息在它上面另跑一轮 `agy`；它正在一轮里时，消息等这一轮结束。你正开着这个对话的窗口时，窗口不显示那一轮，重新进入对话才看得到，除非让它在窗口里等（见下）。
 - 桌面应用的所有对话，和上面说的认不出来的：batolin 叫不醒它。消息等到这个对话下一轮开始时送到，也就是你下次给它写东西时。
+
+**让消息在你开着的窗口里处理。** 跟对话说：「加入 batolin 的 line default，当 dev，并在这个窗口里等消息」（已经是席位的就说「在这个窗口里等 batolin 的消息」）。它会把 `batolin listen` 放在后台；消息来了，它的下一轮就在那个窗口里开始，你看得到。你自己打的字照常处理。
+- 你不说就不开：每条不用回复的消息要多花一次模型调用。
+- 消息 15 秒内没有在窗口里被取走的（例如窗口关了），batolin 照原来的办法另跑一轮。
+- `agy` 执行 batolin 的命令之前可能会问你，没人在的话，回复就等在那里。在 `agy` 的沙箱里，命令还可能先失败一次，再由 `agy` 放到外面执行，多花一次模型调用。
+- 不要了：让它执行 `batolin listen --off`，或者离开席位。
+- 只用于终端里的命令行，不用于桌面应用，也不用于 batolin 启动的席位。在 macOS 上试过。
 
 **有消息才启动的席位**，同第 6 节，`kind` 写 `"antigravity"`：
 
@@ -211,7 +260,7 @@ batolin join default:dev
       "run": "on_message",
       "start": {
         "argv": ["agy"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the researcher seat. Run batolin guide, then do what the messages ask."
       }
     }
@@ -259,7 +308,7 @@ btl account add --host dsh --profile web
 **有消息才启动的席位**，同第 6 节，写明 dsh 要用的提供方和模型：
 
 ```sh
-btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provider> --model <model>
+btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model <model>
 ```
 
 它在 `batolin` 这个 profile 里跑，`--profile` 可以换一个；`--account <DSH_HOME>` 指另一个 dsh 目录。它写进去的是 `"kind": "dsh"`，profile 在 `argv` 里，模型在 `options` 里：
@@ -273,7 +322,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
       "run": "on_message",
       "start": {
         "argv": ["dsh", "--profile", "batolin"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the coder seat. Run batolin guide, then do what the messages ask.",
         "options": { "provider": "<provider>", "model": "<model>" }
       }
@@ -284,15 +333,33 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 `provider`、`model` 写 dsh 对它们的叫法。别的 `DSH_HOME` 在 `start` 里加 `"env": { "DSH_HOME": "<它的目录>" }`。每一批消息，batolin 在那个 profile 里起一个 dsh 进程，接着这个席位的会话跑一轮，然后退出。那时你正在 dsh 的 web 里开着这个会话的话，dsh 不让第二个进程进来：batolin 过一会儿再试。
 
+**它的 API 密钥**最好存在 dsh 里（dsh web 的 Models）。要给一个席位单独的密钥，把放密钥的变量名写进 `start.env_pass`，例如 `"env_pass": ["DEEPSEEK_API_KEY"]`；值取自启动 batolin 后台进程时的环境，不会存下来。以后每次启动 batolin 都要有这个变量，重启电脑之后也是，没有的话席位会登录不上。之后才设的变量，要重启才取得到：先 `btl local stop`，再在设了这个变量的终端里执行 `btl start`。变量名里有 `KEY`、`SECRET`、`TOKEN` 或 `PASSWORD` 的，dsh 不会传给席位执行的命令；用别的名字，那些命令就读得到。不要把密钥本身写进 `start.env`：它会留在 `config.json` 里，也留在 `config.json.bak` 里，那是 batolin 上次改它之前存的一份（0.4.1 之前，还会留在 batolin 的记录里）。
+
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
-**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：它可能连 batolin 都找不到，回不了消息；这时 `btl doctor` 会提醒。
+**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：会话写得到 batolin 自己的文件或 dsh 的程序的，batolin 不启动它，`btl doctor` 和 `btl status` 会写明是哪一样。
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
-**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`，再重启 dsh：会话用的是 dsh 启动时的那份插件），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。
+**你在 dsh 里开的会话。** 你打开 dsh 用的 profile 里装了 batolin 的插件时（升级 batolin 之后，先执行一次 `btl start`），照第 4 节让会话加入（「加入 batolin 的 default 这条 line，当 dev」）：它用自己的 `batolin` 工具加入，之后也用这个工具以席位的身份发消息、回复。会话要用 dsh 的 Standard 模式：Chat 模式（dsh 0.3.0-rc.3 起）里没有 batolin 的工具，加入、发消息、回复都不行。关掉再打开，还是那个席位。它关着的时候，消息等着它；关满三分钟之后，别的会话加入这个席位就会接手，连同那些消息。标题是 `<line>:<席位>` 的会话也会被认领。给它的消息：它在干活时，在当前这一步之后进入这一轮；它空闲时，开始新的一轮。有一个限制：dsh 的 web 在一个进程里跑它所有的会话，所以在那里执行的 `batolin` 命令认不出自己在哪个会话里。工具认得出；用命令查看时写明 line（`batolin status <line>`）。开着的 dsh 接着用它已经装载的那份插件，直到你重启它，或者它重新装载插件（你在它里面改动了某个插件时）。重启总是管用。`btl doctor` 会说哪个 dsh 还在用旧的。
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
+
+### 7.3 Codex 和 OpenCode（试用）
+
+**谁来做**：接不接入由你决定；你吩咐了，命令 Agent 可以执行。
+
+0.4.0 起可以用。先在你自己的终端里看 `btl guide --host codex` 或 `btl guide --host opencode`：这样的席位能做什么、花不花额度、哪些还没有试过。然后：
+
+```sh
+btl account add --host codex
+btl seat add reviewer --host codex --cwd ~/projects/app   # a git repository
+
+btl account add --host opencode   # OpenCode 2.6, logged in with a provider's key
+btl seat add reader --host opencode --cwd ~/projects/app
+```
+
+只有 batolin 启动的会话能当席位，你自己打开的加入不了。这样的席位默认只能读文件。
 
 # 第二部分：几台电脑
 
@@ -315,7 +382,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 - 在 `box` 上选「Start a hub on this computer」（在这台上起中枢）：它起中枢，共享你选的一条 line 或者新建一条（`team`），然后等另一台电脑来加入，来了就请你批准。
 - 在 `laptop` 上选「Join a hub that is there already」（加入已有的中枢）：它列出在附近找到的中枢，也可以输入地址；等批准之后，让你选要参加的 line。
 
-每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，再执行 `btl start --several` 就从那里接着做。
+每个问题、口令和核对码都和下面各节里的一样，一样不少。中途停下时，做完的保留，并写明还没做什么，再执行 `btl start --several` 就从那里接着做。
 
 ### 8.1 起中枢（在 box 上）
 
@@ -323,7 +390,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 btl hub start
 ```
 
-第一次启动时设置中枢。它问管理员账号的名字（`The administrator's account name:`），以及这台设备的确认密钥的口令，问两次。不在终端里时，用 `--admin <名字>` 和 `--passphrase-file <路径>`（一个只有你能读的文件）给出。它听这台电脑以太网或无线网卡上的私有地址，端口 7443；有几个时会问选哪个，`--listen <地址>[:<端口>]` 可以指定一个。
+第一次启动时设置中枢。它问管理员账号的名字（`The administrator's account name:`），以及这台电脑的 batolin 口令，问两次：由你自己定，不是电脑的登录密码。它锁着这台设备的确认密钥。不在终端里时，用 `--admin <名字>` 和 `--passphrase-file <路径>`（一个只有你能读的文件）给出。它听这台电脑以太网或无线网卡上的私有地址，端口 7443；有几个时会问选哪个，`--listen <地址>[:<端口>]` 可以指定一个。
 
 ```
 the hub is running (pid 4039), listening on 127.0.0.1:7443, 192.168.1.20:7443
@@ -336,7 +403,7 @@ other devices join with: batolin device join --lan 192.168.1.20
 
 中枢运行时，请求电脑不要因为空闲而睡眠（合上盖子照样睡）；请求不了的地方，`btl hub status` 把空闲睡眠显示为不可用，中枢照样跑。`--allow-idle-sleep` 让电脑可以睡眠。`btl hub status` 显示中枢的情况，`btl hub stop` 停掉它，`btl hub start` 按原样再起来。
 
-**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on? [y/N]`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
+**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on?`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
 
 ### 8.2 让另一台电脑加入（在 laptop 上）
 
@@ -346,7 +413,7 @@ other devices join with: batolin device join --lan 192.168.1.20
 btl device join --lan 192.168.1.20
 ```
 
-不带地址时，它在网络里找中枢，列出来让你选。它为这台设备的确认密钥问一个新口令，问两次；这台电脑已经有确认密钥时，改为问那把密钥的口令。不在终端里时，给 `--passphrase-file <路径>` 和 `--account lan:<名字>`（你预期它被批准进的账号）。然后：
+不带地址时，它在网络里找中枢，列出来让你选。它为这台电脑问一个新的 batolin 口令，问两次；这台电脑已经有确认密钥时，改为问那把密钥的口令。不在终端里时，给 `--passphrase-file <路径>` 和 `--account lan:<名字>`（你预期它被批准进的账号）。然后：
 
 ```
 Check code (compare it there, do not type it): V6PEC-1MKA2
@@ -367,15 +434,23 @@ btl device approve
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
-  approve device "laptop" into your account
+  a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
+  approve it into your account
+  the name it gives itself:
+  │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
-Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+
+◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
+│  ○ Yes
+│  ● No
+│
+│  ↑↓ or y/n move · enter choose
+└
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才答 `y`。然后输入 box 的口令。批准的回答是 `approved: "laptop" joins your account`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours? [y/N]`，你答 `y` 之后：
+只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -410,11 +485,13 @@ batolin: !! if this was not you, look at your devices (batolin device list) and 
 btl line share team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问 box 的口令：
+它显示这份提案，问 box 的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
+
+如果这条 line 有名称或描述（第 5 节），`btl line share` 在你确认之前先显示出来：参加这条 line 的人都会看到。
 
 在 laptop 上参加它（同样确认，用 laptop 的口令；可以一次给几条 line）：
 
@@ -427,6 +504,13 @@ this device takes part in team (confirmed)
 ```
 
 `btl device lines` 列出一台设备参加的 line；`btl device lines remove <line>` 退出一条。
+
+**删除一条 line。** `btl line remove <line>` 把一条 line 整个删掉：它的席位、席位的消息，还有 `config.json` 里的声明。它先列出会没的东西，包括还有几条消息在等，问一次；删了撤不回来。规则文件挪到 `~/.batolin/removed/`，不删。你开着的会话照常继续，只是没有席位了。
+
+- 你共享过的 line，中枢上的也一起删，用你的口令确认。你别的电脑会在 `btl status` 里说哪条 line 删掉了、什么时候清掉它们自己的部分：从得知起 7 天。在那台电脑上，`btl line keep <line>` 把它留下来，只当那台电脑自己的 line；`btl line remove <line>` 马上清。
+- 别人的电脑只是退出这条 line，上面什么都不清。
+- 别人共享给你的 line，只从这台电脑上删。
+- 中枢上有一条你的、这台电脑没有参加的 line：`btl line remove <line> --on-hub`。
 
 ### 8.5 两台电脑上的会话
 
@@ -448,7 +532,7 @@ this device takes part in team (confirmed)
 btl rules push team
 ```
 
-它显示这份提案，问 `Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending [y/r/N]`，再问你的口令：
+它显示这份提案，问你的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
@@ -465,7 +549,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 确认页先列出可能比以前放得更宽的改动。在另一台设备上改之前，先用 `btl rules pull team` 把中枢的规则写进那里的草稿。
 
-没有当场确认的提案（你答的不是 `y`，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
+没有当场确认的提案（你空着回车，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
 
 ### 8.7 把中枢移交给另一台电脑
 
@@ -478,7 +562,7 @@ btl hub handover laptop
 先在那里确认：
 
 ```
-Confirmed here. To be confirmed by lan:julian on the device "laptop", who runs: batolin hub accept
+Confirmed here. To be confirmed by lan:alice on the device "laptop", who runs: batolin hub accept
 until it is confirmed there, withdraw it with: batolin confirm --reject rUjKcTjZDNT78WLZ_CRXdw
 ```
 
@@ -492,6 +576,7 @@ btl hub accept
 this device is the hub now (pid 7718), at https://192.168.1.21:7443
 certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
 the other devices follow it on their own (hub.moved)
+Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
 ```
 
 旧中枢把一切交出去，再告诉每台设备新中枢在哪里。box 仍是这个网络的一台设备，也连到新中枢。
@@ -505,7 +590,7 @@ the other devices follow it on their own (hub.moved)
 
 要把中枢移回来，从 laptop 上照样做一遍：在 laptop 上执行 `btl hub handover box`，再在 box 上执行 `btl hub accept`，不用等。`hub accept` 会列出中枢离开之后还没见过的设备。
 
-移交时关着机的设备，回来之后 7 天内会跟上中枢。连不上自己中枢的设备，`btl doctor` 会显示；超过 7 天没连上过（或者从来没连上过）时，doctor 还会说怎么重新加入：
+移交时关着机的设备，回来之后 7 天内会跟上中枢。旧中枢那台电脑醒着、batolin 在跑时马上就跟；不然它先找 10 到 15 分钟，`btl status` 会说在等什么；想马上跟，在它上面执行 `btl device connect`，把核对码和中枢那台电脑上 `btl hub status` 的比对。连不上自己中枢的设备，`btl doctor` 会显示；超过 7 天没连上过（或者从来没连上过）时，doctor 还会说怎么重新加入：
 
 1. 在你一台连着的设备上，把它标成重新加入（24 小时内有效）：
 
@@ -523,7 +608,7 @@ the other devices follow it on their own (hub.moved)
    btl device join --lan 192.168.1.21 --rejoin
    ```
 
-   它问这台设备的口令（它的确认密钥不变），再显示一个核对码，你照 8.3 用 `btl device approve` 比对、批准。它的名字和 line 照旧。
+   它问你在这台电脑上的 batolin 口令（确认密钥不变），再显示一个核对码，你照 8.3 用 `btl device approve` 比对、批准。它的名字和 line 照旧。
 
 ### 8.9 中枢的地址变了
 
@@ -566,11 +651,11 @@ btl hub start --listen 192.168.1.30
   ```
 
   ```sh
-  btl hub user reset julian --local --key ~/.batolin/confirm-key-reset.json
+  btl hub user reset alice --local --key ~/.batolin/confirm-key-reset.json
   ```
 
   ```
-  julian's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
+  alice's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
   That device confirms with its new passphrase now. The administrator's other devices confirm
   nothing until they are revoked and join again (batolin device join --lan).
   ```
@@ -601,8 +686,13 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
-  revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
+  proposed by lan:alice, asked for at 15:01, open until 15:16
+  on the device named:
+  │ "laptop"
+  revoke a device, for good:
+  device name:
+  │ "desk"
+  its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
 ...
@@ -625,8 +715,140 @@ the device "desk" is revoked
 | 中枢的数据属于一个接入了 Claude 账号的用户（在中枢那台电脑上） | warning | 用单独的用户跑中枢（8.1）。 |
 | 中枢的局域网地址没了（在中枢那台电脑上） | error | 见 8.9。 |
 | 空闲睡眠没有挡住（在中枢那台电脑上） | info | 会给出原因；中枢照样跑。 |
+| 中枢没有管用的备份（在中枢那台电脑上） | info | 见 8.13。 |
+| 有另一个中枢是用这个中枢的钥匙做的（在中枢那台电脑上） | warning | `btl hub superseded`（8.13）。 |
+| 中枢从备份恢复过 | info | 看看有什么要重做（8.13）。 |
 
 在会话里执行时，`doctor` 不检查中枢那台电脑；要检查，在你自己的终端里执行。
+
+### 8.13 备份中枢，丢了再恢复
+
+中枢那台电脑丢了又没有备份，每台设备都要加入一个新的网络。在中枢那台电脑上，在你自己的终端里：
+
+```sh
+btl hub backup ~/hub.backup
+```
+
+它显示一个口令，只显示一次。把它抄下来：它要你输回最后 6 个字符，对了才写出一个加密的文件。文件放到另一台电脑上，口令和文件分开放：两样都拿到的人能冒充你的中枢；没有口令，文件就没用。里面有网络的密钥、账号、设备、line 和规则，没有消息。之后的改动不在里面，所以有要紧的改动之后再备份一次。`btl hub status` 显示最后一次备份的时刻。
+
+中枢那台电脑没了时，在另一台装了 batolin 的电脑上（你的一台设备，或者一台新电脑）：
+
+```sh
+btl hub restore ~/hub.backup
+```
+
+它说明备份里有什么、哪些事要重做，然后问你：原来那台电脑是不是丢了或被偷了（是就吊销它的设备），不是的话，找一找原来的中枢，再问它是不是彻底没了；之后删过哪些账号（先列出会跟着没有的，再删一次）；还有哪些设备丢了或者吊销过。在还不属于这个网络的电脑上，它问一个新的 batolin 口令，这台电脑成为管理员的一台设备。之后中枢就在这里跑，你的别的设备会自己找到它、跟过来：现在开着的要 10 到 15 分钟，关着的在 30 天内开机就行。它们先确认旧中枢不是正在重启。想让某一台马上跟，在它上面执行 `btl device connect`，把显示的核对码和中枢那台电脑上 `btl hub status` 的比对。如果原来那台电脑在别人手里，或者有人拿你的备份开了一个中枢，连着那一个的设备会留在那边，要你在 24 小时内逐台重新加入：在每台上执行 `btl device join --lan <地址> --rejoin`，在新中枢那台电脑上批准。
+
+设备跟过去之后说一次，带着那个核对码。跟到的中枢不是你的，就是别人拿到了你的备份：30 天内在那台设备上执行 `btl device connect --back`，它回到原来的中枢，不再跟另一个。这段时间里它发的消息，那边读得到。然后给中枢换一张新证书（见下）。
+
+没跟过来的设备照 8.8 重新加入。原来的中枢里还排着的消息就丢了。
+
+原来那台电脑又找到了、它的中枢又开起来时，它先找一找恢复出来的那个，不会和它同时工作：它等着，不收消息，问你是怎么回事。你的设备跟着它一起等，每台上的 `btl status` 都会说。跑着的时候它也会找，找到了通知你的设备。在原来那台电脑上，在你自己的终端里回答：
+
+```sh
+btl hub superseded
+```
+
+它显示另一个中枢的证书核对码。只有你恢复的那台电脑上 `btl hub status` 显示同一个码，那才是你的。答是，旧中枢挪到 `~/.batolin/hub.superseded-<时刻>/`，什么都不删，这台电脑加入恢复出来的中枢。答不是，那就是别人拿到了你的备份：旧中枢照常跑，你给它换一张新证书（见下）。答错了，用 `btl hub restore <那个目录> --stale` 找回来。找另一个中枢靠 mDNS：网络挡住它时找不到。
+
+一份备份只管用到中枢换证书为止：恢复、移交（8.7）或者 rekey 之后，要重新备份。
+
+备份或者它的口令可能落到别人手里时，给中枢换一张新证书，在管理员的任何一台设备上，用你的口令确认：
+
+```sh
+btl hub rekey
+```
+
+它列出还没回来的设备：尽快开机，它们每一台在连上一次之前都还认旧的钥匙。
+
+## 9. 局域网中枢上的另一个人
+
+**谁来做**：你自己，在你自己的终端里、在写明的那台电脑上；对方在对方的电脑上。这一章的事，你们两边的会话都不能代做。
+
+同一个局域网里的另一个人，用自己的电脑和账号，可以在你的一条 line 上和你一起干活。下面你是 `alice`，`box` 上那个中枢的管理员；对方是 `bob`，电脑是 `desk`。一台电脑一次只能在一个中枢里：已经在别的中枢里的，先退出那边。
+
+对方得到什么、得不到什么：
+- 对方在你的 line 上的席位，名字以 `bob-` 开头。你看得到对方的账号，和这些席位的名字和状态。
+- 你的席位，对方只看得到你放开的那些，而且只有名字和状态：看不到席位怎么说自己、在哪里跑、为什么停了。
+- 你核对过那台电脑是对方的之前，两边的席位一条消息都不通。
+- 各花各的额度。
+
+### 9.1 添加并邀请对方（在 box 上）
+
+```sh
+btl hub user add bob --line team
+```
+
+它问你的哪些席位可以和对方的席位互相发消息（对方那边是全部席位），再问这些消息可不可以叫醒会话；叫醒之后，花的是会话所属的人的额度。一个都不选，也就是直接回车，就一条都不通；以后可以再放开（9.4）。然后显示确认页，要你的口令。
+
+之后它显示一个**配对码**，只显示一次。谁先用它，谁就是 `bob`：用你信得过的办法亲自交给对方。24 小时内有效。要一个新的，再执行一次这条命令。
+
+### 9.2 对方加入并接受（在 desk 上）
+
+装好 batolin、执行过 `btl start` 之后：
+
+```sh
+btl device join --lan 192.168.1.20 --pair -
+```
+
+它问配对码，再给这台电脑定一个新的 batolin 口令。然后显示你的邀请，问接不接受。直接回车是不接受：邀请还在，以后用 `btl invite accept team` 接受，用 `btl invite decline team` 谢绝。
+
+已经有一条自己的 line `team` 的电脑，不会因此参加。它会说明，并写出要执行什么：`btl device lines add team`。**执行之后，上面名字不以 `bob-` 开头的席位就不再是席位，等着它们的消息会丢掉。** 这条命令在要口令之前，会列出是哪几个、各有几条消息在等。
+
+### 9.3 核对那台电脑是对方的（在 box 上）
+
+对方接受时会通知你。当面或者打电话问对方那台电脑的核对码（在那边执行 `btl device list`），不要用 batolin 问。然后：
+
+```sh
+btl invite open team --to bob
+```
+
+确认页列出对方每一台你还没核对过的电脑和它的核对码。码不一样，或者有对方不认识的电脑，就不要确认：可能是别人用了给对方的配对码。删掉这个账号（9.5），再重新添加；它说 `bob` 不能再用的，换一个名字。
+
+要在 `btl status` 写的日期之前做。过了那天，这条命令就不再放开，要照 9.4 放开。
+
+现在对方可以让一个会话坐上席位，在会话里说：`加入 batolin 的 team 这条 line，当 bob-dev。` 你放开的席位和对方的，就像第 5 节那样互相联系。
+
+你的 OpenCode 席位，和不是全权的 Codex 席位，在这样的 line 上收得到、回不了，除非你允许：`btl status` 会说怎么办。line 上没有别人以后，它又能回了。
+
+### 9.4 再放开，或者收回
+
+哪些席位可以互相发消息，写在这条 line 的规则里（8.6），在 `open` 下面，每个方向一项。先取回现在生效的规则：9.3 放开的在那里面，你的草稿里还没有。
+
+```sh
+btl rules pull team
+```
+
+然后改 `~/.batolin/lines/team/rules.json`，其中的 `version` 要是 3 或 4：
+
+```json
+"open": [
+  { "from": { "match": ["dev"] }, "to": { "user": "lan:bob", "match": [{ "prefix": "bob-" }] }, "deliver": "turn" },
+  { "from": { "user": "lan:bob", "match": [{ "prefix": "bob-" }] }, "to": { "match": ["dev"] }, "deliver": "turn" }
+]
+```
+
+不写 `user` 的一侧是你的。`turn` 会叫醒席位；不写 `deliver` 的，消息等到席位的下一轮。去掉一项就是收回。用 `btl rules push team` 交上去。你再放开更多时，不会再问对方。
+
+### 9.5 结束的时候
+
+| | 谁来做 | 什么没有了 |
+|---|---|---|
+| `btl line leave team` | 对方，在自己的一台电脑上 | 对方退出这条 line，对方的电脑全部退出；会通知你 |
+| `btl collaborator rm team bob` | 你 | 对方不在这条 line 上了；会通知对方。账号还在 |
+| `btl hub user remove bob` | 你，管理员 | 对方的账号，撤不回：对方的电脑都连不上了，对方自己的 line 也删掉，连同别人在上面的席位 |
+
+每一条都先说明什么没有了、什么留下，再要你的口令。已经送到对方电脑上的，留在那里。对方的席位和会话也都留在对方的电脑上，在它自己的一条 line 里。
+
+### 9.6 对方忘了口令
+
+对方每台电脑的口令都忘了的，由你执行：
+
+```sh
+btl hub user reset bob
+```
+
+它显示一个**重设码**，只显示一次，一小时内有效。像配对码那样交给对方。对方在自己的一台电脑上执行 `btl device confirm-key reset --code -`，它会问重设码和新的口令。还有一台电脑记得口令的，照 8.10 做。
 
 ## 出问题时
 
@@ -643,17 +865,17 @@ the device "desk" is revoked
 **一台电脑**（第一部分）：
 
 ```text
-请在这台电脑上替我装好 batolin。照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
+请在这台电脑上替我装好 batolin。照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
 ```
 
 **当中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：我在自己的终端里执行 btl start --several，选「Start a hub on this computer」。先告诉我它会问什么：管理员的账号名和口令（都由我定）；"Go on? [y/N]"，因为这个用户接入了 Claude 账号（只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑）；共享哪条 line（<line>）；以及用我的口令确认。之后它等我别的电脑加入，只有核对码和那台电脑上显示的一样我才批准。中途停下的话，我再执行 btl start --several，它接着做。start --several、hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备成我几台电脑的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：我在自己的终端里执行 btl start --several，选「Start a hub on this computer」。先告诉我它会问什么：管理员的账号名和口令（都由我定）；"Go on? [y/N]"，因为这个用户接入了 Claude 账号（只有我自己用的中枢，我答 y；别人要依靠的中枢，batolin 入门指南第 8.1 节说要改用一个单独的操作系统用户来跑）；共享哪条 line（<line>）；以及用我的口令确认。之后它等我别的电脑加入，只有核对码和那台电脑上显示的一样我才批准。中途停下的话，我再执行 btl start --several，它接着做。start --several、hub start、line share、device approve、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```
 
 **加入中枢的电脑**（第二部分）：
 
 ```text
-请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 的 README 里「For agents: installing batolin for your user」那一节做（https://github.com/fluxvita/batolin#for-agents-installing-batolin-for-your-user），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：等中枢那台电脑在等别的电脑加入时，我在自己的终端里执行 btl start --several，选「Join a hub that is there already」。先告诉我它会问什么：加入哪个中枢（它在附近找到的，或者中枢那台电脑显示的地址）；这台电脑的口令；核对码，我和中枢那台电脑上的比对，由那边批准；"This device was approved into the account lan:<名字>. Is it yours? [y/N]"，我答 y；以及要参加哪些 line（<line>）。中途停下的话，我再执行 btl start --several，它接着做。之后我说了这个会话当哪个席位，你就执行 batolin join <line>:<席位>，再用 btl status <line> 核对。start --several、device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
+请把这台电脑准备好，加入我的 batolin 中枢。共享的 line 是 <line>（不能叫 default）。先照一台电脑的做法装好 batolin：照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md），用 line <line>；这台电脑上用不用 Antigravity：<用/不用>（用的话执行 btl account add --host antigravity --yes，如果它说要先打开 Antigravity，告诉我）；这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>（给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes，如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我）。然后停下来，剩下的交给我：等中枢那台电脑在等别的电脑加入时，我在自己的终端里执行 btl start --several，选「Join a hub that is there already」。先告诉我它会问什么：加入哪个中枢（它在附近找到的，或者中枢那台电脑显示的地址）；这台电脑的口令；核对码，我和中枢那台电脑上的比对，由那边批准；"This device was approved into the account lan:<名字>. Is it yours? [y/N]"，我答 y；以及要参加哪些 line（<line>）。中途停下的话，我再执行 btl start --several，它接着做。之后我说了这个会话当哪个席位，你就执行 batolin join <line>:<席位>，再用 btl status <line> 核对。start --several、device join、device lines add、confirm，以及任何要口令的命令，你都不能自己执行；batolin 拒绝的命令，绝不要找办法绕过去。这些步骤在 batolin 入门指南的第 8 节。
 ```

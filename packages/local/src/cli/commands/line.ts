@@ -83,7 +83,7 @@ export const lineInit: Command = {
 
 export const lineUse: Command = {
   name: "line use",
-  summary: "set the current line: the one commands without a line act on (4.13)",
+  summary: "set the current line: the one commands without a line act on",
   usage: "batolin line use <line>",
   async run(ctx, { positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes one line");

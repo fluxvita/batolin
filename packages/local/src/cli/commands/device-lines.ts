@@ -4,7 +4,7 @@
 // a passphrase, the hub told when it is reached (decision record 0035).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import {
@@ -13,29 +13,63 @@ import {
   cameAlong,
   cameAlongText,
   comingAlong,
+  type Whose,
   willComeAlong,
 } from "../coming-along.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
+import { shownUpstream } from "../proposal-wait.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
+import { type LinesWords, linesWords } from "../words/lines.ts";
 import { operator } from "./account.ts";
 
 export const deviceLines: Command = {
   name: "device lines",
   summary: "list the lines on the cloud or LAN hub this device takes part in",
   usage: "batolin device lines",
+  chinese: true,
   async run(ctx, { positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments (add or remove a line)");
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    if (positionals.length > 0) throw new UsageError(linesWords(language)("no_arguments"));
     // Operators only: refused in a session from its environment first (4.13).
     const client = await operator(ctx, "batolin device lines");
-    const { lines } = await cloudLines(ctx, client);
+    const { lines } = await cloudLines(ctx, client, language);
     ctx.emit({ lines }, () =>
       lines.length === 0
-        ? `this device takes part in no line on ${upstreamForEnv(ctx.env)}`
+        ? linesWords(out)("in_none", { at: ours(shownUpstream(upstreamForEnv(ctx.env), out)) })
         : lines.join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/**
+ * Whose each of the lines is that this account may take part in (5.11 `line.available`); a line not
+ * in it, and all where it cannot be asked (the cloud, an older hub, no answer), is not known.
+ */
+async function whoseLines(
+  ctx: CommandContext,
+  client: Client,
+  language: Language,
+): Promise<(line: string) => Whose> {
+  const known = new Map<string, Whose>();
+  try {
+    const params = { operation: "line.available", params: {} };
+    const r = await viaHub(ctx, client, "cloud.control", params, language);
+    for (const l of (Array.isArray(r) ? r : []) as Record<string, unknown>[]) {
+      const { line, view, prefix } = l;
+      if (typeof line !== "string") continue;
+      if (view === "owner") known.set(line, "own");
+      if (view === "collaborator") {
+        known.set(line, { prefix: typeof prefix === "string" ? prefix : null });
+      }
+    }
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+  }
+  return (line) => known.get(line) ?? "unknown";
+}
 
 /** `device lines add`, its waits replaceable by tests (5.10 device.lines, confirmed). */
 export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Command {
@@ -44,33 +78,42 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
     summary: "have this device take part in lines on the cloud or LAN hub",
     usage: `batolin device lines ${change} <line>... [--timeout <seconds>] [--passphrase-file <path>]`,
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length === 0) throw new UsageError("takes one line or more");
+      // What is asked and refused goes to the terminal by standard error, the result by the other.
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const [say, result] = [linesWords(language), linesWords(out)];
+      if (positionals.length === 0) throw new UsageError(say("some_lines"));
       const wrong = positionals.find((l) => !isName(l));
-      if (wrong !== undefined) throw new UsageError(`${JSON.stringify(wrong)} is not a line name`);
+      if (wrong !== undefined)
+        throw new UsageError(say("bad_line", { given: JSON.stringify(wrong) }));
       // Several in one proposal: confirmed once.
-      const line = positionals.join(", ");
+      const line = inARow(positionals, language);
       const several = new Set(positionals).size > 1;
-      timeoutOf(values);
+      timeoutOf(values, language);
       const client = await operator(ctx, `batolin device lines ${change}`);
-      const { device, lines } = await cloudLines(ctx, client);
+      const { device, lines } = await cloudLines(ctx, client, language);
       const had = positionals.find((l) => lines.includes(l));
       if (had !== undefined) {
         throw new RequestError({
           code: "bad_request",
-          message: `this device takes part in ${had} already`,
+          message: say("takes_part", { line: had }),
         });
       }
       // The whole list, with this line added (5.10 device.lines).
       const wanted = [...new Set([...lines, ...positionals])].sort();
-      const at = upstreamForEnv(ctx.env);
-      const of = (l: string) => (several ? `${l}: ` : "");
+      const upstream = upstreamForEnv(ctx.env);
+      const at = shownUpstream(upstream, language);
+      const of = (l: string, text: string, words: LinesWords) =>
+        several ? words("of_line", { line: l, text }) : text;
       // Of each line that is new; its rules are the hub's, not known here yet: not said which
       // sources they refuse.
       const along = new Map<string, ComingAlong | null>();
+      const whose = await whoseLines(ctx, client, language);
       for (const l of positionals) along.set(l, await comingAlong(ctx, l));
       for (const [l, a] of along) {
-        for (const text of willComeAlong(a, l, at)) ctx.stderr.write(`${of(l)}${text}\n`);
+        for (const text of willComeAlong(a, l, at, language, null, null, whose(l)))
+          ctx.stderr.write(`${of(l, text, say)}\n`);
       }
       let id: string;
       try {
@@ -83,9 +126,10 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
             // base: the lines as they are now (cloud.lines, 0029): changed before it is confirmed,
             // it fails (lines_changed) and is run again.
             params: { device, lines: wanted, base: lines },
-            doing: `have this device take part in ${line}`,
-            what: `taking part in ${line}`,
-            unchanged: "this device's lines stay as they are",
+            toConfirm: result("part_at", { lines: inARow(positionals, out) }),
+            language,
+            what: say("taking_part", { lines: line }),
+            unchanged: say("lines_stay"),
             values,
           },
           deps,
@@ -97,7 +141,7 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
           throw new RequestError({
             code: err.code,
             reason: "lines_changed",
-            message: `this device's lines changed before it was confirmed; nothing changed: run batolin device lines ${change} ${positionals.join(" ")} again`,
+            message: say("lines_changed", { lines: positionals.join(" ") }),
           });
         }
         throw err;
@@ -107,11 +151,18 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       const said: string[] = [];
       const came: CameAlong = { registered: [], not_registered: [] };
       for (const [l, a] of along) {
-        const here = await pulledHere(ctx, client, l, deps);
+        const here = await pulledHere(ctx, client, l, language, deps);
         seen = here && seen;
         if (!here) continue;
         const c = await cameAlong(ctx, a, l, deps);
-        said.push(...cameAlongText(c, at).map((text) => `${of(l)}${text}`));
+        const w = whose(l);
+        const mine =
+          typeof w !== "object" || w.prefix === null ? null : { line: l, prefix: w.prefix };
+        said.push(
+          ...cameAlongText(c, shownUpstream(upstream, out), out, mine).map((text) =>
+            of(l, text, result),
+          ),
+        );
         // Several lines: each name with its line, for one may be on two of them.
         const named = (name: string) => (several ? `${l}:${name}` : name);
         came.registered.push(...c.registered.map(named));
@@ -119,7 +170,7 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       }
       ctx.emit(
         { state: "confirmed", proposal_id: id, lines: wanted, seen, ...(seen ? came : {}) },
-        () => [`this device takes part in ${line} (confirmed)`, ...said].join("\n"),
+        () => [result("takes_part_now", { lines: inARow(positionals, out) }), ...said].join("\n"),
       );
       return EXIT.ok;
     },

@@ -4,6 +4,8 @@
 
 import { notTakenIn, sameTakenIn } from "../local/taken-in.ts";
 import type { Config } from "../protocol/config.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
+import { doctorWords } from "./words/doctor.ts";
 
 export type AccountCheck = {
   level: "warning";
@@ -15,9 +17,11 @@ export type AccountCheck = {
 };
 
 export function accountChecks(
+  language: Language,
   config: Config | null,
   env: Readonly<Record<string, string | undefined>>,
 ): AccountCheck[] {
+  const say = doctorWords(language);
   return (config?.seats ?? []).flatMap((d) => {
     if (d.start === null) return [];
     // env_pass from this command's environment: the local process's own is not at hand.
@@ -25,13 +29,15 @@ export function accountChecks(
     const its = { ...passed, ...d.start.env };
     const p = notTakenIn(config, d.kind, undefined, its);
     if (p === null) return [];
-    const where =
-      p.wanted === null
-        ? `${d.kind}'s default account (no ${p.variable} in its start.env)`
-        : p.wanted;
-    const add = `batolin account add --host ${d.kind}${p.wanted === null ? "" : ` ${p.wanted}`}`;
+    const { variable } = p;
+    const { line, name: seat, kind: host } = d;
+    const account = p.wanted ?? say("default_account", { host, variable });
+    const command = `batolin account add --host ${host}${p.wanted === null ? "" : ` ${p.wanted}`}`;
     const same = sameTakenIn(config, d.kind, undefined, its);
-    const others = p.accounts.length === 0 ? "none is" : `those that are: ${p.accounts.join(", ")}`;
+    const others =
+      p.accounts.length === 0
+        ? say("none_taken_in")
+        : say("those_taken_in", { accounts: inARow(p.accounts, language) });
     return [
       {
         level: "warning" as const,
@@ -41,12 +47,14 @@ export function accountChecks(
         seat: d.name,
         message:
           same === null
-            ? `seat ${d.name} on line ${d.line} runs in ${where}, which is not taken in, so it is not started (${others}): run ${add}, or name an account that is taken in with ${p.variable} in the seat's start.env in config.json`
-            : `seat ${d.name} on line ${d.line} runs in ${where}, which is taken in under another name, so it is not started: ${
-                same === ""
-                  ? `take ${p.variable} out of the seat's start.env and env_pass in config.json (it is ${d.kind}'s default account)`
-                  : `set ${p.variable} to ${same} in the seat's start.env in config.json`
-              }`,
+            ? say("not_taken_in", { seat, line, account, others, command, variable })
+            : say("other_name", {
+                ...{ seat, line, account },
+                fix:
+                  same === ""
+                    ? say("variable_out", { variable, host })
+                    : say("variable_set", { variable, account: same }),
+              }),
       },
     ];
   });

@@ -9,7 +9,7 @@ import { type HookDeps, runHook } from "../src/adapters/claude-code/hook/run.ts"
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
 import { BACKOFF } from "../src/launcher/plan.ts";
 import { bgSession, claudeCodeRig, FakeHost } from "./claude-code-rig.ts";
-import { assertNotRoot, until } from "./helpers.ts";
+import { assertNotRoot, STAND_IN_PID, until } from "./helpers.ts";
 import { ok } from "./world.ts";
 
 assertNotRoot();
@@ -69,7 +69,7 @@ describe("an on_message seat through a real adapter (4.8)", () => {
     assert.equal(starts().length, 0);
 
     // A message starts it afresh.
-    host.next = bgSession(SESSION, 4242, "default:dev", "busy");
+    host.next = bgSession(SESSION, STAND_IN_PID, "default:dev", "busy");
     const { credential } = r.store.identities.issueCredential("seat", "default", "orch");
     const orch = await r.sb.raw();
     t.after(() => orch.close());
@@ -86,7 +86,7 @@ describe("an on_message seat through a real adapter (4.8)", () => {
       await r.adapter.scanOnce();
       return host.writes.some((w) => w.text.includes("first task"));
     }, 10_000);
-    assert.equal(host.writes.find((w) => w.text.includes("first task"))?.pid, 4242);
+    assert.equal(host.writes.find((w) => w.text.includes("first task"))?.pid, STAND_IN_PID);
     const env = host.lastStartEnv();
     assert.ok(env["BATOLIN_CREDENTIAL"], "the instance runs with its credential");
     assert.equal(await turnStart(env, r.sb.home), "", "nothing left for the hook");
@@ -102,11 +102,11 @@ describe("an on_message seat through a real adapter (4.8)", () => {
     assert.equal(await launcher(), "waiting_for_message");
 
     // The next message resumes the same session.
-    host.next = bgSession(SESSION, 4343, "default:dev", "busy");
+    host.next = bgSession(SESSION, STAND_IN_PID + 1, "default:dev", "busy");
     ok(await orch.request("msg.publish", { subject: "seat.dev", body: "second task" }));
     await until(() => {
       const i = r.instance("dev");
-      return i !== null && i.ended === null && i.hostPid === 4343;
+      return i !== null && i.ended === null && i.hostPid === STAND_IN_PID + 1;
     }, 10_000);
     assert.equal(starts().length, 2);
     const resume = starts()[1]?.args ?? [];

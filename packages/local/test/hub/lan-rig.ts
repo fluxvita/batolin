@@ -78,7 +78,8 @@ export class Channel {
       w(f);
     });
   }
-  hello(): Promise<Record<string, unknown>> {
+  /** `more`: what else the device says of itself (`rules_versions`). */
+  hello(more: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     return new Promise((resolve) => {
       this.waiting.set("hello", resolve);
       this.ws.send(
@@ -86,7 +87,7 @@ export class Channel {
         JSON.stringify({
           op: "hello",
           v: 1,
-          device: { version: "0.2.0", hub_schema: hubSchema() },
+          device: { version: "0.2.0", hub_schema: hubSchema(), ...more },
           queue: null,
         }),
       );
@@ -124,7 +125,7 @@ export const code = (f: Record<string, unknown>) =>
   (f["error"] as { code?: string } | undefined)?.code;
 
 /**
- * A LAN hub with `julian`'s devices (`admin`, the hub's own, and `spare`) and `maria`'s `other`;
+ * A LAN hub with `joseph`'s devices (`admin`, the hub's own, and `spare`) and `maria`'s `other`;
  * each with a confirm key unless told otherwise.
  */
 export async function rig(
@@ -134,6 +135,7 @@ export async function rig(
     now?: () => number;
     sweepMs?: number;
     onRetired?: () => void;
+    onRekeyed?: () => void;
     /** The connections' peer address as the hub takes it (DeviceServerOptions.peerAddress). */
     peerAddress?: string;
     /** A LAN address to listen on besides 127.0.0.1 (127.0.0.2 on Linux, in tests). */
@@ -168,7 +170,7 @@ export async function rig(
   const adminKey = newKey();
   members.admin.key = adminKey.privateKey;
   const { user } = initNetwork(db, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: members.admin.device.id, name: "box", confirmKey: adminKey.jwk },
   });
   addLanDevice(db, { id: members.spare.device.id, user, name: "spare" });
@@ -192,6 +194,7 @@ export async function rig(
     ...(o.now === undefined ? {} : { now: o.now }),
     ...(o.sweepMs === undefined ? {} : { sweepMs: o.sweepMs }),
     ...(o.onRetired === undefined ? {} : { onRetired: o.onRetired }),
+    ...(o.onRekeyed === undefined ? {} : { onRekeyed: o.onRekeyed }),
     ...(o.peerAddress === undefined ? {} : { peerAddress: () => o.peerAddress as string }),
   });
   t.after(() => cloud.close());

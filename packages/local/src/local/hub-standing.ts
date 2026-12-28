@@ -6,7 +6,9 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import type { Language } from "../cli/words/catalogue.ts";
+import { sharedWords } from "../cli/words/shared.ts";
+import { theRegistration, usableRegistrations } from "../cloud/registrations.ts";
 import { readDeviceKey } from "../device-key.ts";
 import { HUB_LOG, hubDir } from "../hub/lan/control.ts";
 import { type Hub, readHub } from "../hub/lan/hub-data.ts";
@@ -53,15 +55,13 @@ export type Standing =
       joined: Membership;
     };
 
-/**
- * The networks this device is registered in: one at most today. Only here is the file read for
- * it, for a device that is registered in several (decision 0043).
- */
+/** The networks this device is registered in, each registration that can be used (0043). */
 export function memberships(home: string): Membership[] {
-  const cloud = readCloudFile(home);
-  if (cloud.kind !== "present") return [];
-  const { origin, network_id, epoch } = cloud.file;
-  return [{ origin, network_id: network_id ?? null, epoch: epoch ?? null }];
+  return usableRegistrations(home).map(({ file: { origin, network_id, epoch } }) => ({
+    origin,
+    network_id: network_id ?? null,
+    epoch: epoch ?? null,
+  }));
 }
 
 /** The hub's storage looked into; null when it cannot be read. */
@@ -69,7 +69,7 @@ export function hubContents(home: string): HubContents | null {
   let db: DatabaseSync | null = null;
   try {
     // Only looked at: a key is made by what registers with it.
-    const key = readDeviceKey(home);
+    const key = readDeviceKey(theRegistration(home).dir);
     const me = key.kind === "present" ? key.key.thumbprint : "";
     db = new DatabaseSync(join(hubDir(home), "control.db"), {
       readOnly: true,
@@ -169,14 +169,10 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const devicesIn = (c: HubContents) => `${c.devices} device${c.devices === 1 ? "" : "s"}`;
 
 /** What `s` is, in words: which hub was left here, and where this device belongs now. */
-export function leftHub(s: Extract<Standing, { state: "left" }>): string {
-  const known = [
-    ...(s.last_run === null ? [] : [`last run ${day(s.last_run)}`]),
-    `${devicesIn(s.contents)} registered in it`,
-  ];
-  const what =
-    s.why === "network"
-      ? `the hub in this data directory is of another network (${s.network_id})`
-      : `the hub in this data directory is an earlier one of this network (${s.network_id}), whose hub has moved since`;
-  return `${what}, ${known.join(", ")}; this device belongs to the hub at ${s.joined.origin}`;
+export function leftHub(s: Extract<Standing, { state: "left" }>, language: Language): string {
+  const say = sharedWords(language);
+  const devices = say("left_devices", { n: s.contents.devices });
+  const known = s.last_run === null ? devices : say("left_ran", { date: day(s.last_run), devices });
+  const its = { id: s.network_id, known, hub: s.joined.origin };
+  return say(s.why === "network" ? "left_network" : "left_earlier", its);
 }

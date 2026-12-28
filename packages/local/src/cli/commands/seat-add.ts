@@ -13,11 +13,11 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { optionProblem, sandboxOption } from "../../adapters/codex/sandbox.ts";
 import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
-import { readOnlyModes } from "../../local/config-guard.ts";
-import { currentHosts } from "../../local/host-exe.ts";
+import { modeOf, readOnlyModes } from "../../local/config-guard.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -33,14 +33,16 @@ import {
 import { validateConfig } from "../../protocol/config.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
+import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
-import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
+import { sayProgramMissing } from "../program-missing.ts";
+import { sandboxWhy } from "../reply-blocked.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
+import { codexRepoChecks, codexSandboxChecks } from "./doctor.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
-import { confirm } from "./hook-setup.ts";
-import { interactive, readLine } from "./hub.ts";
+import { interactive } from "./hub.ts";
 import { seatTarget } from "./seat-register.ts";
 
 const RUNS = ["on_message", "always", "manual"] as const;
@@ -53,7 +55,11 @@ const WHEN: Record<(typeof RUNS)[number], string> = {
 };
 
 /** The hosts' own account directories, below the home directory. */
-const OWN_DIR: Readonly<Record<string, string>> = { "claude-code": ".claude", dsh: ".dsh" };
+const OWN_DIR: Readonly<Record<string, string>> = {
+  "claude-code": ".claude",
+  dsh: ".dsh",
+  codex: ".codex",
+};
 
 /** `path`'s real path; as it is when it is not there. */
 function realOr(path: string): string {
@@ -66,25 +72,17 @@ function realOr(path: string): string {
 
 /**
  * What doctor would say of the seat just declared, which is declared all the same: its account not
- * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录"), its
- * sandbox no protection for batolin (4.13).
+ * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录").
  */
 function saidOf(ctx: CommandContext, line: string, name: string): string[] {
   try {
     const home = resolveHome(ctx.env);
     const text = readOwnFile(join(home, "config.json"));
     const config = text === null ? null : (validateConfig(text).config ?? null);
-    const its = [
-      ...accountChecks(config, ctx.env),
-      ...sandboxChecks(config, {
-        dataDir: home,
-        env: ctx.env,
-        dsh: currentHosts(home)["dsh"]?.exe ?? null,
-      }),
-    ]
+    const its = accountChecks("en", config, ctx.env)
       .filter((c) => c.line === line && c.seat === name)
       .map((c) => c.message);
-    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    const u = untrustedSeats("en", config, ctx.env).get(seatKey(line, name));
     return u === undefined ? its : [...its, `it cannot start yet: ${u.why}; ${u.fix}`];
   } catch {
     // Not readable: doctor says why.
@@ -135,6 +133,13 @@ export const seatAdd: Command = {
     if (argv === null) {
       throw new UsageError(`${host} has no default command: give it after --`);
     }
+    // One that would never start is not written.
+    const option = host === "codex" ? sandboxOption(argv.slice(1)) : null;
+    if (option !== null) throw new UsageError(optionProblem(option));
+    if (host === "opencode" && argv.length > 1)
+      throw new UsageError(
+        "an opencode seat's command is opencode alone: what it is run with is batolin's",
+      );
     const cwd = resolve((values["cwd"] as string | undefined) ?? process.cwd());
     const prompt =
       values["prompt"] === "-"
@@ -157,8 +162,13 @@ export const seatAdd: Command = {
         }
         options[k] = v;
       }
-    } else if (values["provider"] !== undefined || values["model"] !== undefined) {
-      throw new UsageError("--provider and --model are for --host dsh");
+    } else if (values["provider"] !== undefined) {
+      throw new UsageError("--provider is for --host dsh");
+    } else if (values["model"] !== undefined) {
+      if (host !== "codex" && host !== "opencode")
+        throw new UsageError("--model is for --host dsh, codex and opencode");
+      // The host's own default without one (4.13).
+      options["model"] = values["model"] as string;
     }
 
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
@@ -181,7 +191,7 @@ export const seatAdd: Command = {
       argv,
       ...(account === undefined ? {} : { account }),
       ...(mode === undefined ? {} : { permission_mode: mode }),
-      ...(host === "dsh" ? { options } : {}),
+      ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(values["replace"] === true ? { replace: true } : {}),
     };
 
@@ -255,7 +265,11 @@ export const seatAdd: Command = {
     }
     // Where a person can still choose (4.13): one process per batch, so a command's session is
     // not told for certain.
-    if (host === "dsh" && readOnlyModes(host, false, undefined).includes(String(mode))) {
+    const runsIn = modeOf(host, (mode as string | undefined) ?? null);
+    if (
+      (host === "dsh" || host === "codex" || host === "opencode") &&
+      readOnlyModes(host, false, undefined).includes(String(runsIn))
+    ) {
       ctx.stderr.write(
         `read-only: for as long as this seat has an instance, an idle one too, no ${host} session, your own included, can change batolin's configuration; you can in a terminal of your own\n`,
       );
@@ -265,10 +279,29 @@ export const seatAdd: Command = {
         `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
       );
     }
+    if (host === "opencode") {
+      ctx.stderr.write(
+        runsIn === "full"
+          ? "it runs commands, changes files and uses the network, all without asking, as you\n"
+          : `it ${runsIn === "edit" ? "changes files in its directory without asking, and " : ""}reads any file you can read, and can send what it reads to the seats on this line; these are rules, not isolation, as OpenCode says of its own permissions\n`,
+      );
+    }
+    if (host === "codex" && mode !== "danger-full-access") {
+      ctx.stderr.write(
+        "its sandbox is what is declared here, not what your own Codex settings say: no network, and neither your rules files nor its repository's .codex are read, what they forbid included\n",
+      );
+    }
+    if (host === "codex" && mode !== "danger-full-access") {
+      ctx.stderr.write(
+        process.platform === "darwin"
+          ? "in its sandbox it reaches batolin and nothing else on the network: it can send what it can read, your files included, to the seats on this line, and ask seats without a sandbox to do things. Not while other people take part in the line; start.options.batolin_socket in config.json (allow, deny) says otherwise\n"
+          : `it will receive messages and cannot answer them: ${sandboxWhy("platform", "en")} (--permission-mode danger-full-access has none)\n`,
+      );
+    }
     if (!yes) {
       if (!interactive(ctx))
         throw new UsageError("seat add needs --yes when not run in a terminal");
-      if (!(await confirm(ctx, "Write it?"))) {
+      if (!(await yesNo(ctx, "Write it?", true))) {
         ctx.stderr.write("batolin: nothing written\n");
         return EXIT.ok;
       }
@@ -278,7 +311,7 @@ export const seatAdd: Command = {
     // The profile first: a session's seat may only name one that is there (4.14).
     let problem: string | null = null;
     if (makeProfile) {
-      const dsh = await findDsh(ctx, undefined, dshHome);
+      const dsh = await findDsh(ctx, undefined);
       problem =
         "problem" in dsh ? dsh.problem : await createDshProfile(ctx, dsh.exe, dshHome, profile);
       if (problem === null) recorder.changed(`dsh profile ${profile} made`);
@@ -299,7 +332,23 @@ export const seatAdd: Command = {
       await recorder.failed([config], "config.json was not changed");
       throw e;
     }
+    if (host === "codex") {
+      const start = {
+        argv,
+        cwd,
+        permission_mode: (mode as string | undefined) ?? null,
+        env: account === undefined ? {} : { CODEX_HOME: account },
+      };
+      const seat = { line, name, kind: host, start };
+      for (const { message } of [
+        ...codexRepoChecks("en", { seats: [seat], wildcards: [] }),
+        ...codexSandboxChecks("en", [seat]).filter((c) => c.level === "warning"),
+      ]) {
+        ctx.stderr.write(`batolin: ${seen(message)}\n`);
+      }
+    }
     for (const text of saidOf(ctx, line, name)) say(`batolin: ${text}`);
+    await sayProgramMissing(ctx, client, host, true);
     ctx.emit(
       {
         seat: `${line}:${name}`,

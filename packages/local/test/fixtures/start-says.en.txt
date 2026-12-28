@@ -1,0 +1,201 @@
+# start
+no_arguments: takes no arguments
+needs_ps: batolin needs ps, which is not on this computer: install it (on Debian and Ubuntu the package procps), then run batolin start again; nothing was changed
+no_account: --account: this directory does not exist: ~/.claude: open Claude Code once with this account first
+no_directory: ~/.claude does not exist: open Claude Code once with this account first
+not_profile: --dsh-profile takes a dsh profile's name: a b
+no_profile: ~/.claude has no profile web: start dsh with it once first
+not_line: --line takes a line name: [a-z0-9_-]+, at most 64 bytes
+exe_host: --exe: no host dsh (claude-code, dsh)
+exe_absolute: --exe dsh: give an absolute path, not /opt/bin/dsh
+exe_twice: --exe dsh is given twice
+exe_form: --exe is <host>=<path>, or <host>=auto
+this_computer: This computer
+setting_up: Setting up
+check: Check
+starting: Starting batolin
+running: batolin 0.4.0 is running
+process: local process: pid 4242, version 0.4.0
+process_replaced: local process: pid 4242, version 0.4.0 (replaced)
+replacing: the local process runs version 0.3.0; replacing it with 0.4.0
+entry_unsafe: the hook entry was not pointed at this batolin (EACCES): a hook may start the old version again; batolin doctor says more
+not_stopped: the old local process did not stop
+other_version: the local process started runs version 0.3.0, not 0.4.0
+other_version_entry: the local process started runs version 0.3.0, not 0.4.0 (the hook entry was not pointed at this batolin: see above)
+enabled_again: batolin was disabled: enabled again
+after_hub: Looking after this computer's hub
+to_hub: Connecting to this computer's hub again
+looking: Looking for your agents' programs
+gave_up: nothing done: you gave up
+version_is: version 0.3.0
+version_older: an older version
+hub_restarted: hub: from an older version to 0.4.0 (pid 4242); the devices were cut for a few seconds and connect again by themselves
+hub_started: hub: was not running, started (pid 4242)
+hub_newer: this computer's hub runs version 0.3.0 and its data is newer than this batolin (0.4.0) knows: left as it is; update batolin here
+hub_busy: this computer's hub runs version 0.3.0 and is left as it is: it is being handed over. Run batolin start again once that is done (batolin hub status)
+busy_moving: it is being handed over
+busy_accepting: a hub is being taken over here
+busy_unread: its storage is locked, so whether it is being handed over is not known
+hub_not_stopped: this computer's hub (pid 4242, version 0.3.0) was told to stop and is still finishing: run batolin start again once it has
+hub_not_started: this computer's hub is stopped now: it did not start with 0.4.0: EACCES; try batolin hub start
+hub_not_answering: this computer's hub was started with 0.4.0 (pid 4242) and has not answered yet: see batolin hub status
+hub_unanswered: this computer's hub (pid 4242) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop, then batolin hub start
+exe: dsh: /opt/bin/dsh (0.4.0, path); passed over: /usr/bin/dsh (0.2.0)
+how_given: the one you chose
+how_given_again: the one you chose; --exe dsh=auto looks for one again
+passed: ; passed over: /usr/bin/dsh (0.2.0)
+passed_wants: ; passed over: /usr/bin/dsh (0.2.0) (batolin needs >=0.3.0)
+tried: /opt/bin/dsh (0.4.0)
+no_version: no version
+between: , 
+exe_none: dsh: none usable: tried /usr/bin/dsh (0.2.0)
+exe_none_wants: dsh: none usable (batolin needs >=0.3.0): tried /usr/bin/dsh (0.2.0)
+install_dsh: ; install it: npm install --global @deepseek-ai/dsh
+exe_not_there: dsh: /opt/bin/dsh is not there
+exe_gone: dsh: /opt/bin/dsh, used until now, is not there any more: looked for again
+setting: Setting up ~/.claude
+did_added: added
+did_replaced: replaced
+did_removed: removed
+did_unchanged: unchanged
+did_skipped: skipped
+did_failed: failed
+did_declined: declined
+did_occupied: occupied
+account_in: ~/.claude: in; hook added; skill unchanged; batolin's commands allowed
+account_taken: ~/.claude: taken in; hook added; skill unchanged; batolin's commands not allowed
+allowed: ; batolin's commands allowed
+not_allowed: ; batolin's commands not allowed
+odd:  (does not look like an account directory)
+not_used: ~/.claude is not used yet: open Claude Code once with this account, then run batolin start again
+not_taken: dsh: not taken in: EACCES
+no_hook: ~/.claude: hook not installed: EACCES
+host_in: dsh: in
+host_taken: dsh: taken in
+codex_taken: dsh: taken in; for the seats batolin starts; the sessions you open are not seen yet
+dsh_taken: dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>
+seats_turned_on: dsh: turned on; for the seats batolin starts; the sessions you open are not seen yet
+host_on: dsh: on; plugin updated
+host_turned_on: dsh: turned on; plugin updated
+host_on_why: dsh: on; plugin updated: EACCES
+host_turned_on_why: dsh: turned on; plugin updated: EACCES
+host_not_on: dsh: not turned on: EACCES
+no_directory_antigravity: cannot be taken in: /opt/bin/dsh is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again
+no_config_antigravity: cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again
+plugin_antigravity: Putting batolin's plugin into Antigravity
+host_alone_on: dsh: on
+plugin_dsh: Putting batolin's plugin into dsh
+dsh_put: dsh: batolin's plugin is in web: a dsh that is open with it loads it once you restart it
+dsh_back: dsh: batolin's plugin is in web
+dsh_updated: dsh: batolin's plugin in web is updated from 0.3.0 to 0.4.0
+dsh_not_in: dsh: batolin's plugin is not in web: EACCES
+dsh_no_longer: dsh: batolin's plugin is no longer in web: EACCES; to put it back: batolin account add --host dsh ~/.claude --profile web
+dsh_unread: dsh: batolin's plugin in web cannot be read after its update: EACCES
+dsh_put_back: ; to put it back: batolin account add --host dsh ~/.claude --profile web
+dsh_but_failed: dsh: batolin's plugin in web is that of 0.4.0 now, but dsh failed: EACCES
+dsh_still: dsh: batolin's plugin in web is still that of 0.3.0: EACCES
+dsh_no_error: dsh reported no error
+dsh_none_put: dsh: no usable dsh found, so batolin's plugin is in no profile; install it: npm install --global @deepseek-ai/dsh
+dsh_none_listed: dsh: no usable dsh found; its profiles are not listed (npm install --global @deepseek-ai/dsh)
+dsh_none_made: dsh: no usable dsh found, so profile web is not made
+dsh_made: dsh: profile web is made, for the seats batolin starts (batolin seat add --host dsh)
+dsh_not_made: dsh: profile web is not made: EACCES
+waiting_dsh: Waiting for dsh to load the new plugin, 1 s at most
+waiting_dsh: Waiting for dsh to load the new plugin, 3 s at most
+line_rules: default line: team (rules: /opt/bin/dsh)
+line_set: default line: team
+line_is: default line: team (batolin line use <line> changes it)
+rules_gone: the rules file of team was adopted and is gone: nothing written (batolin rules forget team goes back to the default)
+rules_not_written: the rules file of team could not be written: EACCES
+checking: Checking the setup
+no_problems: no problems
+check_says: check: …
+check_none: check: no problems
+notes: 1 more note: batolin doctor shows it
+notes: 3 more notes: batolin doctor shows them
+ready: batolin is ready.
+next: Next: in each session, say
+join: join batolin's line team as <name>
+more: More: batolin guide
+next_plain: Next: in each session (other accounts' too), say "join batolin's line team as <name>", or rename it to team:<name> (in Claude Code, /rename team:<name>); in a session, batolin guide shows how to use batolin.
+unasked: batolin's commands: sessions of 1 account run them without asking (take it back: batolin account allow-batolin --undo)
+unasked: batolin's commands: sessions of 3 accounts run them without asking (take it back: batolin account allow-batolin --undo)
+several: Several computers used together: batolin start --several
+
+# start --several
+ask: Several computers used together?
+ask_why: A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+ask_later: Later: batolin start --several
+not_now: Not now
+by_default: default
+start_hub: Start a hub on this computer
+join_hub: Join a hub that is there already
+which_shared: Which line do your computers share?
+shared_why: A line is a group of sessions that message each other, for example one per project. Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.
+on_hub: on the hub already
+new_line: A new line…
+new_name: The new line's name
+line_form: a line name is [a-z0-9_-]+, at most 64 bytes
+make_default: Make team your default line?
+default_why: Commands you type use it when you don't name another.
+default_later: Later: batolin line use team
+yes: Yes
+no_keep: No, keep team
+type_address: Type an address…
+address: The hub's address
+address_how: As its computer shows it: <address>[:<port>]. A check code is compared next.
+which_line: Which line does this computer take part in?
+which_lines: Which lines does this computer take part in?
+a_line: A line is a group of sessions that message each other, for example one per project.
+line_typed: A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.
+lines_later: Later: batolin device lines add <line>
+none_now: none now
+which_more: Which other lines does this computer take part in? In already: team
+none_more: none more
+computers: Several computers
+lines: Lines
+on_cloud: this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done
+hub_runs: the hub runs on this computer
+is_shared: team is shared
+is_default: team is the default line
+others_stay: sessions on another line stay there; to move one, say in it: join batolin's line team as <name>
+nobody_joins: No other computer can join
+loopback: the hub listens on 127.0.0.1 only (batolin hub stop, then batolin hub start --listen <address>)
+waiting_join: Waiting for the other computer to join
+there: There: install batolin, run batolin start, and choose “Join a hub that is there already”. It is asked about here as soon as it joins.
+not_found: If it does not find the hub: batolin line share team, then batolin device lines add team
+enter_stops: Enter: stop waiting; what is done stays.
+waiting: Waiting
+approved: a computer is approved
+waiting_more: Waiting for it to choose its lines, or for another computer to join
+takes_part: laptop takes part in team now
+enter_done: Press Enter if no other computer is to join.
+no_more: Not waiting any more
+approve_later: batolin device approve approves one that joins later
+joined: this computer has joined the hub
+part_in: this computer takes part in team
+none_added: No line added
+none_added_more: No line added: this computer takes part in team
+any_time: batolin device lines add <line> any time
+looking: Looking for hubs on the local network…
+none_answered: none answered
+part_in_all: this computer takes part in all your lines: team
+stopped: Stopped here
+stopped_why: Stopped here: EACCES
+done: Done, and kept: /usr/bin/dsh (0.2.0)
+left: Not done: /usr/bin/dsh (0.2.0)
+go_on: Go on: batolin start --several
+go_on_only: Go on: batolin start --several (only this: batolin line share team)
+one_more: a; b
+to_hub: the hub on this computer
+to_share: a line to share
+to_approve: the other computer approved
+to_join: this computer joined to the hub
+to_take_part: a line to take part in
+no_hub: no hub is set up
+default_own: default is each computer's own: not shared
+not_shared: team is not shared
+not_joined: not joined
+no_line: no line added
+no_address: no address
+not_finished: batolin batolin line share team did not finish

@@ -59,8 +59,21 @@ export function joinCheckDigest(i: JoinCheckInputs): Buffer {
 
 /** The first 50 bits of `digest`, from the first byte's highest bit, as XXXXX-XXXXX. */
 export function crockford50(digest: Buffer): string {
+  return groupsOf(digest, 2);
+}
+
+/**
+ * The code of a hub's certificate (decision 0052), for a person to compare on two computers: 100
+ * bits of its fingerprint, as the other side can make certificates until one fits a shorter one.
+ */
+export function certificateCode(fingerprint: string): string {
+  return groupsOf(bytes32("the certificate fingerprint", fingerprint), 4);
+}
+
+/** The first `groups` groups of 5 characters, 25 bits each. */
+function groupsOf(digest: Buffer, groups: number): string {
   let out = "";
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < groups * 5; i++) {
     let v = 0;
     for (let k = 0; k < 5; k++) {
       const bit = i * 5 + k;
@@ -68,7 +81,7 @@ export function crockford50(digest: Buffer): string {
     }
     out += CROCKFORD[v];
   }
-  return `${out.slice(0, 5)}-${out.slice(5)}`;
+  return (out.match(/.{5}/g) as string[]).join("-");
 }
 
 /** The check code of a join (5.11). Throws CheckCodeError. */

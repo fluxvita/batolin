@@ -8,6 +8,8 @@ import {
   shellWords,
 } from "../src/adapters/claude-code/hook/output.ts";
 import { main } from "../src/cli/main.ts";
+// HOME is a throwaway one: the hook looks at the data directory.
+import "./helpers.ts";
 
 // The batolin command the session-start hint names (4.13 as of !268): `batolin` when it is on
 // the session's PATH, else the command the hook itself runs, quoted as a shell would need.

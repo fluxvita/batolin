@@ -8,7 +8,7 @@ import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { Link } from "../src/cloud/cloud-link.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
-import { Adapters } from "../src/local/adapters.ts";
+import { Adapters, SESSION_LIST_MAX } from "../src/local/adapters.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
@@ -274,11 +274,15 @@ describe("dsh's scan list (4.11 dsh)", () => {
           name: "rev",
           kind: "dsh",
           run: "always",
-          start: { argv: ["dsh"], cwd: "/srv", env: { DSH_HOME: "/seat-home" } },
+          // Without a sandbox: a test's data directory is in a temporary one (4.8).
+          start: {
+            ...{ argv: ["dsh"], cwd: "/srv", env: { DSH_HOME: "/seat-home" } },
+            permission_mode: "danger-full-access",
+          },
         },
       ],
     });
-    const a = await s.adapter(DSH);
+    const a = await s.adapter({ ...DSH, permission_modes: ["danger-full-access"] });
     assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
     // A seat of batolin's under an environment not taken in is not started (4.8), and its
     // environment is not scanned either.
@@ -1533,6 +1537,45 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.deepEqual(adapters[0]?.["unlisted"], []);
   });
 
+  // Fails if a host batolin works with by the sessions it starts alone is said to fail at listing
+  // them (#969): in local.status, by which doctor warns, or in the run log; if another host whose
+  // accounts could none of them be read, whose list is as empty, no longer is; or if an instance
+  // that is not listed is then taken for gone.
+  it("hosts that list nothing on purpose; a host that could read nothing", async (t) => {
+    for (const [host, told] of [
+      ["codex", false],
+      ["opencode", false],
+      ["claude-code", true],
+    ] as const) {
+      const single = host === "opencode";
+      const adapters = {
+        [host]: single ? { enabled: true } : host === "codex" ? { env: { [ACCOUNT]: "/a" } } : {},
+      };
+      const s = await serve(t, { version: 1, adapters });
+      const a = await s.adapter(
+        testDeclaration(host, {
+          account_env: single ? [] : [ACCOUNT],
+          ...(host === "claude-code" ? {} : { instances: "per_batch" }),
+          ...(single ? { accounts: "single", install_dirs: ["~/.opencode/bin"] } : {}),
+          ...(host === "codex" ? { default_account: "explicit" } : {}),
+        }),
+      );
+      await a.event("instances");
+      for (let n = 0; n < 2; n++) {
+        ok(await a.conn.request("adapter.sessions", { listed: [], sessions: [] }));
+      }
+      const op = await s.open();
+      const [online] = ok(await op.request("local.status"))["adapters"] as {
+        scan: unknown[];
+        unlisted: unknown[];
+      }[];
+      assert.ok((online?.scan.length ?? 0) > 0, `${host}: it was asked for one`);
+      assert.equal((online?.unlisted.length ?? 0) > 0, told, `${host}: unlisted`);
+      const failed = s.store.events().filter((e) => e.reason === "host_list_failed");
+      assert.equal(failed.length, told ? 1 : 0, `${host}: in the run log`);
+    }
+  });
+
   // Fails if an instance in an environment the list could not read is judged by it, or the
   // one left out is not in the run log (once, when it starts failing) and local.status.
   it("listed: only the environments read are judged", async (t) => {
@@ -1659,6 +1702,8 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.equal(s.local.adapters?.online("claude-code"), false);
   });
 });
+
+const DEFAULT_CAPS: Capabilities = { push: [], take: [], confirms: false };
 
 describe("seat.rebind by session id (4.2, 4.14)", () => {
   /** dev started through the adapter (s1), and a session s2 listed beside it. */
@@ -1836,6 +1881,173 @@ describe("seat.rebind by session id (4.2, 4.14)", () => {
     ok(await s.list(null));
     await until(() => s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
     assert.equal(s.store.launcher.seat("default", "dev").lastExit, null, "not the seat's exit");
+  });
+
+  // Fails if a seat that has another session than the one a person looked at is changed all the
+  // same (0057); also when it changed hands while the request was being looked at.
+  it("expect_instance: only while the seat is as it was looked at", async (t) => {
+    const s = await twoSessions(t);
+    const now = () => s.store.identities.seat("default", "dev")?.instance?.instance;
+    const to = (session_id: string, expect_instance: unknown) =>
+      s.op.request("seat.rebind", { seat: "dev", session_id, expect_instance });
+    assert.equal(code(await to("s2", "1.999")), "instance_changed");
+    assert.equal(code(await to("s2", null)), "instance_changed", "it has one");
+    assert.equal(code(await to("s2", 7)), "bad_request");
+    assert.equal(now(), s.old);
+    // It gets another one after the first look, while the processes are read.
+    const { identities } = s.store;
+    const seat = identities.seat.bind(identities);
+    let looks = 0;
+    identities.seat = (line, name) => {
+      const found = seat(line, name);
+      if (++looks === 1) {
+        queueMicrotask(() =>
+          identities.newInstance("default", "dev", "session", DEFAULT_CAPS, {
+            ...{ host: null, sessionId: null, hostPid: null, hostStart: null },
+          }),
+        );
+      }
+      return found;
+    };
+    assert.equal(code(await to("s2", s.old)), "instance_changed");
+    identities.seat = seat;
+    const taken = now();
+    assert.notEqual(taken, s.old);
+    ok(await to("s2", taken));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.sessionId, "s2");
+  });
+
+  // Fails if one that manages other seats, or is its line's hub, is changed with the page's limits,
+  // or can no longer be without them; or if the way to do it is not said.
+  it("limited: not the hub of the line", async (t) => {
+    const s = await twoSessions(t);
+    writeFileSync(
+      join(s.sb.home, "lines/default/rules.json"),
+      JSON.stringify({ version: 1, star: { hub: "dev" } }),
+      { mode: 0o600 },
+    );
+    await until(async () => {
+      const r = ok(await s.op.request("rules.show", {})) as { rules?: { star?: object } | null };
+      return r.rules?.star !== undefined;
+    });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /batolin seat rebind dev <session> --line default/);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if one that manages other seats is changed with the page's limits (no rules file can
+  // give management rights yet), or can no longer be without them.
+  it("limited: not one that manages other seats", async (t) => {
+    const s = await twoSessions(t);
+    const { o } = s.local.callers as unknown as { o: { policy: object } };
+    const manages = (_line: string, name: string) => name === "dev";
+    Object.defineProperty(o.policy, "hasAdmin", { value: manages });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.instance, s.old);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if the list is cut without saying how many more there are, those that can be given a
+  // seat are what is cut, or it is not cut.
+  it("session.list: 200 at most, those that can be given a seat first", async (t) => {
+    const s = await twoSessions(t);
+    const of = { status: "idle", state: null, host_env: { [ACCOUNT]: "/me" } };
+    const many = Array.from({ length: SESSION_LIST_MAX + 4 }, (_, i) => ({
+      ...{ ...of, session_id: `m${i}`, pid: 5000 + i, name: `m${i}` },
+    }));
+    const dev = { ...of, session_id: "s1", pid: 4242, name: "default:dev" };
+    ok(await s.a.conn.request("adapter.sessions", { listed: LISTED, sessions: [dev, ...many] }));
+    const r = ok(await s.op.request("session.list", {})) as { sessions: object[]; more: number };
+    assert.deepEqual([r.sessions.length, r.more], [SESSION_LIST_MAX, 5]);
+    assert.ok(r.sessions.every((x) => (x as { why_not: unknown }).why_not === null));
+  });
+
+  // Fails if a session that cannot be given a seat looks as if it could, or what tells them apart
+  // (name, directory, busy, whose seat) is missing.
+  it("session.list: the open ones, and why a seat cannot be given to one", async (t) => {
+    const s = await twoSessions(t);
+    const list = async () =>
+      (ok(await s.op.request("session.list", {})) as { sessions: Record<string, unknown>[] })
+        .sessions;
+    const why = (of: Record<string, unknown>[]) => of.map((x) => [x["session_id"], x["why_not"]]);
+    assert.deepEqual(why(await list()), [
+      ["s2", null],
+      ["s1", "is_seat"],
+    ]);
+    ok(
+      await s.a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s1", pid: 4242, name: "default:dev", status: "busy", state: null },
+          {
+            session_id: "s2",
+            pid: 4343,
+            name: "mine",
+            status: "idle",
+            state: "idle",
+            cwd: "/srv/a",
+          },
+        ],
+      }),
+    );
+    const [s2, s1] = await list();
+    assert.deepEqual(s2, {
+      host: "claude-code",
+      session_id: "s2",
+      session_name: "mine",
+      account_label: null,
+      cwd: "/srv/a",
+      busy: false,
+      seat: null,
+      why_not: null,
+    });
+    assert.deepEqual([s1?.["seat"], s1?.["busy"]], [{ line: "default", seat: "dev" }, true]);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    assert.deepEqual(why(await list()).sort(), [
+      ["s1", "started_by_batolin"],
+      ["s2", "is_seat"],
+    ]);
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    assert.equal(code(await orch.request("session.list", {})), "not_allowed");
+  });
+
+  // Fails if a closed session is offered, or one open without a process of its own, or perhaps
+  // open, is not; or if one of a host that is not enabled is offered.
+  it("session.list: closed ones left out; a host not enabled", async (t) => {
+    const s = await serve(t);
+    // One login for the whole computer, and not taken in here.
+    const a = await s.adapter(
+      testDeclaration("antigravity", {
+        account_env: [],
+        accounts: "single",
+        instances: "per_batch",
+      }),
+    );
+    const of = { pid: null, state: null, host_env: {} };
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [
+          { ...of, session_id: "closed", name: "a", status: null },
+          { ...of, session_id: "open", name: "b", status: "idle" },
+          { ...of, session_id: "perhaps", name: "c", status: null, may_be_open: true },
+        ],
+      }),
+    );
+    const op = await s.open();
+    const r = ok(await op.request("session.list", {})) as { sessions: Record<string, unknown>[] };
+    assert.deepEqual(
+      r.sessions.map((x) => [x["session_id"], x["why_not"]]),
+      [
+        ["open", "host_off"],
+        ["perhaps", "host_off"],
+      ],
+    );
   });
 
   // Fails if rebinding a seat to the session it has already, or back to a session it was
@@ -2565,13 +2777,13 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, held)?.stage, "queued");
     // Said to who asks (4.14 `batches_full`), and by doctor; not of a seat below the limit.
     const objects = async () =>
-      ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[0];
+      ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[1];
     const full = (await objects()).find((o) => o.seat === "dev");
     assert.equal(full?.batches_full?.batches, MAX_PENDING_BATCHES);
     assert.equal(full?.batches_full?.launched, true);
     const since = Date.parse(full?.batches_full?.since ?? "");
     assert.ok(since >= filled - 1000 && since <= Date.now(), "since the eighth");
-    const said = seatChecks([full as NonNullable<typeof full>]).find(
+    const said = seatChecks("en", [full as NonNullable<typeof full>]).find(
       (f) => f.code === "batches_full",
     );
     assert.equal(said?.level, "warning");
@@ -2584,7 +2796,9 @@ describe("the push path (4.14 deliver)", () => {
     const after = (await objects()).find((o) => o.seat === "dev");
     assert.equal(after?.batches_full, null);
     assert.ok(
-      !seatChecks([after as NonNullable<typeof after>]).some((f) => f.code === "batches_full"),
+      !seatChecks("en", [after as NonNullable<typeof after>]).some(
+        (f) => f.code === "batches_full",
+      ),
     );
     const [next] = await s.delivers(1);
     assert.deepEqual(next?.["ids"], [held]);
@@ -2768,6 +2982,133 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(pushOf(s), ["turn"]);
     await reattach(s);
     assert.deepEqual(pushOf(s), ["turn"]);
+  });
+
+  // Fails if what up to 0.4.0 was judged of a seat whose batches each go to a process of their own
+  // keeps its push off when its adapter comes back.
+  it("judged to skip confirmation, of a per_batch host: push comes back", async (t) => {
+    const s = await pushable(t);
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.setSkipsConfirmation(seq, "skip_permission_declared");
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const b = await s.adapter({ ...DECLARATION, instances: "per_batch" });
+    await b.event("instances");
+    assert.deepEqual(pushOf(s), ["now", "turn"]);
+    assert.equal(s.store.identities.instance(seq)?.skipsConfirmation, null);
+  });
+
+  const given = (event: Record<string, unknown>) => {
+    const [i] = event["instances"] as { launch?: Record<string, unknown> }[];
+    const start = i?.launch?.["start"] as { env: Record<string, string> } | undefined;
+    return {
+      launch: i?.launch !== undefined,
+      credential: start?.env["BATOLIN_CREDENTIAL"],
+      ref: i?.launch?.["credential_ref"],
+    };
+  };
+  const NO_MARK = { ...DECLARATION, instances: "per_batch" as const, session_env: [] };
+
+  // Fails if the adapter of a host whose commands have no session marker is not given a credential
+  // for each instance that goes on (4.11), or is given one more whenever it is told its instances
+  // anew; or if the seat is not known by it; or if one of a host with a marker is given any.
+  it("a credential issued again as the adapter comes, once; for a host without a marker", async (t) => {
+    const s = await pushable(t);
+    let last = s.a;
+    /** The adapter come again: what it is given at once, and when told its instances anew. */
+    const back = async (declaration: typeof DECLARATION) => {
+      last.conn.close();
+      await until(() => s.local.adapters?.online("claude-code") === false);
+      last = await s.adapter(declaration);
+      const first = given(await last.event("instances"));
+      s.local.adapters?.instancesAnew("claude-code");
+      return [first, given(await last.event("instances"))] as const;
+    };
+    const [first, anew] = await back(NO_MARK);
+    assert.equal(first.launch, true);
+    assert.equal(first.credential?.split(".")[1], first.ref);
+    const holder = s.store.identities.verifyCredential(first.credential as string);
+    assert.deepEqual([holder?.line, holder?.name], ["default", "dev"]);
+    assert.deepEqual(anew, { launch: true, credential: undefined, ref: undefined });
+    const [again] = await back(NO_MARK);
+    assert.notEqual(again.credential, first.credential);
+    assert.equal(s.store.identities.verifyCredential(first.credential as string), null, "unused");
+    const marked = {
+      ...NO_MARK,
+      session_env: ["SOME_SESSION_ID"],
+      session_only_env: ["SOME_SESSION_ID"],
+    };
+    const [none] = await back(marked);
+    assert.deepEqual(none, { launch: true, credential: undefined, ref: undefined });
+  });
+
+  // Fails if a connection goes on as the seat with a credential that is good no more, once a batch
+  // with the one issued since has ended (seat.report `credential_ref`); or if one that has that is
+  // cut off with it.
+  it("a credential that goes takes the connections made with it", async (t) => {
+    const s = await pushable(t);
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const first = s.store.identities.issueCredentialAgain("default", "dev");
+    s.store.identities.credentialUsed("default", "dev", first.ref, false);
+    const a = await s.adapter(NO_MARK);
+    const { credential, ref } = given(await a.event("instances"));
+    const [old, now] = [
+      await s.open({ credential: first.credential }),
+      await s.open({ credential: credential as string }),
+    ];
+    let seq = Date.now() + 1000;
+    const report = async (observed: Record<string, unknown>) =>
+      ok(
+        await a.conn.request("seat.report", {
+          ...{ seq: ++seq, line: "default", seat: "dev", instance: s.instance },
+          ...{ observed, credential_ref: ref },
+        }),
+      );
+    await report({ host_status: "busy" });
+    ok(await old.request("status.get", { seat: "dev" }));
+    const cut = old.next((f) => f["id"] === null);
+    await report({ host_status: "idle", turn: "end" });
+    assert.equal(((await cut)["error"] as Record<string, unknown>)["code"], "caller_changed");
+    ok(await now.request("status.get", { seat: "dev" }));
+  });
+
+  // Fails if a seat whose start.env is not known as its adapter comes, config.json being broken after
+  // batolin was started again (4.11), goes on without a credential once it is mended; or is given
+  // one each time its adapter is told its instances from then on.
+  it("config.json broken as the adapter comes: the credential with the launch, once", async (t) => {
+    const seats = [{ ...DEV, start: { ...DEV.start, env: { NOTE: "made up" } } }];
+    const s = await serve(t, { version: 1, seats });
+    const first = await s.adapter(NO_MARK);
+    await first.event("instances");
+    const { launch } = await first.event("launch");
+    const started = { launch, session_id: "s1", pid: null };
+    const capabilities = { push: ["turn"], confirms: false };
+    ok(await first.conn.request("adapter.started", { ...started, capabilities }));
+    first.conn.close();
+    s.local.stop();
+    const file = join(s.sb.home, "config.json");
+    const good = readFileSync(file, "utf8");
+    writeFileSync(file, "{", { mode: 0o600 });
+    const again = inProcessWithStore(t, s.sb, (store) => ({
+      ...localParts(s.sb.paths, store, () => {}),
+      snapshots: ALONE(),
+    }));
+    await again.start(identity(s.sb.home));
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const hello = { client: { kind: "adapter", version: "9.9" }, adapter: NO_MARK };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    const { id } = await conn.request("adapter.attach");
+    const told = async () =>
+      given(await conn.next((f) => f["stream"] === id && f["event"] === "instances", 90_000));
+    assert.deepEqual(await told(), { launch: false, credential: undefined, ref: undefined });
+    writeFileSync(file, good, { mode: 0o600 });
+    const mended = await told();
+    const holder = (again.store as Store).identities.verifyCredential(mended.credential as string);
+    assert.equal(holder?.name, "dev");
+    again.adapters?.instancesAnew("claude-code");
+    assert.deepEqual(await told(), { launch: true, credential: undefined, ref: undefined });
   });
 
   // Fails if a seat judged to skip confirmation is forgotten across a restart of the local
@@ -3007,82 +3348,81 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
       .map((x) => x.seat)
       .join();
 
-  // Fails if a session rebound to a seat does not follow a rename to another seat's name; if a
-  // name it had all along, one that is no seat's, or none, moves it or takes its seat away; or
-  // if, once named as its seat, it is not as one claimed by that name (no colon: it leaves).
-  it("rebound: its name as it was moves nothing; another seat's name, it follows", async (t) => {
+  // Fails if a session that was given its seat, by an operator or by joining it itself, is moved by
+  // a name, or loses its seat by one (0057); if one named as its seat meanwhile counts as claimed
+  // by that name from then on; or if what the state object says of it is not so.
+  it("given its seat: no name moves it", async (t) => {
     const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session("default:other"));
-    ok(await claim(a, "first", "s-x", 4700));
-    ok(
-      await a.conn.request("adapter.exited", {
-        line: "default",
-        seat: "first",
-        instance: live(s, "first")?.instance,
-      }),
-    );
-    ok(await rebind(s, "first"));
-    for (const name of ["default:other", null, "my notes", "Not:A Seat", "default:other"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "first", String(name));
-    }
-    // A declared seat too: an operator gave the session its seat.
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "decl");
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "", "followed once: as claimed by its name, it leaves");
-    // Named as its seat: the same instance, claimed by that name from then on.
-    await list(a, session("x"));
-    ok(await rebind(s, "first"));
-    const before = live(s, "first")?.instance;
-    await list(a, session("default:first"));
-    assert.equal(live(s, "first")?.instance, before);
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "");
+    await list(a, session("notes"));
+    const op = await s.open();
+    const follows = async (seat: string) => {
+      const o = ok(await op.request("status.get", { seat })) as unknown as Record<
+        string,
+        unknown
+      >[];
+      return o[0]?.["follows_name"];
+    };
+    const stays = async (seat: string) => {
+      const before = live(s, seat)?.instance;
+      for (const name of ["default:two", "default:decl", "plain", `default:${seat}`, null, "x:y"]) {
+        await list(a, session(name));
+        assert.equal(live(s, seat)?.instance, before, String(name));
+        assert.equal(seatNow(s), seat, String(name));
+        assert.equal(await follows(seat), false);
+      }
+    };
+    ok(await rebind(s, "one", { create: true }));
+    await stays("one");
+    // As 0.3 left one that joined and was named as its seat since: claimed by that name.
+    const { seq } = s.store.identities.seat("default", "one")?.instance ?? {};
+    s.store.identities.setClaimedName(seq as number, "default:one");
+    s.store.identities.setBecame(seq as number, null);
+    await stays("one");
+    ok(await op.request("seat.unregister", { seat: "one" }));
+    await list(a, session("notes"));
+    ok(await register(s, "three", "command"));
+    await stays("three");
   });
 
-  // Fails if a session with no name yet when it was rebound is moved by the first it is given.
-  it("rebound before the host gave a name: the first one is what it is renamed from", async (t) => {
+  // Fails if a session that 0.3 had follow its name to another seat, its record along with it, is
+  // moved once more, or leaves that seat by a name that is no seat's (0057).
+  it("followed once under 0.3: from now on it stays", async (t) => {
     const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session(null));
-    ok(await rebind(s, "one", { create: true }));
-    await list(a, session("default:two"));
-    assert.equal(seatNow(s), "one");
-    await list(a, session("default:three"));
-    assert.equal(seatNow(s), "three");
+    await list(a, session("notes"));
+    ok(await rebind(s, "two", { create: true }));
+    const [record] = s.store.joins.ofHost("claude-code");
+    assert.ok(record);
+    s.store.joins.put({ ...record, name: "default:two" });
+    const now = live(s, "two");
+    s.store.identities.setBecame(now?.seq as number, null);
+    s.store.identities.setClaimedName(now?.seq as number, "default:two");
+    const op = await s.open();
+    const [state] = ok(await op.request("status.get", { seat: "two" })) as unknown as object[];
+    assert.equal((state as { follows_name?: unknown }).follows_name, false, "at once, as it is");
+    for (const name of ["default:three", "plain", "default:two"]) {
+      await list(a, session(name));
+      assert.equal(live(s, "two")?.instance, now?.instance, name);
+      assert.equal(seatNow(s), "two", name);
+    }
   });
 
-  // Fails if a session that registered itself does not follow to another name it could register;
-  // if by one rename, or two, it gets what it could not (a declared seat, an operator's); or
-  // if one that did not say it was the command that registered it (a
-  // hook, an older batolin) follows.
-  it("registered by itself: only to what it could register, however often", async (t) => {
-    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+  // Fails if one claimed by its name that joins its seat as well still leaves with its name.
+  it("claimed by its name, then joined: it stays", async (t) => {
+    const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
+    await list(a, session("default:one"));
+    await until(() => seatNow(s) === "one" || claim(a, "one").then(() => seatNow(s) === "one"));
     const op = await s.open();
-    ok(await op.request("seat.register", { name: "ops" }));
-    const { instance } = s.store.identities.seat("default", "ops") ?? {};
-    s.store.identities.endInstance(instance?.seq as number);
-    await list(a, session("notes"));
-    ok(await register(s, "one", "command"));
-    // Named as its own seat first: no way around either.
-    for (const name of ["default:decl", "default:ops", "plain", "default:one", "default:decl"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "one", name);
-    }
+    const o = ok(await op.request("status.get", { seat: "one" })) as unknown as object[];
+    assert.equal((o[0] as { follows_name?: unknown }).follows_name, true);
+    ok(await rebind(s, "one"));
     await list(a, session("default:two"));
-    assert.equal(seatNow(s), "two");
-    for (const name of ["default:decl", "default:ops", "plain", "default:two"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "two", `after one rename: ${name}`);
-    }
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "two", "named as its seat, then again");
+    assert.equal(seatNow(s), "one");
   });
 
   it("registered by a hook, or not said how: it does not follow", async (t) => {
@@ -3214,6 +3554,10 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(live(s, "dev")?.instance, started.instance, "not followed");
     assert.equal(live(s, "qa"), null);
     assert.equal(await mismatch(s, "dev"), "default:qa");
+    // Not said to be given it: batolin join does not move this one (0057).
+    const op = await s.open();
+    const [now] = ok(await op.request("status.get", { seat: "dev" })) as unknown as object[];
+    assert.equal((now as { follows_name?: unknown }).follows_name, null);
   });
 });
 
@@ -3749,8 +4093,11 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       },
     });
     const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
+    // Its commands are known by a marker of the session's (4.2): no credential is issued again.
+    const session = ["ANTIGRAVITY_CONVERSATION_ID"];
+    const MARKED = { ...PER_BATCH, session_env: session, session_only_env: session };
     const s = await serve(t, config("/srv/launched"));
-    const first = await s.adapter(PER_BATCH);
+    const first = await s.adapter(MARKED);
     await first.event("instances");
     const launch = await first.event("launch");
     const env = (launch["start"] as { env: Record<string, string> }).env;
@@ -3781,7 +4128,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     process.env["EXAMPLE_TOKEN"] = "secret-value-2";
     first.conn.close();
     await until(() => s.local.adapters?.online("antigravity") === false);
-    const again = await s.adapter(PER_BATCH);
+    const again = await s.adapter(MARKED);
     const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
     const fe = instances.find((i) => i["seat"] === "fe");
     const relaunch = fe?.["launch"] as {
@@ -3938,8 +4285,10 @@ describe("adapter.publish (4.14, decision 0039)", () => {
         instance: orch,
         subject: "seat.dev",
         body: "please look",
+        notify: true,
       }),
-    ) as { id: string };
+    ) as { id: string; notify?: boolean };
+    assert.equal(sent.notify, true, "told when dev has finished (4.14)");
     const stored = s.store.getMessage(sent.id);
     assert.deepEqual(stored?.from, { kind: "seat", name: "orch", instance: orch });
     assert.equal(stored?.origin, "session");
@@ -4420,10 +4769,9 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     assert.deepEqual(joined(s), ["b default:dev"]);
   });
 
-  // Fails if a session renamed to another seat while it was closed does not go there, or to one it
-  // may not be goes nowhere; if its name comes before what it joined; or renamed while open, its
-  // record stays with the seat it left.
-  it("names: another seat's moves the record; the record before the name", async (t) => {
+  // Fails if a session that joined a seat goes to another by its name, renamed while it was closed
+  // or while open (0057); or if its name comes before what it joined.
+  it("names: none moves the record; the record before the name", async (t) => {
     const s = await rig(t);
     boss(s);
     await s.list(session("a"));
@@ -4436,12 +4784,12 @@ describe("a session that joined a seat (4.2, 0045)", () => {
       "closed: by its record all the same",
     );
     await s.list(session("a", "default:qa"));
-    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], ["a", null, ["a default:qa"]]);
+    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.list(session("a", "default:rev"));
-    assert.deepEqual([s.held("rev"), s.held("qa"), joined(s)], ["a", null, ["a default:rev"]]);
+    assert.deepEqual([s.held("rev"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.only();
     await s.list(session("a", "default:boss"));
-    assert.deepEqual([s.held("boss"), s.held("rev")], [null, "a"]);
+    assert.deepEqual([s.held("boss"), s.held("dev")], [null, "a"]);
   });
 
   // Fails if a seat with management rights is had again by opening an old session (a session can,

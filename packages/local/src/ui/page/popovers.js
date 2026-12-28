@@ -19,6 +19,51 @@ function t(tag, text, o) {
   return textElement(document, tag, text, o);
 }
 
+const TRIAGE_KEEP_OPEN_SELECTOR =
+  "#triage-dock, #for-you-pill, #needs-pill, #link-confirm-sheet, #link-confirm-backdrop, #proposal-sheet, #proposal-backdrop";
+
+/**
+ * Returns `true` when a `pointerdown` target lies outside `#triage-dock`, its top-bar triggers,
+ * and higher-layer confirmation sheets launched from inside it.
+ * @param {Element | null} target
+ * @returns {boolean}
+ */
+export function shouldDismissTriageOutside(target) {
+  if (target === null) return false;
+  return target.closest(TRIAGE_KEEP_OPEN_SELECTOR) === null;
+}
+
+/**
+ * Computes fixed viewport coordinates and placement (`above` vs below) for `#ui-tooltip`.
+ * Centers horizontally over `anchorRect` clamped within an 8px margin, and flips above when
+ * placing below would clip or cover bottom-edge controls.
+ * @param {{ left: number, top: number, right: number, bottom: number, width: number, height: number }} anchorRect
+ * @param {{ width: number, height: number }} tipRect
+ * @param {{ width: number, height: number }} viewport
+ * @returns {{ left: number, top: number, above: boolean }}
+ */
+export function computeUiTooltipPosition(anchorRect, tipRect, viewport) {
+  const pad = 8;
+  const gap = 6;
+  const tipW = tipRect.width > 0 ? tipRect.width : 180;
+  const tipH = tipRect.height > 0 ? tipRect.height : 28;
+  const anchorW =
+    anchorRect.width > 0 ? anchorRect.width : Math.max(0, anchorRect.right - anchorRect.left);
+  const idealLeft = anchorRect.left + anchorW / 2 - tipW / 2;
+  const maxLeft = Math.max(pad, viewport.width - tipW - pad);
+  const left = Math.round(Math.max(pad, Math.min(maxLeft, idealLeft)));
+
+  const belowTop = anchorRect.bottom + gap;
+  const aboveTop = anchorRect.top - tipH - gap;
+  const fitsBelow = belowTop + tipH <= viewport.height - pad;
+  const fitsAbove = aboveTop >= pad;
+  if (!fitsBelow && fitsAbove) {
+    return { left, top: Math.round(aboveTop), above: true };
+  }
+  const maxTop = Math.max(pad, viewport.height - tipH - pad);
+  return { left, top: Math.round(Math.max(pad, Math.min(maxTop, belowTop))), above: false };
+}
+
 /**
  * @param {{
  *   page: any,
@@ -303,43 +348,95 @@ export function createPopoversController(deps) {
     pop.hidden = false;
   }
 
+  /** @type {HTMLElement | null} */
+  let activeTipTarget = null;
+
+  /** @param {HTMLElement | null} node */
+  function restoreTipTitle(node) {
+    if (node === null) return;
+    const saved = node.dataset["uiTip"];
+    if (saved !== undefined) {
+      // Unless it was given other words meanwhile, by a click or re-render: those stay.
+      if (node.getAttribute("title") === null) {
+        node.setAttribute("title", saved);
+      }
+      delete node.dataset["uiTip"];
+    }
+  }
+
   function hideUiTooltip() {
+    restoreTipTitle(activeTipTarget);
+    activeTipTarget = null;
     const tip = document.getElementById("ui-tooltip");
-    if (tip !== null) tip.hidden = true;
+    if (tip !== null) {
+      tip.classList.remove("is-visible", "is-above");
+      tip.hidden = true;
+    }
+  }
+
+  /** @param {HTMLElement} target */
+  function showUiTooltip(target) {
+    const tip = document.getElementById("ui-tooltip");
+    if (tip === null) return;
+    if (activeTipTarget !== null && activeTipTarget !== target) {
+      restoreTipTitle(activeTipTarget);
+      activeTipTarget = null;
+    }
+    const attrTitle = target.getAttribute("title");
+    const raw = attrTitle !== null ? attrTitle : (target.dataset["uiTip"] ?? "");
+    if (!raw) {
+      hideUiTooltip();
+      return;
+    }
+    if (attrTitle !== null) {
+      target.dataset["uiTip"] = raw;
+      target.removeAttribute("title");
+    }
+    activeTipTarget = target;
+    tip.textContent = visible(raw);
+    tip.classList.remove("is-above", "is-visible");
+    tip.hidden = false;
+    const r = target.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const pos = computeUiTooltipPosition(r, tr, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    tip.style.left = `${pos.left}px`;
+    tip.style.top = `${pos.top}px`;
+    tip.classList.toggle("is-above", pos.above);
+    tip.classList.add("is-visible");
   }
 
   function wireGlobalTooltips() {
-    const tip = document.getElementById("ui-tooltip");
-    if (tip === null) return;
-    document.addEventListener(
-      "pointerenter",
-      (e) => {
-        const target = e.target instanceof Element ? e.target.closest("[title]") : null;
-        if (!(target instanceof HTMLElement)) return;
-        const raw = target.getAttribute("title") ?? "";
-        if (!raw) return;
-        target.dataset["uiTip"] = raw;
-        target.removeAttribute("title");
-        tip.textContent = visible(raw);
-        tip.hidden = false;
-        const r = target.getBoundingClientRect();
-        tip.style.left = `${Math.max(8, Math.min(window.innerWidth - 260, r.left))}px`;
-        tip.style.top = `${Math.min(window.innerHeight - 40, r.bottom + 6)}px`;
-      },
-      true,
-    );
-    document.addEventListener(
-      "pointerleave",
-      (e) => {
-        const target = e.target instanceof Element ? e.target.closest("[data-ui-tip]") : null;
-        if (target instanceof HTMLElement && target.dataset["uiTip"]) {
-          target.setAttribute("title", target.dataset["uiTip"]);
-          delete target.dataset["uiTip"];
-        }
-        hideUiTooltip();
-      },
-      true,
-    );
+    if (document.getElementById("ui-tooltip") === null) return;
+    document.addEventListener("pointerover", (e) => {
+      if (e.pointerType === "touch") return;
+      const elNode = e.target instanceof Element ? e.target : null;
+      const target = elNode !== null ? elNode.closest("[title], [data-ui-tip]") : null;
+      if (!(target instanceof HTMLElement)) {
+        if (activeTipTarget !== null) hideUiTooltip();
+        return;
+      }
+      if (target === activeTipTarget) {
+        if (target.getAttribute("title") !== null) showUiTooltip(target);
+        return;
+      }
+      showUiTooltip(target);
+    });
+    document.addEventListener("pointerout", (e) => {
+      if (activeTipTarget === null) return;
+      const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (related !== null && activeTipTarget.contains(related)) return;
+      hideUiTooltip();
+    });
+    document.addEventListener("pointerdown", () => hideUiTooltip(), true);
+    document.addEventListener("scroll", () => hideUiTooltip(), true);
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("blur", () => hideUiTooltip());
+      window.addEventListener("resize", () => hideUiTooltip());
+      window.addEventListener("keydown", () => hideUiTooltip());
+    }
   }
 
   function closeHistoryPopover() {
@@ -403,7 +500,9 @@ export function createPopoversController(deps) {
     } else {
       /** @type {Record<import("./notify.js").HistoryKind, string>} */
       const labels = { gov: "Gov", seat: "Seat", snooze: "Snooze" };
-      for (const h of page.decisionHistory.slice(0, 20)) {
+      /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+      const latest = page.decisionHistory.slice(0, 20);
+      for (const h of latest) {
         const row = document.createElement("div");
         row.className = "hist-row";
         row.append(
@@ -454,6 +553,16 @@ export function createPopoversController(deps) {
         }
         deps.saveNotifyPrefs({ desktop: v });
       }),
+      mkToggle(
+        "Notify me when a session asks me something (without its text)",
+        Boolean(prefs.forYouDesktop),
+        (v) => {
+          if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
+            void Notification.requestPermission();
+          }
+          deps.saveNotifyPrefs({ forYouDesktop: v });
+        },
+      ),
       mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
     );
     const testRow = document.createElement("div");
@@ -524,6 +633,7 @@ export function createPopoversController(deps) {
     openAvatarPopover,
     hideUiTooltip,
     wireGlobalTooltips,
+    shouldDismissTriageOutside,
     closeAllTopPopovers,
     closeHistoryPopover,
     closeNotifyPopover,

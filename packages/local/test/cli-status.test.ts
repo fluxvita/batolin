@@ -17,13 +17,17 @@ import {
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
+import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
+import { Signals } from "../src/local/signals.ts";
+import { States } from "../src/local/states.ts";
 import {
   assertNotRoot,
   identity,
   inProcessWithStore,
   Sandbox,
+  testDeclaration,
   until,
   writeFileSync,
 } from "./helpers.ts";
@@ -60,7 +64,11 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
  * them.
  */
 async function setup(t: TestContext) {
-  const w = await world(t, { version: 1, sources: GH });
+  const signals = new Signals({ home: null });
+  const w = await world(t, { version: 1, sources: GH }, (store) => ({
+    signals,
+    states: new States({ store, declarations: new AdapterDeclarations(), signals }),
+  }));
   const bot = await w.seat("bot");
   await w.source("gh");
   let seq = 0;
@@ -165,6 +173,34 @@ describe("batolin status", () => {
 });
 
 describe("batolin seat show", () => {
+  // Fails if --follow prints the seat again for an event in which only its signals and when it was
+  // last active differ (4.14: a session following pays for each), or not for a new state; or
+  // --json leaves an event out.
+  it("--follow: not again when only last active reads otherwise", async (t) => {
+    const { bot, env } = await setup(t);
+    const stop = new AbortController();
+    const text = start(["seat", "show", "bot", "--follow"], env, stop.signal);
+    const json = start(["seat", "show", "bot", "--follow", "--json"], env, stop.signal);
+    const events = () =>
+      json
+        .stdout()
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l).status);
+    await until(() => text.stdout().includes("state: idle") && events().length === 1);
+    const context_window = { used_percentage: 42, context_window_size: 200_000 };
+    const said = (seq: number, fields: Record<string, unknown>) =>
+      bot.request("seat.report", { seq, ...fields });
+    ok(await said(100, { observed: { context_window } }));
+    await until(() => events().length === 2);
+    assert.notEqual(events()[0].last_active, events()[1].last_active);
+    ok(await said(101, { state: "working" }));
+    await until(() => text.stdout().includes("state: working") && events().length === 3);
+    assert.equal(text.stdout().split("seat: bot\n").length - 1, 2, text.stdout());
+    stop.abort();
+    assert.deepEqual([await text.code, await json.code], [130, 130]);
+  });
+
   // Fails if a field of the seat's state object is not shown, or a source shows more than its
   // line, name, state, since and usage.
   it("shows a seat in full, and a source by its five fields", async (t) => {
@@ -177,6 +213,8 @@ describe("batolin seat show", () => {
       lines.map((l) => l.split(":")[0]),
       [
         "seat",
+        "name",
+        "about",
         "line",
         "state",
         "instance",
@@ -196,9 +234,9 @@ describe("batolin seat show", () => {
       ],
     );
     assert.equal(lines[0], "seat: bot");
-    assert.match(lines[2] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(lines[4] ?? "", /^state: idle \(since \d{4}-\d\d-\d\d \d\d:\d\d\)$/);
     assert.match(
-      lines[7] ?? "",
+      lines[9] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
     );
     assert.equal(lines.at(-2), "open: -");
@@ -214,7 +252,7 @@ describe("batolin seat show", () => {
     );
     assert.match(
       source.stdout,
-      /^line default\nsource: gh\nline: default\nstate: connected \(since \S+\)\nusage: none\n$/,
+      /^line default\nsource: gh\nline: default\nstate: connected \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\nusage: none\n$/,
     );
     const json = JSON.parse((await cli(["seat", "show", "gh", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json[0]).sort(), ["line", "seat", "since", "state", "usage"]);
@@ -223,6 +261,47 @@ describe("batolin seat show", () => {
 });
 
 describe("the launcher's account", () => {
+  // Fails if a person has to look in the run log for why a seat does not come up, or is not told
+  // what to do, while batolin still tries by itself; or if another session is told the host's words.
+  it("a seat that could not be started: why, and what to do, while it backs off", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+    const start = { argv: ["x"], cwd: sb.home, prompt: "p" };
+    const seats = [{ line: "default", name: "dev", kind: "x", run: "always", start }];
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+      mode: 0o600,
+    });
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const client = { kind: "adapter", version: "0" };
+    await conn.helloReply({ client, adapter: testDeclaration("x") });
+    await conn.request("adapter.attach");
+    // Failed at each try, so it backs off for longer than this test takes to look.
+    for (let n = 0; n < 3; n++) {
+      const { launch } = await conn.next((f) => f["event"] === "launch");
+      const reason = "no such file: /home/alice/bin/x";
+      await conn.request("adapter.failed", { launch, reason, code: "not_started" });
+    }
+    const env = { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv;
+    const said =
+      /dev.*could not be started at \d{4}-\d\d-\d\d \d\d:\d\d \(not_started: no such file: \/home\/alice\/bin\/x\); it is tried again at \d{4}-\d\d-\d\d \d\d:\d\d, or now with batolin seat clear dev --line default/;
+    for (const argv of [["status"], ["seat", "show", "dev"], ["doctor"]]) {
+      const { stdout } = await cli(argv, env);
+      assert.match(stdout.replaceAll("\n", " "), said, argv.join(" "));
+    }
+    const other = await sb.raw();
+    t.after(() => other.close());
+    const { caller } = (await other.helloReply({ client: { kind: "x" }, pid: undefined })) as {
+      caller: { kind: string };
+    };
+    assert.equal(caller.kind, "unclaimed");
+    const seen = JSON.stringify(await other.request("status.get", { seat: "dev" }));
+    assert.match(seen, /"not_started"/);
+    assert.doesNotMatch(seen, /alice/);
+  });
+
   // Fails if the state object's launcher account (4.14 `launcher`) is not shown, in status's note
   // and in seat show, with its parameters.
   it("is shown with its parameters in status and seat show", async (t) => {
@@ -262,7 +341,7 @@ describe("batolin wait", () => {
     await new Promise((r) => setTimeout(r, 100));
     await report("idle");
     assert.equal(await waiting.code, EXIT.ok, waiting.stderr());
-    assert.match(waiting.stdout(), /^bot: idle \(since \S+\)\n$/);
+    assert.match(waiting.stdout(), /^bot: idle \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\n$/);
     const late = await cli(["wait", "bot", "--until", "blocked", "--timeout", "300ms"], env);
     assert.equal(late.code, EXIT.timeout);
     assert.match(late.stderr, /^batolin: timeout: /);
@@ -361,6 +440,7 @@ describe("status --follow's output after lost", () => {
         stderr: { write: (s: string) => err.push(s) } as never,
       },
       "default",
+      { out: "en", err: "en" },
     );
     const state = (seat: string) => ({
       event: "state",
@@ -378,6 +458,51 @@ describe("status --follow's output after lost", () => {
       ["b  gone (unknown)\n"],
     );
     assert.match(err.join(""), /3 updates were dropped/);
+    assert.ok(out[0]?.startsWith("2026-12-08T10:00:00.000Z  a  idle"), "the state again, as said");
+  });
+
+  // Fails if an event whose line would read the same as the last printed is printed (a session
+  // following pays for each, 4.14); one that differs, or comes after a gone, is not; or --json
+  // leaves one out.
+  it("a line that would read the same is not printed again; --json gives every event", () => {
+    const out: string[] = [];
+    const events: unknown[] = [];
+    const printer = (json: boolean) =>
+      followPrinter(
+        {
+          json,
+          emit: (e: unknown) => events.push(e),
+          stdout: { write: (s: string) => out.push(s) } as never,
+          stderr: { write: () => true } as never,
+        },
+        "default",
+        { out: "en", err: "en" },
+      );
+    const state = (seat: string, state: string, used: number) => ({
+      event: "state",
+      status: {
+        ...{ line: "default", seat, state, since: "2026-12-08T10:00:00.000Z", instance: "1.1" },
+        signals: { context: { state: "known", used_percent: used } },
+      },
+    });
+    const all = [
+      state("a", "idle", 10),
+      state("b", "idle", 10),
+      state("a", "idle", 20),
+      state("a", "working", 20),
+      state("a", "idle", 20),
+      { event: "gone", seat: "a", reason: "released" },
+      state("a", "idle", 20),
+    ];
+    const text = printer(false);
+    for (const e of all) text(e);
+    assert.deepEqual(
+      out.map((l) => l.trim().split(/ +/).slice(1, 3).join(" ")),
+      ["a idle", "b idle", "a working", "a idle", "gone (released)", "a idle"],
+    );
+    const json = printer(true);
+    for (const e of all) json(e);
+    assert.equal(events.length, all.length);
   });
 });
 
@@ -399,6 +524,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     same_name: [],
     name_mismatch: null,
     batches_full: null,
+    host_note: null,
     failed_deliveries: 0,
     launcher: null,
     open: null,
@@ -407,11 +533,28 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     ...over,
   });
 
+  // Fails if a session that was given its seat, and is named as another, is not said to stay, with
+  // what moves it (0057); if that is said of one it does not work for (batolin started it, or it
+  // follows its name); or if a name that is no seat's is made something to look at.
+  it("a session named otherwise than its seat", () => {
+    const note = (name_mismatch: string, follows_name: boolean | null) =>
+      statusRow(
+        remote({ device_name: null, remote_reason: null, name_mismatch, follows_name }),
+        "en",
+      ).join(" ");
+    assert.match(note("team:qa", false), /it is still team:ops .*batolin join team:qa/);
+    assert.doesNotMatch(note("notes", false), /notes/);
+    for (const by of [true, null]) {
+      assert.match(note("team:qa", by), /its session is named "?team:qa/);
+      assert.doesNotMatch(note("team:qa", by), /batolin join/);
+    }
+  });
+
   // Fails if a seat on another device is not said to be on its device (on another device when
   // the device is not named: another user's), its state's absence not said with its reason, or
   // its undelivered and a missing since are shown as this device's numbers.
   it("on which device; why its state is unknown", () => {
-    assert.deepEqual(statusRow(remote({})), [
+    assert.deepEqual(statusRow(remote({}), "en"), [
       "ops",
       "seat",
       "working",
@@ -424,27 +567,32 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     ]);
     const never = statusRow(
       remote({ state: "unknown", since: null, instance: null, remote_reason: "not_reported" }),
+      "en",
     );
     assert.equal(never[3], "-");
     assert.equal(never[8], "on laptop; state unknown: not reported yet");
     assert.equal(
       statusRow(
         remote({ device_name: null, state: "unknown", remote_reason: "holder_offline" }),
+        "en",
       )[8],
       "on another device; state unknown: its device is offline",
     );
     assert.equal(
-      statusRow(remote({ state: "unknown", remote_reason: "offline" }))[8],
+      statusRow(remote({ state: "unknown", remote_reason: "offline" }), "en")[8],
       "on laptop; state unknown: not connected to the hub (listed as last pulled)",
     );
-    const source = statusRow({
-      line: "team",
-      seat: "hook",
-      state: "unknown",
-      since: null,
-      usage: null,
-      remote_reason: "source",
-    });
+    const source = statusRow(
+      {
+        line: "team",
+        seat: "hook",
+        state: "unknown",
+        since: null,
+        usage: null,
+        remote_reason: "source",
+      },
+      "en",
+    );
     assert.deepEqual(
       [source[1], source[8]],
       ["source", "on another device; state unknown: a source on another device"],
@@ -461,7 +609,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
       waiting_for: "\u001b[31mred\u009b",
       state: "blocked",
     });
-    const texts = [...statusRow(evil), showSeat(evil)];
+    const texts = [...statusRow(evil, "en"), showSeat(evil)];
     // No C0 or C1 control character but the newlines seat show puts between its lines.
     const control = (c: string) => {
       const n = c.codePointAt(0) as number;
@@ -470,7 +618,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     for (const text of texts) {
       assert.ok(![...text].some(control), JSON.stringify(text));
     }
-    assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
+    assert.match(statusRow(evil, "en")[8] as string, /waiting for \?\[31mred\?/);
     assert.match(showSeat(evil), /where: on laptop/);
   });
 });
@@ -514,6 +662,7 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
       const ctx = {
         json,
         signal: new AbortController().signal,
+        language: async () => "en",
         connect: async () => client,
         emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
       } as never;
@@ -553,6 +702,7 @@ describe("batolin status: sessions not back in the seat they joined (4.2)", () =
       const ctx = {
         json,
         signal: new AbortController().signal,
+        language: async () => "en",
         connect: async () => client,
         emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
       } as never;
@@ -584,6 +734,7 @@ describe("batolin status: proposals waiting for this device (4.13 #258)", () => 
     const ctx = {
       json,
       signal: new AbortController().signal,
+      language: async () => "en",
       connect: async () => client,
       emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
     } as never;
@@ -643,6 +794,7 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
     };
     const ctx = {
       json: false,
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async () => client,
       emit: (_r: unknown, text: () => string) => out.push(text()),
@@ -652,6 +804,6 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       "1 proposal waits for this device's confirmation: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
-    assert.deepEqual(asked, ["status.get", "local.status"]);
+    assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);
   });
 });

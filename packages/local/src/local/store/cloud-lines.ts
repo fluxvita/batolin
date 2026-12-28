@@ -4,6 +4,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { canonicalize } from "../../hub/proposals/jcs.ts";
+import { LINE_NOT_DESCRIBED, type LineDescription, LineDescriptions } from "./line-descriptions.ts";
 
 /** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
 export interface CachedName {
@@ -71,6 +72,9 @@ export interface CachedCollaborator {
 /** Whose a cloud line is, as this device was told (5.10 sync.pull `view`, `owner`). */
 export type LineView = "owner" | "collaborator";
 
+/** A line's name and description on the hub (0058): set at least once, so with when. */
+export type HubDescription = LineDescription & { at: string };
+
 /** A line's snapshot as pulled whole (its pages put together). */
 export interface PulledSnapshot {
   line: string;
@@ -91,6 +95,8 @@ export interface PulledSnapshot {
   collaborators?: CachedCollaborator[];
   /** 5.10 `holds`: the prefixes held on the line; absent (none) from a cloud before them. */
   holds?: CachedHold[];
+  /** 5.10 `title`, `about`, `described` (0058); null: none, or a hub before them. */
+  described?: HubDescription | null;
   /**
    * Reads this device's rules file for the line as it is now (its text, or null when there is
    * none or it cannot be read): called only when the draft has no base yet and the view is not a
@@ -162,19 +168,41 @@ interface Row {
   holds: string;
 }
 
+/** The tables with a `hub`: what is one registration's, and goes with it. cloud_holds is let go. */
+const OF_A_HUB = [
+  ...["cloud_declared", "cloud_sub_queue", "cloud_outbox", "former_lines"],
+  "cloud_lines",
+] as const;
+
 export class CloudLines {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
-  /** Moves on with every write: readers keep what they derived while it stands. */
-  private rev = 0;
-  /** The lines taken part in, as last read (null: read again). */
-  private joinedSet: Set<string> | null = null;
-  /** Numbers the pulls in the order they begin (in memory: overlays do not outlive the process). */
-  private pulls = 0;
+  /** The registration this is the view of (`of`); null: the cache of them all. */
+  private readonly hub: string | null = null;
+  /** One for all the views. */
+  private readonly live = {
+    /** Moves on with every write: readers keep what they derived while it stands. */
+    rev: 0,
+    /** The lines taken part in, as last read, by view (none: read again). */
+    joined: new Map<string | null, Set<string>>(),
+    /** Numbers the pulls in the order they begin (in memory: overlays do not outlive the process). */
+    pulls: 0,
+    /** By registration, whether a message is out for its relay now (`sending`). */
+    sending: new Map<string, (messageId: string) => boolean>(),
+    /**
+     * Taken part in with the cloud or hub before (claim), and not heard of from this one yet: whether
+     * they still are, and who else is there, is not known. In memory alone.
+     * By registration: the word of one says nothing of what another has not said.
+     */
+    unheard: new Map<string, Set<string>>(),
+  };
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
   private readonly goneListeners = new Set<(line: string, gone: CachedSubscription[]) => void>();
+  private readonly describedListeners = new Set<
+    (line: string, was: LineDescription, is: LineDescription) => void
+  >();
   private readonly droppedListeners = new Set<
     (messageIds: readonly string[], why: OutboxDropped) => void
   >();
@@ -182,6 +210,39 @@ export class CloudLines {
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+  }
+
+  /**
+   * The cache of one registration (decision 0043): of its lines only, whatever another hub says of a
+   * line of the same name, and what it forgets or takes in is its own. It shares everything else,
+   * listeners too, with the cache of them all, which reads across them and writes as the first.
+   * What changes is in `live`, one for them all: a field set on a view would be that view's alone.
+   */
+  of(hub: string): CloudLines {
+    return Object.create(this, { hub: { value: hub } }) as CloudLines;
+  }
+
+  /** The registration written as. */
+  private get writes(): string {
+    return this.hub ?? "";
+  }
+
+  /** Whether `line` is another registration's than the one this is the view of. */
+  private anothers(line: string): boolean {
+    return this.hub !== null && (this.hubOf(line) ?? this.hub) !== this.hub;
+  }
+
+  /** Whose what is kept for `line` now is: its hub's; of a line on none, this view's. */
+  private hubFor(line: string): string {
+    return this.hub ?? this.hubOf(line) ?? "";
+  }
+
+  /** The registration whose line `line` is; null: on none. */
+  hubOf(line: string): string | null {
+    const row = this.db.prepare("SELECT hub FROM cloud_lines WHERE line = ?").get(line) as
+      | { hub: string }
+      | undefined;
+    return row?.hub ?? null;
   }
 
   /**
@@ -218,8 +279,16 @@ export class CloudLines {
   /**
    * Whether a message is out for the relay now, its answer awaited (CloudOutbox.sending): a line
    * left meanwhile does not take it out, its answer does (0035).
+   * Each registration's outbox says it of its own; asked here, whichever view asks, of them all: a
+   * message taken for unsent while its hub may have it is the worse mistake.
    */
-  sending: (messageId: string) => boolean = () => false;
+  get sending(): (messageId: string) => boolean {
+    return (id) => [...this.live.sending.values()].some((is) => is(id));
+  }
+
+  set sending(is: (messageId: string) => boolean) {
+    this.live.sending.set(this.writes, is);
+  }
 
   private dropped(ids: readonly string[], why: OutboxDropped = "left_cloud"): void {
     if (ids.length === 0) return;
@@ -246,12 +315,12 @@ export class CloudLines {
 
   /** A number that changes whenever anything cached changes (only this store writes it). */
   revision(): number {
-    return this.rev;
+    return this.live.rev;
   }
 
   private changed(): void {
-    this.rev++;
-    this.joinedSet = null;
+    this.live.rev++;
+    this.live.joined.clear();
   }
 
   /**
@@ -259,12 +328,12 @@ export class CloudLines {
    * change the cloud answered before it is in its snapshot.
    */
   beginPull(): number {
-    return ++this.pulls;
+    return ++this.live.pulls;
   }
 
   /** The number of the last pull begun: a change the cloud answers now is in later ones only. */
   lastPullBegun(): number {
-    return this.pulls;
+    return this.live.pulls;
   }
 
   /**
@@ -276,8 +345,38 @@ export class CloudLines {
     return (this.landed.get(line) ?? 0) > mark;
   }
 
+  /**
+   * Calls `listener` when a pull shows another name or description than the last one did (0058):
+   * changed on another device. Not for the first pull of a line.
+   */
+  onDescribed(
+    listener: (line: string, was: LineDescription, is: LineDescription) => void,
+  ): () => void {
+    this.describedListeners.add(listener);
+    return () => this.describedListeners.delete(listener);
+  }
+
+  /** The line's name and description on the hub, as last known; null: none, or not on the hub. */
+  describedOf(line: string): HubDescription | null {
+    if (this.anothers(line)) return null;
+    const r = this.db.prepare("SELECT described FROM cloud_lines WHERE line = ?").get(line) as
+      | { described: string | null }
+      | undefined;
+    return r?.described == null ? null : (JSON.parse(r.described) as HubDescription);
+  }
+
+  /** The hub has these as the line's now. Kept beside too, for when the line is left (0058). */
+  setDescribed(line: string, d: HubDescription): void {
+    if (this.anothers(line)) return;
+    const done = this.db
+      .prepare("UPDATE cloud_lines SET described = ? WHERE line = ?")
+      .run(JSON.stringify(d), line);
+    if (Number(done.changes) > 0) new LineDescriptions(this.db).set(line, d);
+  }
+
   /** The rules part of `line`'s cache, read alone (no names, no subscriptions); or null. */
   rulesOf(line: string): CloudLineRules | null {
+    if (this.anothers(line)) return null;
     const r = this.db
       .prepare(
         "SELECT good_rules_text, good_at, rules_problem, pulled_at, view FROM cloud_lines WHERE line = ?",
@@ -309,28 +408,63 @@ export class CloudLines {
 
   /** The device whose cache this is (claim), or null. */
   ownerDevice(): string | null {
-    const r = this.db.prepare("SELECT device_id FROM cloud_cache_owner WHERE id = 1").get() as
-      | { device_id: string }
-      | undefined;
+    const r = this.db
+      .prepare("SELECT device_id FROM cloud_owners WHERE hub = ?")
+      .get(this.writes) as { device_id: string } | undefined;
     return r?.device_id ?? null;
+  }
+
+  /** The device whose cache the one of `line`'s hub is; null: `line` is on none. */
+  ownerDeviceOn(line: string): string | null {
+    const hub = this.hubOf(line);
+    return hub === null ? null : this.of(hub).ownerDevice();
   }
 
   /** The lines taken part in, sorted. */
   joined(): string[] {
-    const rows = this.db.prepare("SELECT line FROM cloud_lines ORDER BY line").all() as {
-      line: string;
-    }[];
+    const rows = this.db
+      .prepare("SELECT line FROM cloud_lines WHERE hub IS coalesce(?, hub) ORDER BY line")
+      .all(this.hub) as { line: string }[];
     return rows.map((r) => r.line);
+  }
+
+  /** This view's registration's `live.unheard`, to change it. */
+  private unheard(): Set<string> {
+    const its = this.live.unheard.get(this.writes) ?? new Set<string>();
+    this.live.unheard.set(this.writes, its);
+    return its;
+  }
+
+  /** Whether it is not known yet if `line` is taken part in: another cloud or hub, not heard yet. */
+  isUnheard(line: string): boolean {
+    // Asked of them all, one that has not said is enough: who else is there is not known.
+    return this.hub === null
+      ? [...this.live.unheard.values()].some((its) => its.has(line))
+      : this.unheard().has(line);
+  }
+
+  /**
+   * The cloud or hub has said which lines it has here (hello's, lines.changed), and they are set
+   * (setJoined, which others call as well, without its word): what was not known is, but for
+   * `held`, those it names that are not taken part in for now. Each is told of, in its list or not.
+   */
+  listHeard(held: readonly string[] = []): void {
+    const unheard = this.unheard();
+    const known = [...unheard].filter((line) => !held.includes(line));
+    for (const line of known) unheard.delete(line);
+    this.tell(known);
   }
 
   /** Whether `line` is taken part in. */
   isJoined(line: string): boolean {
-    if (this.joinedSet === null) this.joinedSet = new Set(this.joined());
-    return this.joinedSet.has(line);
+    const known = this.live.joined.get(this.hub) ?? new Set(this.joined());
+    this.live.joined.set(this.hub, known);
+    return known.has(line);
   }
 
   /** Whether the instance `seq` was on this device before it joined `line` (5.0). */
   hereBefore(line: string, seq: number): boolean {
+    if (this.anothers(line)) return false;
     const r = this.db
       .prepare("SELECT instances_before FROM cloud_lines WHERE line = ?")
       .get(line) as { instances_before: number } | undefined;
@@ -343,34 +477,48 @@ export class CloudLines {
    * unsent, their senders told (onOutboxDropped). Returns the lines added and removed.
    */
   setJoined(lines: readonly string[]): { added: string[]; removed: string[] } {
-    const before = new Set(this.joined());
-    const after = new Set(lines);
+    const hub = this.writes;
+    const before = new Set(this.of(hub).joined());
+    // A name another hub has here already: that line stays that hub's (an alias comes with 0043's
+    // next step). Never mixed: what one hub says would else be taken for the other's.
+    const after = new Set(lines.filter((l) => (this.hubOf(l) ?? hub) === hub));
     const added = [...after].filter((l) => !before.has(l)).sort();
     const removed = [...before].filter((l) => !after.has(l)).sort();
     const gone = new Set(removed);
     if (removed.length > 0) this.beforeLeft(removed);
     // Not one out for the relay now: its answer says what became of it (CloudOutbox).
-    const dropped = this.outbox()
+    const dropped = this.of(hub)
+      .outbox()
       .filter((i) => gone.has(i.line) && !this.sending(i.messageId))
       .map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Which line it was, for the hub's word that it was removed, which may come later (5.0).
+      const former = this.db.prepare(
+        `INSERT OR REPLACE INTO former_lines (line, version, hub)
+         SELECT line, version, hub FROM cloud_lines WHERE line = ?`,
+      );
       const del = this.db.prepare("DELETE FROM cloud_lines WHERE line = ?");
-      const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ?");
-      const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?");
+      const undeclare = this.db.prepare("DELETE FROM cloud_declared WHERE line = ? AND hub = ?");
+      const unqueue = this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND hub = ?");
       const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
       for (const l of removed) {
+        former.run(l);
         del.run(l);
-        undeclare.run(l);
-        unqueue.run(l);
+        undeclare.run(l, hub);
+        unqueue.run(l, hub);
         this.landed.delete(l);
       }
       for (const id of dropped) unsend.run(id);
       const ins = this.db.prepare(
-        `INSERT INTO cloud_lines (line, instances_before)
-         VALUES (?, (SELECT coalesce(max(seq), 0) FROM instances))`,
+        `INSERT INTO cloud_lines (line, hub, instances_before)
+         VALUES (?, ?, (SELECT coalesce(max(seq), 0) FROM instances))`,
       );
-      for (const l of added) ins.run(l);
+      const shared = this.db.prepare("DELETE FROM former_lines WHERE line = ? AND hub = ?");
+      for (const l of added) {
+        ins.run(l, hub);
+        shared.run(l, hub);
+      }
       this.db.exec("COMMIT");
       this.changed();
       this.tell([...added, ...removed]);
@@ -386,33 +534,40 @@ export class CloudLines {
    * This device's user on the cloud (5.10 hello's reply `user`), as last told; null before a
    * hello that said, or when the cache is not claimed.
    */
-  selfUser(): string | null {
-    const r = this.db.prepare("SELECT user FROM cloud_cache_owner WHERE id = 1").get() as
+  selfUser(hub = this.writes): string | null {
+    const r = this.db.prepare("SELECT user FROM cloud_owners WHERE hub = ?").get(hub) as
       | { user: string | null }
       | undefined;
     return r?.user ?? null;
   }
 
+  /** This device's user on the hub that has `line`; null: not told yet, or on none. */
+  selfUserOn(line: string): string | null {
+    const hub = this.hubOf(line);
+    return hub === null ? null : this.selfUser(hub);
+  }
+
   /** Records this device's user from a hello's reply (the cache claimed first); null: none. */
   setSelfUser(user: string | null): void {
-    this.db.prepare("UPDATE cloud_cache_owner SET user = ? WHERE id = 1").run(user);
+    this.db.prepare("UPDATE cloud_owners SET user = ? WHERE hub = ?").run(user, this.writes);
   }
 
   /** Forgets every line, and whose cache it was. */
   clear(): void {
-    const before = this.joined();
+    const mine = this.of(this.writes);
+    const before = mine.joined();
     if (before.length > 0) this.beforeLeft(before);
-    const dropped = this.outbox().map((i) => i.messageId);
+    const dropped = mine.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec(
-        `DELETE FROM cloud_lines; DELETE FROM cloud_cache_owner; DELETE FROM cloud_declared;
-         DELETE FROM cloud_sub_queue; DELETE FROM cloud_outbox;`,
-      );
+      this.forget(this.writes);
+      this.db.prepare("DELETE FROM cloud_owners WHERE hub = ?").run(this.writes);
       this.db.exec("COMMIT");
-      this.landed.clear();
       this.changed();
-      this.tell(before);
+      const unheard = this.unheard();
+      const all = new Set([...before, ...unheard]);
+      unheard.clear();
+      this.tell(all);
       this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -420,34 +575,51 @@ export class CloudLines {
     }
   }
 
+  /** Takes out all that is `hub`'s, and nothing of another's; in the caller's transaction. */
+  private forget(hub: string): void {
+    for (const line of this.of(hub).joined()) this.landed.delete(line);
+    for (const table of OF_A_HUB) {
+      this.db.prepare(`DELETE FROM ${table} WHERE hub = ?`).run(hub);
+    }
+  }
+
   /**
    * Makes the cache this cloud's and device's: if it was another's, everything in it is
-   * forgotten first. True when something was forgotten.
+   * forgotten first. True when something was forgotten. `cloud` is what a cloud is known by
+   * (linkOf): a LAN hub's network, whatever its address, or a public deployment's origin, which is
+   * `origin` too. A network's cache kept by an earlier batolin is under the hub's address.
    */
-  claim(origin: string, deviceId: string): boolean {
+  claim(cloud: string, deviceId: string, origin = cloud): boolean {
     const owner = this.db
-      .prepare("SELECT origin, device_id FROM cloud_cache_owner WHERE id = 1")
-      .get() as { origin: string; device_id: string } | undefined;
-    if (owner?.origin === origin && owner.device_id === deviceId) return false;
-    const before = this.joined();
+      .prepare("SELECT origin, device_id FROM cloud_owners WHERE hub = ?")
+      .get(this.writes) as { origin: string; device_id: string } | undefined;
+    if (owner?.device_id === deviceId) {
+      if (owner.origin === cloud) return false;
+      if (owner.origin === origin) {
+        this.db.prepare("UPDATE cloud_owners SET origin = ? WHERE hub = ?").run(cloud, this.writes);
+        this.db.prepare("UPDATE for_person SET cloud = ? WHERE cloud = ?").run(cloud, origin);
+        return false;
+      }
+    }
+    const mine = this.of(this.writes);
+    const before = mine.joined();
     if (before.length > 0) this.beforeLeft(before);
-    const dropped = this.outbox().map((i) => i.messageId);
+    const dropped = mine.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.exec(
-        `DELETE FROM cloud_lines; DELETE FROM cloud_declared; DELETE FROM cloud_sub_queue;
-         DELETE FROM cloud_outbox;`,
-      );
+      this.forget(this.writes);
       this.db
         .prepare(
-          `INSERT INTO cloud_cache_owner (id, origin, device_id) VALUES (1, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id,
+          `INSERT INTO cloud_owners (hub, origin, device_id) VALUES (?, ?, ?)
+           ON CONFLICT (hub) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id,
              user = NULL`,
         )
-        .run(origin, deviceId);
+        .run(this.writes, cloud, deviceId);
       this.db.exec("COMMIT");
-      this.landed.clear();
       this.changed();
+      // First: whoever is told looks at once. With those of a claim before, not heard of either.
+      const unheard = this.unheard();
+      for (const line of before) unheard.add(line);
       this.tell(before);
       this.dropped(dropped);
     } catch (err) {
@@ -460,29 +632,42 @@ export class CloudLines {
   /** The seats this device registered on the cloud as declared ones (5.10 step 3). */
   declared(): { line: string; name: string }[] {
     const rows = this.db
-      .prepare("SELECT line, name FROM cloud_declared ORDER BY line, name")
-      .all() as { line: string; name: string }[];
+      .prepare(
+        "SELECT line, name FROM cloud_declared WHERE hub IS coalesce(?, hub) ORDER BY line, name",
+      )
+      .all(this.hub) as { line: string; name: string }[];
     return rows.map((r) => ({ line: r.line, name: r.name }));
   }
 
   /** Records that `name` on `line` was registered as a declared seat. */
   addDeclared(line: string, name: string): void {
+    if (this.anothers(line)) return;
     this.db
-      .prepare("INSERT INTO cloud_declared (line, name) VALUES (?, ?) ON CONFLICT DO NOTHING")
-      .run(line, name);
+      .prepare(
+        "INSERT INTO cloud_declared (line, name, hub) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      )
+      .run(line, name, this.hubFor(line));
   }
 
   /** Forgets that `name` on `line` was registered as a declared seat. */
   removeDeclared(line: string, name: string): void {
-    this.db.prepare("DELETE FROM cloud_declared WHERE line = ? AND name = ?").run(line, name);
+    this.db
+      .prepare("DELETE FROM cloud_declared WHERE line = ? AND name = ? AND hub IS coalesce(?, hub)")
+      .run(line, name, this.hub);
   }
 
   /** The queued subscription changes, of `line` or of every line, in the order made. */
   queued(line?: string): QueuedSubChange[] {
     const rows = (
       line === undefined
-        ? this.db.prepare("SELECT * FROM cloud_sub_queue ORDER BY seq").all()
-        : this.db.prepare("SELECT * FROM cloud_sub_queue WHERE line = ? ORDER BY seq").all(line)
+        ? this.db
+            .prepare("SELECT * FROM cloud_sub_queue WHERE hub IS coalesce(?, hub) ORDER BY seq")
+            .all(this.hub)
+        : this.db
+            .prepare(
+              "SELECT * FROM cloud_sub_queue WHERE line = ? AND hub IS coalesce(?, hub) ORDER BY seq",
+            )
+            .all(line, this.hub)
     ) as {
       seq: number;
       line: string;
@@ -506,18 +691,22 @@ export class CloudLines {
    * subject goes (each change sets the subscription whole, so the last is all that counts).
    */
   enqueue(line: string, c: SubChange): void {
+    if (this.anothers(line)) return;
     // Inside the caller's transaction when there is one (joining a line), else its own.
     const own = !this.db.isTransaction;
     if (own) this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db
-        .prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ? AND subject = ?")
-        .run(line, c.seat, c.subject);
+        .prepare(
+          "DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ? AND subject = ? AND hub = ?",
+        )
+        .run(line, c.seat, c.subject, this.hubFor(line));
       this.db
         .prepare(
-          "INSERT INTO cloud_sub_queue (line, seat, subject, action, fallback) VALUES (?, ?, ?, ?, ?)",
+          `INSERT INTO cloud_sub_queue (line, seat, subject, action, fallback, hub)
+           VALUES (?, ?, ?, ?, ?, ?)`,
         )
-        .run(line, c.seat, c.subject, c.action, c.fallback ? 1 : 0);
+        .run(line, c.seat, c.subject, c.action, c.fallback ? 1 : 0, this.hubFor(line));
       if (own) this.db.exec("COMMIT");
     } catch (err) {
       if (own && this.db.isTransaction) this.db.exec("ROLLBACK");
@@ -532,7 +721,11 @@ export class CloudLines {
 
   /** Takes a seat's changes off the queue (its name is no longer this device's). */
   dequeueSeat(line: string, seat: string): void {
-    this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ?").run(line, seat);
+    this.db
+      .prepare(
+        "DELETE FROM cloud_sub_queue WHERE line = ? AND seat = ? AND hub IS coalesce(?, hub)",
+      )
+      .run(line, seat, this.hub);
   }
 
   // ---- the messages for the relay (5.3 "本机待发出") ----
@@ -541,14 +734,47 @@ export class CloudLines {
   outboxAdd(messageId: string, line: string, ts: string): void {
     this.db
       .prepare(
-        "INSERT INTO cloud_outbox (message_id, line, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        `INSERT INTO cloud_outbox (message_id, line, ts, line_version, hub)
+         VALUES (?1, ?2, ?3, (SELECT version FROM cloud_lines WHERE line = ?2), ?4)
+         ON CONFLICT DO NOTHING`,
       )
-      .run(messageId, line, ts);
+      .run(messageId, line, ts, this.hubFor(line));
+  }
+
+  /**
+   * The line `line` as it was up to `version` is no more (5.0): what waits for it goes unsent,
+   * their senders told; also what does not say which version it was for (queued by an earlier
+   * batolin). What was queued for one made since under the name stays.
+   */
+  dropOutboxUpTo(line: string, version: number): void {
+    const old = (
+      this.db
+        .prepare(
+          `SELECT message_id, line_version FROM cloud_outbox
+           WHERE line = ? AND hub IS coalesce(?, hub)`,
+        )
+        .all(line, this.hub) as {
+        message_id: string;
+        line_version: string | null;
+      }[]
+    )
+      .filter((r) => {
+        const v: unknown = r.line_version === null ? null : JSON.parse(r.line_version);
+        return typeof v !== "number" || v <= version;
+      })
+      .map((r) => r.message_id)
+      .filter((id) => !this.sending(id));
+    if (old.length === 0) return;
+    const unsend = this.db.prepare("DELETE FROM cloud_outbox WHERE message_id = ?");
+    for (const id of old) unsend.run(id);
+    this.dropped(old, "left_line");
   }
 
   /** The messages out for the relay, in the order of their ts. */
   outbox(): OutboxItem[] {
-    const rows = this.db.prepare("SELECT * FROM cloud_outbox ORDER BY ts, message_id").all() as {
+    const rows = this.db
+      .prepare("SELECT * FROM cloud_outbox WHERE hub IS coalesce(?, hub) ORDER BY ts, message_id")
+      .all(this.hub) as {
       message_id: string;
       line: string;
       ts: string;
@@ -696,9 +922,11 @@ export class CloudLines {
 
   /** Forgets `line` (not taken part in any more). */
   remove(line: string): void {
-    this.db.prepare("DELETE FROM cloud_lines WHERE line = ?").run(line);
-    this.db.prepare("DELETE FROM cloud_declared WHERE line = ?").run(line);
-    this.db.prepare("DELETE FROM cloud_sub_queue WHERE line = ?").run(line);
+    if (this.anothers(line)) return;
+    const hub = this.hubFor(line);
+    for (const table of ["cloud_lines", "cloud_declared", "cloud_sub_queue"]) {
+      this.db.prepare(`DELETE FROM ${table} WHERE line = ? AND hub = ?`).run(line, hub);
+    }
     this.landed.delete(line);
     this.changed();
     this.tell([line]);
@@ -706,6 +934,7 @@ export class CloudLines {
 
   /** What is cached of `line`, or null when it is not taken part in. */
   get(line: string): CachedLine | null {
+    if (this.anothers(line)) return null;
     const r = this.db.prepare("SELECT * FROM cloud_lines WHERE line = ?").get(line) as
       | Row
       | undefined;
@@ -737,6 +966,7 @@ export class CloudLines {
    * last submitted (canonical JSON; null forgets them). False when the line is not taken part in.
    */
   setDraft(line: string, part: { base?: string; pushed?: string | null }): boolean {
+    if (this.anothers(line)) return false;
     const keepPushed = part.pushed === undefined;
     const r = this.db
       .prepare(
@@ -754,9 +984,12 @@ export class CloudLines {
    * without one counts as from a pull begun now.
    */
   put(s: PulledSnapshot, began: number = this.beginPull()): boolean {
+    // What one hub says of a line that is another's is not of that line.
+    if (this.anothers(s.line)) return false;
     const before = this.db
       .prepare("SELECT subscriptions, pulled_at FROM cloud_lines WHERE line = ?")
       .get(s.line) as { subscriptions: string; pulled_at: number | null } | undefined;
+    const wasDescribed = this.describedOf(s.line);
     const version = JSON.stringify(s.version);
     const good = s.rulesProblem === null;
     const result = this.db
@@ -832,10 +1065,23 @@ export class CloudLines {
         }
       }
     }
+    // None: a hub of before, or none set. What is kept here stays, and is not shown (0058).
+    if (s.described != null) this.setDescribed(s.line, s.described);
+    else this.db.prepare("UPDATE cloud_lines SET described = NULL WHERE line = ?").run(s.line);
     if (done) this.landed.set(s.line, began);
     this.changed();
     if (done) this.tell([s.line]);
     if (done && before !== undefined && before.pulled_at !== null) {
+      const [was, is] = [wasDescribed ?? LINE_NOT_DESCRIBED, s.described ?? LINE_NOT_DESCRIBED];
+      if (was.title !== is.title || was.about !== is.about) {
+        for (const l of this.describedListeners) {
+          try {
+            l(s.line, was, is);
+          } catch {
+            // A listener's failure is not the store's.
+          }
+        }
+      }
       const now = new Set(s.subscriptions.map((x) => `${x.seat}\u0000${x.subject}`));
       const gone = (JSON.parse(before.subscriptions) as CachedSubscription[]).filter(
         (x) => !x.static && !now.has(`${x.seat}\u0000${x.subject}`),

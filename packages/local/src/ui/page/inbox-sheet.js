@@ -10,10 +10,11 @@
 //   - Zero synthetic IDs, hashes, or verification codes; zero demo bypasses.
 // Pure DOM nodes only; 100% CSP safe.
 
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { hostCapabilities } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 import { formatExpiryShort, parseTimestampMs } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -413,14 +414,17 @@ export function createInboxSheetController(deps) {
       lBox.append(t("span", "Options (read-only)", { className: "drawer-subhead" }));
       const ul = document.createElement("ul");
       for (const opt of d.question.optionItems) {
-        const label = opt.recommended ? `${opt.label} (recommended)` : opt.label;
-        ul.append(t("li", opt.desc ? `${label} — ${opt.desc}` : label));
+        const li = t("li", "");
+        // The page's own mark stands before what the session wrote, apart from it.
+        if (opt.recommended) li.append(t("span", "Recommended", { className: "prop-rec" }));
+        li.append(t("span", opt.desc ? `${opt.label} — ${opt.desc}` : opt.label));
+        ul.append(li);
       }
       lBox.append(ul);
       sheet.append(lBox);
     }
 
-    sheet.append(t("p", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+    sheet.append(t("p", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
 
     const foot = document.createElement("div");
     foot.className = "prop-foot";
@@ -442,14 +446,24 @@ export function createInboxSheetController(deps) {
       closeProposalSheet();
       deps.openSeatDrawer(seat, { line });
     });
-    const enterBtn = document.createElement("button");
-    enterBtn.type = "button";
-    enterBtn.className = "btn-gold sm";
-    enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
-    enterBtn.addEventListener("click", () => {
-      void deps.enterSeatAction(d.seat, d.line, enterBtn);
-    });
-    foot.append(snoozeBtn, inspBtn, enterBtn);
+    foot.append(snoozeBtn, inspBtn);
+    const seatObj =
+      d.line === page.line
+        ? page.status?.objects?.get?.(d.seat)
+        : page.allLines?.get?.(d.line)?.objects?.get?.(d.seat);
+    const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+      ? page.localRawStatus["adapters"]
+      : [];
+    if (seatObj === undefined || hostCapabilities(seatObj, adapters).canAttach) {
+      const enterBtn = document.createElement("button");
+      enterBtn.type = "button";
+      enterBtn.className = "btn-gold sm";
+      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
+      enterBtn.addEventListener("click", () => {
+        void deps.enterSeatAction(d.seat, d.line, enterBtn);
+      });
+      foot.append(enterBtn);
+    }
     sheet.append(foot);
   }
 
@@ -486,7 +500,9 @@ export function createInboxSheetController(deps) {
         pState !== null
           ? (detail?.page.title ??
               (pState.loading ? "Loading proposal…" : "Unable to load proposal"))
-          : `${j?.rejoin ? "Device rejoin" : "New device"}: ${j?.device_name ?? ""}`,
+          : j?.rejoin
+            ? "A device asks to join again"
+            : "A new device asks to join",
         { className: "prop-title" },
       ),
     );
@@ -757,6 +773,7 @@ export function createInboxSheetController(deps) {
                   : null;
               const who = [cb?.["account"], cb?.["device_name"]]
                 .filter((x) => typeof x === "string" && x !== "")
+                .map(quoted)
                 .join(" / ");
               errP.textContent = `Proposal still pending next confirmer (confirm_by${who ? `: ${who}` : ""}).`;
               errP.hidden = false;
@@ -839,7 +856,7 @@ export function createInboxSheetController(deps) {
       lBox.className = "prop-lines";
       const ul = document.createElement("ul");
       ul.append(
-        t("li", `device_name: ${j.device_name}`),
+        t("li", `device_name: ${quoted(j.device_name)}`),
         t("li", `address: ${j.address || "LAN"}`),
         t("li", `type: ${j.rejoin ? "rejoin" : "new device"}`),
         ...(j.created ? [t("li", `created: ${j.created}`)] : []),
@@ -875,10 +892,10 @@ export function createInboxSheetController(deps) {
           deps.recordHistory({
             kind: "gov",
             line: "join",
-            seat: j.device_name,
+            seat: `join #${j.index}`,
             summary: `Rejected join request #${j.index}`,
           });
-          deps.showReceipt(`Rejected join request from ${j.device_name}`);
+          deps.showReceipt(`Rejected join request #${j.index}, device ${quoted(j.device_name)}`);
           closeProposalSheet();
           await deps.refreshInbox();
           deps.draw();

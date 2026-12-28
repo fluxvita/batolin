@@ -30,6 +30,8 @@ export interface OpenDatabaseOptions {
    * shape converted to this one's (the cloud's single migration chain, decision 0028).
    */
   beforeMigrate?: (db: DatabaseSync) => void;
+  /** Runs right after the migration to `version`, in its transaction: what SQL cannot do of it. */
+  withMigration?: (db: DatabaseSync, version: number) => void;
 }
 
 /**
@@ -68,7 +70,10 @@ export function openDatabase(path: string, options: OpenDatabaseOptions): Databa
       setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
     }
     options.beforeMigrate?.(db);
-    migrate(db, path, options.migrations, options.midMigration);
+    migrate(db, path, options.migrations, (version) => {
+      options.withMigration?.(db, version);
+      options.midMigration?.(version);
+    });
     // SQLite opened (or created) -wal and -shm itself, after the check: check them again
     // under the same rules, so one planted in between is not kept in use.
     checkExisting(path, ["-wal", "-shm"]);
@@ -109,28 +114,65 @@ export function migrate(
   migrations: readonly string[],
   midMigration?: (version: number) => void,
 ): void {
-  const version = Number(
-    (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-  );
-  if (version > migrations.length) {
-    throw new StoreError(
-      `${path} has schema version ${version}, newer than this batolin knows (${migrations.length}); ` +
-        "it was written by a newer version",
-    );
-  }
-  for (let v = version; v < migrations.length; v++) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.exec(migrations[v] as string);
-      midMigration?.(v + 1);
-      db.exec(`PRAGMA user_version = ${v + 1}`);
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw new StoreError(
-        `migrating ${path} to version ${v + 1} failed: ${(err as Error).message}`,
+  runSteps(db, path, {
+    steps: migrations,
+    count: () => {
+      const version = Number(
+        (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
       );
+      if (version > migrations.length) {
+        throw new StoreError(
+          `${path} has schema version ${version}, newer than this batolin knows (${migrations.length}); ` +
+            "it was written by a newer version",
+        );
+      }
+      return version;
+    },
+    ran: (version) => {
+      midMigration?.(version);
+      db.exec(`PRAGMA user_version = ${version}`);
+    },
+    named: "version",
+  });
+}
+
+/**
+ * Runs the steps of a migration chain from its count on, all of them in one transaction: they are
+ * done together or the database stays as it was. One commit also means one wait for the disk
+ * instead of one for each step (a new store took seconds on a slow disk, #607). So no step may
+ * hold what a transaction cannot: VACUUM, a transaction of its own, PRAGMA foreign_keys.
+ */
+export function runSteps(
+  db: DatabaseSync,
+  path: string,
+  chain: {
+    steps: readonly string[];
+    /** How many have run; throws StoreError for a count this code does not know. */
+    count: () => number;
+    /** Right after a step: writes down that `version` of them have run. */
+    ran: (version: number) => void;
+    /** For the message of a step that fails: "version", "LAN version". */
+    named: string;
+  },
+): void {
+  if (chain.count() === chain.steps.length) return;
+  let next: number | null = null;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // Read again under the lock: another process may have run them while this one waited for it.
+    for (let v = chain.count(); v < chain.steps.length; v++) {
+      next = v + 1;
+      db.exec(chain.steps[v] as string);
+      chain.ran(next);
     }
+    db.exec("COMMIT");
+  } catch (err) {
+    // SQLite ends the transaction itself after some errors (a full disk).
+    if (db.isTransaction) db.exec("ROLLBACK");
+    if (next === null) throw err;
+    throw new StoreError(
+      `migrating ${path} to ${chain.named} ${next} failed: ${(err as Error).message}`,
+    );
   }
 }
 

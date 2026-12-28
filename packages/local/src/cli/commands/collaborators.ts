@@ -4,15 +4,21 @@
 // the cloud's page with a passkey (5.1) and the cloud's checks (5.10), the boundary.
 //
 // `invite create` and `collaborator rm` (and `line leave`, which is collaborator rm of oneself)
-// submit a proposal through cloud.propose and wait for it as `rules push` does. The invitation's
+// submit a proposal through cloud.propose: on a LAN hub it is confirmed on the spot, elsewhere
+// waited for as `rules push` does. The invitation's
 // link is shown only on the page after confirming: the command line never gets it (5.10).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
+import { prepareHome, resolveHome } from "../../home.ts";
+import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { visible } from "../picker.ts";
 import {
   confirmWhere,
   type Submitted,
@@ -20,7 +26,11 @@ import {
   type WaitDeps,
   waitForProposal,
 } from "../proposal-wait.ts";
+import { type Language, ours } from "../words/catalogue.ts";
+import { confirmWords } from "../words/confirm.ts";
+import { personWords } from "../words/person.ts";
 import { operator } from "./account.ts";
+import { inviteOnLan, proposeHere } from "./invites.ts";
 
 /** An invitation's validity, in seconds (5.10 invite.create `expires_in`). */
 const EXPIRES_MIN_S = 3600;
@@ -29,26 +39,30 @@ const EXPIRES_MAX_S = 30 * 24 * 3600;
 const EXPIRES_DEFAULT_S = 7 * 24 * 3600;
 
 /** --expires as seconds: a whole number and h or d (4.13); a usage error otherwise. */
-export function expiresIn(text: string | undefined): number {
+export function expiresIn(text: string | undefined, language: Language): number {
   if (text === undefined) return EXPIRES_DEFAULT_S;
   const m = /^([1-9][0-9]{0,5})([hd])$/.exec(text);
   const s = m === null ? Number.NaN : Number(m[1]) * (m[2] === "h" ? 3600 : 24 * 3600);
   if (!(s >= EXPIRES_MIN_S && s <= EXPIRES_MAX_S)) {
-    throw new UsageError("--expires is a whole number of hours or days (12h, 7d), 1h to 30d");
+    throw new UsageError(personWords(language)("expires_form"));
   }
   return s;
 }
 
 /** --timeout as ms (0: until it is decided). */
-function timeoutMs(value: unknown): number {
+function timeoutMs(value: unknown, language: Language = "en"): number {
   const s = value === undefined ? 0 : Number(value);
-  if (!Number.isSafeInteger(s) || s < 0) throw new UsageError("--timeout is whole seconds");
+  if (!Number.isSafeInteger(s) || s < 0) {
+    throw new UsageError(personWords(language)("timeout_form"));
+  }
   return s * 1000;
 }
 
-function lineArg(positionals: readonly string[], i: number): string {
+function lineArg(positionals: readonly string[], i: number, language: Language = "en"): string {
   const line = positionals[i];
-  if (line === undefined || !isName(line)) throw new UsageError("takes a line name");
+  if (line === undefined || !isName(line)) {
+    throw new UsageError(personWords(language)("a_line"));
+  }
   return line;
 }
 
@@ -69,29 +83,42 @@ async function proposeAndWait(
     done: string;
   },
   deps: WaitDeps,
+  /** What is asked and refused, and the result: English until a command is said in Chinese whole. */
+  language: Language = "en",
+  out: Language = "en",
 ): Promise<number> {
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: o.params,
-  })) as Submitted;
+  const result = personWords(out);
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: o.params,
+    },
+    language,
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
-      message: "the local process's answer to cloud.propose cannot be shown",
+      message: confirmWords(language)("answer_not_shown"),
     });
   }
   ctx.emit({ state: "pending", ...submitted }, () =>
     [
-      `${o.asked}, confirm at:`,
-      `  ${confirmWhere(submitted)}`,
-      "Waiting for the confirmation…",
+      result("confirm_at", { asked: ours(o.asked) }),
+      `  ${confirmWhere(submitted, out)}`,
+      result("waiting"),
     ].join("\n"),
   );
   await waitForProposal(
     ctx,
     client,
     submitted.proposal_id,
-    { what: o.what, unchanged: o.unchanged, ms: o.ms },
+    {
+      ...{ language, what: o.what, unchanged: o.unchanged, ms: o.ms, kind: o.kind },
+      who: typeof o.params["bind"] === "string" ? o.params["bind"] : undefined,
+    },
     deps,
   );
   ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () => o.done);
@@ -101,32 +128,48 @@ async function proposeAndWait(
 export function inviteCreateCommand(deps: WaitDeps = {}): Command {
   return {
     name: "invite create",
-    summary: "invite a collaborator to a line on the cloud (confirmed on the cloud's page)",
+    summary: "invite another person to a line of yours",
     usage:
-      "batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]",
+      "batolin invite create <line> --to <name> [--prefix <prefix>] [--expires <12h|7d>] [--open <seat or prefix*>]... [--wake] [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "       batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
     options: {
+      to: { type: "string" },
+      "passphrase-file": { type: "string" },
+      open: { type: "string", multiple: true },
+      wake: { type: "boolean" },
       prefix: { type: "string" },
       bind: { type: "string" },
       expires: { type: "string" },
       timeout: { type: "string" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 1) throw new UsageError("takes one line");
-      const line = lineArg(positionals, 0);
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const [say, result] = [personWords(language), personWords(out)];
+      if (positionals.length !== 1) throw new UsageError(say("one_line"));
+      const line = lineArg(positionals, 0, language);
+      const { cloud } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
+      if (cloud.kind === "present" && cloud.file.mode === "lan") {
+        const expires = expiresIn(values["expires"] as string | undefined, language);
+        await lanDevice(ctx, "batolin invite create", language);
+        return inviteOnLan(ctx, line, values, expires);
+      }
+      for (const name of ["to", "open", "wake", "passphrase-file"]) {
+        if (values[name] === undefined) continue;
+        throw new UsageError(
+          name === "to" ? say("lan_only_to") : say("lan_only", { option: name }),
+        );
+      }
       const prefix = values["prefix"] as string | undefined;
       if (prefix === undefined || !isName(prefix)) {
-        throw new UsageError(
-          "--prefix is required: the names the collaborator may use start with it ([a-z0-9_-]+)",
-        );
+        throw new UsageError(say("prefix_required"));
       }
       const bind = values["bind"] as string | undefined;
       if (bind !== undefined && !isStableUser(bind)) {
-        throw new UsageError(
-          "--bind is a stable user identifier, <provider id>:<account>; to find someone by name or email, invite on the cloud's page",
-        );
+        throw new UsageError(say("bind_form"));
       }
-      const expires = expiresIn(values["expires"] as string | undefined);
-      const ms = timeoutMs(values["timeout"]);
+      const expires = expiresIn(values["expires"] as string | undefined, language);
+      const ms = timeoutMs(values["timeout"], language);
       const client = await operator(ctx, "invite create");
       return proposeAndWait(
         ctx,
@@ -135,13 +178,18 @@ export function inviteCreateCommand(deps: WaitDeps = {}): Command {
           kind: "invite.create",
           params: { line, prefix, bind: bind ?? null, expires_in: expires },
           // Only the identifier as given: the name is the confirmation page's (bind_shown).
-          asked: `To invite a collaborator to ${line} with the prefix ${prefix} (${bind === undefined ? "not bound to an account: anyone with the link can accept" : `bound to ${bind}`})`,
-          what: "the invitation",
-          unchanged: "no invitation was made",
+          asked:
+            bind === undefined
+              ? result("cloud_asked", { line, prefix })
+              : result("cloud_asked_bound", { line, prefix, user: bind }),
+          what: say("the_invitation"),
+          unchanged: say("cloud_unchanged"),
           ms,
-          done: `the invitation is made: copy its link from the page you confirmed on (it is shown there once, and never here)`,
+          done: result("cloud_done"),
         },
         deps,
+        language,
+        out,
       );
     },
   };
@@ -194,24 +242,24 @@ export const collaboratorLs: Command = {
 export function collaboratorRmCommand(deps: WaitDeps = {}): Command {
   return {
     name: "collaborator rm",
-    summary: "remove a collaborator from a line on the cloud (confirmed on the cloud's page)",
-    usage: "batolin collaborator rm <line> <user> [--timeout <seconds>]",
-    options: { timeout: { type: "string" } },
+    summary: "take a person off a line of yours",
+    usage:
+      "batolin collaborator rm <line> <user> [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "       batolin collaborator rm <line> <user> [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
+    options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 2) throw new UsageError("takes a line and a user");
-      const line = lineArg(positionals, 0);
-      const user = positionals[1] as string;
-      if (!isStableUser(user)) {
-        throw new UsageError("the user is a stable user identifier, <provider id>:<account>");
-      }
-      const ms = timeoutMs(values["timeout"]);
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const say = personWords(language);
+      if (positionals.length !== 2) throw new UsageError(say("line_and_user"));
+      const line = lineArg(positionals, 0, language);
+      const given = positionals[1] as string;
+      // On a LAN hub an account goes by its name alone, as in invite create --to.
+      const user = onLan(ctx) && LAN_NAME.test(given) ? `lan:${given}` : given;
+      if (!isStableUser(user)) throw new UsageError(say("user_form"));
+      const ms = timeoutMs(values["timeout"], language);
       const client = await operator(ctx, "collaborator rm");
-      return proposeAndWait(
-        ctx,
-        client,
-        removal(line, user, ms, `${user} is removed from ${line}`),
-        deps,
-      );
+      return remove(ctx, client, { line, user, self: false, values, ms, language, out }, deps);
     },
   };
 }
@@ -221,59 +269,94 @@ export const collaboratorRm: Command = collaboratorRmCommand();
 export function lineLeaveCommand(deps: WaitDeps = {}): Command {
   return {
     name: "line leave",
-    summary: "leave a line on the cloud you are a collaborator on (confirmed on the cloud's page)",
-    usage: "batolin line leave <line> [--timeout <seconds>]",
-    options: { timeout: { type: "string" } },
+    summary: "leave another person's line, with all your computers",
+    usage:
+      "batolin line leave <line> [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "       batolin line leave <line> [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
+    options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 1) throw new UsageError("takes one line");
-      const line = lineArg(positionals, 0);
-      const ms = timeoutMs(values["timeout"]);
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const say = personWords(language);
+      if (positionals.length !== 1) throw new UsageError(say("one_line"));
+      const line = lineArg(positionals, 0, language);
+      const ms = timeoutMs(values["timeout"], language);
       const client = await operator(ctx, "line leave");
       const r = await list(ctx, client, line);
-      // Judged on the cache: not when it may be out of date (the proposal needs the cloud too).
-      if (r.stale) {
-        throw new RequestError({
-          code: "offline",
-          message: "the cloud cannot be reached: connect first, then leave",
-        });
-      }
+      const offline = (message: string) => new RequestError({ code: "offline", message });
+      // Judged on the cache: not when it may be out of date (the proposal needs the hub too).
+      if (r.stale) throw offline(say("not_reached_leave"));
       if (r.view === "owner") {
-        throw new RequestError({
-          code: "bad_request",
-          message: `you own ${line}: its owner cannot leave it`,
-        });
+        throw new RequestError({ code: "bad_request", message: say("own_line", { line }) });
       }
-      if (r.self === null) {
-        throw new RequestError({
-          code: "offline",
-          message: "this device's user is not known yet: connect to the cloud first",
-        });
-      }
+      if (r.self === null) throw offline(say("self_unknown"));
       // This device's user comes with hello, the line's list with its pull: until the pull, the
       // list may be another user's view (a collaborator's lists only itself, 5.10).
       if (!r.collaborators.some((c) => c.user === r.self)) {
-        throw new RequestError({
-          code: "offline",
-          message: `the list of ${line} is not updated yet for this device's user: try again shortly`,
-        });
+        throw offline(say("self_not_listed", { line }));
       }
-      // Once it is done, this device is out of the line; proposal.get still answers (5.10).
-      return proposeAndWait(ctx, client, removal(line, r.self, ms, `you have left ${line}`), deps);
+      return remove(
+        ctx,
+        client,
+        { line, user: r.self, self: true, values, ms, language, out },
+        deps,
+      );
     },
   };
 }
 
 export const lineLeave: Command = lineLeaveCommand();
 
-/** What collaborator rm and line leave submit (5.10 collaborator.remove: {line, user}). */
-function removal(line: string, user: string, ms: number, done: string) {
-  return {
-    kind: "collaborator.remove",
-    params: { line, user },
-    asked: `To remove ${user} from ${line}`,
-    what: "the removal",
-    unchanged: `${user} stays a collaborator`,
-    ms,
+function onLan(ctx: CommandContext): boolean {
+  const { cloud } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
+  return cloud.kind === "present" && cloud.file.mode === "lan";
+}
+
+/**
+ * What collaborator rm and line leave submit (5.10 collaborator.remove: {line, user}): on a LAN hub
+ * confirmed on the spot, as the other commands about people; elsewhere on the deployment's page.
+ */
+async function remove(
+  ctx: CommandContext,
+  client: Client,
+  o: {
+    line: string;
+    user: string;
+    self: boolean;
+    values: Record<string, unknown>;
+    ms: number;
+    language: Language;
+    out: Language;
+  },
+  deps: WaitDeps,
+): Promise<number> {
+  const { line, self, language, out } = o;
+  const [say, result] = [personWords(language), personWords(out)];
+  const user = visible(o.user);
+  const asked = { kind: "collaborator.remove", params: { line, user: o.user } };
+  const done = self ? result("left_done", { line }) : result("off_done", { user, line });
+  if (!onLan(ctx)) {
+    return proposeAndWait(
+      ctx,
+      client,
+      {
+        ...asked,
+        asked: self ? result("leave_asked", { line }) : result("off_asked", { user, line }),
+        what: say(self ? "leaving" : "taking_off"),
+        unchanged: self ? say("still_part") : say("still_on", { user }),
+        ...{ ms: o.ms, done },
+      },
+      deps,
+      language,
+      out,
+    );
+  }
+  return proposeHere(ctx, {
+    command: self ? "batolin line leave" : "batolin collaborator rm",
+    kind: asked.kind,
+    submitted: (await viaHub(ctx, client, "cloud.propose", asked, language)) as Submitted,
+    passphraseFile: o.values["passphrase-file"],
+    what: self ? "leaving" : "taking_off",
     done,
-  };
+  });
 }

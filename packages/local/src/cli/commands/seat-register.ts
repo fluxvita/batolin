@@ -6,10 +6,10 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { RequestError } from "../../client.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
 import { noSuchLine } from "../new-line.ts";
-import { type Terminal, typeLine } from "../picker.ts";
 
 /** The line and name of `[<line>:]<name>`; the line null when not written. */
 export function seatTarget(arg: string): { line: string | null; name: string } {
@@ -57,19 +57,10 @@ export const seatRegister: Command = {
       r = await register(values["new-line"] === true);
     } catch (err) {
       const on = client.caller.kind === "adapter" ? "" : client.caller.line;
-      const none = noSuchLine(err, on, `batolin seat register ${on}:${name}`);
+      const none = noSuchLine(err, on, `batolin seat register ${on}:${name} --new-line`);
       const missing = err instanceof RequestError && err.code === "unknown_name";
       if (!missing || client.caller.kind !== "operator" || !inTerminal(ctx)) throw none;
-      const term: Terminal = {
-        input: ctx.stdin as Terminal["input"],
-        output: ctx.stdout,
-        signal: ctx.signal,
-      };
-      const answer = await typeLine(
-        term,
-        `There is no line ${on} on this computer. Make it? [y/N] `,
-      );
-      if (typeof answer !== "string" || !/^y(es)?$/i.test(answer)) throw none;
+      if (!(await yesNo(ctx, `There is no line ${on} on this computer. Make it?`))) throw none;
       r = await register(true);
     }
     ctx.emit(r, () =>

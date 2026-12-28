@@ -9,6 +9,7 @@ import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS, PROTOCOL_VERSION, SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
+import { ENVELOPE_VERSIONS } from "@fluxvita/batolin-protocol/message.ts";
 import { errorReply, okReply } from "@fluxvita/batolin-protocol/wire.ts";
 import { completeUpgrade, upgradeProblem, type WebSocketConnection } from "../../websocket.ts";
 import { ControlError } from "../control/errors.ts";
@@ -74,6 +75,7 @@ export type ControlChannel = Pick<
   | "nameUnregister"
   | "nameHold"
   | "nameUnhold"
+  | "lineDescribe"
   | "subAdd"
   | "subRemove"
   | "statusReport"
@@ -109,6 +111,8 @@ export interface ConnectionAuth {
 export interface DeviceNotices {
   /** Those the device has not acknowledged, oldest first (hello's `notices`). */
   noticesFor(device: string): unknown[];
+  /** What their numbering is called (hello's `notices_id`); null for the first one. */
+  numbering(): string | null;
   /** notice.ack: the device has recorded every notice up to `seq` (bad_request otherwise). */
   acknowledge(device: string, seq: unknown): void;
   /** Notices recorded after a position, with their users, and the position to go on from. */
@@ -122,7 +126,8 @@ export const NOTICE_POLL_MS = 1000;
 
 /** Proposals a device submits (5.10 proposal.submit, proposal.get, proposal.decided). */
 export interface DeviceProposals {
-  submit(device: string, jws: unknown): Promise<unknown>;
+  /** `rulesVersions`: those the device reads, from its hello. */
+  submit(device: string, jws: unknown, rulesVersions: readonly number[]): Promise<unknown>;
   state(device: string, proposalId: unknown): Promise<unknown>;
   onDecided(
     listener: (
@@ -138,6 +143,23 @@ export const PROPOSALS_CHANGED_MIN_MS = 1000;
 
 /** 5.10: `auth_expiring` this long before the access token expires. */
 export const AUTH_EXPIRING_MS = 5 * 60 * 1000;
+
+/** The versions a device's hello lists under `key`, each once; not given: [1]. bad_request else. */
+function versionsOf(info: Record<string, unknown>, key: string): readonly number[] {
+  const versions = info[key];
+  if (versions === undefined) return [1];
+  if (
+    !Array.isArray(versions) ||
+    versions.length === 0 ||
+    versions.some((n) => !Number.isSafeInteger(n) || (n as number) < 1)
+  ) {
+    throw new ProtocolError(
+      "bad_request",
+      `device.${key} must be a non-empty list of positive integers`,
+    );
+  }
+  return [...new Set(versions as number[])];
+}
 
 /** Whether a peer's address is this machine's loopback: 127.0.0.1, ::1, 127.0.0.1 IPv4-mapped. */
 export function isLoopbackPeer(address: string): boolean {
@@ -205,12 +227,15 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "join.claim",
   "join.reject",
   "device.withdraw",
+  "confirm_key.reset",
   // A leave changes the device's lines (0035): the new hub's snapshot must have it.
   "device.lines.leave",
+  "invite.decline",
   "name.register",
   "name.unregister",
   "name.hold",
   "name.unhold",
+  "line.describe",
   "sub.add",
   "sub.remove",
   "msg.send",
@@ -306,6 +331,8 @@ export interface DeviceConnection {
   hubSchema: HubSchema | null;
   /** The rules file versions it reads, from its hello (5.10 `rules_versions`; not given: [1]). */
   rulesVersions: readonly number[];
+  /** The envelope versions it reads, from its hello (`envelope_versions`; not given: [1]). */
+  envelopeVersions: readonly number[];
 }
 
 interface Conn extends DeviceConnection {
@@ -613,7 +640,7 @@ export class DeviceServer {
     const moved = this.o.movedEvent?.() ?? null;
     if (moved !== null) {
       this.send(c, moved);
-      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+      this.end(c, "hub_moving", "this hub moved, or has a new certificate: follow hub.moved");
     }
     ws.start(head);
   }
@@ -626,7 +653,7 @@ export class DeviceServer {
     for (const c of [...this.all]) {
       if (c.ended) continue;
       this.send(c, event);
-      this.end(c, "hub_moving", "this hub was handed over: follow hub.moved");
+      this.end(c, "hub_moving", "this hub moved, or has a new certificate: follow hub.moved");
     }
   }
 
@@ -644,6 +671,7 @@ export class DeviceServer {
       expiresAt,
       ready: false,
       rulesVersions: [1],
+      envelopeVersions: [1],
       version: null,
       hubSchema: null,
       ws,
@@ -731,20 +759,9 @@ export class DeviceServer {
         throw new ProtocolError("bad_request", "device must be {version}");
       }
       // The rules file versions it reads (4.15): its rules are given in one of them (sync.pull).
-      const versions = (info as Record<string, unknown>)["rules_versions"];
-      if (versions !== undefined) {
-        if (
-          !Array.isArray(versions) ||
-          versions.length === 0 ||
-          versions.some((n) => !Number.isSafeInteger(n) || (n as number) < 1)
-        ) {
-          throw new ProtocolError(
-            "bad_request",
-            "device.rules_versions must be a non-empty list of positive integers",
-          );
-        }
-        c.rulesVersions = [...new Set(versions as number[])];
-      }
+      c.rulesVersions = versionsOf(info as Record<string, unknown>, "rules_versions");
+      // The envelopes it reads (0042): one from or to a person goes to it only from version 2.
+      c.envelopeVersions = versionsOf(info as Record<string, unknown>, "envelope_versions");
       // The hub's storage version its batolin builds a new hub at (0040): never refused (one not
       // of the form is taken as not said), and the version kept only as printable and short.
       c.hubSchema = parseHubSchema((info as Record<string, unknown>)["hub_schema"]);
@@ -773,11 +790,13 @@ export class DeviceServer {
     let standing: ReturnType<ConnectionAuth["standing"]> | undefined;
     let lines: string[] = [];
     let notices: unknown[] = [];
+    let numbering: string | null = null;
     try {
       standing = this.o.auth?.standing(c.device, { offline: false });
       if (standing !== null && typeof standing !== "string") {
         lines = this.o.control.linesOf(c.device);
         notices = this.o.notices?.noticesFor(c.device) ?? [];
+        numbering = this.o.notices?.numbering() ?? null;
       }
     } catch (err) {
       this.log(`hello of ${c.device} failed: ${String(err)}`);
@@ -797,10 +816,15 @@ export class DeviceServer {
     let link: Downlink | null;
     try {
       link =
-        this.o.relay?.connect(c.device, at, {
-          push: (e) => this.send(c, e),
-          end: (reason) => this.end(c, reason as EndCode, ENDS[reason] ?? reason),
-        }) ?? null;
+        this.o.relay?.connect(
+          c.device,
+          at,
+          {
+            push: (e) => this.send(c, e),
+            end: (reason) => this.end(c, reason as EndCode, ENDS[reason] ?? reason),
+          },
+          c.envelopeVersions,
+        ) ?? null;
     } catch (err) {
       this.log(`connecting the queue of ${c.device} failed: ${String(err)}`);
       this.end(c, "internal", "internal error");
@@ -847,8 +871,10 @@ export class DeviceServer {
       ...(stable === null ? {} : { user: stable }),
       server_time: this.now(),
       limits: { ...LIMITS, inflight_sends: INFLIGHT_SENDS },
+      envelope_versions: ENVELOPE_VERSIONS,
       lines,
       notices,
+      ...(numbering === null ? {} : { notices_id: numbering }),
       ...(hub === null ? {} : { hub }),
     });
     // Its token's timers, auth_expiring among them now that the reply is out.
@@ -1113,7 +1139,7 @@ export class DeviceServer {
       case "auth.renew":
         return this.renew(c, id, f);
       case "proposal.submit":
-        return this.proposals(op).submit(c.device, f["proposal"]);
+        return this.proposals(op).submit(c.device, f["proposal"], c.rulesVersions);
       case "proposal.get":
         return this.proposals(op).state(c.device, f["proposal_id"]);
       case "device.list":
@@ -1133,6 +1159,8 @@ export class DeviceServer {
       case "name.unhold":
         ch().nameUnhold(caller, p);
         return {};
+      case "line.describe":
+        return ch().lineDescribe(caller, p);
       case "sub.add":
         return ch().subAdd(caller, p);
       case "sub.remove":

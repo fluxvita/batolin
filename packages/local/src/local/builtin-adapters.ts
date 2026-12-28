@@ -33,9 +33,10 @@ import { absolutePath } from "./writable.ts";
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
  * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once an account of
- * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive).
+ * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive);
+ * Codex's likewise; OpenCode's once it is enabled, as Antigravity's.
  */
-export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
+export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh", "codex", "opencode"] as const;
 
 /**
  * 4.14 `default_account` of the hosts batolin has a builtin adapter for, known before any hello
@@ -45,6 +46,8 @@ const BUILTIN_DEFAULT_ACCOUNT: Record<string, "implicit" | "explicit"> = {
   "claude-code": "implicit",
   antigravity: "implicit",
   dsh: "explicit",
+  codex: "explicit",
+  opencode: "implicit",
 };
 
 /**
@@ -65,6 +68,14 @@ export function explicitDefault(
 export function openByStatus(host: string, declared?: { open_by_status?: boolean }): boolean {
   return host === "dsh" || declared?.open_by_status === true;
 }
+
+/**
+ * The hosts batolin works with by the sessions it starts alone: their adapters list no environment
+ * on purpose, so that nothing is taken for gone, and have not failed at it. By name, never told from
+ * an empty list: that is what an adapter sends that could read no account of its host as well.
+ */
+const STARTED_ONLY: ReadonlySet<string> = new Set(["codex", "opencode"]);
+export const startedOnly = (host: string): boolean => STARTED_ONLY.has(host);
 
 /**
  * Whether a host's adapter lists only some of its sessions, and is asked for another that joins
@@ -88,8 +99,8 @@ export function runsSeveralSessions(
   return declared !== undefined && runsManySessions(exe, args, declared.host_process);
 }
 
-/** batolin's own adapters for a host with one login, before any has declared itself (4.14). */
-export const BUILTIN_SINGLE: readonly string[] = ["antigravity"];
+/** The hosts of batolin's own adapters with one login, before any has declared itself (4.14). */
+export const BUILTIN_SINGLE: readonly string[] = ["antigravity", "opencode"];
 
 /**
  * Whether `host` has one login (4.14 `accounts: single`): as its adapter declared, else batolin's
@@ -123,6 +134,8 @@ const HOST_COMMANDS: Record<string, string | null> = {
   "claude-code": "claude",
   antigravity: null,
   dsh: "dsh",
+  codex: "codex",
+  opencode: "opencode",
 };
 
 /**
@@ -133,7 +146,23 @@ const HOST_COMMANDS: Record<string, string | null> = {
 export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
   "claude-code": { command: "claude", range: null, installDirs: [] },
   antigravity: { command: "agy", range: null, installDirs: [] },
-  dsh: { command: "dsh", range: DSH_RANGE, installDirs: ["~/.local/share/dsh/bin"] },
+  // A host whose default account a person takes in (4.14 `explicit`): its own is not touched to
+  // read a version. `codex --version` makes tmp/ in its CODEX_HOME (research/codex-probes §8).
+  dsh: {
+    command: "dsh",
+    range: DSH_RANGE,
+    installDirs: ["~/.local/share/dsh/bin"],
+    scratchEnv: "DSH_HOME",
+  },
+  codex: { command: "codex", range: null, installDirs: [], scratchEnv: "CODEX_HOME" },
+  // Not touched for its version either: its directories go by these; which versions a seat may
+  // run is looked at before each batch.
+  opencode: {
+    command: "opencode",
+    range: null,
+    installDirs: ["~/.opencode/bin"],
+    scratchEnv: ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
+  },
 };
 
 /** Why a hello's install_dirs is refused: it differs from the builtin one; null when not. */
@@ -380,6 +409,21 @@ export class BuiltinAdapters {
     return this.o.hosts.includes(host) && this.active(host) && this.o.enabled(host);
   }
 
+  /**
+   * A host whose command was not found is looked for again, and its adapter started if it is there
+   * now: asked for how they stand, so that what is said is so. The first `batolin start` records what
+   * it finds outside PATH (hosts.json) after this process began, and with nothing changed in
+   * config.json the next check could be a minute away.
+   */
+  lookAgain(): void {
+    if (!this.began || this.stopped) return;
+    for (const host of this.o.hosts) {
+      // One turned off since keeps its mark: its program is not looked for, let alone run.
+      const s = this.manages(host) ? this.slots.get(host) : undefined;
+      if (s?.unavailable === true && s.child === null && this.o.available(host)) this.run(host);
+    }
+  }
+
   states(): BuiltinState[] {
     // One still stopping after it was made inactive is listed until it is gone.
     const listed = this.o.hosts.filter((h) => this.active(h) || this.slots.get(h)?.child);
@@ -551,6 +595,12 @@ export class BuiltinAdapters {
     this.o.log(`adapter ${host}: exited (${how}); started again in ${Math.round(wait / 1000)} s`);
     s.timer = this.o.timers.set(() => this.run(host), wait);
   }
+}
+
+/** The command of `host` that was not found, by what its builtin adapter is; null when it was. */
+export function missingCommand(host: string, states: readonly BuiltinState[]): string | null {
+  const its = states.find((s) => s.host === host);
+  return its?.state === "unavailable" ? (HOST_COMMANDS[host] ?? null) : null;
 }
 
 /**

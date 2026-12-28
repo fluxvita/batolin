@@ -15,7 +15,10 @@ export const HOST = "claude-code";
  * daemon: the one whose environment the background sessions get (§12.3).
  */
 export const HOST_PROCESS = {
-  exe: ["claude"],
+  // npm's program is named claude.exe on every system. The official installer's is named by its
+  // version, and starts itself again by that path.
+  exe: ["claude", "claude.exe"],
+  exe_paths: ["claude/versions/*"],
   exclude_args: ["daemon run", "bg-pty-host"],
   resident_args: ["daemon run"],
 } as const;
@@ -103,6 +106,7 @@ export function declaration(
     host: HOST,
     host_process: {
       exe: [...HOST_PROCESS.exe],
+      exe_paths: [...HOST_PROCESS.exe_paths],
       exclude_args: [...HOST_PROCESS.exclude_args],
       resident_args: [...HOST_PROCESS.resident_args],
     },

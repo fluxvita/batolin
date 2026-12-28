@@ -22,13 +22,17 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
-import { formatRetrieved, shortIds } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { formatRetrieved, partOf, shortIds } from "./format.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
+import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { type HeldBy, type UsageLimits, wakes } from "./usage.ts";
 
 /** queue.list's stage values (4.14). `hold` is derived, never stored. */
 export const QUEUE_STAGES = ["queued", "hold", "handed", "unconfirmed", "failed"] as const;
@@ -41,15 +45,21 @@ export type QueueStage = (typeof QUEUE_STAGES)[number];
 export const MSG_GET_ID = "message_id";
 
 const RECENT_DEFAULT = 20;
+/** The most of a body in one part (4.6), in bytes. */
+const PART_BYTES = 64 * 1024;
 const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
+/** log.query, log.follow: the most `types` at once. */
+const LOG_TYPES_MAX = 32;
 /** Room left in a frame for the reply around the listed items. */
 export const FRAME_MARGIN = 64 * 1024;
 /** Rows read at a time when msg.recent scans a line for a pattern. */
 const SCAN_PAGE = 500;
 
 export interface QueriesOptions {
+  /** The markers each seat was given (4.6), Messages' own; absent, its own. */
+  markers?: GivenMarkers;
   store: Store;
   /** The session a connection was identified as (4.2): whose setup events it sees. */
   sessionOf?: SessionOf;
@@ -59,6 +69,8 @@ export interface QueriesOptions {
    */
   frameBytes?: number;
   rules: RulesSource;
+  /** Which limit holds a message back (4.10); absent, none does. */
+  usage?: Pick<UsageLimits, "heldBy">;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
   now?: () => number;
@@ -77,10 +89,12 @@ type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 export class Queries {
   private readonly o: QueriesOptions;
   private readonly now: () => number;
+  private readonly markers: GivenMarkers;
 
   constructor(options: QueriesOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+    this.markers = options.markers ?? new GivenMarkers();
   }
 
   /** How many bytes of listed items a page takes at most: the frame less the reply's own. */
@@ -114,14 +128,23 @@ export class Queries {
     if (as !== "object" && as !== "text") throw bad("as must be object or text");
     const markRead = p["mark_read"] ?? true;
     if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
+    const { offset, max_bytes: maxBytes } = p;
+    const parts = offset !== undefined || maxBytes !== undefined;
+    if (parts && as !== "text") throw bad("offset and max_bytes go with as: text");
+    const from = offset === 0 ? 0 : count(offset, 0, Number.MAX_SAFE_INTEGER, "offset");
+    const most = count(maxBytes, PART_BYTES, PART_BYTES, "max_bytes");
     // A short id (4.6, 0037): a prefix or suffix unique among the messages the caller sees.
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
-      (found) => {
-        const m = this.o.store.getMessage(found);
-        return m !== null && this.sight(caller, m) !== "none";
-      },
+    const seat = caller.kind === "seat" ? caller.name : null;
+    const { line } = caller;
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (found) => {
+          const m = this.o.store.getMessage(found);
+          return m !== null && this.sight(caller, m) !== "none";
+        },
+      ),
     );
     const notFound = new ProtocolError("not_found", `no message ${given}`);
     if (!isCanonicalUlid(id)) throw notFound;
@@ -135,6 +158,10 @@ export class Queries {
         `${message.subject} is another seat's; only its own can read it`,
       );
     }
+    // On a sandboxed seat's own endpoint (4.14); before anything is marked as read.
+    if (ctx.conn.launch !== null && caller.kind === "seat") mayRead(message.subject, caller.name);
+    const part = parts && seen === "full" ? partOf(message, from, most) : undefined;
+    if (part === null) throw bad(`the message ends before offset ${from}`);
     // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
     // not with mark_read false (batolin reply looking up the sender, 4.6).
     if (caller.kind === "seat" && markRead) this.confirm(message, caller.name);
@@ -142,11 +169,16 @@ export class Queries {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
         envelopeOnly: seen === "envelope",
+        ...(part === undefined ? {} : { part }),
         ...shortIds(this.o.store, message.line, caller.kind === "seat" ? caller.name : null),
         ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;
-      return { text };
+      if (seat !== null) {
+        const marked = markersIn(text).map((m) => [m, message.id] as const);
+        this.markers.gave(line, seat, marked);
+      }
+      return part === undefined || part.to === part.of ? { text } : { text, next: part.to };
     }
     return seen === "full" ? message : envelope(message);
   }
@@ -263,6 +295,14 @@ export class Queries {
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
     const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
+    const known = new Map<string, HeldBy | null>();
+    const heldBy = (sender: string) => {
+      const its = known.get(sender);
+      if (its !== undefined) return its;
+      const held = this.o.usage?.heldBy(line, seat, sender) ?? null;
+      known.set(sender, held);
+      return held;
+    };
     return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
@@ -275,7 +315,12 @@ export class Queries {
       const mode = d.modeUsed ?? currentMode(caps, d.ceiling);
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
-      return [{ message: seen === "full" ? message : envelope(message), stage, mode }];
+      const shown = seen === "full" ? message : envelope(message);
+      // Only what would wake the seat now, but for a limit (4.6 item 5).
+      const held = d.stage === "queued" && mode !== null && wakes(mode) ? heldBy(d.sender) : null;
+      if (held === null) return [{ message: shown, stage, mode }];
+      const { limit, max, resets_at } = held;
+      return [{ message: shown, stage, mode, limited_by: limit, max, resets_at }];
     });
   }
 
@@ -303,6 +348,7 @@ export class Queries {
         ...(f.from === undefined ? {} : { from: f.from }),
         ...(f.to === undefined ? {} : { to: f.to }),
         ...(f.seat === undefined ? {} : { seat: f.seat }),
+        ...(f.types === undefined ? {} : { types: f.types }),
         ...(before === undefined ? {} : { before }),
         limit: SCAN_PAGE,
       });
@@ -405,6 +451,8 @@ export class Queries {
     if (parsed.ok) {
       const v = parsed.value;
       if ((v.kind === "seat" || v.kind === "sys_notice") && v.seat !== self) return "foreign";
+      // What seats answer a person is the person's (4.15, 0042).
+      if (v.kind === "person") return "foreign";
     }
     const view = this.o.rules.rules(caller.line);
     if (view.rules === null) return "none";
@@ -473,6 +521,8 @@ export const ENVELOPE_FIELDS = [
   "origin",
   "deliver",
   "urgent",
+  "mark",
+  "also_to",
   "reply_to",
   "sig",
   "redelivered",
@@ -482,6 +532,8 @@ export const ENVELOPE_FIELDS = [
 export function envelope(m: StoredMessage): Partial<StoredMessage> {
   const out: Record<string, unknown> = {};
   for (const k of ENVELOPE_FIELDS) if (m[k] !== undefined) out[k] = m[k];
+  // How many quotes and files, nothing of them: they are seen as the body is (0059).
+  if (m.parts !== undefined) out["parts_count"] = m.parts.length;
   return out as Partial<StoredMessage>;
 }
 
@@ -490,8 +542,15 @@ function logFilter(p: Record<string, unknown>): {
   to?: string;
   seat?: string;
   subject?: string;
+  types?: string[];
 } {
-  const out: { from?: string; to?: string; seat?: string; subject?: string } = {};
+  const out: {
+    from?: string;
+    to?: string;
+    seat?: string;
+    subject?: string;
+    types?: string[];
+  } = {};
   for (const k of ["from", "to"] as const) {
     const v = p[k];
     if (v === undefined) continue;
@@ -510,10 +569,22 @@ function logFilter(p: Record<string, unknown>): {
       throw bad("subject must be a subject or a pattern");
     out.subject = subject;
   }
+  const types = p["types"];
+  if (types !== undefined) {
+    if (
+      !Array.isArray(types) ||
+      types.length === 0 ||
+      types.length > LOG_TYPES_MAX ||
+      !types.every((x) => typeof x === "string" && /^[a-z_]{1,32}$/.test(x))
+    ) {
+      throw bad(`types must be 1 to ${LOG_TYPES_MAX} types of run log events`);
+    }
+    out.types = types as string[];
+  }
   return out;
 }
 
-function count(v: unknown, dflt: number, max: number, name: string): number {
+export function count(v: unknown, dflt: number, max: number, name: string): number {
   if (v === undefined) return dflt;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > max) {
     throw bad(`${name} must be an integer from 1 to ${max}`);

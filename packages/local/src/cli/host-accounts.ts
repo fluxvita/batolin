@@ -7,6 +7,7 @@
 
 import { isAbsolute } from "node:path";
 import { HOST_PROCESS as CLAUDE_PROCESS } from "../adapters/claude-code/declaration.ts";
+import { HOST_PROCESS as CODEX_PROCESS } from "../adapters/codex/declaration.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
 import { type CommandTable, type HostProcess, looksLikeHostProcess } from "../local/proctree.ts";
 import type { EnvReader } from "../local/resident.ts";
@@ -22,6 +23,7 @@ export interface AccountSource {
 export const ACCOUNT_SOURCES: readonly AccountSource[] = [
   { host: "claude-code", hostProcess: CLAUDE_PROCESS, accountEnv: ["CLAUDE_CONFIG_DIR"] },
   { host: "dsh", hostProcess: DSH_PROCESS, accountEnv: ["DSH_HOME"] },
+  { host: "codex", hostProcess: CODEX_PROCESS, accountEnv: ["CODEX_HOME"] },
 ];
 
 /** A host's account variables set in `env` to an absolute path; null when none is. */

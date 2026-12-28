@@ -6,7 +6,8 @@
 // migrated on the way.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS } from "../storage.ts";
+import { quoted } from "../../names.ts";
+import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS, VERSIONS_FLOOR } from "../storage.ts";
 import { LAN_CHAIN } from "./accounts.ts";
 
 export interface HubSchema {
@@ -42,6 +43,15 @@ export function parseHubSchema(v: unknown): HubSchema | null {
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return null;
   }
   return { core: o["core"] as number, lan: o["lan"] as number, relay: o["relay"] as number };
+}
+
+/**
+ * Whether a device whose batolin reports `s` stays out of the lines removed on it when the hub's
+ * storage has gone back (decision 0052, section 4). That came with the storage step a restore
+ * needs, so the step says it, in whichever version both are released. Not said: no.
+ */
+export function keepsRemovedLinesOut(s: HubSchema | null): boolean {
+  return s !== null && s.core > CONTROL_MIGRATIONS.indexOf(VERSIONS_FLOOR);
 }
 
 /** The longest batolin version kept or shown (0040's details; guardrail). */
@@ -109,10 +119,12 @@ function shown(s: HubSchema | null): string {
 /** schema_mismatch for `m` (0040): who to upgrade first, both sides' versions; details `m`. */
 export function mismatchError(m: Mismatch): ProtocolError {
   const side = (s: Side) =>
-    `${s.device_name === null ? "?" : `"${s.device_name}"`} (batolin ${s.version ?? "?"}, hub storage ${shown(s.hub_schema)})`;
+    `${s.device_name === null ? "?" : quoted(s.device_name)} (batolin ${s.version ?? "?"}, hub storage ${shown(s.hub_schema)})`;
+  const names = [m.hub.device_name, m.target.device_name];
+  const which = (u: string) => (names.includes(u) ? quoted(u) : u);
   return new ProtocolError(
     "schema_mismatch",
-    `the hub and the target device keep the hub's data at different versions: upgrade batolin on ${m.upgrade.join(" and ")} first (batolin start); the hub: ${side(m.hub)}; the target: ${side(m.target)}`,
+    `the hub and the target device keep the hub's data at different versions: upgrade batolin on ${m.upgrade.map(which).join(" and ")} first (batolin start); the hub: ${side(m.hub)}; the target: ${side(m.target)}`,
     { details: m },
   );
 }

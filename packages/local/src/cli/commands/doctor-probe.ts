@@ -22,7 +22,10 @@ import { BASE_VARIABLES } from "../../env.ts";
 import { readOwnFile } from "../../files.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { validateConfig } from "../../protocol/config.ts";
+import { yesNoIn } from "../asking.ts";
 import { type CommandContext, EXIT, type OptionValues, UsageError } from "../command.ts";
+import type { Language } from "../words/catalogue.ts";
+import { doctorWords } from "../words/doctor.ts";
 import { formatProblems } from "./rules.ts";
 
 /** The probe's whole budget, in seconds, unless --timeout says otherwise (4.11). */
@@ -60,39 +63,6 @@ export function probeTimeouts(totalMs: number): ProbeTimeouts & { appearMs: numb
   };
 }
 
-/** Asks on the terminal; true for y or yes. */
-async function confirm(ctx: CommandContext): Promise<boolean> {
-  ctx.stderr.write(
-    "doctor --probe starts a test Claude Code session, which uses some of your usage. Continue? [y/N] ",
-  );
-  // Ctrl-C at the prompt is a no.
-  const line = await new Promise<string>((resolve) => {
-    let text = "";
-    const onData = (chunk: Buffer | string) => {
-      text += String(chunk);
-      if (text.includes("\n")) done();
-    };
-    const onAbort = () => {
-      text = "";
-      done();
-    };
-    const done = () => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", done);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      resolve(text);
-    };
-    if (ctx.signal.aborted) return resolve("");
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", done);
-    ctx.signal.addEventListener("abort", onAbort);
-    // One question before may have paused it, and listening alone does not start it again.
-    ctx.stdin.resume();
-  });
-  return /^\s*y(es)?\s*$/i.test(line.split("\n")[0] ?? "");
-}
-
 /** The outcomes of 4.11: passed 0, not_supported 5, step_failed 5, declined 0. */
 type Outcome = "passed" | "not_supported" | "step_failed" | "declined";
 
@@ -121,43 +91,54 @@ interface ProbeReport {
   problems?: unknown[];
 }
 
-function emitReport(ctx: CommandContext, r: ProbeReport): number {
+function emitReport(ctx: CommandContext, language: Language, r: ProbeReport): number {
+  const say = doctorWords(language);
+  const why = r.detail ?? "";
+  const version = r.host_version;
   ctx.emit(r, () => {
-    const v = r.host_version === null ? "" : ` on Claude Code ${r.host_version}`;
     const head =
-      r.outcome === "passed"
-        ? `probe passed${v}: "priority":"later" waits for the end of the turn; recorded`
-        : r.outcome === "not_supported"
-          ? `probe${v}: "priority":"later" does not wait for the end of the turn (${r.detail}); nothing recorded`
-          : r.outcome === "declined"
-            ? "probe not run"
-            : `probe failed at ${r.step}${v}: ${r.detail}; nothing recorded`;
+      r.outcome === "declined"
+        ? say("probe_not_run")
+        : r.outcome === "passed"
+          ? say("probe_passed", { version: String(version) })
+          : r.outcome === "not_supported"
+            ? say("probe_not_supported", { version: String(version), why })
+            : version === null
+              ? say("probe_failed", { step: String(r.step), why })
+              : say("probe_failed_on", { step: String(r.step), version, why });
     return [
       head,
-      ...(r.cleaned_up_earlier ?? []).map((n) => `removed a session an earlier probe left: ${n}`),
-      ...r.warnings.map((w) => `warning: ${w}`),
+      ...(r.cleaned_up_earlier ?? []).map((name) => say("probe_removed", { name })),
+      ...r.warnings.map((text) => say("warning", { text })),
     ].join("\n");
   });
   return r.outcome === "passed" || r.outcome === "declined" ? EXIT.ok : EXIT.problems;
 }
 
 /** Runs `doctor --probe`; resolves the exit code. */
-export async function doctorProbe(ctx: CommandContext, values: OptionValues): Promise<number> {
+export async function doctorProbe(
+  ctx: CommandContext,
+  values: OptionValues,
+  /** What is asked and refused is said by standard error, what came of it by the other. */
+  { asks, tells }: { asks: Language; tells: Language },
+): Promise<number> {
+  const say = doctorWords(asks);
+  const told = doctorWords(tells);
   let totalMs = PROBE_TIMEOUT_SECONDS * 1000;
   if (values["timeout"] !== undefined) {
     const s = String(values["timeout"]);
-    if (!/^[1-9]\d*$/.test(s)) throw new UsageError("--timeout takes a whole number of seconds");
+    if (!/^[1-9]\d*$/.test(s)) throw new UsageError(say("probe_timeout"));
     totalMs = Number(s) * 1000;
   }
   const report = (r: Partial<ProbeReport> & Pick<ProbeReport, "outcome">) =>
-    emitReport(ctx, { recorded: false, host_version: null, step: null, warnings: [], ...r });
+    emitReport(ctx, tells, { recorded: false, host_version: null, step: null, warnings: [], ...r });
   const failed = (step: Step, detail: string, more: Partial<ProbeReport> = {}) =>
     report({ outcome: "step_failed", step, detail, ...more });
 
   const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
   if (values["yes"] !== true) {
-    if (!interactive) throw new UsageError("--probe needs --yes when not run in a terminal");
-    if (!(await confirm(ctx))) return report({ outcome: "declined" });
+    if (!interactive) throw new UsageError(say("probe_yes"));
+    if (!(await yesNoIn(asks)(ctx, say("probe_ask")))) return report({ outcome: "declined" });
   }
 
   // Operators only (4.13): the local process identifies the caller.
@@ -203,13 +184,13 @@ export async function doctorProbe(ctx: CommandContext, values: OptionValues): Pr
     /** Why the probe must stop before its next step, or null. */
     const stop = () =>
       ctx.signal.aborted
-        ? "interrupted"
+        ? told("probe_interrupted")
         : now() >= deadline
-          ? "the probe's time limit passed"
+          ? told("probe_out_of_time")
           : null;
 
     const version = await host.version(env).catch(() => null);
-    if (version === null) return failed("version", "cannot read the Claude Code version");
+    if (version === null) return failed("version", told("probe_no_version"));
     const afterVersion = stop();
     if (afterVersion !== null) return failed("version", afterVersion, { host_version: version });
 
@@ -249,7 +230,7 @@ export async function doctorProbe(ctx: CommandContext, values: OptionValues): Pr
     // leftovers are swept next time (4.11).
     if (!result.ok && result.warning !== undefined) warnings.push(result.warning);
     if (result.cleanup !== null && !result.cleanup.ok) {
-      warnings.push(`the test session was not cleaned up: ${result.cleanup.detail}`);
+      warnings.push(told("probe_not_cleaned", { why: result.cleanup.detail }));
     }
     // A comparison that passed but could not be written down changed nothing: the record step
     // failed (4.11), so passed always means recorded.
@@ -257,7 +238,7 @@ export async function doctorProbe(ctx: CommandContext, values: OptionValues): Pr
       try {
         recordLaterVersion(home, version, new Date(now()));
       } catch (error) {
-        return failed("record", `the version could not be recorded: ${(error as Error).message}`, {
+        return failed("record", told("probe_not_recorded", { why: (error as Error).message }), {
           host_version: version,
           warnings,
           cleaned_up_earlier: leftovers,

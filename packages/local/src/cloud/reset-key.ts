@@ -11,7 +11,8 @@
 import { RequestError } from "../client.ts";
 import { retireConfirmKey } from "../confirm-key.ts";
 import { readDeviceKey, replaceDeviceKey } from "../device-key.ts";
-import { type CloudFile, readCloudFile, removeCloudFile } from "./cloud-file.ts";
+import { type CloudFile, removeCloudFile } from "./cloud-file.ts";
+import { theRegistration } from "./registrations.ts";
 
 /** The cloud connection as local.status gives it (4.14 `cloud`). */
 export interface CloudStatus {
@@ -62,7 +63,8 @@ export interface Reset {
  * throws; nothing is changed then.
  */
 export async function resetKey(o: ResetOptions): Promise<Reset> {
-  const cloud = readCloudFile(o.home);
+  // Its own files alone: another registration keeps its key (0043).
+  const { dir, cloud } = theRegistration(o.home);
   if (cloud.kind === "unusable") {
     throw new RequestError({
       code: "bad_request",
@@ -80,7 +82,7 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
     mode = file.mode ?? "cloud";
     // Revoked: no proposal can be made with its key any more; this is the way out (5.10). Only
     // when it is this device as it stands: this cloud, the id cloud.json names, the key here.
-    const current = readDeviceKey(o.home);
+    const current = readDeviceKey(dir);
     const revoked =
       current.kind === "present" &&
       current.key.thumbprint === file.device_id &&
@@ -89,14 +91,14 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
       o.cloud.origin === file.origin &&
       o.cloud.device_id === file.device_id;
     old = revoked ? "revoked_already" : await o.revoke(file);
-    removeCloudFile(o.home);
+    removeCloudFile(dir);
   }
-  const before = readDeviceKey(o.home);
-  const key = replaceDeviceKey(o.home);
+  const before = readDeviceKey(dir);
+  const key = replaceDeviceKey(dir);
   // The confirm key goes with the old device (5.11): revoking the device voids it on the hub,
   // and a public key is registered only once, so it could never be registered again. Retired
   // (renamed, kept): the next join makes a new one under a new passphrase.
-  const retired = retireConfirmKey(o.home);
+  const retired = retireConfirmKey(dir);
   return {
     device_id: key.thumbprint,
     previous: before.kind === "present" ? before.key.thumbprint : null,

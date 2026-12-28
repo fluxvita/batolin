@@ -4,11 +4,20 @@
 // changes show only in the full texts). Privileges are read broadly, "changed means listed":
 // any change to devices, sources, star, manage or seats; names gaining an entry or losing the
 // key; a limit above what was in effect (an absent one at its initial value) or a limit removed;
-// any change to grants (by user) or open (by entry), each with the users it is about.
+// any change to grants (by user), or an entry of open added, each with the users it is about.
+// Entries of open add up (4.15): one that is only taken out leaves fewer seats that can be reached,
+// and is with the rest; where another is added between the same two, it is a change, both listed.
 // Pure: no database, no HTML.
 
 import { INITIAL_LIMITS, type LimitName } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "./jcs.ts";
+
+export type ChangeKind =
+  | ("bound" | "unbound" | "rebound" | "key_changed")
+  | ("grant_added" | "grant_removed" | "grant_changed" | "opening_added" | "opening_removed")
+  | ("names_removed" | "names_widened" | "names_narrowed")
+  | ("limit_written" | "limit_removed" | "limit_raised" | "limit_lowered")
+  | ("subscriptions_changed" | "version_changed");
 
 /** One change: which part of the rules, and the values before and after (undefined: absent). */
 export interface RulesChange {
@@ -17,7 +26,11 @@ export interface RulesChange {
   device?: string;
   /** For grants and open: the users it is about, by stable identifier; null is the owner. */
   users?: (string | null)[];
-  /** Said in words for the page: what kind of change it is. */
+  /** What kind of change it is, for a page that says it in its reader's language. */
+  change: ChangeKind;
+  /** For limits: which one. */
+  limit?: LimitName;
+  /** The same said in English words. */
   what: string;
   before: unknown;
   after: unknown;
@@ -67,18 +80,24 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
     const b = was.get(device);
     const a = is.get(device);
     if (same(b, a)) continue;
-    const what =
+    const [change, what]: [ChangeKind, string] =
       b === undefined
-        ? "names bound to a device"
+        ? ["bound", "names bound to a device"]
         : a === undefined
-          ? "a binding removed"
-          : "a device's names changed";
-    raising.push({ key: "devices", device, what, before: b, after: a });
+          ? ["unbound", "a binding removed"]
+          : ["rebound", "a device's names changed"];
+    raising.push({ key: "devices", device, change, what, before: b, after: a });
   }
 
   for (const key of ["sources", "star", "manage", "seats"]) {
     if (!same(before[key], after[key])) {
-      raising.push({ key, what: `${key} changed`, before: before[key], after: after[key] });
+      raising.push({
+        key,
+        change: "key_changed",
+        what: `${key} changed`,
+        before: before[key],
+        after: after[key],
+      });
     }
   }
 
@@ -91,9 +110,13 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
     const b = gb.get(user);
     const a = ga.get(user);
     if (same(b, a)) continue;
-    const what =
-      b === undefined ? "a grant added" : a === undefined ? "a grant removed" : "a grant changed";
-    raising.push({ key: "grants", users: [user], what, before: b, after: a });
+    const [change, what]: [ChangeKind, string] =
+      b === undefined
+        ? ["grant_added", "a grant added"]
+        : a === undefined
+          ? ["grant_removed", "a grant removed"]
+          : ["grant_changed", "a grant changed"];
+    raising.push({ key: "grants", users: [user], change, what, before: b, after: a });
   }
 
   // open: as a set of entries, each one added or removed.
@@ -101,27 +124,29 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   const ob = (before["open"] as Opening[] | undefined) ?? [];
   const oa = (after["open"] as Opening[] | undefined) ?? [];
   const sides = (o: Opening) => [o.from.user ?? null, o.to.user ?? null];
+  const opened = oa.filter((o) => !ob.some((x) => same(x, o)));
   for (const o of ob) {
     if (!oa.some((x) => same(x, o))) {
-      raising.push({
+      const changed = opened.some((x) => same(sides(x), sides(o)));
+      (changed ? raising : other).push({
         key: "open",
         users: sides(o),
+        change: "opening_removed",
         what: "an opening removed",
         before: o,
         after: undefined,
       });
     }
   }
-  for (const o of oa) {
-    if (!ob.some((x) => same(x, o))) {
-      raising.push({
-        key: "open",
-        users: sides(o),
-        what: "an opening added",
-        before: undefined,
-        after: o,
-      });
-    }
+  for (const o of opened) {
+    raising.push({
+      key: "open",
+      users: sides(o),
+      change: "opening_added",
+      what: "an opening added",
+      before: undefined,
+      after: o,
+    });
   }
 
   // names: a new entry, or the key gone (any name again), may let more in.
@@ -136,6 +161,7 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
     const raises = (nb !== undefined && na === undefined) || added;
     (raises ? raising : other).push({
       key: "names",
+      change: na === undefined ? "names_removed" : raises ? "names_widened" : "names_narrowed",
       what:
         na === undefined
           ? "names removed: any name may be used"
@@ -159,6 +185,8 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
       // Written now at the value that was in effect anyway: nothing changes but the text.
       other.push({
         key: "limits",
+        change: "limit_written",
+        limit: k,
         what: `limits.${k} written at its effective value`,
         before: b,
         after: a,
@@ -168,6 +196,8 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
     const raises = a === undefined || a > inEffect;
     (raises ? raising : other).push({
       key: "limits",
+      change: a === undefined ? "limit_removed" : raises ? "limit_raised" : "limit_lowered",
+      limit: k,
       what:
         a === undefined
           ? `limits.${k} removed: back to ${INITIAL_LIMITS[k]}`
@@ -180,6 +210,7 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   if (!same(before["subscriptions"], after["subscriptions"])) {
     other.push({
       key: "subscriptions",
+      change: "subscriptions_changed",
       what: "static subscriptions changed",
       before: before["subscriptions"],
       after: after["subscriptions"],
@@ -188,6 +219,7 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   if (!same(before["version"], after["version"])) {
     other.push({
       key: "version",
+      change: "version_changed",
       what: "version changed",
       before: before["version"],
       after: after["version"],

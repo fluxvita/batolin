@@ -5,6 +5,8 @@
 //
 // The choices settled for the launcher are each in one place below, under "the choices settled".
 
+import { type Digest, envEntries } from "./start-env.ts";
+
 // ---- inputs ----
 
 export type Run = "always" | "on_message" | "manual";
@@ -24,19 +26,17 @@ export interface StartLike {
 /**
  * The fingerprint of a declared seat's start: whether the start "changed since the last launch"
  * (4.8): the host kind and the declared fields, env_pass by name; the values env_pass takes
- * from the local process are not part of it (they follow the local process's environment).
+ * from the local process are not part of it (they follow the local process's environment). Of
+ * env's values the digests (start-env.ts): it is kept, and they may be keys.
  */
-export function startFingerprint(kind: string, start: StartLike): string {
-  const env = Object.keys(start.env)
-    .sort()
-    .map((k) => [k, start.env[k]]);
+export function startFingerprint(kind: string, start: StartLike, digest: Digest): string {
   return JSON.stringify([
     kind,
     start.argv,
     start.cwd,
     start.permission_mode,
     start.prompt,
-    env,
+    envEntries(start.env, digest),
     [...start.env_pass].sort(),
     [...start.requires],
   ]);
@@ -86,6 +86,14 @@ export interface Current {
   perBatch?: boolean;
   /** Ours, and in an account not taken in (4.8): ended once idle, whatever the seat's run. */
   notTakenIn?: AccountNotTakenIn | null;
+  /** Ours, and started where its sandbox could write batolin's own (4.8): ended once idle. */
+  covers?: StartFailure | null;
+  /**
+   * Ours, of a per_batch host, and the environment it was started with can no longer be put
+   * together: its values were not kept, and what is declared now has others (4.11). No batch of it
+   * can run any more: ended, and the next one begins anew.
+   */
+  envGone?: boolean;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -188,6 +196,8 @@ export interface PlanInput {
   hostSettingsInvalid: (kind: string) => boolean;
   /** The account a declared seat would start in, when it has to be taken in first (4.8). */
   notTakenIn?: (line: string, seat: string) => AccountNotTakenIn | null;
+  /** Why a declared seat may not start: its sandbox could write batolin's own (4.8). */
+  covers?: (line: string, seat: string) => StartFailure | null;
   /** Whether a path in `start.requires` exists (4.8). */
   exists: (path: string) => boolean;
   /**
@@ -195,6 +205,8 @@ export interface PlanInput {
    * seat stays stopped with the reason, and it does not count towards its backoff.
    */
   hostReady: (kind: string) => boolean;
+  /** The command of this host that was not found, which is why no adapter of it is online. */
+  programMissing?: (kind: string) => string | null;
   /**
    * A declared seat on a line on the cloud that the control plane has not registered for this
    * device yet (5.0): not started until it is.
@@ -222,10 +234,11 @@ export type Reason =
   | { code: "host_settings_invalid"; kind: string }
   | { code: "paused" }
   | { code: "waiting_for_message" }
-  | { code: "backoff"; until: number; restarts: number }
+  /** With its last launch's failure, when that is why. */
+  | ({ code: "backoff"; until: number; restarts: number } & Partial<StartFailure>)
   /** The session it is to go on in is open elsewhere (4.8): waited for, no new one started. */
   | { code: "waiting_for_session"; session_id: string; since: number; next_at: number }
-  | { code: "too_many_restarts"; restarts: number; window_ms: number }
+  | ({ code: "too_many_restarts"; restarts: number; window_ms: number } & Partial<StartFailure>)
   | { code: "requires_missing"; path: string }
   /**
    * The host refused to start until a person accepts its trust prompt in the working directory
@@ -238,7 +251,7 @@ export type Reason =
    */
   | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
-  | { code: "no_adapter"; kind: string }
+  | { code: "no_adapter"; kind: string; command?: string }
   | { code: "limit_instances"; max: number }
   /** Its wildcard seat has max_running instances already (4.8). */
   | { code: "limit_running"; prefix: string; max: number }
@@ -476,6 +489,31 @@ export function plan(input: PlanInput): Plan {
       } else report(seat, { code: "stop_when_idle" });
       continue;
     }
+    const covers = cur.ours && cur.phase === "running" ? (cur.covers ?? null) : null;
+    if (covers !== null) {
+      if (cur.idle || (cur.perBatch === true && !input.hostReady(seat.spec.kind))) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "start_failed", retry: "none", ...covers },
+        });
+      } else report(seat, { code: "stop_when_idle" });
+      continue;
+    }
+    if (cur.ours && cur.phase === "running" && cur.envGone === true) {
+      if (cur.idle || !input.hostReady(seat.spec.kind)) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "start_changed" },
+        });
+      } else report(seat, { code: "start_changed" });
+      continue;
+    }
     // Run became manual: it runs on, and is not started again once it ends (4.8).
     if (seat.spec.run === "manual") continue;
     if (
@@ -505,6 +543,15 @@ export function plan(input: PlanInput): Plan {
   for (const seat of input.seats) {
     if (seat.current !== null || seat.spec === null) continue;
     if (seat.control.failed !== null) continue;
+    // Where it would start its sandbox could write batolin's own (4.8). Said whether it is wanted
+    // or not, not only once a message waits for it; judged at each plan, so that another working
+    // directory in the configuration is enough.
+    const covers =
+      seat.spec.run === "manual" ? null : (input.covers?.(seat.line, seat.name) ?? null);
+    if (covers !== null) {
+      report(seat, { code: "start_failed", retry: "none", ...covers });
+      continue;
+    }
     // Waiting for the previous session to stop, to resume it (4.14 as of !245): not a restart.
     if (seat.stoppingPrevious === true) {
       report(seat, { code: "stopping_previous" });
@@ -568,6 +615,7 @@ export function plan(input: PlanInput): Plan {
             code: "too_many_restarts",
             restarts: recent.length,
             window_ms: BACKOFF.windowMs,
+            ...seat.history.startFailed,
           },
         });
         continue;
@@ -576,7 +624,8 @@ export function plan(input: PlanInput): Plan {
       const delay = Math.min(BACKOFF.initialMs * 2 ** recent.length, BACKOFF.maxMs);
       const until = (seat.history.lastExit?.at ?? now) + delay;
       if (now < until) {
-        report(seat, { code: "backoff", until, restarts: recent.length });
+        const failure = seat.history.startFailed;
+        report(seat, { code: "backoff", until, restarts: recent.length, ...failure });
         later(until);
         continue;
       }
@@ -592,7 +641,9 @@ export function plan(input: PlanInput): Plan {
       continue;
     }
     if (!input.hostReady(seat.spec.kind)) {
-      report(seat, { code: "no_adapter", kind: seat.spec.kind });
+      const { kind } = seat.spec;
+      const command = input.programMissing?.(kind) ?? null;
+      report(seat, { code: "no_adapter", kind, ...(command === null ? {} : { command }) });
       continue;
     }
     candidates.push({ seat, restart: w.restart });

@@ -12,6 +12,8 @@ export const LINE_AVAILABLE = "line.available";
 export interface AvailableLine {
   line: string;
   view: "owner" | "collaborator";
+  /** On another person's line: this user's prefix there. */
+  prefix?: string;
 }
 
 export class LinesAvailable implements LanOps {
@@ -28,13 +30,15 @@ export class LinesAvailable implements LanOps {
     }
     return this.db
       .prepare(
-        `SELECT name AS line, 'owner' AS view FROM lines WHERE owner = ?1
+        `SELECT name AS line, 'owner' AS view, NULL AS prefix FROM lines WHERE owner = ?1
          UNION ALL
-         SELECT line, 'collaborator' FROM collaborators c JOIN lines l ON l.name = c.line
+         SELECT line, 'collaborator', c.prefix FROM collaborators c JOIN lines l ON l.name = c.line
            WHERE c.user_id = ?1 AND l.owner <> ?1
          ORDER BY line`,
       )
       .all(c.user)
-      .map((r) => ({ ...r })) as unknown as AvailableLine[];
+      .map(({ prefix, ...r }) =>
+        prefix === null ? r : { ...r, prefix },
+      ) as unknown as AvailableLine[];
   }
 }

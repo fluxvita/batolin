@@ -724,6 +724,67 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
     r.sync.clear();
     assert.deepEqual(r.cache.joined(), []);
   });
+
+  // Fails if what this computer does by itself with its lines passes for the word of a cloud it has
+  // not heard yet: who is on the others is not known until that says which it has here (#989), at
+  // hello or later. The one that is held back is not either, for leaving.json cannot be read.
+  it("another cloud: its lines not known until it says; not by a line left here", async (t) => {
+    const r = rig(t);
+    const unheard = () => ["a", "b"].map((l) => r.cache.isUnheard(l));
+    for (const l of ["a", "b"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    r.sync.claim("https://a.example", "dev-1");
+    await r.sync.connected(r.cloud, { lines: ["a", "b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    r.sync.claim("https://b.example", "dev-1");
+    assert.deepEqual(unheard(), [true, true]);
+    await r.sync.leave("a");
+    r.sync.gone("a");
+    assert.deepEqual(unheard(), [true, true], "left here: the cloud has said nothing");
+    r.sync.event({ event: "lines.changed", lines: "not a list" });
+    assert.deepEqual(unheard(), [true, true], "nor has it by what cannot be read");
+    r.sync.event({ event: "lines.changed", lines: ["b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    r.sync.claim("https://c.example", "dev-1");
+    assert.deepEqual(unheard(), [false, true], "a was not on the one before");
+    await r.sync.connected(r.cloud, { lines: ["b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    // leaving.json cannot be read: b, which it names, is not taken part in for now, and others may be
+    // on it.
+    r.sync.claim("https://d.example", "dev-1");
+    const held = new CloudSync({
+      ...{ lines: r.cache, timers: r.clock.timers, log: () => {} },
+      leaving: { lines: () => [], problem: () => "not JSON", send: async () => {} },
+    });
+    await held.connected(r.cloud, { lines: ["b"] });
+    assert.deepEqual([r.cache.joined(), unheard()], [[], [false, true]]);
+  });
+
+  // Fails if a LAN hub at another address (handed over, restored) is taken for another cloud; if
+  // the cache an earlier batolin kept under the hub's address is forgotten at the update; or if
+  // another network at the same address, or this device made anew, finds the cache there.
+  it("claim: a LAN hub is known by its network, not its address", async (t) => {
+    const r = rig(t);
+    for (const l of ["ops", "left"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    const [a, b] = ["https://192.0.2.7:7443", "https://192.0.2.8:7443"];
+    r.sync.claim(a, "dev-1");
+    await r.sync.connected(r.cloud, { lines: ["ops", "left"] });
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.claim("lan:N", "dev-1", a);
+    assert.deepEqual(r.cache.joined(), ["ops"], "kept by an earlier batolin");
+    r.sync.claim("lan:N", "dev-1", b);
+    assert.deepEqual(r.cache.joined(), ["ops"], "moved");
+    // Else the hub's word that it was removed, which may come after the move, is not known for it.
+    assert.equal(r.store.lineRemovals.formerVersion("left"), 1, "what a line left before was");
+    r.sync.claim("lan:M", "dev-1", b);
+    assert.deepEqual(r.cache.joined(), [], "another network at the same address");
+    await r.sync.connected(r.cloud, { lines: ["ops"] });
+    r.sync.claim("lan:M", "dev-2", b);
+    assert.deepEqual(r.cache.joined(), [], "another device");
+  });
 });
 
 // Fails if the time the rules in effect were adopted moves when only the version does (a name
@@ -962,7 +1023,7 @@ test("collaborators: names without their device; version 3 taken, 4 not", async 
   assert.deepEqual(JSON.parse(taken?.goodRulesText ?? "null"), view);
   r.cloud.lines.set("ops", {
     version: 3,
-    rules: { version: 4 },
+    rules: { version: 5 },
     names: [mine],
     subscriptions: [],
     ...parties,
@@ -970,7 +1031,7 @@ test("collaborators: names without their device; version 3 taken, 4 not", async 
   await r.sync.pull("ops");
   const after = r.cache.get("ops");
   assert.equal(after?.version, 3);
-  assert.match(after?.rulesProblem ?? "", /version 4 is not supported/);
+  assert.match(after?.rulesProblem ?? "", /version 5 is not supported/);
   assert.deepEqual(JSON.parse(after?.goodRulesText ?? "null"), view);
 });
 

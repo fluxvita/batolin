@@ -13,6 +13,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { localStop, localStopHooks } from "../src/cli/commands/local.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { localTime } from "../src/cli/person-time.ts";
 import { BUILTIN_SESSION_VARIABLES } from "../src/env.ts";
 import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
@@ -137,7 +138,18 @@ describe("batolin local status", () => {
         resident_processes: [],
         paused_accounts: [],
         joins_refused: [],
+        ending_lines: [],
+        left_lines: [],
+        notices: { waiting: 0, rev: 0 },
+        not_delivered: { count: 0, messages: [] },
+        undeclared_seats: [],
+        old_values: null,
+        for_you: { unread: 0, questions: 0 },
+        invites: [],
+        openings: [],
+        stopped_removals: [],
         unclaimed_names: [],
+        host_plugins: [],
         // No wildcard seat in the configuration (4.8).
         wildcard_seats: [],
         remote_wildcard_seats: [],
@@ -158,7 +170,13 @@ describe("batolin local status", () => {
           skew_ms: null,
           mode: null,
           last_connected_at: null,
+          not_followed: null,
+          hub_waiting: false,
+          other_hubs: [],
+          hub_followed: null,
           user_reset_at: null,
+          hub_went_back_at: null,
+          hub_superseded_at: null,
           remote_follow_dropped: [],
           lines: [],
           leaving_problem: null,
@@ -172,7 +190,7 @@ describe("batolin local status", () => {
     const text = await run(["local", "status"], env);
     assert.equal(
       text.stdout,
-      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${s.started_at}\ncloud: not joined\n`,
+      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${localTime(s.started_at)}\ncloud: not joined\n`,
     );
     const none = idle(t);
     const r = await run(["local", "status"], none);
@@ -377,6 +395,7 @@ describe("batolin seat unregister", () => {
     assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
     assert.deepEqual(JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout), {
       taken_by: null,
+      session: null,
     });
     const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
     assert.equal(unknown.code, EXIT.error);

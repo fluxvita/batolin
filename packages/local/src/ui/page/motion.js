@@ -11,6 +11,14 @@ const surfaceHideTimers = new WeakMap();
 /** @type {WeakMap<HTMLElement, number>} */
 const surfaceShowRafs = new WeakMap();
 
+/** @param {HTMLElement | null} node */
+function cancelElementAnimations(node) {
+  if (node === null || typeof node.getAnimations !== "function") return;
+  for (const anim of node.getAnimations()) {
+    if (typeof anim?.cancel === "function") anim.cancel();
+  }
+}
+
 /**
  * Smoothly opens an animated overlay surface + optional backdrop.
  * @param {HTMLElement} surface
@@ -28,6 +36,8 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
     cancelAnimationFrame(prevRaf);
     surfaceShowRafs.delete(surface);
   }
+  cancelElementAnimations(surface);
+  cancelElementAnimations(backdrop);
   const wasHidden = surface.hidden;
   if (backdrop !== null) backdrop.hidden = false;
   surface.hidden = false;
@@ -37,8 +47,10 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
     backdrop?.classList.remove("is-open");
     const rafId = requestAnimationFrame(() => {
       surfaceShowRafs.delete(surface);
-      surface.classList.add("is-open");
-      backdrop?.classList.add("is-open");
+      if (!surface.hidden) {
+        surface.classList.add("is-open");
+        backdrop?.classList.add("is-open");
+      }
     });
     surfaceShowRafs.set(surface, rafId);
   } else {
@@ -54,12 +66,14 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
  * @param {{ immediate?: boolean, onDepthSync?: () => void }} [opts]
  */
 export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
-  opts.onDepthSync?.();
   const prevRaf = surfaceShowRafs.get(surface);
   if (prevRaf !== undefined) {
     cancelAnimationFrame(prevRaf);
     surfaceShowRafs.delete(surface);
   }
+  cancelElementAnimations(surface);
+  cancelElementAnimations(backdrop);
+  opts.onDepthSync?.();
   if (surface.hidden) return;
   surface.classList.remove("is-open");
   backdrop?.classList.remove("is-open");
@@ -83,15 +97,38 @@ export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
 }
 
 /**
- * Slides any segmented pill slider cleanly beneath its active button (transform-immune layout metrics).
+ * The groups whose ground is kept in place: what is to be under it, by the ground.
+ * @type {WeakMap<HTMLElement, { activeSelector: string, extraClass: string }>}
+ */
+const grounds = new WeakMap();
+
+/**
+ * Puts the ground of a group of buttons under the chosen one, and keeps it there when the group is
+ * shown only later or its size changes.
  * @param {string} sliderId
  * @param {string} activeSelector
  * @param {string} [extraClass]
  */
 export function updateSegmentedSlider(sliderId, activeSelector, extraClass = "") {
   const slider = document.getElementById(sliderId);
+  if (slider === null) return;
+  const watched = grounds.has(slider);
+  grounds.set(slider, { activeSelector, extraClass });
+  placeGround(slider, sliderId);
+  const group = slider.parentElement;
+  if (watched || group === null || typeof ResizeObserver !== "function") return;
+  const ro = new ResizeObserver(() => placeGround(slider, sliderId));
+  // The buttons too: one may get another width in a group that keeps its own.
+  for (const x of [group, ...group.children]) if (x !== slider) ro.observe(x);
+}
+
+/** @param {HTMLElement} slider @param {string} sliderId */
+function placeGround(slider, sliderId) {
+  const chosen = grounds.get(slider);
+  if (chosen === undefined) return;
+  const { activeSelector, extraClass } = chosen;
   const active = document.querySelector(activeSelector);
-  if (slider === null || !(active instanceof HTMLElement)) return;
+  if (!(active instanceof HTMLElement)) return;
   const w = active.offsetWidth;
   if (w <= 0) {
     slider.style.opacity = "0";
@@ -167,6 +204,7 @@ export function morphButtonInPlace(btn, nextNodes, opts = {}) {
  * @param {boolean} [reverse]
  */
 export function morphSurfaceWithTrigger(triggerEl, surface, reverse = false) {
+  cancelElementAnimations(surface);
   if (prefersReducedMotion() || triggerEl === null || typeof surface.animate !== "function") return;
   const from = triggerEl.getBoundingClientRect();
   const to = surface.getBoundingClientRect();

@@ -59,6 +59,7 @@ describe("the reply-written callback (connections)", () => {
     const sb = new Sandbox(t);
     const outcomes: boolean[] = [];
     const big = "x".repeat(8 * 1024 * 1024);
+    let late: (() => void) | null = null;
     const local = inProcessWithStore(t, sb, {
       requests: [
         ["test.small", () => new Written({ n: 1 }, (ok) => outcomes.push(ok))],
@@ -66,7 +67,9 @@ describe("the reply-written callback (connections)", () => {
         [
           "test.late",
           async () => {
-            await sleep(300);
+            await new Promise<void>((r) => {
+              late = r;
+            });
             return new Written({ late: true }, (ok) => outcomes.push(ok));
           },
         ],
@@ -89,11 +92,15 @@ describe("the reply-written callback (connections)", () => {
     await until(() => outcomes.length === 2, 5000);
     assert.deepEqual(outcomes, [true, false]);
     // The connection gone before the handler even returned.
+    const { conns } = (local as unknown as { net: { conns: Set<unknown> } }).net;
+    const before = conns.size;
     const gone = await sb.raw();
     await gone.helloReply();
     gone.write(`${JSON.stringify({ id: "l", op: "test.late" })}\n`);
-    await sleep(50);
+    await until(() => late !== null);
     gone.close();
+    await until(() => conns.size === before);
+    (late as (() => void) | null)?.();
     await until(() => outcomes.length === 3, 5000);
     assert.deepEqual(outcomes, [true, false, false]);
   });
@@ -618,7 +625,7 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
     ).net.conns;
     const listeners = () => Math.max(...[...conns].map((c) => c.socket.listenerCount("close")));
     assert.ok(listeners() <= 2, `close listeners: ${listeners()}`);
-    const waitingB = take(b, { at: "idle", wait_ms: 5000 });
+    const waitingB = take(b, { at: "idle", wait_ms: 60_000 });
     await sleep(100);
     a.close();
     await sleep(100);
@@ -626,7 +633,7 @@ describe("waits, idle limits, acks across lines, and batching cost", () => {
     ok(await orch.request("msg.publish", { subject: "seat.dev", body: "wake" }));
     const r = await waitingB;
     assert.equal(r.batches.length, 1);
-    assert.ok(Date.now() - started < 1000, "woken, not timed out");
+    assert.ok(Date.now() - started < 10_000, "woken, not timed out");
   });
 
   // Fails if a take whose connection closes while it waits keeps its waiter.
@@ -913,6 +920,23 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     assert.equal(r.wakes.length, 2);
   });
 
+  // Fails if the marker a pushed message went out with is not known for its seat's afterwards (4.6: a
+  // session gives it for the id).
+  it("a pushed message's marker is kept for its seat", async (t) => {
+    const texts: string[] = [];
+    const r = await rig(t, (_l, _s, b) => {
+      texts.push(b.text);
+      return Promise.resolve(true);
+    });
+    const id = await r.send("x", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => stageOf(r.w.store, id, "dev") === "handed");
+    const marker = /^<<< ([0-9a-f]{8})$/m.exec(texts[0] ?? "")?.[1] ?? "";
+    const { markers } = r.w.local.messages as NonNullable<typeof r.w.local.messages>;
+    assert.equal(markers.messageOf("default", "dev", marker), id);
+    assert.equal(markers.messageOf("default", "orch", marker), null);
+  });
+
   // Fails if a batch the socket took, for an instance replaced meanwhile, goes back to the queue
   // (pushed again to the new instance: both sessions get it) or stays handed awaiting an ack
   // that cannot come: handed, then unconfirmed at once (4.14).
@@ -1025,6 +1049,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       const w = await world(t, { version: 1, sources: GH });
       const dev = await w.seat("dev", caps);
       const [orch, gh] = [await w.seat("orch"), await w.source("gh")];
+      const operator = await w.open();
       ok(await dev.request("sub.add", { subject: "t.gh.>" }));
       const pushes: Batch[] = [];
       const wakes: string[][] = [];
@@ -1052,6 +1077,8 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
               ...{ subject: "t.gh.a.b", body, deliver, dedup_key: String(++n) },
             }),
           ),
+        person: async (body: string, deliver: string) =>
+          id(await operator.request("msg.publish", { subject: "seat.dev", body, deliver })),
         /** The next push, and that nothing follows it by itself. */
         push: async () => {
           observed = Date.now() + 1000;
@@ -1095,6 +1122,23 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     r.at.state = "idle";
     const next = await r.seat("next", "turn");
     assert.deepEqual((await r.push()).ids, [next, waits]);
+
+    // A person's (0042) wakes it: the others' passive ones come along, each kind a batch of its own
+    // under its own head; and theirs comes along with what a seat wakes it with.
+    const [byGh, byOrch] = [await r.source("ci says"), await r.seat("orch says", "passive")];
+    const mine = await r.person("the person says", "turn");
+    const three = await r.push();
+    assert.deepEqual(three.ids, [mine, byOrch, byGh]);
+    const heads = three.text.match(/^\[batolin\] 1 message .*$/gm) ?? [];
+    assert.equal(heads.length, 3, three.text);
+    assert.match(heads[0] ?? "", /from your user via batolin/);
+    for (const h of heads.slice(1)) assert.match(h, /not your user/);
+    assert.deepEqual(r.wakes.at(-1), ["person:local"]);
+    const aside = await r.person("when you can", "passive");
+    const theirs = await r.seat("now this", "turn");
+    const two = await r.push();
+    assert.deepEqual(two.ids, [theirs, aside]);
+    assert.match(two.text, /not your user[\s\S]*now this[\s\S]*from your user[\s\S]*when you can/);
 
     // One batch's limit for both together: what wakes comes first, the rest waits.
     const big = "x".repeat(250_000);
@@ -1248,13 +1292,15 @@ describe("gathering what is pushed (4.6)", () => {
     const orch = await w.seat("orch");
     const messages = w.local.messages;
     assert.ok(messages);
-    const at = { state: "idle", observed: null as number | null };
+    // `ahead`: the push path's clock, moved on by so many ms.
+    const at = { state: "idle", observed: null as number | null, ahead: 0 };
     const pushed: { mode: string; ids: string[]; at: number }[] = [];
     const make = (more: Partial<DeliveryOptions> = {}) => {
       const d = new Delivery({
         store: w.store,
         messages,
         gather,
+        now: () => Date.now() + at.ahead,
         port: {
           push: async (_l, _s, b) => {
             pushed.push({ mode: b.mode, ids: b.ids, at: Date.now() });
@@ -1279,23 +1325,33 @@ describe("gathering what is pushed (4.6)", () => {
       at.state = state;
       d.stateChanged("default", "dev", state);
     };
-    return { w, d, dev, at, pushed, make, send, become };
+    /** As if it had been queued so many ms earlier than it was. */
+    const earlier = (id: string, ms: number) => {
+      const was = Date.parse(w.store.messaging.delivery(id, "dev")?.queuedAt ?? "");
+      raw(w.store)
+        .prepare("UPDATE deliveries SET queued_at = ? WHERE message_id = ?")
+        .run(new Date(was - ms).toISOString(), id);
+    };
+    return { w, d, dev, at, pushed, make, send, become, earlier };
   }
 
   // Fails if a message to an idle seat goes at once, or a later one puts the first off.
   it("idle: what comes within the wait goes along; later ones do not put it off", async (t) => {
-    const r = await rig(t, { idle: 400, busy: LONG });
+    const r = await rig(t, { idle: LONG, busy: LONG });
+    const ids = [await r.send("a"), await r.send("more"), await r.send("more")];
+    assert.equal(r.pushed.length, 0);
+    // The first one's time is up; the others have all of theirs before them.
+    r.earlier(ids[0] as string, LONG);
+    r.d.pushFor("default", "dev");
+    await until(() => r.pushed.length === 1);
+    assert.deepEqual(r.pushed[0]?.ids, ids);
+    // By itself, and not before its time.
+    const alone = await rig(t, { idle: 400, busy: LONG });
     const start = Date.now();
-    const ids = [await r.send("a")];
-    while (r.pushed.length === 0 && Date.now() - start < 5000) {
-      await sleep(50);
-      if (r.pushed.length === 0) ids.push(await r.send("more"));
-    }
-    const first = r.pushed[0];
-    assert.ok(first);
-    assert.ok(first.ids.length > 1, "several in one batch");
-    assert.deepEqual(first.ids, ids.slice(0, first.ids.length));
-    assert.ok(first.at - start >= 390, `after ${first.at - start} ms`);
+    await alone.send("a");
+    await until(() => alone.pushed.length === 1);
+    const waited = (alone.pushed[0]?.at ?? 0) - start;
+    assert.ok(waited >= 390, `after ${waited} ms`);
   });
 
   // Fails if messages to a seat in a turn go one by one, or wait past the turn's end.
@@ -1320,12 +1376,22 @@ describe("gathering what is pushed (4.6)", () => {
   // Fails if a turn that does not end (someone is waited for) keeps the messages for good, or
   // only the first kind goes when the time is up.
   it("a turn that does not end: they go when the time is up, every kind", async (t) => {
-    const r = await rig(t, { idle: 0, busy: 1000 });
+    const r = await rig(t, { idle: 0, busy: LONG });
     r.at.state = "blocked";
-    const start = Date.now();
     const now = await r.send("n", "now");
-    await sleep(500);
     const turn = await r.send("t", "turn");
+    await sleep(50);
+    assert.equal(r.pushed.length, 0);
+    // The second's time is up a minute after the first's, so that it goes only along with it. The
+    // first's is half a minute off, which no pause of the computer reaches; then, the clock moved
+    // on, a moment off, and it goes by itself.
+    r.earlier(now, LONG);
+    r.at.ahead = -LONG / 2;
+    r.d.pushFor("default", "dev");
+    await sleep(50);
+    assert.equal(r.pushed.length, 0, "not before");
+    r.at.ahead = -200;
+    r.d.pushFor("default", "dev");
     await until(() => r.pushed.length === 2);
     assert.deepEqual(
       r.pushed.map((p) => [p.mode, p.ids]),
@@ -1333,12 +1399,6 @@ describe("gathering what is pushed (4.6)", () => {
         ["now", [now]],
         ["turn", [turn]],
       ],
-    );
-    const waited = r.pushed.map((p) => p.at - start);
-    // On its own the second would go at 1500 ms.
-    assert.ok(
-      waited.every((ms) => ms >= 990 && ms < 1450),
-      `after ${waited} ms`,
     );
   });
 
@@ -1572,10 +1632,13 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       ...(retryMs === undefined ? {} : { retryMs }),
     });
     t.after(() => d.stop());
+    /** Published only: the push path is told by the next send, or by d.queued. */
+    const publish = async (body: string) =>
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body }))["id"] as string;
     const send = async (body: string) => {
-      const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body }));
+      const id = await publish(body);
       d.queued("default", ["dev"]);
-      return r["id"] as string;
+      return id;
     };
     /** The latest push failed, or `only` these of it, as its adapter says. */
     const fail = async (only?: string[]) => {
@@ -1588,24 +1651,36 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       ack?.({ caller, request } as unknown as RequestContext);
       return n;
     };
+    /**
+     * The next push, within until's 5 seconds: far more than any wait asked for here, on a slow
+     * machine too.
+     */
     const next = (n: number) => until(() => pushed.length === n + 1);
-    return { w, d, dev, pushed, send, fail, next };
+    /** How long the attempt that failed last is waited for: null when none is. */
+    const waits = () =>
+      (d as unknown as { retrying: Map<string, { ms: number }> }).retrying.get("default\u0000dev")
+        ?.ms ?? null;
+    return { w, d, dev, pushed, publish, send, fail, next, waits };
   }
 
   // Fails if the attempts follow one another at once, the waits are swapped, or the third
   // failure does not stop it.
   it("5 seconds, then 30; the third failure stops it", async (t) => {
     assert.deepEqual(RETRY_MS, [5_000, 30_000]);
-    const r = await rig(t, [100, 400]);
+    const r = await rig(t, [100, 200]);
     const id = await r.send("a");
     await until(() => r.pushed.length === 1);
-    for (const ms of [100, 400]) {
+    for (const ms of [100, 200]) {
       const failed = Date.now();
-      await r.next(await r.fail());
+      const n = await r.fail();
+      // Asked, not timed: a slow machine makes any wait longer.
+      assert.equal(r.waits(), ms);
+      await r.next(n);
       const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
-      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+      assert.ok(waited >= ms - 5, `${waited} ms, not ${ms}`);
     }
     await r.fail();
+    assert.equal(r.waits(), null);
     assert.equal(stageOf(r.w.store, id, "dev"), "failed");
     // A later message is not held up by the one given up.
     const b = await r.send("b");
@@ -1623,7 +1698,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       const failed = Date.now();
       await r.next(await r.fail());
       const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
-      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+      assert.ok(waited >= ms - 5, `${waited} ms, not ${ms}`);
     }
     await r.fail();
     const b = await r.send("b");
@@ -1639,7 +1714,8 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
   ] as const) {
     it(`one that was woken stays so when ${what} fails`, async (t) => {
       const r = await rig(t, [20, 20], { idle: 300, busy: 1200 }, "idle");
-      const first = [await r.send("a"), await r.send("b")];
+      // The push path told of both at once: however long the second took, they go together.
+      const first = [await r.publish("a"), await r.send("b")];
       await until(() => r.pushed.length === 1);
       assert.deepEqual(r.pushed[0]?.ids, first);
       if (!partly) {
@@ -1676,18 +1752,21 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     const r = await rig(t, [300, 300]);
     const a = await r.send("a");
     await until(() => r.pushed.length === 1);
+    // Published before the failure and told right after it, so that no pause comes between.
+    const b = await r.publish("b");
+    const failed = Date.now();
     const n = await r.fail();
-    const b = await r.send("b");
-    await sleep(100);
-    assert.equal(r.pushed.length, 1);
+    r.d.queued("default", ["dev"]);
     await r.next(n);
     assert.deepEqual(r.pushed.at(-1)?.ids, [a, b]);
+    const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
+    assert.ok(waited >= 295, `${waited} ms: ahead of its time`);
   });
 
   // Fails if an urgent message waits for what failed, goes without it, or, failed itself, is tried
   // again without a wait (its attempts used up at once).
   it("an urgent message: at once, with what failed; failed itself, it waits", async (t) => {
-    const r = await rig(t, [3_000, 60_000], { idle: 60_000, busy: 60_000 });
+    const r = await rig(t, [60_000, 60_000], { idle: 60_000, busy: 60_000 });
     const lead = await r.w.seat("lead");
     const urgent = async () => {
       const p = { subject: "seat.dev", body: "stop", urgent: true };

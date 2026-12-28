@@ -14,7 +14,13 @@
 //
 // Plain data, no DOM: runs directly in Node tests.
 
-import { context, isSeat, normalizePriority, seatQuestion } from "./graph.js";
+import {
+  context,
+  floorSubHundredPercent,
+  isSeat,
+  normalizePriority,
+  seatQuestion,
+} from "./graph.js";
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -32,12 +38,13 @@ export const STALE_QUIET_MIN = 24 * 60;
  * @typedef {"progress" | "question" | "review" | "done"} EnvelopeKind
  * @typedef {{ id: string, ts: string, subject: string, from: { kind?: string, name?: string },
  *   origin?: string, kind?: string | null, reply_to: string | null, refs: string[], body: string,
- *   delivery?: string }} Envelope
+ *   parts?: unknown[], parts_count?: number, also_to?: string[], delivery?: string }} Envelope
  * @typedef {"needs_you" | "active" | "quiet" | "done"} ThreadStatus
  * @typedef {{ id: string, title: string, opener: string, openerKind: string,
- *   messages: Envelope[], participants: string[], assignees: string[], status: ThreadStatus,
- *   needsReason: string | null, needsSource?: "seat" | "message" | null, explicitDone: boolean,
- *   closedManually: boolean, updated: string, parent: string | null, children: string[] }} Thread
+ *   messages: Envelope[], participants: string[], assignees: string[], alsoTo?: string[],
+ *   status: ThreadStatus, needsReason: string | null, needsSource?: "seat" | "message" | null,
+ *   explicitDone: boolean, closedManually: boolean, updated: string, parent: string | null,
+ *   children: string[] }} Thread
  * @typedef {{ totalDevices: number, visibleDevices: number, remoteDevices: string[],
  *   localDevice: string, partial: boolean }} DeviceCoverage
  */
@@ -48,30 +55,183 @@ export function recipient(subject) {
   return m === null ? null : { kind: /** @type {"seat" | "person"} */ (m[1]), name: m[2] ?? "" };
 }
 
+/**
+ * Extracts normalized `also_to` seat names from a message envelope, dropping non-strings, blanks,
+ * duplicates, and the message's own `seat.<name>` recipient (0059, #837).
+ * @param {Partial<Envelope> | Record<string, unknown> | null | undefined} msg
+ * @returns {string[]}
+ */
+export function extractAlsoTo(msg) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return [];
+  const raw = /** @type {Record<string, unknown>} */ (msg)["also_to"];
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const subj = /** @type {Record<string, unknown>} */ (msg)["subject"];
+  const to = typeof subj === "string" ? recipient(subj) : null;
+  const selfSeat = to?.kind === "seat" ? to.name : null;
+  /** @type {string[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (clean === "" || clean === selfSeat || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Returns the other recipient seat names for a multi-recipient thread (`thread.alsoTo`, or
+ * extracted from its opening message when `thread.alsoTo` was not precomputed).
+ * @param {Pick<Thread, "messages" | "alsoTo">} thread
+ * @returns {string[]}
+ */
+export function threadAlsoTo(thread) {
+  if (Array.isArray(thread.alsoTo)) return thread.alsoTo;
+  return extractAlsoTo(thread.messages[0]);
+}
+
+/**
+ * Returns the primary `seat.<name>` recipient of a thread's opening message (falling back to its
+ * first assignee when no `seat.*` subject is present).
+ * @param {Pick<Thread, "messages" | "assignees">} thread
+ * @returns {string | null}
+ */
+export function threadPrimarySeat(thread) {
+  const first = thread.messages[0];
+  if (first !== undefined && typeof first.subject === "string") {
+    const to = recipient(first.subject);
+    if (to?.kind === "seat" && to.name !== "") return to.name;
+  }
+  return thread.assignees[0] ?? null;
+}
+
+/**
+ * Formats a concise `"also to @…"` note and full tooltip text for a list of co-recipient seats.
+ * Returns `null` when no other seats exist.
+ * @param {readonly string[] | null | undefined} seats
+ * @returns {{ short: string, full: string, seats: string[] } | null}
+ */
+export function formatAlsoToNote(seats) {
+  if (!Array.isArray(seats) || seats.length === 0) return null;
+  /** @type {string[]} */
+  const list = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const raw of seats) {
+    if (typeof raw !== "string") continue;
+    const clean = raw.trim();
+    if (clean === "" || seen.has(clean)) continue;
+    seen.add(clean);
+    list.push(clean);
+  }
+  if (list.length === 0) return null;
+  const full = `also to ${list.map((s) => `@${s}`).join(", ")}`;
+  const short = list.length <= 2 ? full : `also to @${list[0]}, @${list[1]} +${list.length - 2}`;
+  return { short, full, seats: list };
+}
+
+/**
+ * Extracts the target seat of a `$sys.notice.<seat>` or `$sys.seat.<seat>` system subject.
+ * @param {unknown} subject
+ * @returns {{ channel: "notice" | "seat", name: string } | null}
+ */
+export function systemSubjectSeat(subject) {
+  if (typeof subject !== "string") return null;
+  const m = /^\$sys\.(notice|seat)\.(.+)$/.exec(subject);
+  return m === null || m[2] === undefined || m[2] === ""
+    ? null
+    : { channel: /** @type {"notice" | "seat"} */ (m[1]), name: m[2] };
+}
+
+/**
+ * Returns true for synthesized seat-state broadcasts (`$sys.seat.<seat>`) and routine session
+ * seat-claim notices (`$sys.notice.<seat>` `"this session is now/again seat ..."`).
+ * These system notifications are session plumbing rather than work threads.
+ * @param {Envelope} m
+ */
+export function isRoutineSystemNotice(m) {
+  const sys = systemSubjectSeat(m.subject);
+  if (sys === null) return false;
+  if (sys.channel === "seat") return true;
+  if (m.from?.kind !== "system" && m.origin !== "system") return false;
+  const body = typeof m.body === "string" ? m.body.trim() : "";
+  return /^this session is (?:now|again) seat \S+ on line \S+\b/.test(body);
+}
+
+/**
+ * Returns true when a thread consists exclusively of `$sys.*` system notices (no `seat.*`,
+ * `person.*`, or `t.*` task messages). Non-routine system notices (e.g. delivery or rule
+ * refusals) remain inspectable in Threads while staying out of the task timeline and island
+ * task progress counts.
+ * @param {Thread} thread
+ */
+export function isSystemNoticeThread(thread) {
+  return (
+    thread.messages.length > 0 &&
+    thread.messages.every((m) => typeof m.subject === "string" && m.subject.startsWith("$sys."))
+  );
+}
+
 /** The sender's name, whatever kind. @param {Envelope} m */
 export function senderName(m) {
   if (m.from?.kind === "system") return "batolin";
+  if (m.from?.kind === "person") return "You";
   return String(m.from?.name ?? "?");
 }
 
 /**
- * Returns the validated envelope `kind` if trusted (`session` or `person` origin).
+ * Returns the validated envelope `kind` (or 0055 `mark`) if trusted (`session` or `person` origin).
  * `external` and `system` messages never carry trusted workflow kinds.
- * @param {Envelope} m
+ * @param {Envelope & { mark?: unknown }} m
  * @returns {EnvelopeKind | null}
  */
 export function effectiveKind(m) {
   if (m.origin === "external" || m.origin === "system") return null;
   if (m.from?.kind === "source" || m.from?.kind === "system") return null;
-  if (typeof m.kind !== "string" || !VALID_KINDS.has(m.kind)) return null;
-  return /** @type {EnvelopeKind} */ (m.kind);
+  const raw = typeof m.kind === "string" ? m.kind : typeof m.mark === "string" ? m.mark : null;
+  if (raw === null || !VALID_KINDS.has(raw)) return null;
+  return /** @type {EnvelopeKind} */ (raw);
 }
 
-/** A thread's title: the first non-empty line of its first message, without a leading `#`. @param {string} body */
-export function titleOf(body) {
-  const line = body.split("\n").find((l) => l.trim() !== "") ?? "(no text)";
-  const t = line.replace(/^#+\s*/, "").trim();
-  return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+/**
+ * A thread's title: the first non-empty line of its first message, without a leading `#`; falls
+ * back to its first structured part / attachment count when `body` is empty (0059).
+ * @param {string} body
+ * @param {unknown} [parts]
+ * @param {unknown} [partsCount]
+ */
+export function titleOf(body, parts, partsCount) {
+  const firstLine = body.split("\n").find((l) => l.trim() !== "");
+  if (firstLine !== undefined) {
+    const t = firstLine.replace(/^#+\s*/, "").trim();
+    if (t !== "") return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+  }
+  if (Array.isArray(parts) && parts.length > 0) {
+    const first = /** @type {Record<string, unknown> | null} */ (parts[0] ?? null);
+    if (first !== null && typeof first === "object") {
+      if (first["kind"] === "file" && typeof first["name"] === "string" && first["name"] !== "") {
+        return `File "${first["name"]}"${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+      if (first["kind"] === "quote") {
+        const from = /** @type {Record<string, unknown> | undefined} */ (first["from"]);
+        const who =
+          from?.["kind"] === "seat" && typeof from["name"] === "string"
+            ? `@${from["name"]}`
+            : from?.["kind"] === "source" && typeof from["name"] === "string"
+              ? `source ${from["name"]}`
+              : "earlier message";
+        return `Quote from ${who}${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+    }
+  }
+  if (typeof partsCount === "number" && Number.isFinite(partsCount) && partsCount > 0) {
+    const n = Math.floor(partsCount);
+    return `${n} ${n === 1 ? "quote or file" : "quotes/files"}`;
+  }
+  return "(no text)";
 }
 
 /** Whether a seat's hard state counts as abnormal / requiring attention. @param {unknown} state */
@@ -85,18 +245,40 @@ export function isWorkingState(state) {
 }
 
 /**
+ * @typedef {{
+ *   waitingIds: ReadonlySet<string>,
+ *   resolvedIds: ReadonlySet<string>,
+ * }} ForYouThreadState
+ */
+
+/**
  * Builds causal threads with honest 4-state classification.
  *
  * @param {Iterable<Envelope>} messages every message seen on the line
  * @param {Map<string, Record<string, unknown>>} states the seats' state objects, by name
- * @param {{ closedIds?: ReadonlySet<string> }} [opts]
+ * @param {{ closedIds?: ReadonlySet<string>, forYou?: ForYouThreadState | null }} [opts]
  * @returns {Map<string, Thread>}
  */
 export function buildThreads(messages, states, opts = {}) {
   const closedIds = opts.closedIds ?? new Set();
+  const forYou = opts.forYou ?? null;
+  const list = Array.isArray(messages) ? messages : [...messages];
+  /** @type {Set<string>} */
+  const referencedIds = new Set();
+  for (const m of list) {
+    if (typeof m.reply_to === "string" && m.reply_to !== "") referencedIds.add(m.reply_to);
+    if (Array.isArray(m.refs)) {
+      for (const r of m.refs) {
+        if (typeof r === "string" && r !== "") referencedIds.add(r);
+      }
+    }
+  }
   /** @type {Map<string, Envelope>} */
   const byId = new Map();
-  for (const m of messages) byId.set(m.id, m);
+  for (const m of list) {
+    if (isRoutineSystemNotice(m) && !referencedIds.has(m.id)) continue;
+    byId.set(m.id, m);
+  }
 
   /** @param {Envelope} m */
   const chainRoot = (m) => {
@@ -121,12 +303,13 @@ export function buildThreads(messages, states, opts = {}) {
     if (t === undefined) {
       t = {
         id: root.id,
-        title: titleOf(root.body),
+        title: titleOf(root.body, root.parts, root.parts_count),
         opener: senderName(root),
         openerKind: String(root.from?.kind ?? "seat"),
         messages: [],
         participants: [],
         assignees: [],
+        alsoTo: extractAlsoTo(root),
         status: "quiet",
         needsReason: null,
         needsSource: null,
@@ -141,8 +324,12 @@ export function buildThreads(messages, states, opts = {}) {
     t.messages.push(m);
     t.updated = m.ts;
     const from = senderName(m);
-    const to = recipient(m.subject);
-    for (const n of [from, to?.name]) {
+    const sysTarget = systemSubjectSeat(m.subject);
+    const to =
+      recipient(m.subject) ??
+      (sysTarget !== null ? { kind: /** @type {const} */ ("seat"), name: sysTarget.name } : null);
+    const toLabel = to?.kind === "person" ? "You" : to?.name;
+    for (const n of [from, toLabel]) {
       if (n !== undefined && n !== "batolin" && !t.participants.includes(n)) t.participants.push(n);
     }
     if (to?.kind === "seat" && to.name !== t.opener && !t.assignees.includes(to.name)) {
@@ -172,9 +359,9 @@ export function buildThreads(messages, states, opts = {}) {
   const seatsWithMessageNeeds = new Set();
   const byUpdated = [...threads.values()].sort((a, b) => cmpStr(a.updated, b.updated));
   for (const t of byUpdated) {
-    if (t.explicitDone) continue;
+    if (t.explicitDone || isSystemNoticeThread(t)) continue;
     for (const seat of t.assignees) latestOpenBySeat.set(seat, t.id);
-    if (messageNeedsReason(t) !== null) {
+    if (messageNeedsReason(t, forYou) !== null) {
       const last = t.messages[t.messages.length - 1];
       if (last !== undefined && last.from?.kind === "seat") {
         seatsWithMessageNeeds.add(senderName(last));
@@ -186,7 +373,14 @@ export function buildThreads(messages, states, opts = {}) {
   // Compute statuses bottom-up (3 passes cover nested spawns without parent auto-close).
   for (let pass = 0; pass < 3; pass++) {
     for (const t of threads.values()) {
-      const next = classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds);
+      const next = classifyThread(
+        t,
+        states,
+        threads,
+        latestOpenBySeat,
+        seatsWithMessageNeeds,
+        forYou,
+      );
       t.status = next.status;
       t.needsReason = next.reason;
       t.needsSource = next.source;
@@ -198,15 +392,42 @@ export function buildThreads(messages, states, opts = {}) {
 /**
  * Returns a non-null reason if the thread's latest message itself asks/waits on the human
  * (trusted `kind=question|review`, or an unanswered non-progress direct message to `person.*`).
+ * When decision 0055 `"For you"` state is provided (`forYou`), `"For you"` is authoritative for
+ * seat-to-person messages: answered or `"No answer needed"` messages wait nowhere; read-but-unanswered
+ * questions continue waiting.
  * @param {Thread} t
+ * @param {ForYouThreadState | null} [forYou]
  * @returns {string | null}
  */
-function messageNeedsReason(t) {
-  const last = t.messages[t.messages.length - 1];
+function messageNeedsReason(t, forYou = null) {
+  if ((forYou?.waitingIds.size ?? 0) > 0 && forYou !== null) {
+    for (let i = t.messages.length - 1; i >= 0; i--) {
+      const m = t.messages[i];
+      if (m !== undefined && forYou.waitingIds.has(m.id)) {
+        return "Question";
+      }
+    }
+  }
+  const last = /** @type {(Envelope & { mark?: unknown }) | undefined} */ (
+    t.messages[t.messages.length - 1]
+  );
   if (last === undefined) return null;
   const lastTo = recipient(last.subject);
+  if (lastTo?.kind === "person" && last.from?.kind === "seat") {
+    if (forYou?.resolvedIds.has(last.id)) {
+      return null;
+    }
+    if ("mark" in last && last.mark !== "question") {
+      return null;
+    }
+  }
   const kind = effectiveKind(last);
   if (kind === "question" || kind === "review") {
+    // Decision 0042 / 0055: a `question` mark asks its recipient to answer; questions between seats
+    // (`subject: "seat.*"`) wait on that seat rather than the person.
+    if (kind === "question" && lastTo?.kind !== "person") {
+      return null;
+    }
     return kind === "question" ? "Question" : "Review";
   }
   if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {
@@ -221,15 +442,26 @@ function messageNeedsReason(t) {
  * @param {Map<string, Thread>} threads
  * @param {Map<string, string>} latestOpenBySeat
  * @param {ReadonlySet<string>} seatsWithMessageNeeds
+ * @param {ForYouThreadState | null} [forYou]
  * @returns {{ status: ThreadStatus, reason: string | null, source: "seat" | "message" | null }}
  */
-function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds) {
+function classifyThread(
+  t,
+  states,
+  threads,
+  latestOpenBySeat,
+  seatsWithMessageNeeds,
+  forYou = null,
+) {
   // 1. Explicit done (valid kind=done or manual close) wins unconditionally.
   if (t.explicitDone) return { status: "done", reason: null, source: null };
+  // System notices keep @<seat> attribution for display in Threads, never take seat status away
+  // from real tasks.
+  if (isSystemNoticeThread(t)) return { status: "quiet", reason: null, source: null };
 
   // 2. Latest message explicitly asks/requests review, or is an unlabeled direct message to person
   //    (explicit `kind=progress` updates to person are informational, NEVER a hard blocker).
-  const msgReason = messageNeedsReason(t);
+  const msgReason = messageNeedsReason(t, forYou);
   if (msgReason !== null) {
     return { status: "needs_you", reason: msgReason, source: "message" };
   }
@@ -451,13 +683,14 @@ export function campaigns(threads, states) {
 }
 
 /**
- * Extracts seat quota level (`ok | near | at`) from signals when reported.
+ * Extracts seat quota level (`ok | near | at`) strictly from `signals.quota_level` (spec 4.7 / 4.14).
+ * Returns `null` when `"unknown"` or unreported.
  * @param {Record<string, unknown>} o
  * @returns {"ok" | "near" | "at" | null}
  */
 export function quotaLevel(o) {
-  const signals = /** @type {{ quota?: { level?: unknown } } | undefined} */ (o["signals"]);
-  const raw = signals?.quota?.level ?? o["quota_level"];
+  const signals = /** @type {{ quota_level?: unknown } | undefined} */ (o["signals"]);
+  const raw = signals?.quota_level;
   if (raw === "ok" || raw === "near" || raw === "at") return raw;
   return null;
 }
@@ -557,14 +790,25 @@ export function shouldNudgeInQuietMode(priority, quietMode) {
 /**
  * Classifies current Web App tab state into the unified 4-state visual language
  * (`alert` / `question` / `working` / `idle`) for dynamic same-origin SVG Favicon & tab title.
+ * Only waiting questions from `"For you"` count toward the title/top badge (spec §4.13, 0055).
  * @param {AttentionItem[]} items
  * @param {{ proposals: DecisionProposal[], joins: DecisionJoin[] }} inbox
  * @param {number} otherLineCount
  * @param {number} workingCount
+ * @param {number} [forYouQuestions]
  */
-export function classifyWebAlertState(items, inbox, otherLineCount, workingCount) {
+export function classifyWebAlertState(
+  items,
+  inbox,
+  otherLineCount,
+  workingCount,
+  forYouQuestions = 0,
+) {
   const govCount = inbox.proposals.length + inbox.joins.length;
-  const total = items.length + govCount + otherLineCount;
+  const fyQuestions = Number.isFinite(forYouQuestions)
+    ? Math.max(0, Math.floor(forYouQuestions))
+    : 0;
+  const total = items.length + govCount + otherLineCount + fyQuestions;
   const hasAlert =
     items.some(
       (it) =>
@@ -651,9 +895,18 @@ export function seatAttentionKey(seat, o) {
  * @param {Map<string, Thread>} threads
  * @param {string} localDevice
  * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {{ skipPersonMessages?: boolean }} [opts]
  * @returns {AttentionItem[]}
  */
-export function attentionItems(states, threads, localDevice, priorityOverrides = new Map()) {
+export function attentionItems(
+  states,
+  threads,
+  localDevice,
+  priorityOverrides = new Map(),
+  localAccounts = [],
+  opts = {},
+) {
   /** @type {AttentionItem[]} */
   const items = [];
   /** @type {Set<string>} */
@@ -738,7 +991,7 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
         {
           kind: isQ ? "question" : "permission",
           priority: sq?.priority,
-          title: sq?.title ?? undefined,
+          ...(typeof sq?.title === "string" ? { title: sq.title } : {}),
           detail: rawDetail,
         },
         priorityOverrides.get(key) ?? null,
@@ -794,12 +1047,19 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
     if (quotaLevel(o) === "at") {
       const key = `quota:${seat}`;
+      const resolved = resolveSeatAccount(o, localAccounts);
+      const acctDisplay =
+        resolved.label !== "unknown"
+          ? resolved.label
+          : resolved.host !== "unknown"
+            ? resolved.host
+            : "-";
       items.push({
         key,
         kind: "quota",
         priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
         badge: "Quota reached",
-        title: `${seat} · ${String(o["account"] ?? o["host"] ?? "-")}`,
+        title: `${seat} · ${acctDisplay}`,
         detail: "Account quota reached; check quota before dispatching.",
         where,
         seat,
@@ -809,15 +1069,25 @@ export function attentionItems(states, threads, localDevice, priorityOverrides =
     }
   }
 
-  // Unread / unanswered message-level threads waiting on person (never re-emit seat-blocker-only
-  // dispatches as fake `person_msg` decisions — seat states already emit their own card above).
+  // Unread / unanswered message-level threads waiting on person. When decision 0055 `For you` is
+  // active (`skipPersonMessages`), skip ONLY seat-authored messages to `person.*` (which live in
+  // `person.inbox`); preserve `source` -> `person.*` messages (e.g. scripts/alerts) and any other
+  // message-level needs that `person.inbox` does not index.
+  const isCoveredByForYou = (/** @type {Thread} */ t) => {
+    if (!opts.skipPersonMessages) return false;
+    const last = t.messages[t.messages.length - 1];
+    return (
+      last !== undefined && last.from?.kind === "seat" && recipient(last.subject)?.kind === "person"
+    );
+  };
   const needsThreads = [...threads.values()]
     .filter(
       (t) =>
         t.status === "needs_you" &&
         (t.needsSource === "message" ||
           (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
-        !coveredThreads.has(t.id),
+        !coveredThreads.has(t.id) &&
+        !isCoveredByForYou(t),
     )
     .sort((a, b) => b.updated.localeCompare(a.updated));
   for (const th of needsThreads) {
@@ -1364,14 +1634,346 @@ export function clock(ts) {
 /**
  * Groups owned seats into shared account quota pools (strictly excludes foreign users' accounts
  * to honor spec §6.2 privacy boundaries).
+ * Only reports measured utilization percentages when supplied by `local.status.accounts[].quota`
+ * or `local.status.remote_accounts[].quota` (`state === "known"` with `windows[].used_percent`);
+ * never fabricates numbers or host paths.
  *
- * @typedef {{ id: string, label: string, host: string, level: "ok" | "near" | "at",
- *   usedPct: number, seats: string[] }} AccountPool
+ * @typedef {{ id: string, label: string, accountPath: string | null, host: string,
+ *   level: "ok" | "near" | "at", usedPct: number | null, sub: string, observedLabel: string,
+ *   detail: string, seats: string[] }} AccountPool
+ */
+
+/** @param {unknown} v @returns {string | null} */
+function trimText(v) {
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+}
+
+/**
+ * Formats an ISO quota observation/limit timestamp into an absolute local wall-clock time
+ * (`HH:MM` on the same calendar day; `MM-DD HH:MM` or `YYYY-MM-DD HH:MM` across days)
+ * so cached views never drift stale on a relative label like "just now".
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaObservedAt(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const ref = new Date(nowMs);
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (
+    d.getFullYear() === ref.getFullYear() &&
+    d.getMonth() === ref.getMonth() &&
+    d.getDate() === ref.getDate()
+  ) {
+    return hm;
+  }
+  if (d.getFullYear() === ref.getFullYear()) {
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+  }
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`;
+}
+
+/**
+ * Formats an ISO quota reset timestamp into a concise relative countdown (`resets in 2h15m`),
+ * or `"from before reset"` when `resets_at` is already in the past.
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ */
+export function formatQuotaResetShort(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso.trim() === "") return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  const diffMs = ms - nowMs;
+  if (diffMs <= 0) return "from before reset";
+  const diffMin = Math.ceil(diffMs / 60_000);
+  if (diffMin < 60) return `resets in ${diffMin}m`;
+  const hrs = Math.floor(diffMin / 60);
+  const mins = diffMin % 60;
+  if (hrs < 48) return mins > 0 ? `resets in ${hrs}h${mins}m` : `resets in ${hrs}h`;
+  return `resets in ${Math.round(hrs / 24)}d`;
+}
+
+/**
+ * Maps a seat-only `quota_level` (when no account percentage is known) into plain words.
+ * Returns `"unreported"` only when `quota_level` is `"unknown"` or absent.
+ * @param {"ok" | "near" | "at" | null} sigLvl
+ */
+function quotaLevelWords(sigLvl) {
+  if (sigLvl === "at") return "quota reached";
+  if (sigLvl === "near") return "near limit";
+  if (sigLvl === "ok") return "ok";
+  return "unreported";
+}
+
+/** @param {string} sub */
+function quotaWordRank(sub) {
+  if (sub === "quota reached") return 3;
+  if (sub === "near limit") return 2;
+  if (sub === "ok") return 1;
+  return 0;
+}
+
+/**
+ * Normalizes one 4.14 `AccountQuota` object from `local.status.accounts[].quota` or
+ * `remote_accounts[].quota`. Takes the local process's `level` as-is (never overrides it
+ * from rounded display values) and never displays `100%` for raw values `< 100`.
+ *
+ * @typedef {{ group: string | null, name: string, rawUsedPercent: number, usedPercent: number, resetsAt: string | null }} QuotaWindowInfo
+ * @typedef {{
+ *   state: "known" | "limited" | "unknown",
+ *   level: "ok" | "near" | "at",
+ *   usedPct: number | null,
+ *   windows: QuotaWindowInfo[],
+ *   observedAt: string | null,
+ *   observedLabel: string,
+ *   summary: string,
+ *   detail: string,
+ *   reason: string | null,
+ * }} NormalizedAccountQuota
+ * @param {unknown} raw
+ * @param {number} [nowMs]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function normalizeAccountQuota(raw, nowMs = Date.now()) {
+  if (raw === null || typeof raw !== "object") return null;
+  const q = /** @type {Record<string, unknown>} */ (raw);
+  const st = q["state"];
+  if (st === "limited") {
+    const since = typeof q["since"] === "string" && q["since"].trim() !== "" ? q["since"] : null;
+    const observedLabel = formatQuotaObservedAt(since, nowMs);
+    return {
+      state: "limited",
+      level: "at",
+      usedPct: null,
+      windows: [],
+      observedAt: since,
+      observedLabel,
+      summary: "limited",
+      detail: observedLabel ? `Rate-limited since ${observedLabel}` : "Rate-limited",
+      reason: null,
+    };
+  }
+  if (st === "known" && Array.isArray(q["windows"])) {
+    /** @type {QuotaWindowInfo[]} */
+    const windows = [];
+    for (const rw of q["windows"]) {
+      if (rw === null || typeof rw !== "object") continue;
+      const w = /** @type {Record<string, unknown>} */ (rw);
+      const used = w["used_percent"];
+      if (typeof used !== "number" || !Number.isFinite(used)) continue;
+      const clamped = Math.max(0, Math.min(100, used));
+      // Never round a sub-100 reading (e.g. 99.6) up to 100%.
+      const displayPercent = floorSubHundredPercent(clamped);
+      windows.push({
+        group: typeof w["group"] === "string" && w["group"] !== "" ? w["group"] : null,
+        name: typeof w["name"] === "string" && w["name"] !== "" ? w["name"] : "quota",
+        rawUsedPercent: clamped,
+        usedPercent: displayPercent,
+        resetsAt: typeof w["resets_at"] === "string" ? w["resets_at"] : null,
+      });
+    }
+    if (windows.length > 0) {
+      const sorted = [...windows].sort((a, b) => b.rawUsedPercent - a.rawUsedPercent);
+      const peak = /** @type {QuotaWindowInfo} */ (sorted[0]);
+      const rawLvl = q["level"];
+      // Trust the local process's reported level as-is; only derive from raw (unrounded) peak if absent.
+      const level =
+        rawLvl === "ok" || rawLvl === "near" || rawLvl === "at"
+          ? rawLvl
+          : peak.rawUsedPercent >= 100
+            ? "at"
+            : peak.rawUsedPercent > 80
+              ? "near"
+              : "ok";
+      const observedAt =
+        typeof q["observed_at"] === "string" && q["observed_at"].trim() !== ""
+          ? q["observed_at"]
+          : null;
+      const observedLabel = formatQuotaObservedAt(observedAt, nowMs);
+      const detailParts = sorted.slice(0, 3).map((w) => {
+        const wName = w.group ? `${w.group}/${w.name}` : w.name;
+        const rst = formatQuotaResetShort(w.resetsAt, nowMs);
+        return `${wName} ${w.usedPercent}%${rst ? ` (${rst})` : ""}`;
+      });
+      if (observedLabel !== "") detailParts.push(`as of ${observedLabel}`);
+      return {
+        state: "known",
+        level,
+        usedPct: peak.usedPercent,
+        windows: sorted,
+        observedAt,
+        observedLabel,
+        summary: `${peak.usedPercent}%`,
+        detail: detailParts.join(" · "),
+        reason: null,
+      };
+    }
+  }
+  const reason = typeof q["reason"] === "string" ? q["reason"] : null;
+  return {
+    state: "unknown",
+    level: "ok",
+    usedPct: null,
+    windows: [],
+    observedAt: null,
+    observedLabel: "",
+    summary: "unreported",
+    detail: reason ? `Quota unreported (${reason})` : "Quota unreported",
+    reason,
+  };
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14),
+ * returning the matched account record so callers can read both `account_label` / `config_dir` and `quota`.
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {Record<string, unknown> | null}
+ */
+export function matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts = {}) {
+  if (!Array.isArray(localAccounts) || localAccounts.length === 0) return null;
+  const norm = (/** @type {unknown} */ v) => (typeof v === "string" ? v.trim() : "");
+  const h = norm(host);
+  const a = norm(acct);
+  const lbl = norm(opts.accountLabel);
+  const ref = norm(accountRef);
+  const dev = norm(opts.deviceName);
+  /** @param {readonly Record<string, unknown>[]} cands */
+  const pickDevice = (cands) => {
+    if (cands.length <= 1) return cands[0];
+    if (dev !== "") {
+      const exactDev = cands.find((x) => norm(x["device_name"]) === dev);
+      if (exactDev !== undefined) return exactDev;
+    }
+    return cands.find((x) => norm(x["device_name"]) === "") ?? cands[0];
+  };
+  /** @type {Record<string, unknown> | undefined} */
+  let found;
+  if (ref !== "") {
+    // When account_ref is present, never fall back to matching by account_label or config_dir,
+    // which could silently borrow another account (e.g. same label on another computer).
+    return pickDevice(localAccounts.filter((x) => norm(x["account_ref"]) === ref)) ?? null;
+  }
+  if (a !== "" && a !== "unknown") {
+    found = pickDevice(
+      localAccounts.filter(
+        (x) =>
+          norm(x["host"]) === h &&
+          (norm(x["config_dir"]) === a ||
+            norm(x["account_label"]) === a ||
+            norm(x["account_ref"]) === a),
+      ),
+    );
+  }
+  if (found === undefined && lbl !== "" && lbl !== "unknown" && lbl !== a) {
+    found = pickDevice(
+      localAccounts.filter(
+        (x) =>
+          norm(x["host"]) === h &&
+          (norm(x["account_label"]) === lbl || norm(x["config_dir"]) === lbl),
+      ),
+    );
+  }
+  if (found === undefined && opts.allowSingleLogin === true && h !== "" && a === "") {
+    const singleMatches = localAccounts.filter(
+      (x) => norm(x["host"]) === h && norm(x["config_dir"]) === "" && norm(x["device_name"]) === "",
+    );
+    if (singleMatches.length === 1) found = singleMatches[0];
+  }
+  return found ?? null;
+}
+
+/**
+ * Matches a seat or account row against `local.status.accounts[]` (and `remote_accounts[]`, spec 4.14).
+ * Never guesses an account for a seat whose account identity is unknown.
+ * @param {string} host
+ * @param {string | null} acct
+ * @param {string | null} accountRef
+ * @param {readonly Record<string, unknown>[] | undefined} localAccounts
+ * @param {number} [nowMs]
+ * @param {{ allowSingleLogin?: boolean, deviceName?: string | null, accountLabel?: string | null }} [opts]
+ * @returns {NormalizedAccountQuota | null}
+ */
+export function matchLocalAccountQuota(
+  host,
+  acct,
+  accountRef,
+  localAccounts,
+  nowMs = Date.now(),
+  opts = {},
+) {
+  const found = matchLocalAccountRecord(host, acct, accountRef, localAccounts, opts);
+  return found !== null ? normalizeAccountQuota(found["quota"], nowMs) : null;
+}
+
+/**
+ * Resolves a seat's host, display label, optional local path, grouping key, and matched
+ * `local.status.accounts[]` / `remote_accounts[]` record.
+ * - Local accounts prefer `account_label` over raw `account` path (preserving `accountPath`).
+ * - Remote accounts (`remote_accounts[]` carrying `device_name`) format as
+ *   `<account_label> · <device_name>` (e.g. `"work · laptop"`), degrading gracefully if one side
+ *   is missing.
+ * - When `account_ref` is present but matches nothing, never borrows a same-named account.
+ * @param {Record<string, unknown>} o
+ * @param {readonly Record<string, unknown>[]} localAccounts
+ */
+function resolveSeatAccount(o, localAccounts) {
+  const rawHost = trimText(o["host"]);
+  const rawPath = trimText(o["account"]);
+  const rawLabel = trimText(o["account_label"]);
+  const acctRef = trimText(o["account_ref"]);
+  const seatDev = trimText(o["device_name"]);
+  const matchedRec = matchLocalAccountRecord(rawHost ?? "", rawPath, acctRef, localAccounts, {
+    deviceName: seatDev,
+    accountLabel: rawLabel,
+  });
+  const recHost = trimText(matchedRec?.["host"]);
+  const recLabel = trimText(matchedRec?.["account_label"]);
+  const recPath = trimText(matchedRec?.["config_dir"]);
+  const recDev = trimText(matchedRec?.["device_name"]);
+  const host = rawHost ?? recHost ?? "unknown";
+  const baseLabel = rawLabel ?? recLabel;
+  let label;
+  if (recDev !== null) {
+    if (baseLabel !== null) {
+      label = baseLabel === recDev ? baseLabel : `${baseLabel} · ${recDev}`;
+    } else {
+      label = recDev;
+    }
+  } else {
+    label = baseLabel ?? rawPath ?? "unknown";
+  }
+  const preferredLabel = recDev !== null ? label : baseLabel;
+  const accountPath = rawPath ?? recPath ?? null;
+  const key = `${host}|${acctRef ?? rawPath ?? label}`;
+  return {
+    host,
+    label,
+    preferredLabel,
+    accountPath,
+    rawPath,
+    rawLabel,
+    acctRef,
+    key,
+    matchedRec,
+  };
+}
+
+/**
  * @param {Iterable<Record<string, unknown>>} objects
  * @param {string} me current operator user name
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {AccountPool[]}
  */
-export function accountQuotaPools(objects, me) {
+export function accountQuotaPools(objects, me, localAccounts = [], nowMs = Date.now()) {
   /** @type {Map<string, AccountPool>} */
   const pools = new Map();
   const levelRank = { ok: 0, near: 1, at: 2 };
@@ -1380,42 +1982,70 @@ export function accountQuotaPools(objects, me) {
     const owner = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : null;
     // Never reveal or aggregate foreign collaborators' private accounts (§6.2).
     if (owner !== null && owner !== me) continue;
-    const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-    const acct =
-      typeof o["account"] === "string" && o["account"] !== ""
-        ? o["account"]
-        : host === "claude-code"
-          ? "~/.claude"
-          : host === "codex"
-            ? "~/.codex"
-            : host === "antigravity"
-              ? "antigravity"
-              : host === "dsh"
-                ? "~/.dsh"
-                : "unknown";
-    const key = `${host}|${acct}`;
-    const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-      o["signals"]
+    const { host, label, preferredLabel, accountPath, key, matchedRec } = resolveSeatAccount(
+      o,
+      localAccounts,
     );
-    const rawLevel = signals?.quota?.level;
-    const lvl = rawLevel === "at" || rawLevel === "near" ? rawLevel : "ok";
-    const rawUsed = signals?.quota?.used;
-    const pct =
-      typeof rawUsed === "number"
-        ? Math.max(0, Math.min(100, Math.round(rawUsed * 100)))
-        : lvl === "at"
-          ? 100
-          : lvl === "near"
-            ? 84
-            : 36;
+    const matched = matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+    const sigLvl = quotaLevel(o);
+    const hasMeasured =
+      matched !== null && (matched.state === "known" || matched.state === "limited");
+    const lvl = hasMeasured ? matched.level : (sigLvl ?? "ok");
+    const pct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+    const sub = hasMeasured ? matched.summary : quotaLevelWords(sigLvl);
+    const observedLabel = hasMeasured ? matched.observedLabel : "";
+    const detail = hasMeasured
+      ? matched.detail
+      : sigLvl === "at"
+        ? "Quota reached (level only)"
+        : sigLvl === "near"
+          ? "Near quota limit (level only)"
+          : sigLvl === "ok"
+            ? "Within quota limit (level only)"
+            : (matched?.detail ?? "Quota unreported");
     let pool = pools.get(key);
     if (pool === undefined) {
-      pool = { id: key, label: acct, host, level: lvl, usedPct: pct, seats: [] };
+      pool = {
+        id: key,
+        label,
+        accountPath,
+        host,
+        level: lvl,
+        usedPct: pct,
+        sub,
+        observedLabel,
+        detail,
+        seats: [],
+      };
       pools.set(key, pool);
+    } else {
+      if (pool.accountPath === null && accountPath !== null) pool.accountPath = accountPath;
+      if (
+        preferredLabel !== null &&
+        (pool.label === "unknown" || (pool.accountPath !== null && pool.label === pool.accountPath))
+      ) {
+        pool.label = preferredLabel;
+      }
     }
     pool.seats.push(String(o["seat"]));
     if (levelRank[lvl] > levelRank[pool.level]) pool.level = lvl;
-    if (pct > pool.usedPct) pool.usedPct = pct;
+    if (pct !== null && (pool.usedPct === null || pct > pool.usedPct)) {
+      pool.usedPct = pct;
+      pool.sub = sub;
+      pool.observedLabel = observedLabel;
+      pool.detail = detail;
+    } else if (pool.usedPct === null && sub === "limited" && pool.sub !== "limited") {
+      pool.sub = sub;
+      pool.observedLabel = observedLabel;
+      pool.detail = detail;
+    } else if (
+      pool.usedPct === null &&
+      pool.sub !== "limited" &&
+      quotaWordRank(sub) > quotaWordRank(pool.sub)
+    ) {
+      pool.sub = sub;
+      pool.detail = detail;
+    }
   }
   return [...pools.values()].sort(
     (a, b) => levelRank[b.level] - levelRank[a.level] || a.label.localeCompare(b.label),
@@ -1558,22 +2188,50 @@ export function subtreeImpact(rootId, threads, states, me) {
   };
 }
 
+/** Two seats that have not written to each other for this long: the lines between them go. */
+export const QUIET_PAIR_MS = 10 * 60_000;
+
+/** The person's place on the board (graph.js). */
+const PERSON = "__person__";
+
+/** The two of a pair, whichever wrote. @param {string} a @param {string} b */
+const pairOf = (a, b) => [a, b].sort().join("\n");
+
 /**
- * Extracts live causal flow edges (`reply_to` / `refs`) classified by physical boundary
- * (`same_device`, `cross_device`, `cross_user`).
+ * The lines of who wrote to whom, one for each direction, by physical boundary (`same_device`,
+ * `cross_device`, `cross_user`): seats, sources, and the person whose page it is.
+ *
+ * `quietMs`: null while the line is to be seen; else for how long the pair, in both directions,
+ * has had no message for QUIET_PAIR_MS. A pair stays while something between them waits: a message
+ * not delivered, a question not answered, a Thread that goes on or needs the person; and while its
+ * Thread is highlighted. The times are the messages' own, not those the page heard of them.
+ *
+ * In the order of each direction's first message, so that a line keeps its place beside the other
+ * way's whatever order the messages are fetched in.
  *
  * @typedef {{ id: string, from: string, to: string, boundary: "same_device" | "cross_device" | "cross_user",
  *   conditional: boolean, condId: string | null, waitCount: number, live: boolean,
- *   highlighted: boolean, count: number, threadId: string }} CausalFlowEdge
+ *   highlighted: boolean, count: number, threadId: string, last: number, quietMs: number | null }} CausalFlowEdge
  * @param {Iterable<Record<string, unknown>>} messages
  * @param {Map<string, Thread>} threads
  * @param {string | null} highlightThreadId
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
  * @param {string} localDevice
+ * @param {{ now?: number, sent?: Iterable<{ from: string, to: string, ts: number }> }} [o] `sent`:
+ *   messages just told of, whose text is not fetched yet
  * @returns {CausalFlowEdge[]}
  */
-export function activeFlowEdges(messages, threads, highlightThreadId, states, me, localDevice) {
+export function activeFlowEdges(
+  messages,
+  threads,
+  highlightThreadId,
+  states,
+  me,
+  localDevice,
+  o = {},
+) {
+  const now = o.now ?? Date.now();
   /** @type {Set<string> | null} */
   let hiThreads = null;
   if (highlightThreadId !== null && threads.has(highlightThreadId)) {
@@ -1589,80 +2247,143 @@ export function activeFlowEdges(messages, threads, highlightThreadId, states, me
 
   /** @param {string} name */
   const userOf = (name) => {
-    const o = states.get(name);
-    const u = o?.["user"];
+    const u = states.get(name)?.["user"];
     return typeof u === "string" && u !== "" ? u : me;
   };
   /** @param {string} name */
   const devOf = (name) => {
-    const o = states.get(name);
-    const d = o?.["device_name"];
+    const d = states.get(name)?.["device_name"];
     return typeof d === "string" && d !== "" ? d : localDevice;
   };
 
-  /** @type {Map<string, CausalFlowEdge>} */
+  /** @type {Map<string, CausalFlowEdge & { first: number }>} */
   const edges = new Map();
+  /** @type {Map<string, { last: number, waits: boolean }>} */
+  const pairs = new Map();
+  /** @type {Set<string>} */
+  const answered = new Set();
+  /** @type {Map<string, { at: number, pair: { last: number, waits: boolean } }[]>} by recipient */
+  const inbox = new Map();
+  /** @type {{ id: string, pair: { last: number, waits: boolean } }[]} */
+  const questions = [];
+
+  /** @param {string} from @param {string} to @param {number} at @param {string} tid */
+  const add = (from, to, at, tid) => {
+    const key = `${from}->${to}`;
+    const pair = pairs.get(pairOf(from, to)) ?? { last: Number.NEGATIVE_INFINITY, waits: false };
+    pairs.set(pairOf(from, to), pair);
+    if (at > pair.last) pair.last = at;
+    let e = edges.get(key);
+    if (e === undefined) {
+      const u1 = userOf(from);
+      const u2 = userOf(to);
+      e = {
+        id: key,
+        from,
+        to,
+        boundary:
+          u1 !== u2 ? "cross_user" : devOf(from) !== devOf(to) ? "cross_device" : "same_device",
+        conditional: false,
+        condId: null,
+        waitCount: 0,
+        live: false,
+        highlighted: false,
+        count: 0,
+        threadId: tid,
+        first: at,
+        last: at,
+        quietMs: null,
+      };
+      edges.set(key, e);
+    }
+    e.count++;
+    e.first = Math.min(e.first, at);
+    e.last = Math.max(e.last, at);
+    return { e, pair };
+  };
 
   for (const raw of messages) {
     const stage = raw["stage"] ?? raw["delivery"];
     if (stage === "cancelled") continue;
     const id = String(raw["id"] ?? "");
-    const subject = String(raw["subject"] ?? "");
-    const to = recipient(subject);
-    if (to === null || to.kind !== "seat") continue;
-    const fromObj = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (raw["from"]);
-    const fromKind = String(fromObj?.kind ?? "");
-    if (fromKind !== "seat" && fromKind !== "source") continue;
-    const fromName = typeof fromObj?.name === "string" ? fromObj.name : "";
-    if (!fromName || fromName === to.name) continue;
-    if (!states.has(fromName) || !states.has(to.name)) continue;
+    if (typeof raw["reply_to"] === "string") answered.add(raw["reply_to"]);
+    const to = recipient(String(raw["subject"] ?? ""));
+    if (to === null || to.kind !== "seat" || !states.has(to.name)) continue;
+    const from = placeOf(raw["from"]);
+    if (from === null || from === to.name || (from !== PERSON && !states.has(from))) continue;
 
     const tid = msgToThread.get(id) ?? id;
     const th = threads.get(tid);
-    const key = `${fromName}->${to.name}`;
-
-    const u1 = userOf(fromName);
-    const u2 = userOf(to.name);
-    /** @type {"same_device" | "cross_device" | "cross_user"} */
-    const boundary =
-      u1 !== u2
-        ? "cross_user"
-        : devOf(fromName) !== devOf(to.name)
-          ? "cross_device"
-          : "same_device";
-
+    const at = Date.parse(String(raw["ts"])) || 0;
+    const { e, pair } = add(from, to.name, at, tid);
+    const goesOn = th?.status === "active" || th?.status === "needs_you";
     const stTo = states.get(to.name)?.["state"];
-    const stFrom = states.get(fromName)?.["state"];
-    const isLive =
-      th?.status === "active" ||
-      th?.status === "needs_you" ||
+    if (
+      goesOn ||
       isWorkingState(stTo) ||
       isAbnormalState(stTo) ||
-      isWorkingState(stFrom);
-    const isHi = hiThreads?.has(tid) === true;
-
-    const prev = edges.get(key);
-    if (prev === undefined) {
-      edges.set(key, {
-        id: key,
-        from: fromName,
-        to: to.name,
-        boundary,
-        conditional: false,
-        condId: null,
-        waitCount: 0,
-        live: isLive,
-        highlighted: isHi,
-        count: 1,
-        threadId: tid,
-      });
-    } else {
-      prev.count++;
-      if (isLive) prev.live = true;
-      if (isHi) prev.highlighted = true;
+      isWorkingState(states.get(from)?.["state"])
+    ) {
+      e.live = true;
+    }
+    if (hiThreads?.has(tid) === true) e.highlighted = true;
+    if (goesOn || e.highlighted) pair.waits = true;
+    if (raw["mark"] === "question") questions.push({ id, pair });
+    const box = inbox.get(to.name) ?? [];
+    box.push({ at, pair });
+    inbox.set(to.name, box);
+  }
+  for (const s of o.sent ?? []) {
+    if ((s.from === PERSON || states.has(s.from)) && states.has(s.to) && s.from !== s.to) {
+      add(s.from, s.to, s.ts, "");
     }
   }
-  return [...edges.values()];
+
+  for (const q of questions) if (!answered.has(q.id)) q.pair.waits = true;
+  // A seat says how many messages wait for it, not which: the last ones.
+  for (const [seat, box] of inbox) {
+    const n = Number(states.get(seat)?.["undelivered"] ?? 0);
+    if (!(n > 0)) continue;
+    for (const m of box.sort((a, b) => b.at - a.at).slice(0, n)) m.pair.waits = true;
+  }
+  return [...edges.values()]
+    .sort((a, b) => a.first - b.first || (a.id < b.id ? -1 : 1))
+    .map(({ first: _first, ...e }) => {
+      const pair = pairs.get(pairOf(e.from, e.to));
+      if (pair === undefined || pair.waits) return e;
+      const quiet = now - pair.last - QUIET_PAIR_MS;
+      return { ...e, last: pair.last, quietMs: quiet >= 0 ? quiet : null };
+    });
+}
+
+/**
+ * Who sent it, by the name of their place on the board: a seat, a source, or the person; null for
+ * any other (batolin itself), who has none. A person in this computer's records is always the one
+ * whose page this is: a person writes to their own seats only, and the relay holds them to it (4.3,
+ * 5.10). Their `user` is no help: null on a line only here (0042).
+ * @param {unknown} from
+ */
+export function placeOf(from) {
+  if (from === null || typeof from !== "object") return null;
+  const f = /** @type {Record<string, unknown>} */ (from);
+  if (f["kind"] === "person") return PERSON;
+  const named = f["kind"] === "seat" || f["kind"] === "source";
+  return named && typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : null;
+}
+
+/**
+ * When the next of these lines is to go, for the board to be drawn again then; null: none.
+ * @param {Iterable<{ last?: number, quietMs?: number | null }>} edges
+ * @param {number} now
+ */
+export function nextQuietAt(edges, now) {
+  let next = Number.POSITIVE_INFINITY;
+  for (const e of edges) {
+    if (e.last === undefined || e.quietMs !== null) continue;
+    const at = e.last + QUIET_PAIR_MS;
+    if (at > now) next = Math.min(next, at);
+  }
+  return next === Number.POSITIVE_INFINITY ? null : next;
 }
 
 /**
@@ -1673,7 +2394,7 @@ export function activeFlowEdges(messages, threads, highlightThreadId, states, me
  *   status: "done" | "blocked" | "working" | "quiet" | "cancelled",
  *   ts: string }} TimelineChip
  * @typedef {{ root: Thread, anchorSource: string | null, totalChildren: number, doneChildren: number,
- *   blockedSeats: string[], events: TimelineChip[] }} TaskTreeSummary
+ *   blockedSeats: string[], alsoTo: string[], events: TimelineChip[] }} TaskTreeSummary
  * @param {string} rootId
  * @param {Map<string, Thread>} threads
  * @param {Map<string, Record<string, unknown>>} states
@@ -1683,6 +2404,7 @@ export function taskTreeSummary(rootId, threads, states) {
   const root = threads.get(rootId);
   if (root === undefined) return null;
   const desc = descendants(threads, rootId).map((d) => d.thread);
+  if (desc.length === 0 && isSystemNoticeThread(root)) return null;
   const all = [root, ...desc];
 
   const anchorSource =
@@ -1736,6 +2458,7 @@ export function taskTreeSummary(rootId, threads, states) {
     totalChildren: desc.length,
     doneChildren,
     blockedSeats: [...blockedSeats],
+    alsoTo: threadAlsoTo(root),
     events,
   };
 }
@@ -2125,10 +2848,13 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  *   id: string,
  *   kind: "device" | "quota",
  *   label: string,
+ *   accountPath?: string,
  *   sub: string,
  *   local?: boolean,
  *   host?: string,
  *   usedPct?: number,
+ *   observedLabel?: string,
+ *   quotaDetail?: string,
  *   level: "ok" | "near" | "at",
  *   lines: { line: string, seats: number, working: number, blocked: number }[],
  *   totalSeats: number,
@@ -2140,12 +2866,20 @@ export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
  * }[]} lineSnapshots
  * @param {string} localDevice
  * @param {string} me
+ * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {number} [nowMs]
  * @returns {{ devices: SharedResourceNode[], quotas: SharedResourceNode[] }}
  */
-export function sharedResourceGraph(lineSnapshots, localDevice, me) {
+export function sharedResourceGraph(
+  lineSnapshots,
+  localDevice,
+  me,
+  localAccounts = [],
+  nowMs = Date.now(),
+) {
   /** @type {Map<string, { name: string, local: boolean, perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const devMap = new Map();
-  /** @type {Map<string, { label: string, host: string, usedPct: number, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
+  /** @type {Map<string, { label: string, accountPath: string | null, host: string, usedPct: number | null, sub: string, observedLabel: string, quotaDetail: string, level: "ok" | "near" | "at", perLine: Map<string, { seats: number, working: number, blocked: number }> }>} */
   const quotaMap = new Map();
 
   for (const snap of lineSnapshots) {
@@ -2173,30 +2907,68 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
       dl.blocked += blocked;
       dEntry.perLine.set(snap.line, dl);
 
-      // Account quota pool aggregation
-      const acct = typeof o["account"] === "string" && o["account"] !== "" ? o["account"] : null;
-      if (acct !== null) {
-        const host = typeof o["host"] === "string" && o["host"] !== "" ? o["host"] : "unknown";
-        const qKey = `${host}|${acct}`;
-        const signals = /** @type {{ quota?: { level?: unknown, used?: unknown } } | undefined} */ (
-          o["signals"]
-        );
-        const rawLevel = signals?.quota?.level;
-        const level = rawLevel === "at" ? "at" : rawLevel === "near" ? "near" : "ok";
-        const usedPct =
-          typeof signals?.quota?.used === "number"
-            ? Math.round(Math.min(1, Math.max(0, signals.quota.used)) * 100)
-            : level === "at"
-              ? 100
-              : level === "near"
-                ? 82
-                : 38;
+      // Account quota pool aggregation (percentages strictly from local.status accounts/remote_accounts)
+      const resolved = resolveSeatAccount(o, localAccounts);
+      if (resolved.rawPath !== null || resolved.rawLabel !== null || resolved.acctRef !== null) {
+        const { host, label, preferredLabel, accountPath, key: qKey, matchedRec } = resolved;
+        const matched =
+          matchedRec !== null ? normalizeAccountQuota(matchedRec["quota"], nowMs) : null;
+        const sigLvl = quotaLevel(o);
+        const hasMeasured =
+          matched !== null && (matched.state === "known" || matched.state === "limited");
+        const level = hasMeasured ? matched.level : (sigLvl ?? "ok");
+        const usedPct = matched !== null && matched.state === "known" ? matched.usedPct : null;
+        const sub = hasMeasured ? matched.summary : quotaLevelWords(sigLvl);
+        const observedLabel = hasMeasured ? matched.observedLabel : "";
+        const quotaDetail = hasMeasured
+          ? matched.detail
+          : sigLvl === "at"
+            ? "Quota reached (level only)"
+            : sigLvl === "near"
+              ? "Near quota limit (level only)"
+              : sigLvl === "ok"
+                ? "Within quota limit (level only)"
+                : (matched?.detail ?? "Quota unreported");
         let qEntry = quotaMap.get(qKey);
         if (qEntry === undefined) {
-          qEntry = { label: acct, host, usedPct, level, perLine: new Map() };
+          qEntry = {
+            label,
+            accountPath,
+            host,
+            usedPct,
+            sub,
+            observedLabel,
+            quotaDetail,
+            level,
+            perLine: new Map(),
+          };
           quotaMap.set(qKey, qEntry);
         } else {
-          if (usedPct > qEntry.usedPct) qEntry.usedPct = usedPct;
+          if (qEntry.accountPath === null && accountPath !== null) qEntry.accountPath = accountPath;
+          if (
+            preferredLabel !== null &&
+            (qEntry.label === "unknown" ||
+              (qEntry.accountPath !== null && qEntry.label === qEntry.accountPath))
+          ) {
+            qEntry.label = preferredLabel;
+          }
+          if (usedPct !== null && (qEntry.usedPct === null || usedPct > qEntry.usedPct)) {
+            qEntry.usedPct = usedPct;
+            qEntry.sub = sub;
+            qEntry.observedLabel = observedLabel;
+            qEntry.quotaDetail = quotaDetail;
+          } else if (qEntry.usedPct === null && sub === "limited" && qEntry.sub !== "limited") {
+            qEntry.sub = sub;
+            qEntry.observedLabel = observedLabel;
+            qEntry.quotaDetail = quotaDetail;
+          } else if (
+            qEntry.usedPct === null &&
+            qEntry.sub !== "limited" &&
+            quotaWordRank(sub) > quotaWordRank(qEntry.sub)
+          ) {
+            qEntry.sub = sub;
+            qEntry.quotaDetail = quotaDetail;
+          }
           if (level === "at" || (level === "near" && qEntry.level === "ok")) qEntry.level = level;
         }
         const ql = qEntry.perLine.get(snap.line) ?? { seats: 0, working: 0, blocked: 0 };
@@ -2255,16 +3027,19 @@ export function sharedResourceGraph(lineSnapshots, localDevice, me) {
         id: `quota:${key}`,
         kind: /** @type {const} */ ("quota"),
         label: disambig,
-        sub: `${q.usedPct}%`,
+        ...(q.accountPath !== null && q.accountPath !== "" ? { accountPath: q.accountPath } : {}),
+        sub: q.sub,
         host: q.host,
-        usedPct: q.usedPct,
+        ...(q.usedPct !== null ? { usedPct: q.usedPct } : {}),
+        ...(q.observedLabel !== "" ? { observedLabel: q.observedLabel } : {}),
+        ...(q.quotaDetail !== "" ? { quotaDetail: q.quotaDetail } : {}),
         level: q.level,
         lines,
         totalSeats,
         contended: q.level !== "ok" || lines.length >= 2,
       };
     })
-    .sort((a, b) => (b.usedPct ?? 0) - (a.usedPct ?? 0));
+    .sort((a, b) => (b.usedPct ?? -1) - (a.usedPct ?? -1));
 
   return { devices, quotas };
 }
@@ -2522,12 +3297,100 @@ export function normalizeWildcardPools(rawLocal, line) {
         hold: "held",
         holdProblem: null,
         remote: true,
-        deviceName: typeof w["device_name"] === "string" ? w["device_name"] : null,
+        deviceName: null,
       });
     }
   }
 
   return out;
+}
+
+/**
+ * Maps each computer (`device_name`) on the line to the active wildcard prefixes it holds (#814).
+ *
+ * `local.status` gives `wildcard_seats` for this computer and `remote_wildcard_seats` as
+ * `[{ line, prefix }]` without `device_name` (§4.14). Because a prefix is held by one computer,
+ * a remote seat on the line whose name matches the prefix identifies which computer holds it via
+ * that seat's `device_name`; where no remote seat matches a remote prefix yet, nothing is marked.
+ *
+ * @param {readonly WildcardPool[]} pools
+ * @param {Iterable<Record<string, unknown>>} [objects]
+ * @param {{ localDevice?: string | null, me?: string | null }} [opts]
+ * @returns {Map<string, string[]>}
+ */
+export function wildcardPrefixesByDevice(pools, objects = [], opts = {}) {
+  /** @type {Map<string, string[]>} */
+  const out = new Map();
+  const localDev =
+    typeof opts.localDevice === "string" && opts.localDevice !== "" ? opts.localDevice : null;
+  const me = typeof opts.me === "string" && opts.me !== "" ? opts.me : null;
+
+  /**
+   * @param {string} device
+   * @param {string} prefix
+   */
+  const addPrefix = (device, prefix) => {
+    const list = out.get(device);
+    if (list === undefined) {
+      out.set(device, [prefix]);
+    } else if (!list.includes(prefix)) {
+      list.push(prefix);
+    }
+  };
+
+  /** @type {WildcardPool[]} */
+  const activePools = [];
+  for (const w of pools) {
+    if (w.prefix === "" || w.hold === "refused") continue;
+    activePools.push(w);
+    if (!w.remote) {
+      const dev = typeof w.deviceName === "string" && w.deviceName !== "" ? w.deviceName : localDev;
+      if (dev !== null) addPrefix(dev, w.prefix);
+    }
+  }
+
+  if (!activePools.some((w) => w.remote)) return out;
+
+  /** @type {{ seat: string, deviceName: string }[]} */
+  const remoteSeats = [];
+  for (const o of objects) {
+    if (o === null || typeof o !== "object" || !("instance" in o)) continue;
+    const seat = typeof o["seat"] === "string" ? o["seat"] : "";
+    if (!isValidSeatName(seat)) continue;
+    const seatUser = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
+    if (me !== null && seatUser !== null && seatUser !== me) continue;
+    const dev = typeof o["device_name"] === "string" ? o["device_name"] : "";
+    if (dev === "" || (localDev !== null && dev === localDev)) continue;
+    remoteSeats.push({ seat, deviceName: dev });
+  }
+  remoteSeats.sort((a, b) => a.seat.localeCompare(b.seat));
+
+  for (const w of activePools) {
+    if (!w.remote) continue;
+    const hit = remoteSeats.find((rs) => findMatchingWildcard(activePools, rs.seat)?.pool === w);
+    if (hit !== undefined) addPrefix(hit.deviceName, w.prefix);
+  }
+
+  return out;
+}
+
+/**
+ * Formats a plain-language tooltip explaining what `· *` means on a computer box (#814).
+ * @param {readonly string[]} prefixes
+ * @returns {string}
+ */
+export function formatWildcardTagTitle(prefixes) {
+  const items = prefixes.filter((p) => typeof p === "string" && p !== "").map((p) => `${p}…`);
+  if (items.length === 0) {
+    return "Matching seats are started here when a message comes for them.";
+  }
+  const list =
+    items.length === 1
+      ? items[0]
+      : items.length === 2
+        ? `${items[0]} or ${items[1]}`
+        : `${items.slice(0, -1).join(", ")}, or ${items[items.length - 1]}`;
+  return `Seats named ${list} are started here when a message comes for them.`;
 }
 
 /**
@@ -2624,7 +3487,19 @@ export function filterThreads(roots, query, statusFilter = "all", allThreads) {
           th.opener,
           ...th.assignees,
           ...th.participants,
-          ...th.messages.map((m) => m.body),
+          ...th.messages.map((m) => {
+            const also = Array.isArray(m.also_to) ? m.also_to.join(" ") : "";
+            const partWords = Array.isArray(m.parts)
+              ? m.parts
+                  .map((p) => {
+                    if (p === null || typeof p !== "object") return "";
+                    const rec = /** @type {Record<string, unknown>} */ (p);
+                    return `${typeof rec["name"] === "string" ? rec["name"] : ""} ${typeof rec["text"] === "string" ? rec["text"] : ""}`;
+                  })
+                  .join(" ")
+              : "";
+            return `${m.body} ${also} ${partWords}`;
+          }),
         ].join(" "),
       )
       .join(" ")

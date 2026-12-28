@@ -13,6 +13,7 @@ import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { doctor } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
 import { DEVICE_KEY_FILE, deviceKey, readDeviceKey } from "../src/device-key.ts";
 import type { Adapters } from "../src/local/adapters.ts";
@@ -21,6 +22,7 @@ import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { AdapterDeclaration } from "../src/protocol/hello.ts";
 import {
   assertNotRoot,
+  connect,
   identity,
   inProcessWithStore,
   Sandbox,
@@ -30,14 +32,16 @@ import {
 
 assertNotRoot();
 
-async function cli(argv: string[], env: NodeJS.ProcessEnv) {
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
+async function cli(argv: string[], env: NodeJS.ProcessEnv, { tty = false } = {}) {
+  const [stdout, stderr] = [new PassThrough(), new PassThrough()].map((s) =>
+    tty ? Object.assign(s, { isTTY: true }) : s,
+  ) as [PassThrough, PassThrough];
   const out: string[] = [];
   const err: string[] = [];
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr });
+  const io = { env, stdin: Readable.from([]), stdout, stderr };
+  const code = await main(argv, tty ? { ...io, inHostSession: async () => false } : io);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -90,6 +94,73 @@ describe("batolin doctor: sessions not back in the seat they joined (4.2)", () =
   });
 });
 
+describe("batolin doctor: the language in the terminal (4.13)", () => {
+  // Fails if a setting passed over is not told of, and the person wonders why it does nothing.
+  it("one that is not known, or cannot be read", async (t) => {
+    const s = await serve(t, []);
+    const said = async (env: NodeJS.ProcessEnv) => {
+      const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout) as {
+        checks: { code: string; level: string; message: string }[];
+      };
+      return checks.filter((c) => c.code === "language_unknown");
+    };
+    assert.deepEqual(await said(s.env), []);
+    writeFileSync(join(s.sb.home, "language.json"), "{", { mode: 0o600 });
+    const found = await said({ ...s.env, BATOLIN_LANG: "zh_CN" });
+    assert.deepEqual(
+      found.map((c) => c.level),
+      ["info", "info"],
+    );
+    assert.match(found[0]?.message ?? "", /: BATOLIN_LANG is neither zh nor en; it is passed over/);
+    assert.match(found[1]?.message ?? "", /language\.json cannot be read; .* batolin language zh/);
+  });
+});
+
+describe("batolin doctor at a Chinese terminal (0054)", () => {
+  const zh = { BATOLIN_LANG: "zh", LANG: "zh_CN.UTF-8", TERM: "xterm", NO_COLOR: "1" };
+
+  // Fails if a line is left in English without saying so: half a page is worse than none.
+  it("every line in Chinese, or marked as English; what is found as it is in English", async (t) => {
+    const s = await serve(t, [seat("dev", "manual", "default", "codex")]);
+    const [there, json] = [
+      await cli(["doctor"], { ...s.env, ...zh }, { tty: true }),
+      await cli(["doctor", "--json"], { ...s.env, ...zh }, { tty: true }),
+    ];
+    const lines = there.stdout.trimEnd().split("\n");
+    assert.deepEqual(
+      lines.filter((l) => !/\p{Script=Han}/u.test(l)),
+      [],
+    );
+    assert.match(there.stdout, /^数据目录：.*（检查通过）$/m);
+    const { checks } = JSON.parse(json.stdout) as { checks: { level: string; message: string }[] };
+    // In JSON nothing is Chinese, whatever the terminal; and each finding has its line.
+    assert.doesNotMatch(json.stdout, /\p{Script=Han}/u);
+    assert.ok(checks.length > 0);
+    assert.equal(
+      lines.filter((l) => /^(?:\S )?(?:错误|警告|说明)：/.test(l)).length,
+      checks.length,
+    );
+    // Marked as in English: the worst first on the last line.
+    assert.match(lines.at(-1) ?? "", /^[!x✗+✓] \d+ 个错误，\d+ 个警告，\d+ 条说明$/);
+  });
+
+  // Fails if start, English still, which runs doctor for its findings, gets them in Chinese.
+  it("a command that runs it for its JSON gets English", async (t) => {
+    const s = await serve(t, []);
+    let result: unknown;
+    const client = await connect(s.sb.home);
+    t.after(() => client.close());
+    const ctx = {
+      ...{ env: { ...s.env, ...zh }, json: true, stdin: {}, stdout: {}, stderr: {} },
+      ...{ signal: new AbortController().signal, language: async () => "zh" },
+      ...{ inHostSession: async () => false, connect: async () => client },
+      emit: (r: unknown) => (result = r),
+    };
+    await doctor.run(ctx as never, { values: {}, positionals: [] });
+    assert.doesNotMatch(JSON.stringify(result), /\p{Script=Han}/u);
+  });
+});
+
 describe("batolin doctor: the declared dsh seats", () => {
   // Fails if doctor does not say what its own checks of them find (4.8, 4.13): the account not
   // taken in, the sandbox that covers batolin.
@@ -101,10 +172,45 @@ describe("batolin doctor: the declared dsh seats", () => {
       mode: 0o600,
     });
     const r = await cli(["doctor", "--json"], s.env);
-    const checks = JSON.parse(r.stdout).checks as { code: string; message: string }[];
-    const said = (code: string) => checks.filter((c) => c.code === code).map((c) => c.message);
+    const checks = JSON.parse(r.stdout).checks as {
+      code: string;
+      level: string;
+      message: string;
+    }[];
+    const said = (code: string) =>
+      checks.filter((c) => c.code === code).map((c) => `${c.level}: ${c.message}`);
     assert.match(said("account_not_taken_in").join(), /seat dev on line team runs in/);
-    assert.match(said("sandbox_covers_batolin").join(), /^seat team:dev works in/);
+    assert.match(
+      said("sandbox_covers_batolin").join(),
+      /^error: seat dev on line team is not started: give it another/,
+    );
+  });
+
+  // Fails if a seat not started for its sandbox, whose state says so too, is said twice.
+  it("not started for its sandbox: said once, in full", async (t) => {
+    const sb = new Sandbox(t);
+    const start = {
+      ...{ argv: ["dsh"], cwd: sb.home, options: { provider: "p", model: "m" } },
+      env: { DSH_PERMISSION_MODE: "read-only" },
+    };
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        adapters: { dsh: { env: {} } },
+        seats: [{ line: "team", name: "dev", kind: "dsh", run: "always", start }],
+      }),
+      { mode: 0o600 },
+    );
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const env = { BATOLIN_HOME: sb.home };
+    const status = await cli(["status", "team", "--json"], env);
+    assert.match(status.stdout, /"reason": ?"sandbox_covers_batolin"/);
+    const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+    const said = checks.filter((c: { code: string }) => c.code === "sandbox_covers_batolin");
+    assert.equal(said.length, 1);
+    assert.match(said[0].message, /write that mode as start\.permission_mode$/);
   });
 });
 
@@ -214,7 +320,7 @@ describe("batolin doctor: the adapters", () => {
       r.stdout,
       /\nadapters: 1 online\n {2}claude-code (\S+ )?\(built in\)|\nadapters: 1 online\n {2}claude-code\b/,
     );
-    assert.match(r.stdout, /, online since \S+\n/);
+    assert.match(r.stdout, /, online since \d{4}-\d\d-\d\d \d\d:\d\d\n/);
     assert.match(
       r.stdout,
       /\nwarning: the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible\n/,
@@ -259,6 +365,17 @@ describe("batolin doctor: the adapters", () => {
           e.host === "other-host" && e.name === "CLAUDE_CONFIG_DIR" && !e.builtin,
       ),
     );
+  });
+
+  // Fails if doctor does not look at Antigravity's settings under its own HOME, or puts what it
+  // found anywhere but among the warnings.
+  it("Antigravity's settings allow all of batolin's commands: a warning", async (t) => {
+    const { sb, env } = await serve(t, []);
+    const dir = join(sb.home, "h", ".gemini", "antigravity-cli");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "settings.json"), '{"permissions":{"allow":["command(batolin)"]}}');
+    const r = await cli(["doctor"], { ...env, HOME: join(sb.home, "h") });
+    assert.match(r.stdout, /^warning: .*command\(batolin\) is allowed in .*To take it out/m);
   });
 
   // Fails if the variables a resident process carries that change an instance's network or

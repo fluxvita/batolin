@@ -14,6 +14,9 @@ import {
   type WaitDeps,
   waitForProposal,
 } from "./proposal-wait.ts";
+import type { Language } from "./words/catalogue.ts";
+import { confirmWords } from "./words/confirm.ts";
+import { linesWords } from "./words/lines.ts";
 
 /** How long a change to this device's lines is waited for after the confirmation. */
 const SEEN_TRIES = 80;
@@ -26,6 +29,7 @@ const SEEN_EVERY_MS = 250;
 export async function cloudLines(
   ctx: CommandContext,
   client: Client,
+  language: Language,
 ): Promise<{ device: string; lines: string[] }> {
   const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
     cloud?: { device_id?: unknown; lines?: unknown } | null;
@@ -34,7 +38,7 @@ export async function cloudLines(
   if (typeof device !== "string") {
     throw new RequestError({
       code: "bad_request",
-      message: "this device has not joined a cloud or a LAN hub: batolin device join first",
+      message: linesWords(language)("not_joined"),
     });
   }
   const lines = status.cloud?.lines;
@@ -52,12 +56,13 @@ export async function pulledHere(
   ctx: CommandContext,
   client: Client,
   line: string,
+  language: Language,
   deps: WaitDeps,
 ): Promise<boolean> {
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   for (let i = 0; i < SEEN_TRIES; i++) {
-    if ((await cloudLines(ctx, client)).lines.includes(line)) {
+    if ((await cloudLines(ctx, client, language)).lines.includes(line)) {
       const listed = (await client.request("line.list", {}, { signal: ctx.signal })) as {
         line?: unknown;
         rules?: { state?: unknown };
@@ -71,9 +76,9 @@ export async function pulledHere(
 }
 
 /** --timeout's seconds (0, the default: until it is decided). */
-export function timeoutOf(values: Record<string, unknown>): number {
+export function timeoutOf(values: Record<string, unknown>, language: Language): number {
   const s = values["timeout"] === undefined ? 0 : Number(values["timeout"]);
-  if (!Number.isSafeInteger(s) || s < 0) throw new UsageError("--timeout is whole seconds");
+  if (!Number.isSafeInteger(s) || s < 0) throw new UsageError(linesWords(language)("timeout_form"));
   return s;
 }
 
@@ -89,8 +94,12 @@ export async function proposeAndWait(
     command: string;
     kind: string;
     params: Record<string, unknown>;
-    /** What it does, after "To …, confirm at:" ("put team on the cloud"). */
-    doing: string;
+    /** line.create: when the name and description shown were last changed (0058). */
+    described?: string;
+    /** The line over where to confirm it, whole. */
+    toConfirm: string;
+    /** The command's: English until it is said in Chinese whole (decision 0054). */
+    language: Language;
     /** For the wait's messages ("putting team on the cloud", "team stays this device's own"). */
     what: string;
     unchanged: string;
@@ -98,29 +107,35 @@ export async function proposeAndWait(
   },
   deps: WaitDeps,
 ): Promise<string> {
-  const timeoutS = timeoutOf(o.values);
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: o.params,
-  })) as Submitted;
+  const say = confirmWords(o.language);
+  const timeoutS = timeoutOf(o.values, o.language);
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: o.params,
+      ...(o.described === undefined ? {} : { described: o.described }),
+    },
+    o.language,
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
-      message: "the local process's answer to cloud.propose cannot be shown",
+      message: say("answer_not_shown"),
     });
   }
   const file = o.values["passphrase-file"];
   const passphraseFile = typeof file === "string" ? file : undefined;
-  const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q) : null);
+  const ask =
+    deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, o.language) : null);
   tellPending(ctx, submitted, { ask, passphraseFile }, () =>
-    [
-      `To ${o.doing}, confirm at:`,
-      `  ${confirmWhere(submitted)}`,
-      "Waiting for the confirmation… (nothing changes until then)",
-    ].join("\n"),
+    [o.toConfirm, `  ${confirmWhere(submitted, o.language)}`, say("wait_confirmation")].join("\n"),
   );
   // Left pending (by the person, or nothing to confirm it with here): not waited for (4.13).
   const done = await confirmHere(ctx, {
+    language: o.language,
     command: o.command,
     submitted,
     kind: o.kind,
@@ -132,7 +147,7 @@ export async function proposeAndWait(
     ctx,
     client,
     submitted.proposal_id,
-    { what: o.what, unchanged: o.unchanged, ms: timeoutS * 1000 },
+    { language: o.language, what: o.what, unchanged: o.unchanged, ms: timeoutS * 1000 },
     deps,
   );
   return submitted.proposal_id;

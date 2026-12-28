@@ -7,11 +7,25 @@
 // rules) is data: shown with visible(), so it cannot move the cursor or pass for the command's
 // own lines. Pure: lines of text, no terminal.
 
-import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import {
+  boundDevice,
+  INITIAL_LIMITS,
+  isStableUser,
+  validateRules,
+} from "@fluxvita/batolin-protocol/rules.ts";
 import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
+import { quoted } from "../names.ts";
+import { invitePage, unknownDevices } from "./invite-page.ts";
+import { nameLines, short as shortName } from "./names.ts";
+import { offLinePage } from "./off-line-page.ts";
+import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { userRemovePage } from "./user-remove-page.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
+import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
 interface Shown {
   device: string;
@@ -19,31 +33,71 @@ interface Shown {
   revoked: boolean;
 }
 
-/** A content's time (5.10: `created`, `exp` are Unix seconds), as RFC 3339. */
-const time = (s: unknown) =>
-  typeof s === "number" && Number.isFinite(s) ? new Date(s * 1000).toISOString() : "?";
+/** A content's times are Unix seconds (5.10: `created`, `exp`). */
+const time = personTime;
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
-/** A value as one line of JSON, controls made visible. */
-const json = (v: unknown) => (v === undefined ? "(not written)" : visible(JSON.stringify(v)));
+/** What draws one page: its words, and somebody else's names as that language has them. */
+export interface Draw {
+  say: PageWords;
+  short: (name: unknown) => string;
+  /** A stable user identifier, which has no space in it (4.15); what is not one, as a name. */
+  user: (v: unknown) => string;
+  /** The name of a line or a seat, as it is when it is one (4.3); what is not, in quotes. */
+  own: (v: unknown) => string;
+  /**
+   * The line a proposal is about, in quotes. One that is a line's name is whole, however long:
+   * nothing in it can pass for ours, and two lines may differ in their last letters only.
+   */
+  line: (v: unknown) => string;
+  /** A value as one line of JSON, controls made visible. */
+  json: (v: unknown) => string;
+  /** Names of fixed syntax, one after the other. */
+  row: (names: readonly string[]) => string;
+  language: Language;
+}
+
+/** What goes with an account, as the page to confirm has it, for a hub restored (hub-restore.ts). */
+export const accountGoes = (params: object, language: Language): string[] =>
+  userRemovePage({ ...params }, drawIn(language), false);
+
+function drawIn(language: Language): Draw {
+  const say = pageWords(language);
+  const short = (name: unknown) => shortName(name, language);
+  const json = (v: unknown) => (v === undefined ? say("not_written") : visible(JSON.stringify(v)));
+  const named = (v: unknown) => short(typeof v === "string" ? v : json(v));
+  return {
+    say,
+    short,
+    user: (v) => (isStableUser(v) ? visible(v) : named(v)),
+    own: (v) => (isName(v) ? v : named(v)),
+    line: (v) => (isName(v) ? quoted(v) : short(v)),
+    json,
+    row: (names) => inARow(names, language),
+    language,
+  };
+}
 
 const shownDevices = (params: Record<string, unknown>): Shown[] =>
   Array.isArray(params["devices_shown"]) ? (params["devices_shown"] as Shown[]) : [];
 
 /** A device as the content names it: its name then, its check code, revoked marked. */
-function device(id: string, shown: readonly Shown[]): string {
+function device({ say, short }: Draw, id: string, shown: readonly Shown[]): string {
   const d = shown.find((s) => s.device === id);
-  const name = d === undefined ? "(not shown)" : `"${text(d.name)}"`;
+  const name = d === undefined ? say("not_shown") : short(d.name);
   let code = "?";
   try {
     code = checkCode(id);
   } catch {
     // Not a thumbprint: shown without one.
   }
-  return `${name} (check code ${code})${d?.revoked === true ? " (REVOKED)" : ""}`;
+  return say(d?.revoked === true ? "device_revoked" : "device", { name, code });
 }
 
 /** Users by their name then (users_shown) and stable identifier; null is the owner. */
-function users(params: Record<string, unknown>): (u: string | null) => string {
+function users(
+  { say, short, user }: Draw,
+  params: Record<string, unknown>,
+): (u: string | null) => string {
   const known = new Map(
     (Array.isArray(params["users_shown"])
       ? (params["users_shown"] as { user: string; name: string | null }[])
@@ -51,79 +105,144 @@ function users(params: Record<string, unknown>): (u: string | null) => string {
     ).map((k) => [k.user, k.name]),
   );
   return (u) => {
-    if (u === null) return "the owner";
+    if (u === null) return say("the_owner");
     const name = known.get(u);
-    return name == null ? text(u) : `"${text(name)}" ${text(u)}`;
+    return name == null ? user(u) : `${short(name)} ${user(u)}`;
   };
 }
 
-/** The lines shown for `content` (a proposal object, 5.10), as the hub gave it. */
-export function confirmPage(content: Record<string, unknown>): string[] {
+/**
+ * The lines shown for `content` (a proposal object, 5.10), as the hub gave it, in `language`: given
+ * by the command, never found out here, as what is not said in Chinese yet stays English throughout
+ * (decision 0054). Which lines there are is the same in both.
+ */
+export function confirmPage(content: Record<string, unknown>, language: Language): string[] {
+  const draw = drawIn(language);
+  const { say, user, json } = draw;
   const kind = text(content["kind"]);
   const initiator = (content["initiator"] ?? {}) as Record<string, unknown>;
   const params = (content["params"] ?? {}) as Record<string, unknown>;
-  const by =
-    initiator["device_name"] == null
-      ? text(initiator["user"])
-      : `${text(initiator["user"])} on device "${text(initiator["device_name"])}"`;
-  const when = `at ${time(content["created"])}, expires ${time(content["exp"])}`;
+  const when = { created: time(content["created"]), exp: time(content["exp"]) };
   // device.approve (5.11): its initiator is the device asking to join, its name its own say, no
   // device of the account yet: never shown as one the account proposed it from.
-  const asking =
-    content["kind"] !== "device.approve"
-      ? null
-      : params["rejoin"] === true
-        ? `  a device that calls itself "${text(initiator["device_name"])}" asks to join ${text(params["account"] ?? initiator["user"])} again; compare the check code (${when})`
-        : `  a new device that calls itself "${text(initiator["device_name"])}" asks to join ${text(initiator["user"])}; compare the check code (${when})`;
+  const joins = content["kind"] === "device.approve";
   const lines = [
-    `Proposal ${text(content["proposal_id"])}: ${kind}`,
-    asking ?? `  proposed by ${by} ${when}`,
+    say("proposal", { id: text(content["proposal_id"]), kind }),
+    ...(!joins
+      ? [
+          `  ${say("proposed", { user: user(initiator["user"]), ...when })}`,
+          ...(initiator["device_name"] == null
+            ? []
+            : nameLines(say("from_device"), initiator["device_name"])),
+        ]
+      : params["rejoin"] === true
+        ? [`  ${say("rejoins", { user: user(params["account"] ?? initiator["user"]), ...when })}`]
+        : [`  ${say("joins", { user: user(initiator["user"]), ...when })}`]),
+  ];
+  const itsKey = `  ${say("key", { key: text(params["device"]) })}`;
+  const keys = () => [
+    itsKey,
+    `  ${say("confirm_key", { key: text(params["confirm_key"]) })}`,
+    `  ${say("check_code", { code: text(params["check_code"]) })}`,
   ];
   switch (content["kind"]) {
     case "device.approve":
       // A rejoin (5.11 "移交中枢"): the same device, nothing registered anew; whose it is said,
       // and said again when the one approving is another account (the administrator).
       if (params["rejoin"] === true) {
+        const account = { user: user(params["account"]) };
         lines.push(
-          `  rejoin device "${text(params["device_name"])}" of ${text(params["account"])}: the same device, its name, lines and confirm key kept`,
-          ...(params["on_behalf"] !== true
-            ? []
-            : [`  you approve it ON BEHALF OF ${text(params["account"])}, whose device it is`]),
-          `  its key: ${text(params["device"])}`,
-          `  its confirm key: ${text(params["confirm_key"])}`,
-          `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
+          `  ${say("rejoin_same", account)}`,
+          ...nameLines(say("known_name"), params["device_name"]),
+          ...(params["on_behalf"] !== true ? [] : [`  ${say("on_behalf", account)}`]),
+          ...keys(),
         );
         break;
       }
       lines.push(
-        `  approve device "${text(params["device_name"])}" into your account`,
-        `  its key: ${text(params["device"])}`,
-        `  its confirm key: ${text(params["confirm_key"])}`,
-        `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
+        `  ${say("approve")}`,
+        ...nameLines(say("own_name"), params["device_name"]),
+        ...keys(),
       );
       break;
     case "hub.handover":
       lines.push(
-        `  hand this LAN hub over to device "${text(params["device_name"])}" of ${text(params["user"])} (${text(params["device"])})`,
-        `  once it is confirmed on that device (batolin hub accept), this hub freezes, hands its state over and stops serving`,
+        `  ${say("handover", { user: user(params["user"]) })}`,
+        ...nameLines(say("device_name"), params["device_name"]),
+        itsKey,
+        `  ${say("handover_then")}`,
         // The administrator's identity moves only when the target is another account's.
         ...(params["user"] === initiator["user"]
           ? []
-          : [`  the administrator's identity goes to ${text(params["user"])}`]),
-        "  until then it can be withdrawn (batolin confirm --reject)",
+          : [`  ${say("handover_admin", { user: user(params["user"]) })}`]),
+        `  ${say("handover_until")}`,
       );
+      break;
+    case "hub.rekey":
+      lines.push(`  ${say("rekey")}`, `  ${say("rekey_then")}`);
       break;
     case "device.rejoin":
       lines.push(
-        `  mark device "${text(params["device_name"])}" of ${text(params["account"])} (${text(params["device"])}) to join again, for 24 hours`,
-        "  it then joins with its own keys and a check code someone of that account (or the administrator) compares",
+        `  ${say("mark_rejoin", { user: user(params["account"]) })}`,
+        ...nameLines(say("device_name"), params["device_name"]),
+        itsKey,
+        `  ${say("mark_rejoin_then")}`,
       );
+      break;
+    case "invite.create":
+    case "invite.accept":
+    case "invite.revoke":
+    case "invite.open":
+      lines.push(...invitePage(kind, content, draw));
+      break;
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      if (along !== undefined) lines.push(`  ${say("both_account")}`);
+      lines.push(
+        `  ${say("add_user", { account: `lan:${text(params["name"])}` })}`,
+        `  ${say("add_user_code")}`,
+        `  ${say("add_user_first")}`,
+        ...neverConnectedLines(params["never_connected"], say),
+      );
+      if (along !== undefined) {
+        // None of theirs is there yet: those that never connected go before it is made.
+        const bind = `lan:${String(params["name"])}`;
+        const whole = { ...along, bind, has_device: false, devices: [] };
+        lines.push("", `  ${say("both_invite")}`);
+        lines.push(...invitePage("invite.create", { ...content, params: whole }, draw));
+      }
+      break;
+    }
+    case "user.reset": {
+      const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
+      const account = `lan:${text(params["name"])}`;
+      lines.push(
+        `  ${say("reset", { account })}`,
+        `  ${say("reset_ask")}`,
+        `  ${say("reset_void")}`,
+        `  ${say("reset_code")}`,
+        ...devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+          ...nameLines(say("device_name"), d.device_name),
+          `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+        ]),
+        `  ${say("reset_unknown", { name: text(params["name"]) })}`,
+        `  ${say("reset_told")}`,
+      );
+      break;
+    }
+    case "user.remove":
+      lines.push(...userRemovePage(params, draw));
+      break;
+    case "collaborator.remove":
+      lines.push(...offLinePage(params, initiator["user"], draw));
       break;
     case "device.revoke":
       lines.push(
-        `  revoke device "${text(params["device_name"])}" (${text(params["device"])}), for good:`,
-        "  its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
-        "  to be used again, it joins anew",
+        `  ${say("revoke")}`,
+        ...nameLines(say("device_name"), params["device_name"]),
+        itsKey,
+        `  ${say("revoke_then")}`,
+        `  ${say("revoke_again")}`,
       );
       break;
     case "line.create":
@@ -131,25 +250,28 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       // them with this batolin's own, never by what the proposer says; signed whole all the same.
       if (isDefaultRules(String(params["rules"] ?? ""))) {
         lines.push(
-          `  create line "${text(params["name"])}" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
-          ...joiningLines(params["joining"]),
+          `  ${say("create_default", { line: draw.line(params["name"]) })}`,
+          ...joiningLines(draw, params["joining"]),
         );
         break;
       }
       lines.push(
-        `  create line "${text(params["name"])}"; what its rules give by name:`,
-        ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
+        `  ${say("create", { line: draw.line(params["name"]) })}`,
+        ...givenByName(draw, String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
         // The device that submitted it joins the line with it (5.10).
-        ...joiningLines(params["joining"]),
-        "  its rules:",
+        ...joiningLines(draw, params["joining"]),
+        `  ${say("its_rules")}`,
         ...block(params["rules"]),
       );
       break;
     case "line.rules":
-      lines.push(...rulesLines(params));
+      lines.push(...rulesLines(draw, params));
       break;
     case "device.lines":
-      lines.push(...deviceLinesLines(params));
+      lines.push(...deviceLinesLines(draw, params));
+      break;
+    case "line.remove":
+      lines.push(...lineRemoveLines(draw, params));
       break;
     default:
       for (const [k, v] of Object.entries(params)) lines.push(`  ${visible(k)}: ${json(v)}`);
@@ -161,17 +283,22 @@ export function confirmPage(content: Record<string, unknown>): string[] {
  * One line said again right before the passphrase, so a long page cannot push it off the screen:
  * the proposal, its kind, and for line.rules how many changes may give more than before.
  */
-export function confirmSummary(content: Record<string, unknown>): string {
-  const head = `proposal ${text(content["proposal_id"])}, ${text(content["kind"])}`;
-  if (content["kind"] !== "line.rules") return head;
+export function confirmSummary(content: Record<string, unknown>, language: Language): string {
+  const { say, line } = drawIn(language);
+  const which = { id: text(content["proposal_id"]), kind: text(content["kind"]) };
   const params = (content["params"] ?? {}) as Record<string, unknown>;
+  if (content["kind"] === "line.remove") {
+    return say("summary_remove", { ...which, line: line(params["line"]) });
+  }
+  if (content["kind"] === "user.remove") {
+    return say("summary_remove_user", { ...which, account: `lan:${text(params["name"])}` });
+  }
+  if (content["kind"] !== "line.rules") return say("summary", which);
   try {
     const n = rulesChanges(String(params["previous"]), String(params["rules"])).raising.length;
-    return n === 0
-      ? `${head}: nothing that may give more than before`
-      : `${head}: ${n} change${n === 1 ? "" : "s"} that MAY GIVE MORE THAN BEFORE`;
+    return n === 0 ? say("summary_widens_nothing", which) : say("summary_widens", { ...which, n });
   } catch {
-    return `${head}: the rules cannot be compared`;
+    return say("summary_not_compared", which);
   }
 }
 
@@ -179,71 +306,161 @@ export function confirmSummary(content: Record<string, unknown>): string {
  * device.lines (5.10, 0029): the device, the lines it takes part in from then on, and against the
  * lines it was made against what it joins and what it leaves (its names there unregistered).
  */
-function deviceLinesLines(params: Record<string, unknown>): string[] {
+function deviceLinesLines({ say, own, row }: Draw, params: Record<string, unknown>): string[] {
   const names = (v: unknown) => (Array.isArray(v) ? v.map((l) => String(l)) : []);
   const now = names(params["lines"]);
-  const shown = (ls: string[]) => (ls.length === 0 ? "(none)" : ls.map((l) => text(l)).join(", "));
+  const shown = (ls: string[]) => ({
+    lines: ls.length === 0 ? say("none") : row(ls.map(own)),
+  });
   const out = [
-    `  device "${text(params["device_name"])}" (${text(params["device"])}) takes part in exactly: ${shown(now)}`,
+    ...nameLines(say("device_name"), params["device_name"]),
+    `  ${say("key", { key: text(params["device"]) })}`,
+    `  ${say("takes_part", shown(now))}`,
   ];
   if (Array.isArray(params["base"])) {
     const base = names(params["base"]);
     const leaves = base.filter((l) => !now.includes(l));
-    out.push(`  will join: ${shown(now.filter((l) => !base.includes(l)))}`);
     out.push(
-      `  will leave: ${shown(leaves)}${leaves.length > 0 ? " (its names on each are unregistered)" : ""}`,
+      `  ${say("will_join", shown(now.filter((l) => !base.includes(l))))}`,
+      `  ${say(leaves.length > 0 ? "will_leave_names" : "will_leave", shown(leaves))}`,
     );
   }
   return out;
 }
 
+/**
+ * line.remove (5.10, 0047): that it cannot be undone, and whom it is taken from: the owner's own
+ * devices, which clear theirs in 7 days, and the collaborators, who only leave.
+ */
+function lineRemoveLines(draw: Draw, params: Record<string, unknown>): string[] {
+  const { say, short, user, own } = draw;
+  const rows = (k: string) =>
+    Array.isArray(params[k]) ? (params[k] as Record<string, unknown>[]) : [];
+  const devices = rows("devices_shown");
+  const collaborators = rows("collaborators_shown");
+  // What is no number is shown as what it is, controls made visible.
+  const count = (v: unknown) => (typeof v === "number" ? v : (text(v) as unknown as number));
+  return [
+    `  ${say("remove", { line: draw.line(params["line"]) })}`,
+    ...(devices.length === 0
+      ? [`  ${say("remove_no_device")}`]
+      : [
+          `  ${say("remove_devices")}`,
+          ...devices.map(
+            (d) => `    ${device(draw, String(d["device"]), [{ ...d, revoked: false } as Shown])}`,
+          ),
+        ]),
+    ...(collaborators.length === 0
+      ? []
+      : [
+          `  ${say("remove_collaborators")}`,
+          ...collaborators.map((c) => {
+            const who = `${c["name"] == null ? "" : `${short(c["name"])} `}${user(c["user"])}`;
+            return `    ${say("collaborator", { who, n: count(c["devices"]), prefix: own(c["prefix"]) })}`;
+          }),
+        ]),
+    ...releasedLines(draw, rows("names_released")),
+    `  ${say("remove_name")}`,
+  ];
+}
+
+/** The names a change lets go of, each with what it is. */
+function releasedLines({ say, own }: Draw, released: readonly Record<string, unknown>[]): string[] {
+  if (released.length === 0) return [];
+  const one = (n: Record<string, unknown>) => {
+    const name = own(n["name"]);
+    if (n["kind"] === "seat") return say("released_seat", { name });
+    if (n["kind"] === "source") return say("released_source", { name });
+    return say("released_other", { name, kind: text(n["kind"]) });
+  };
+  return [`  ${say("released")}`, ...released.map((n) => `    ${one(n)}`)];
+}
+
 /** line.create's joining (5.10): the device that submitted it takes part in the line too. */
-function joiningLines(joining: unknown): string[] {
+function joiningLines(draw: Draw, joining: unknown): string[] {
   if (joining === null || typeof joining !== "object") return [];
   const j = joining as { device?: unknown; name?: unknown };
   const shown = [{ device: String(j.device), name: String(j.name), revoked: false }];
-  return [`  and the device ${device(String(j.device), shown)}, which submitted it, joins it`];
+  return [`  ${draw.say("create_joins", { device: device(draw, String(j.device), shown) })}`];
 }
 
 /** line.create (5.10): each source and the hub with the device bound, then every binding. */
-function givenByName(rulesText: string, line: string, params: Record<string, unknown>): string[] {
+function givenByName(
+  draw: Draw,
+  rulesText: string,
+  line: string,
+  params: Record<string, unknown>,
+): string[] {
+  const { say } = draw;
   const rules = validateRules(rulesText, line, `${line}.json`).rules;
-  if (rules === null) return ["    (the rules below)"];
+  if (rules === null) return [`    ${say("rules_below")}`];
   const shown = shownDevices(params);
-  const to = (name: string) => {
-    const id = boundDevice(rules, name);
-    return id === null ? "bound to no device" : `bound to ${device(id, shown)}`;
-  };
   const out: string[] = [];
   for (const [name, publish] of rules.sources) {
-    const where = publish.map(text).join(", ");
+    const its = { name: text(name), where: draw.row(publish.map(text)) };
+    const id = boundDevice(rules, name);
     out.push(
-      `    the source ${text(name)} publishes to ${where}; ${
-        boundDevice(rules, name) === null
-          ? "bound to no device: only an inbound channel can use it"
-          : to(name)
-      }`,
+      id === null
+        ? say("source_unbound", its)
+        : say("source", { ...its, device: device(draw, id, shown) }),
     );
   }
-  if (rules.star !== null) out.push(`    the hub ${text(rules.star.hub)}; ${to(rules.star.hub)}`);
-  for (const b of rules.devices) {
-    const names = b.match
-      .map((e) => ("exact" in e ? text(e.exact) : `names starting ${text(e.prefix)}`))
-      .join(", ");
-    out.push(`    only ${device(b.device, shown)} can register ${names}`);
+  if (rules.star !== null) {
+    const seat = text(rules.star.hub);
+    const id = boundDevice(rules, rules.star.hub);
+    out.push(
+      id === null
+        ? say("star_unbound", { seat })
+        : say("star", { seat, device: device(draw, id, shown) }),
+    );
   }
-  return out.length === 0 ? ["    nothing: every name has the default rights"] : out;
+  for (const b of rules.devices) {
+    const names = draw.row(
+      b.match.map((e) =>
+        "exact" in e ? text(e.exact) : say("names_starting", { prefix: text(e.prefix) }),
+      ),
+    );
+    out.push(say("only", { device: device(draw, b.device, shown), names }));
+  }
+  return (out.length === 0 ? [say("nothing_by_name")] : out).map((l) => `    ${l}`);
+}
+
+/** What kind of change it is (rules-diff.ts), in words. */
+function whatChanged({ say }: Draw, c: RulesChange): string {
+  const limit = c.limit ?? "";
+  switch (c.change) {
+    case "key_changed":
+      return say("key_changed", { key: visible(c.key) });
+    case "limit_removed": {
+      const initial = c.limit === undefined ? "?" : String(INITIAL_LIMITS[c.limit]);
+      return say("limit_removed", { limit, initial });
+    }
+    case "limit_written":
+    case "limit_raised":
+    case "limit_lowered":
+      return say(c.change, { limit });
+    default:
+      return say(c.change);
+  }
 }
 
 /** A rules change as the page shows it, one line. */
-function changeLine(params: Record<string, unknown>): (c: RulesChange) => string {
+function changeLine(draw: Draw, params: Record<string, unknown>): (c: RulesChange) => string {
   const shown = shownDevices(params);
-  const who = users(params);
+  const who = users(draw, params);
   return (c) => {
-    let about = "";
-    if (c.device !== undefined) about = `: ${device(c.device, shown)}`;
-    if (c.users !== undefined) about = `: ${c.users.map(who).join(" -> ")}`;
-    return `    ${visible(c.what)}${about}: ${json(c.before)} -> ${json(c.after)}`;
+    const its = {
+      what: whatChanged(draw, c),
+      before: draw.json(c.before),
+      after: draw.json(c.after),
+    };
+    const about =
+      c.users !== undefined
+        ? c.users.map(who).join(" -> ")
+        : c.device !== undefined
+          ? device(draw, c.device, shown)
+          : null;
+    return `    ${about === null ? draw.say("change", its) : draw.say("change_about", { ...its, about })}`;
   };
 }
 
@@ -254,53 +471,51 @@ function changeLine(params: Record<string, unknown>): (c: RulesChange) => string
 export function rulesChangeLines(
   previous: string,
   next: string,
+  language: Language,
 ): { widens: string[]; lines: string[] } {
   const changes = rulesChanges(previous, next);
-  const show = changeLine({});
+  const show = changeLine(drawIn(language), {});
   return { widens: changes.raising.map(show), lines: changes.other.map(show) };
 }
 
 /**
  * The page's lines for the changes that may give more than before (line.rules' raising, 5.10),
- * as confirmPage shows them; none for another kind, or rules that cannot be compared. batolin ui
- * lists them first, apart (4.13 proposal.show's `widens`).
+ * as confirmPage shows them in the same language; none for another kind, or rules that cannot be
+ * compared. batolin ui lists them first, apart (4.13 proposal.show's `widens`).
  */
-export function wideningLines(content: Record<string, unknown>): string[] {
+export function wideningLines(content: Record<string, unknown>, language: Language): string[] {
   if (content["kind"] !== "line.rules") return [];
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   try {
     return rulesChanges(String(params["previous"]), String(params["rules"])).raising.map(
-      changeLine(params),
+      changeLine(drawIn(language), params),
     );
   } catch {
     return [];
   }
 }
 
-function rulesLines(params: Record<string, unknown>): string[] {
-  const lines = [`  change the rules of line "${text(params["line"])}"`];
+function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
+  const { say } = draw;
+  const lines = [`  ${say("rules", { line: draw.line(params["line"]) })}`];
   let changes: ReturnType<typeof rulesChanges>;
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));
   } catch {
-    return [...lines, "  (the rules cannot be compared: see the full texts)", ...fullTexts(params)];
+    return [...lines, `  ${say("not_compared")}`, ...fullTexts(draw, params)];
   }
-  const show = changeLine(params);
+  const show = changeLine(draw, params);
   lines.push(
-    changes.raising.length === 0
-      ? "  nothing that may give more than before"
-      : "  MAY GIVE MORE THAN BEFORE:",
+    `  ${say(changes.raising.length === 0 ? "widens_nothing" : "widens")}`,
     ...changes.raising.map(show),
   );
-  if (changes.other.length > 0) lines.push("  other changes:", ...changes.other.map(show));
-  const released = (params["names_released"] ?? []) as Record<string, unknown>[];
-  if (released.length > 0) {
-    lines.push(
-      "  names released:",
-      ...released.map((n) => `    ${text(n["name"])} (${text(n["kind"])})`),
-    );
+  if (changes.other.length > 0) {
+    lines.push(`  ${say("other_changes")}`, ...changes.other.map(show));
   }
-  return [...lines, ...fullTexts(params)];
+  lines.push(...unknownDevices(params["unknown_devices_shown"], draw));
+  const given = params["names_released"];
+  const released = Array.isArray(given) ? (given as Record<string, unknown>[]) : [];
+  return [...lines, ...releasedLines(draw, released), ...fullTexts(draw, params)];
 }
 
 const block = (t: unknown) =>
@@ -308,6 +523,21 @@ const block = (t: unknown) =>
     .split("\n")
     .map((l) => `    ${visible(l)}`);
 
-function fullTexts(params: Record<string, unknown>): string[] {
-  return ["  new rules:", ...block(params["rules"]), "  rules now:", ...block(params["previous"])];
+function fullTexts({ say }: Draw, params: Record<string, unknown>): string[] {
+  return [
+    `  ${say("new_rules")}`,
+    ...block(params["rules"]),
+    `  ${say("rules_now")}`,
+    ...block(params["previous"]),
+  ];
+}
+
+/** user.add's devices that came in by an earlier code and never connected: their records go. */
+function neverConnectedLines(devices: unknown, say: PageWords): string[] {
+  if (!Array.isArray(devices)) return [];
+  return devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+    `  ${say("never_connected")}`,
+    ...nameLines(say("device_name"), d.device_name),
+    `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+  ]);
 }

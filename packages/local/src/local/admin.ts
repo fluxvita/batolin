@@ -12,17 +12,19 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { RemoteAccount } from "../cloud/account-link.ts";
-import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
+import type { CloudLink, CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { Registering } from "../cloud/existing.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
+import type { WaitingInvite, WaitingOpening } from "../cloud/waiting-invites.ts";
+import { certificateCode } from "../hub/lan/join-check-code.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { compareVersions } from "../semver.ts";
 import { AccountRefs, type ConfiguredAccount } from "./account-refs.ts";
 import { accountDir } from "./accounts.ts";
 import { hostFacts } from "./adapter-declarations.ts";
-import type { UnclaimedName } from "./adapters.ts";
+import type { HostPlugin, UnclaimedName } from "./adapters.ts";
 import { type BuiltinState, explicitDefault, singleLogin } from "./builtin-adapters.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { ConnectionCounts } from "./connection-caps.ts";
@@ -31,7 +33,12 @@ import type { JoinRefused } from "./joined-sessions.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
+import type { ForYou } from "./store/for-person.ts";
+import type { EndingLine, LeftLine, RemovalStep } from "./store/line-removals.ts";
+import type { NotDelivered } from "./store/not-delivered.ts";
+import type { NotCleared } from "./store/start-values.ts";
 import type { RunEvent } from "./store/store.ts";
+import type { UndeclaredSeat } from "./undeclared.ts";
 import type { WildcardStatus } from "./wildcard.ts";
 
 /** 4.14 `local.status`. */
@@ -85,7 +92,29 @@ export interface LocalStatus {
   paused_accounts: Record<string, unknown>[];
   /** Operators only (4.2, 0045): sessions open that joined a seat and are not that seat. */
   joins_refused?: JoinRefused[];
+  /** Operators only: lines removed on another of the user's computers, still here (5.0). */
+  ending_lines?: EndingLine[];
+  /** Operators only: another person's lines this user is no longer on, still here (5.0). */
+  left_lines?: LeftLine[];
+  /** Seats gone from config.json by hand, still here for a while (4.8). */
+  undeclared_seats?: UndeclaredSeat[];
+  /** Why the store still has values of start.env that older versions kept (4.8); null: it has none. */
+  old_values?: NotCleared | null;
+  /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
+  stopped_removals?: { line: string; after: RemovalStep; why: string }[];
+  /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
+  for_you?: ForYou;
+  /** The hub's notices not said yet (4.14 notice.list). */
+  notices?: { waiting: number; rev: number };
+  /** Operators only: what the person here wrote that did not get to a session, for a day (4.13). */
+  not_delivered?: { count: number; messages: NotDelivered[] };
+  /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */
+  invites?: WaitingInvite[];
+  /** Operators only: what an invitation opens, waiting for its owner to say whose computer it is. */
+  openings?: WaitingOpening[];
   unclaimed_names?: UnclaimedName[];
+  /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
+  host_plugins?: (HostPlugin & { host: string })[];
   /** The adapters online: each one's declaration as it said hello, and what it scans (4.14). */
   adapters: OnlineAdapterStatus[];
   /**
@@ -100,6 +129,10 @@ export interface LocalStatus {
     leaving_problem: string | null;
     /** The latest user.reset notice's time (Unix seconds), or null (5.11 "忘了口令"). */
     user_reset_at: number | null;
+    /** When the LAN hub was seen restored from a backup (Unix seconds), or null (0052). */
+    hub_went_back_at: number | null;
+    /** When the LAN hub told of another made with its key (Unix seconds), or null (0052). */
+    hub_superseded_at: number | null;
     /** The joins waiting on a LAN hub (join.list's count), or null (4.14). */
     joins_waiting: number | null;
     /** Bumped on each proposals.changed and joins.changed (batolin ui's inbox), or null. */
@@ -149,6 +182,8 @@ export interface AdminOptions {
   stopWithInstances?: () => { line: string; seat: string; instance: string }[];
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+  /** device.connect's `certificate` and `back` (0052): the LAN hub another than the pinned one. */
+  hubFollow?: Pick<CloudLink, "follow" | "goBack">;
   /** Sets the current line (line.use, 4.13); absent without a store. */
   setCurrentLine?: (line: string) => void;
   /**
@@ -300,6 +335,38 @@ function operatorOnly(caller: Caller, op: string): void {
   if (caller.kind !== "operator") throw new ProtocolError("not_allowed", `${op} is for operators`);
 }
 
+/** device.connect with `certificate`, or `back` (4.14): over to another LAN hub, or back. */
+async function otherHub(
+  link: AdminOptions["hubFollow"],
+  certificate: unknown,
+  back: unknown,
+): Promise<Record<string, unknown>> {
+  if (back !== undefined) {
+    if (back !== true || certificate !== undefined) {
+      throw new ProtocolError("bad_request", "back is true, and alone");
+    }
+    const to = link?.goBack() ?? null;
+    if (to === null) {
+      throw new ProtocolError(
+        "not_found",
+        "this device went over to no other hub in the last 30 days: there is none to go back to",
+      );
+    }
+    return { back_to: to.origin, certificate: certificateCode(to.fingerprint) };
+  }
+  if (typeof certificate !== "string" || certificate.length > 64) {
+    throw new ProtocolError("bad_request", "certificate must be a certificate's code");
+  }
+  const r = (await link?.follow(certificate)) ?? "gone";
+  if (r === "gone") {
+    throw new ProtocolError(
+      "not_found",
+      "no hub of this network with that certificate is there now: nothing changed",
+    );
+  }
+  return { state: r };
+}
+
 function lineOf(caller: Caller): string {
   return caller.kind === "adapter" ? "default" : caller.line;
 }
@@ -372,8 +439,12 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     ],
     [
       "device.connect",
-      ({ caller }: RequestContext) => {
+      async ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "device.connect");
+        const { certificate, back } = request.frame;
+        if (certificate !== undefined || back !== undefined) {
+          return otherHub(o.hubFollow, certificate, back);
+        }
         const result = o.cloudConnect?.() ?? "not_joined";
         if (result === "not_joined") {
           throw new ProtocolError(

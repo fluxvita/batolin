@@ -21,6 +21,12 @@ export const FOLLOWED_FIELDS = [
   "paused_accounts",
   "wildcard_seats",
   "current_line",
+  "for_you",
+  "notices",
+  "invites",
+  "openings",
+  "ending_lines",
+  "left_lines",
 ] as const;
 
 /** Changes within this long go out as one event (4.14, initial value). */

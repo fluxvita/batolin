@@ -11,6 +11,7 @@
 // acknowledge() on notice.ack. These notices are guardrails: a session injected on a device can
 // hold back the local warning.
 
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ControlError } from "../control/errors.ts";
 import type { DeviceNotices } from "./server.ts";
@@ -65,6 +66,17 @@ export function addNotice(
   }
 }
 
+/**
+ * The notices' numbers are given again from here on, the storage having gone back (a hub restored
+ * from a backup): another `notices_id`, so that no device takes a new notice for one it has.
+ */
+export function renumberNotices(db: DatabaseSync): void {
+  db.prepare(
+    `INSERT INTO notices_numbering (one, id) VALUES (1, ?)
+     ON CONFLICT (one) DO UPDATE SET id = excluded.id`,
+  ).run(randomBytes(16).toString("base64url"));
+}
+
 export class Notices implements DeviceNotices {
   private readonly db: DatabaseSync;
   private readonly now: () => number;
@@ -108,6 +120,14 @@ export class Notices implements DeviceNotices {
            SET delivered_to = max(delivered_to, excluded.delivered_to)`,
       )
       .run(device);
+  }
+
+  /** What the numbering is called (hello's `notices_id`); null for the first one. */
+  numbering(): string | null {
+    const r = this.db.prepare("SELECT id FROM notices_numbering").get() as
+      | { id: string }
+      | undefined;
+    return r?.id ?? null;
   }
 
   /** The notices the device has not acknowledged, oldest first (hello's `notices`). */

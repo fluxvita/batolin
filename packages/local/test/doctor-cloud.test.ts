@@ -38,6 +38,7 @@ describe("cloudChecks", () => {
   // an error naming the file and why, or one is given when it is readable.
   it("leaving.json unreadable: an error", () => {
     const found = cloudChecks(
+      "en",
       status("connected", {
         leaving_problem: "leaving.json cannot be read: not read: EACCES",
       }) as never,
@@ -45,7 +46,10 @@ describe("cloudChecks", () => {
     assert.equal(found.length, 1);
     assert.deepEqual(found[0]?.slice(0, 2), ["error", "cloud_leaving_unreadable"]);
     assert.match(String(found[0]?.[2]), /leaving\.json cannot be read: not read: EACCES/);
-    assert.deepEqual(cloudChecks(status("connected", { leaving_problem: null }) as never), []);
+    assert.deepEqual(
+      cloudChecks("en", status("connected", { leaving_problem: null }) as never),
+      [],
+    );
   });
 
   // Fails if a name from before a line was joined that could not be registered there is not a
@@ -71,7 +75,7 @@ describe("cloudChecks", () => {
       row("source", "ci", "not_allowed", at),
       row("source", "cron", "internal", null),
     ];
-    const found = cloudChecks(status("connected", { registering }) as never);
+    const found = cloudChecks("en", status("connected", { registering }) as never);
     assert.deepEqual(
       found.map((c) => [c.level, c.code]),
       Array.from({ length: 3 }, () => ["warning", "name_not_registered"]),
@@ -89,8 +93,8 @@ describe("cloudChecks", () => {
   // replaced, not_admitted warnings; the others nothing), or the hint is missing.
   it("each state's level and hint", () => {
     const level = (s: Record<string, unknown>) =>
-      cloudChecks(s as never).map((c) => [c.level, c.message]);
-    assert.deepEqual(cloudChecks(undefined), []);
+      cloudChecks("en", s as never).map((c) => [c.level, c.message]);
+    assert.deepEqual(cloudChecks("en", undefined), []);
     assert.deepEqual(level({ state: "none", origin: null, device_id: null }), []);
     for (const s of ["connected", "connecting", "offline"]) assert.deepEqual(level(status(s)), []);
     const [unusable] = level(status("unusable", { problem: "device-key.json has mode 644" }));
@@ -116,7 +120,7 @@ describe("cloudChecks", () => {
 
   // Fails if the clock's limits are not 30 s (a warning) and 60 s (an error), either way.
   it("the clock: over 30 s a warning, over 60 s an error, ahead or behind", () => {
-    const of = (skew: number) => cloudChecks(status("connected", { skew_ms: skew }) as never);
+    const of = (skew: number) => cloudChecks("en", status("connected", { skew_ms: skew }) as never);
     assert.deepEqual(of(30_000), []);
     assert.deepEqual(of(-30_000), []);
     assert.equal(of(30_001)[0]?.level, "warning");
@@ -272,12 +276,17 @@ function context(t: TestContext, answers: Record<string, unknown>) {
     stderr: new PassThrough(),
     signal: new AbortController().signal,
     json: false,
+    language: async () => "en",
     connect: async (o: { line?: string } = {}) => {
       lines.push(o.line);
       return {
         caller: { kind: "operator", line: o.line ?? "default" },
         request: async (op: string) => {
-          const a = answers[op] ?? (op === "log.query" ? { events: [], next: null } : undefined);
+          const none: Record<string, unknown> = {
+            "log.query": { events: [], next: null },
+            "notice.list": { notices: [], next: null },
+          };
+          const a = answers[op] ?? none[op];
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;
         },
       } as unknown as Client;
@@ -325,7 +334,10 @@ describe("batolin doctor: the cloud", () => {
     assert.deepEqual(
       warns.map((w) => [w.level, w.message.split(":")[0]]),
       [
-        ["warning", "seat w-1 on line ops is declared here, but your device laptop holds the name"],
+        [
+          "warning",
+          'seat w-1 on line ops is declared here, but your device "laptop" holds the name',
+        ],
         ["warning", "seat w-2 on line ops is declared here, but another device holds the name"],
       ],
     );

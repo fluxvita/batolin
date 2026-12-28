@@ -15,8 +15,11 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { shortenedChecks } from "../src/cli/commands/doctor.ts";
 import { builtinEnv } from "../src/local/builtin-adapters.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { absolutePath, NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { writeFileSync } from "./helpers.ts";
+
+const facts = builtinSeatFacts("dsh");
 
 function place(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-path-")));
@@ -30,7 +33,7 @@ function place(t: TestContext) {
       "dsh",
       { argv: ["/x/dsh"], cwd: at("work"), permission_mode: mode },
       { TMPDIR: at("scratch"), PATH: entries.join(":"), ...more },
-      { entryDir: at("work/data"), hostExe: null, tmp: at("tmp") },
+      { facts, entryDir: at("work/data"), hostExe: null, tmp: at("tmp") },
     );
   return { at, seat };
 }
@@ -102,10 +105,16 @@ describe("PATH of a seat whose sandbox writes", () => {
     }
     assert.equal(seat(entries, {}, "workspace-write").env["PATH"], "/bin");
     const start = { argv: ["x"], cwd: at("work"), permission_mode: null };
-    const o = { entryDir: at("tools"), hostExe: null, tmp: at("tmp") };
+    const o = { facts, entryDir: at("tools"), hostExe: null, tmp: at("tmp") };
     const path = { PATH: entries.join(":") };
-    assert.deepEqual(seatEnv("claude-code", start, path, o), { env: path, left: "" });
+    const other = { ...o, facts: builtinSeatFacts("claude-code") };
+    assert.deepEqual(seatEnv("claude-code", start, path, other), { env: path, left: "" });
     assert.deepEqual(seatEnv("dsh", start, { A: "1" }, o), { env: { A: "1" }, left: "" });
+    // Codex reads only when no mode is written.
+    const codex = { ...o, facts: builtinSeatFacts("codex") };
+    assert.equal(seatEnv("codex", start, path, codex).left, "");
+    const writes = { ...start, permission_mode: "workspace-write" };
+    assert.match(seatEnv("codex", writes, path, codex).env["PATH"] ?? "", /^\/bin(:|$)/);
   });
 
   // Fails if an adapter still looks a host up from the directory batolin was first run in.
@@ -128,12 +137,12 @@ describe("PATH of a seat whose sandbox writes", () => {
       ...{ reason: "path_shortened", message },
     });
     const all = [e("2026-12-02", "/w/new"), e("2026-12-01", "/w/old")];
-    const found = shortenedChecks(all);
+    const found = shortenedChecks("en", all);
     assert.equal(found.length, 1);
     assert.equal(found[0]?.level, "info");
     assert.match(found[0]?.message ?? "", /^seat bot on line ops .*: \/w\/new; .*pnpm exec/);
     // Nothing left out since: nothing said.
-    assert.deepEqual(shortenedChecks([...all, e("2026-12-03", "")]), []);
+    assert.deepEqual(shortenedChecks("en", [...all, e("2026-12-03", "")]), []);
   });
 
   // Fails if a seat that no longer finds batolin does not get its fixed entry, last; gets it where
@@ -150,7 +159,12 @@ describe("PATH of a seat whose sandbox writes", () => {
     const got = (entries: string[], entryDir = entry, argv0 = "dsh", hostExe?: string) => {
       const start = { argv: [argv0], cwd: at("work"), permission_mode: null };
       const env = { PATH: entries.join(":") };
-      const r = seatEnv("dsh", start, env, { entryDir, hostExe: hostExe ?? null, tmp: at("tmp") });
+      const r = seatEnv("dsh", start, env, {
+        facts,
+        entryDir,
+        hostExe: hostExe ?? null,
+        tmp: at("tmp"),
+      });
       return [r.env["PATH"], r.left];
     };
     assert.deepEqual(got(["/nowhere"]), ["/nowhere", ""], "nothing left out: as it was");
@@ -170,7 +184,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     assert.deepEqual(got([inWork, "/x"], entry, "dsh", dsh), ["/x", inWork]);
     assert.deepEqual(got([inWork, "/x"], entry, "/x/dsh", dsh), [`/x:${entry}`, inWork]);
     const event = { ts: "2026-12-02", type: "degraded", line: "ops", seat: "bot" };
-    const [f] = shortenedChecks([{ ...event, reason: "path_shortened", message: mute }]);
+    const [f] = shortenedChecks("en", [{ ...event, reason: "path_shortened", message: mute }]);
     assert.equal(f?.level, "warning");
     assert.match(f?.message ?? "", /cannot answer them: give it a working directory/);
   });

@@ -26,7 +26,9 @@ import { WebSocket } from "ws";
 import { EXIT } from "../../src/cli/command.ts";
 import { joinCommand } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
+import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { createConfirmKey } from "../../src/confirm-key.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { DISABLED_FILE, HOME_ENV, prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
@@ -52,7 +54,7 @@ import {
 } from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { runLocalProcess } from "../../src/local/process.ts";
-import { localPids, SANDBOX_CONFIG } from "../helpers.ts";
+import { LAN_PIN, localPids, SANDBOX_CONFIG } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -77,7 +79,7 @@ function hubHome(t: TestContext, device?: FakeDevice) {
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: device?.id ?? "d".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
@@ -96,7 +98,14 @@ async function spawned(t: TestContext, home: string): Promise<number> {
   return r.pid;
 }
 
-async function cli(argv: string[], home: string, session = false, stdinText?: string) {
+async function cli(
+  argv: string[],
+  home: string,
+  session = false,
+  stdinText?: string,
+  /** At a terminal of a person's that is Chinese. */
+  chinese = false,
+) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const out: string[] = [];
@@ -104,12 +113,19 @@ async function cli(argv: string[], home: string, session = false, stdinText?: st
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const io = {
-    env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
-    stdin: Readable.from(stdinText === undefined ? [] : [stdinText]),
+    env: {
+      ...{ [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+      ...(chinese ? { BATOLIN_LANG: "zh", NO_COLOR: "1" } : {}),
+    },
+    stdin: Object.assign(
+      Readable.from(stdinText === undefined ? [] : [stdinText]),
+      chinese && stdinText !== undefined ? { isTTY: true } : {},
+    ),
     stdout,
     stderr,
     inHostSession: async () => session,
   };
+  if (chinese) for (const s of [stdout, stderr]) Object.assign(s, { isTTY: true });
   const code = await main(argv, io, COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
@@ -134,7 +150,7 @@ describe("the hub's process", () => {
     assert.equal(before.fingerprint, h.hub.file.certificate.fingerprint);
     assert.equal(before.network_id, NETWORK);
     assert.equal(before.epoch, 1);
-    assert.equal(before.admin, "lan:julian");
+    assert.equal(before.admin, "lan:joseph");
     assert.equal(before.online_devices, 0);
     // Its log: written by the process once started (its stderr is read no more).
     assert.equal(before.log, join(h.dir, "hub.log"));
@@ -181,7 +197,7 @@ describe("the hub's process", () => {
     const after = await hubStatus(h.dir);
     assert.equal(after?.running, false);
     assert.equal(after?.online_devices, null);
-    assert.equal(after?.admin, "lan:julian");
+    assert.equal(after?.admin, "lan:joseph");
     // Stopping again: not running, exit 0, the mark still gone.
     assert.deepEqual(await stopHub(h.dir), { state: "not_running" });
   });
@@ -351,6 +367,116 @@ function passphraseFile(home: string, text = "correct horse battery staple\n"): 
   return path;
 }
 
+describe("hub start, status and stop at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+  const at = (home: string, argv: string[], typed?: string) => cli(argv, home, false, typed, true);
+  /** Each line of what it said, but for those of a command alone. */
+  const lines = (text: string) => text.split("\n").filter((l) => l.trim() !== "");
+
+  // Fails if part of what one of them says is English there, or a value is left out of it.
+  it("the first start, again, its status, stopped", async (t) => {
+    const home = emptyHome(t);
+    const first = await at(home, [
+      ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "alice", "--same-user"],
+      ...["--passphrase-file", passphraseFile(home)],
+    ]);
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const s = await hubStatus(hubDir(home));
+    assert.match(
+      first.stdout,
+      new RegExp(`^中枢启动了（pid ${s?.pid}），监听 127\\.0\\.0\\.1:${s?.port}\n`),
+    );
+    assert.match(first.stdout, /\n只监听 127\.0\.0\.1：别的电脑加入不了/);
+    const again = await at(home, ["hub", "start"]);
+    assert.match(again.stdout, /^中枢已经在运行（pid \d+）\n/);
+    const status = await at(home, ["hub", "status"]);
+    assert.match(status.stdout, /^正在运行（pid \d+），版本 /);
+    assert.match(status.stdout, /\n管理员：lan:alice\n/);
+    const other = await at(home, ["hub", "start", "--listen", "127.0.0.1:0"]);
+    assert.match(
+      other.stderr,
+      /^batolin: 中枢正在运行（pid \d+）。先 batolin hub stop.*\n错误码：not_allowed$/m,
+    );
+    const stopped = await at(home, ["hub", "stop"]);
+    assert.match(stopped.stdout, /^中枢已停下（pid \d+）\n$/);
+    const off = await at(home, ["hub", "stop"]);
+    assert.match(off.stdout, /^中枢没有在运行；/);
+    for (const r of [first, again, status, other, stopped, off]) {
+      for (const l of lines(r.stdout + r.stderr)) assert.match(l, HAN, l);
+    }
+    const json = await at(home, ["hub", "status", "--json"]);
+    assert.doesNotMatch(json.stdout + json.stderr, HAN);
+    await stopLocal(home);
+  });
+
+  // Fails if what sessions could do to the hub without the person is not said before they are
+  // asked, or anything but a yes goes on; or the refusals are English there.
+  it("what is asked first, and refused", async (t) => {
+    const home = emptyHome(t);
+    for (const typed of ["\n", "n\n", "是\n"]) {
+      const asked = await at(
+        home,
+        ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "alice"],
+        typed,
+      );
+      assert.equal(asked.code, EXIT.ok, asked.stderr);
+      assert.match(
+        asked.stderr,
+        /^这个系统用户名下的会话，不用你确认就能直接改中枢的数据：批准电脑、改规则。/,
+      );
+      assert.match(asked.stderr, /要继续吗？ \[y\/N\] /);
+      assert.match(asked.stderr, /batolin: 什么都没有变\n$/);
+      assert.equal(await hubStatus(hubDir(home)), null, JSON.stringify(typed));
+    }
+    const said = async (...argv: string[]) => (await at(home, ["hub", ...argv])).stderr;
+    assert.match(
+      await said("start", "x"),
+      /^batolin: 用法不对：多了一个参数：x\n用法：batolin hub start /,
+    );
+    assert.match(await said("start"), /仍要继续，加上 --same-user。\n/);
+    assert.match(
+      await said("start", "--same-user", "--listen", "0.0.0.0"),
+      /不是这台电脑上能监听的地址/,
+    );
+    assert.match(
+      await said("start", "--same-user", "--listen", "127.0.0.1:0", "--admin", "Al ice"),
+      /用法不对："Al ice" 不能当账号名：/,
+    );
+    assert.match(
+      (await at(home, ["hub", "status"])).stdout,
+      /^这台电脑上没有中枢，要建一个：batolin hub start\n$/,
+    );
+    // The mistake most often made there: a passphrase too short, or too long. Nothing is made.
+    const start = ["start", "--same-user", "--listen", "127.0.0.1:0", "--admin", "alice"];
+    for (const [text, want] of [
+      ["short\n", "口令至少 12 个字符"],
+      [`${"x".repeat(1025)}\n`, "口令最多 1024 个字符"],
+    ] as const) {
+      const wrong = await said(...start, "--passphrase-file", passphraseFile(home, text));
+      assert.ok(wrong.startsWith(`batolin: 用法不对：${want}\n用法：`), wrong);
+      assert.equal(await hubStatus(hubDir(home)), null, "no hub made");
+    }
+  });
+
+  // Fails if hub accept, which is English still, asks in Chinese what it shares with hub start:
+  // whether to go on with a hub that sessions can change, and which address (0054, 4).
+  it("hub accept: English throughout", async (t) => {
+    const home = emptyHome(t);
+    writeCloudFile(home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const asked = await at(home, ["hub", "accept", "--listen", "127.0.0.1:7443"], "n\n");
+    assert.match(asked.stderr, /^Sessions of this user can change the hub's data directly: /);
+    assert.match(asked.stderr, /Go on\? \[y\/N\] /);
+    const other = await at(home, ["hub", "accept", "--same-user", "--listen", "0.0.0.0"]);
+    assert.match(other.stderr, /not an address of this machine to listen on/);
+    for (const r of [asked, other]) assert.doesNotMatch(r.stdout + r.stderr, HAN);
+  });
+});
+
 describe("hub start", () => {
   // Fails if the local process is not started when it is not running (the next command, device
   // approve, would find this computer offline), by the first start, or with the hub running
@@ -360,7 +486,7 @@ describe("hub start", () => {
     const home = emptyHome(t);
     const first = await cli(
       [
-        ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian", "--same-user"],
+        ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph", "--same-user"],
         ...["--passphrase-file", passphraseFile(home)],
       ],
       home,
@@ -401,7 +527,7 @@ describe("hub start", () => {
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--same-user",
       "--passphrase-file",
       passphraseFile(home),
@@ -419,7 +545,7 @@ describe("hub start", () => {
     const s = await hubStatus(dir);
     assert.ok(s !== null);
     assert.equal(s.running, true);
-    assert.equal(s.admin, "lan:julian");
+    assert.equal(s.admin, "lan:joseph");
     assert.equal(s.epoch, 1);
     assert.match(s.network_id, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(s.enabled, true);
@@ -463,7 +589,7 @@ describe("hub start", () => {
       assert.equal(r.code, EXIT.usage, extra.join(" "));
       assert.match(r.stderr, /set up already/);
     }
-    assert.equal((await hubStatus(dir))?.admin, "lan:julian");
+    assert.equal((await hubStatus(dir))?.admin, "lan:joseph");
   });
 
   // Fails if "no" to going on starts a hub that was never set up (it said the hub did not start:
@@ -477,7 +603,7 @@ describe("hub start", () => {
       s.on("data", (d: Buffer) => said.push(d.toString()));
       return s;
     };
-    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian"];
+    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph"];
     const io = {
       env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
       stdin: Object.assign(Readable.from(["n\n"]), tty),
@@ -502,9 +628,9 @@ describe("hub start", () => {
     const base = ["hub", "start", "--listen", "127.0.0.1:0", "--same-user"];
     const cases: [string[], number, RegExp, boolean?][] = [
       [[...base, "--passphrase-file", file], EXIT.usage, /--admin/],
-      [[...base, "--admin", "julian"], EXIT.usage, /--passphrase-file/],
+      [[...base, "--admin", "joseph"], EXIT.usage, /--passphrase-file/],
       [
-        [...base, "--admin", "Julian", "--passphrase-file", file],
+        [...base, "--admin", "Joseph", "--passphrase-file", file],
         EXIT.usage,
         /not an account name/,
       ],
@@ -515,7 +641,7 @@ describe("hub start", () => {
           "--listen",
           "0.0.0.0",
           "--admin",
-          "julian",
+          "joseph",
           "--same-user",
           "--passphrase-file",
           file,
@@ -524,7 +650,7 @@ describe("hub start", () => {
         /not an address/,
       ],
       [
-        [...base, "--admin", "julian", "--passphrase-file", file],
+        [...base, "--admin", "joseph", "--passphrase-file", file],
         EXIT.error,
         /for an operator/,
         true,
@@ -540,7 +666,7 @@ describe("hub start", () => {
     // A confirm key there already (this device joined a LAN hub before): refused as such, before
     // anything is asked or made.
     createConfirmKey(home, "another passphrase, long enough");
-    const keyed = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const keyed = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(keyed.code, EXIT.error, keyed.stderr);
     assert.match(keyed.stderr, /has a confirm key already.*reset-key/);
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
@@ -548,7 +674,7 @@ describe("hub start", () => {
     // Without --same-user, off a terminal, and no local process to say whether a host account is
     // attached: taken as attached, so a usage error naming --same-user; nothing made.
     const sameUser = await cli(
-      ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian", "--passphrase-file", file],
+      ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph", "--passphrase-file", file],
       home,
     );
     assert.equal(sameUser.code, EXIT.usage, sameUser.stderr);
@@ -558,7 +684,7 @@ describe("hub start", () => {
     // Failing once the confirm key is made (the hub's database cannot be opened: a directory in
     // its place): the key, registered nowhere, and hub.json are removed again.
     mkdirSync(join(hubDir(home), "control.db"), { recursive: true });
-    const broken = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const broken = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.notEqual(broken.code, EXIT.ok);
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
     assert.equal(existsSync(join(home, "confirm-key.json")), false, "the unregistered key is gone");
@@ -567,14 +693,14 @@ describe("hub start", () => {
     // directory in its place): the hub's directory as before, so the next first start works
     // rather than finding a network already initialized with no hub.json.
     mkdirSync(join(hubDir(home), "enabled"));
-    const late = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const late = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.notEqual(late.code, EXIT.ok);
     for (const f of ["hub.json", "cert.pem", "key.pem", "control.db", "relay.db"]) {
       assert.equal(existsSync(join(hubDir(home), f)), false, f);
     }
     assert.equal(existsSync(join(home, "confirm-key.json")), false);
     rmSync(join(hubDir(home), "enabled"), { recursive: true });
-    const retried = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const retried = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(retried.code, EXIT.ok, retried.stderr);
     await stopHub(hubDir(home));
     // Back to before the first start, for the case that follows.
@@ -592,7 +718,7 @@ describe("hub start", () => {
       }),
       { mode: 0o600 },
     );
-    const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const joined = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(joined.code, EXIT.error);
     assert.match(
       joined.stderr,
@@ -705,7 +831,7 @@ describe("the join command hub start prints", () => {
         "--listen",
         "[::1]:0",
         "--admin",
-        "julian",
+        "joseph",
         "--same-user",
         "--passphrase-file",
         passphraseFile(home),
@@ -881,7 +1007,7 @@ describe("idle sleep, as hub start says", () => {
         "--listen",
         "127.0.0.1:0",
         "--admin",
-        "julian",
+        "joseph",
         "--same-user",
         "--allow-idle-sleep",
         "--passphrase-file",

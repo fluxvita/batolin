@@ -347,7 +347,7 @@ function writeBackup(db: DatabaseSync, backup: string): void {
 /** The web chain, counted in meta's web_schema (decision 0028). */
 export const WEB_CHAIN: MetaChain = { key: WEB_SCHEMA, name: "web", steps: WEB_CONTROL_MIGRATIONS };
 
-/** Runs the web chain from meta's web_schema on: each step and its count in one transaction. */
+/** Runs the web chain from meta's web_schema on: all that has not run in one transaction. */
 export function migrateWeb(db: DatabaseSync, path: string): void {
   migrateChain(db, path, WEB_CHAIN);
 }

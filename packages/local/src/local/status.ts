@@ -17,6 +17,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
+import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -24,7 +25,7 @@ import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
-import type { SeatState, States } from "./states.ts";
+import type { Attention, HostNote, SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
@@ -85,19 +86,42 @@ export interface SeatStatus {
   failed_deliveries: number;
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
+  /**
+   * The seat's name and description (0057), and who wrote each last; null for none. To every
+   * caller here and the same user's other devices, never to a collaborator's.
+   */
+  title: string | null;
+  about: string | null;
+  title_by: DescribedBy | null;
+  about_by: DescribedBy | null;
   waiting_for: string | null;
+  /**
+   * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
+   * seats only: not sent to a cloud or a hub, and null for another device's seat.
+   */
+  attention: Attention | null;
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
   /**
-   * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
-   * tool; null otherwise, and when it is not known here (another device's).
+   * Whether the seat goes with its session's name (4.2): true when claimed by that, false when the
+   * session joined or was given the seat; null for any other, or none.
+   */
+  follows_name: boolean | null;
+  /**
+   * Why its session cannot answer (4.14): the host's sandbox keeps it from batolin, or `no_tool`, a
+   * dsh session without batolin's tool; null otherwise, and when it is not known here (another
+   * device's).
    */
   reply_blocked: string | null;
+  /** Its host's adapter does not find its session: its messages wait (4.14). Absent when it does. */
+  session_not_found?: true;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
+  /** What its adapter notes of its host at work, for a person to know (4.14); null for nothing. */
+  host_note: HostNote | null;
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
@@ -174,6 +198,12 @@ export interface StatusOptions {
   lineDirs?: () => string[];
   /** The lines this device takes part in on the control plane (cloud.lines, 4.15 "列出的 line"). */
   joinedLines?: () => readonly string[];
+  /** A line's name and description (0058), as this computer shows them. */
+  lineDescribed?: (line: string) => {
+    title: string | null;
+    about: string | null;
+    pending: boolean;
+  };
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -181,6 +211,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number | null; name: string | null }[];
+  /** Why the seat's sessions cannot answer (4.14): its instance's mode, or its declaration's. */
+  replyBlocked?: (line: string, seat: string, instance: string | null) => string | null;
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
   /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
@@ -192,8 +224,10 @@ export interface StatusOptions {
   ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
-  /** Why its session cannot answer (Adapters.replyBlocked). */
-  replyBlocked?: (line: string, seat: string) => string | null;
+  /** Whether the seat goes with its session's name (Adapters.followsName). */
+  followsName?: (line: string, seat: string) => boolean | null;
+  /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
+  sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -202,7 +236,7 @@ export interface StatusOptions {
   attachCommand?: (host: string) => readonly string[] | null;
   /** Sends a `$sys.seat` notice to the seats subscribed to it. */
   notify?: (n: SeatNotice) => void;
-  /** Told of each change of a state object followers hear of (the status reporter, 5.10). */
+  /** Told of each change of a state object followers hear of, as reportedSeat gives it (5.10). */
   changed?: (object: StatusObject) => void;
   /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
   remote?: {
@@ -242,6 +276,8 @@ export interface StatusOptions {
     latest?(line: string, seat: string): unknown;
   };
   now?: () => number;
+  /** Tests only: in place of SIGNALS_EVENT_MS. */
+  signalsEventMs?: number;
 }
 
 interface Entry {
@@ -269,6 +305,43 @@ interface Known {
   chain: Promise<void>;
   followers: Set<(object: StatusObject) => void>;
   waiters: Set<() => void>;
+  /**
+   * The signals someone was given last (4.14): the last event's, and those of each first value
+   * given since. A change is one against any of them.
+   */
+  given: SeatSignals[];
+  /** Runs for SIGNALS_EVENT_MS after an event for signals alone: no other meanwhile. */
+  resting: NodeJS.Timeout | null;
+}
+
+/** An event for a change of context or background alone: at most this often per seat (4.14). */
+export const SIGNALS_EVENT_MS = 10_000;
+/** The points of context use that count as a change, and from where on one does (4.14). */
+const CONTEXT_STEP = 5;
+const CONTEXT_FULL = 80;
+
+/**
+ * Whether the signals `now` are to be told to one who was given `was` (4.14): `now`, a question
+ * or the quota level; `later`, context or background, at most every SIGNALS_EVENT_MS; or null.
+ * When they were read (observed_at) does not count.
+ */
+export function signalsMoved(was: SeatSignals, now: SeatSignals): "now" | "later" | null {
+  if (was.quota_level !== now.quota_level) return "now";
+  if (JSON.stringify(was.question) !== JSON.stringify(now.question)) return "now";
+  const [c, d] = [was.context, now.context];
+  if (c.state !== d.state) return "later";
+  if (c.state === "known" && d.state === "known") {
+    const step = Math.max(c.used_percent, d.used_percent) >= CONTEXT_FULL ? 1 : CONTEXT_STEP;
+    // The percentages may be fractions: 47.1 - 42.1 is a little under 5.
+    if (Math.abs(c.used_percent - d.used_percent) >= step - 1e-9) return "later";
+  }
+  const [b, e] = [was.background, now.background];
+  if (b.state !== e.state) return "later";
+  if (b.state === "known" && e.state === "known") {
+    const kinds = ["shell", "subagent", "other"] as const;
+    if (b.count !== e.count || kinds.some((t) => b.by_type[t] !== e.by_type[t])) return "later";
+  }
+  return null;
 }
 
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
@@ -335,11 +408,15 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     unconfirmed: null,
     failed_deliveries: null,
     usage: null,
+    ...NOT_DESCRIBED,
     waiting_for: null,
+    attention: null,
     same_name: null,
     name_mismatch: null,
+    follows_name: null,
     reply_blocked: null,
     batches_full: null,
+    host_note: null,
     launcher: null,
     open: null,
   };
@@ -428,8 +505,16 @@ export class Status {
     for (const w of [...k.waiters]) w();
   }
 
-  /** Messages dropped with a seat let go, by line, seat and id: a wait on one says so. */
-  private readonly dropped = new Map<string, "delivery_failed" | "delivery_unconfirmed">();
+  /** A person took these out of the queue of `seat` (queue.drop): waits after one end with that. */
+  takenOut(line: string, seat: string, ids: readonly string[]): void {
+    this.goneFrom(line, seat, new Map(ids.map((id) => [id, "taken_out"])));
+  }
+
+  /** Messages dropped with a seat let go, or taken out, by line, seat and id: a wait on one says so. */
+  private readonly dropped = new Map<
+    string,
+    "delivery_failed" | "delivery_unconfirmed" | "taken_out"
+  >();
 
   /**
    * What becomes of the messages to `seat`, being let go (5.0): waits after one never handed to it
@@ -437,15 +522,102 @@ export class Status {
    * Before the seat goes.
    */
   letGo(line: string, seat: string, left: { never: readonly string[]; maybe: readonly string[] }) {
-    const name = (id: string) => `${key(line, seat)}\0${id}`;
-    for (const id of left.never) this.dropped.set(name(id), "delivery_failed");
-    for (const id of left.maybe) this.dropped.set(name(id), "delivery_unconfirmed");
+    this.goneFrom(
+      line,
+      seat,
+      new Map([
+        ...left.never.map((id) => [id, "delivery_failed"] as const),
+        ...left.maybe.map((id) => [id, "delivery_unconfirmed"] as const),
+      ]),
+    );
+  }
+
+  private goneFrom(
+    line: string,
+    seat: string,
+    ids: ReadonlyMap<string, "delivery_failed" | "delivery_unconfirmed" | "taken_out">,
+  ): void {
+    for (const [id, how] of ids) this.dropped.set(`${key(line, seat)}\0${id}`, how);
     // Only to answer the waits there are and those just coming: not kept without end.
     for (const old of this.dropped.keys()) {
       if (this.dropped.size <= 1000) break;
       this.dropped.delete(old);
     }
     this.poke(this.knownOf("seat", line, seat));
+  }
+
+  /**
+   * The quota level of the account `accountRef` changed (4.7 `quota_level`): the signals of the
+   * seats whose live instance here runs in it.
+   */
+  quotaLevelChanged(accountRef: string): void {
+    if (this.stopped) return;
+    const { identities } = this.o.store;
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) {
+        const i = identities.seat(line, seat)?.instance;
+        if (i == null || i.ended !== null || i.host === null || i.hostEnv === null) continue;
+        if (this.o.accountOf?.(i.host, i.hostEnv)?.account_ref !== accountRef) continue;
+        this.signalsChanged(line, seat);
+      }
+    }
+  }
+
+  /**
+   * A seat's signals may have changed, its state not (4.14): followers and the reporter are given
+   * its object when signalsMoved says so. Nothing else is told: no notice, no waiter.
+   */
+  signalsChanged(line: string, seat: string): void {
+    if (this.stopped) return;
+    const k = this.knownOf("seat", line, seat);
+    k.chain = k.chain.then(() => this.tellSignals(k)).catch(() => {});
+  }
+
+  private async tellSignals(k: Known): Promise<void> {
+    const now = this.signalsNow(k);
+    if (now === null || this.stopped) return;
+    const moved = k.given.map((was) => signalsMoved(was, now));
+    const atOnce = moved.includes("now");
+    // While resting, looked at again at its end, against the values of then.
+    if (!atOnce && (k.resting !== null || !moved.includes("later"))) return;
+    const object = await this.compute(k, true);
+    if (object === null || this.stopped) return;
+    if (!atOnce) {
+      k.resting = setTimeout(() => {
+        k.resting = null;
+        this.signalsChanged(k.line, k.name);
+      }, this.o.signalsEventMs ?? SIGNALS_EVENT_MS);
+      k.resting.unref();
+    }
+    this.tell(k, object);
+  }
+
+  /** The signals `k`'s object would be given with now; null for a source, or none known. */
+  private signalsNow(k: Known): SeatSignals | null {
+    if (k.object === null || !("instance" in k.object)) return null;
+    return (this.asReported(k.object) as SeatStatus).signals ?? null;
+  }
+
+  /** `k`'s object was given to one follower, or to the reporter: a change is one to it too. */
+  private gave(k: Known): void {
+    const now = this.signalsNow(k);
+    if (now === null) return;
+    // Those read at another time only are the same: a list no longer than the values are many.
+    const said = (s: SeatSignals) =>
+      JSON.stringify(s, (name, v) => (name === "observed_at" ? undefined : v));
+    if (!k.given.some((was) => said(was) === said(now))) k.given.push(now);
+  }
+
+  /** Gives `object` to `k`'s followers and the reporter; its signals count anew from here. */
+  private tell(k: Known, object: StatusObject): void {
+    const now = this.signalsNow(k);
+    k.given = now === null ? [] : [now];
+    for (const f of [...k.followers]) f(object);
+    try {
+      this.o.changed?.(this.asReported(object));
+    } catch {
+      // The reporter's failure does not hold back the notices and waiters.
+    }
   }
 
   /** The launcher planned: seats whose account changed are computed again. */
@@ -491,7 +663,11 @@ export class Status {
     }
     this.lineFollows.clear();
     for (const u of this.unsubscribe.splice(0)) u();
-    for (const k of this.known.values()) for (const w of [...k.waiters]) w();
+    for (const k of this.known.values()) {
+      if (k.resting !== null) clearTimeout(k.resting);
+      k.resting = null;
+      for (const w of [...k.waiters]) w();
+    }
   }
 
   // ---- computing ----
@@ -511,6 +687,8 @@ export class Status {
         history: [],
         prunedTo: Number.NEGATIVE_INFINITY,
         chain: Promise.resolve(),
+        given: [],
+        resting: null,
         followers: known?.followers ?? new Set(),
         waiters: known?.waiters ?? new Set(),
       };
@@ -531,12 +709,7 @@ export class Status {
       const followed = followSignature(object);
       if (followed !== k.followed) {
         k.followed = followed;
-        for (const f of [...k.followers]) f(object);
-        try {
-          this.o.changed?.(object);
-        } catch {
-          // The reporter's failure does not hold back the notices and waiters.
-        }
+        this.tell(k, object);
       }
     }
     if (object !== null && "instance" in object) {
@@ -642,11 +815,16 @@ export class Status {
       unconfirmed: counts.unconfirmed,
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
+      ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
+      attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
-      reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
+      follows_name: this.o.followsName?.(line, seat) ?? null,
+      reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
+      ...(this.o.sessionNotFound?.(line, seat) === true ? { session_not_found: true } : {}),
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
+      host_note: view?.hostNote ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
@@ -810,6 +988,7 @@ export class Status {
     const out = [];
     for (const line of lines) {
       const local = here.has(line);
+      const described = this.o.lineDescribed?.(line);
       const seats = local ? this.seatNames(line) : [];
       let blocked = 0;
       let failed = 0;
@@ -829,6 +1008,9 @@ export class Status {
         blocked,
         failed,
         rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },
+        title: described?.title ?? null,
+        about: described?.about ?? null,
+        pending: described?.pending ?? false,
       });
     }
     return out;
@@ -953,7 +1135,17 @@ export class Status {
    */
   async reportedSeat(line: string, seat: string): Promise<SeatStatus | null> {
     const o = await this.currentSeat(line, seat);
-    return o === null ? null : (this.shownTo({ kind: "operator", line })(o) as SeatStatus);
+    if (o === null) return null;
+    this.gave(this.knownOf("seat", line, seat));
+    return this.asReported(o) as SeatStatus;
+  }
+
+  /**
+   * `object` as this device reports it: whole at each change of state too, for the hub keeps the
+   * last report alone, and what one leaves out is unknown on the other devices.
+   */
+  private asReported(object: StatusObject): StatusObject {
+    return this.shownTo({ kind: "operator", line: object.line })(object);
   }
 
   /** The current object, computed in turn with the seat's other computations. */
@@ -1015,7 +1207,9 @@ export class Status {
     const sendAll = async () => {
       for (const k of targets) {
         const object = await this.current(k);
-        if (object !== null && !stream.closed) emit(object);
+        if (object === null || stream.closed) continue;
+        emit(object);
+        this.gave(k);
       }
     };
     for (const k of targets) k.followers.add(emit);
@@ -1103,7 +1297,10 @@ export class Status {
       n.k.followers.delete(f.emit);
       return false;
     }
-    if (object !== null && f.names.get(name) === n) f.emit(object);
+    if (object !== null && f.names.get(name) === n) {
+      f.emit(object);
+      this.gave(n.k);
+    }
     return true;
   }
 
@@ -1444,6 +1641,12 @@ export class Status {
     const notFound = new ProtocolError("not_found", `no message ${id} to ${k.name}`);
     if (!isCanonicalUlid(id)) throw notFound;
     const dropped = this.dropped.get(`${key(line, k.name)}\0${id}`);
+    if (dropped === "taken_out") {
+      throw new ProtocolError(
+        "delivery_failed",
+        `message ${id} will not be delivered: a person took it out of the queue of ${k.name}`,
+      );
+    }
     if (dropped !== undefined) {
       throw new ProtocolError(
         dropped,
@@ -1503,7 +1706,10 @@ export class Status {
 /** What status.follow follows of an object (4.14): a change of any of these is an event. */
 function followSignature(o: StatusObject): string {
   return "instance" in o
-    ? JSON.stringify([o.state, o.waiting_for, o.instance, o.capabilities, o.launcher])
+    ? JSON.stringify([
+        ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
+        ...[o.title, o.title_by, o.about, o.about_by],
+      ])
     : JSON.stringify([o.state, o.since]);
 }
 

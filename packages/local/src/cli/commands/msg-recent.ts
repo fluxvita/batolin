@@ -4,6 +4,7 @@
 
 import { seenText } from "../../seen.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { noteRead } from "../for-you.ts";
 import { count, type From, fromText, onLine, str } from "../text.ts";
 
 interface Message {
@@ -47,6 +48,7 @@ export const msgRecent: Command = {
               .join("\n"),
       ),
     );
+    await noteRead(ctx, client, r.messages);
     if (!ctx.json && r.next !== null) {
       ctx.stderr.write(
         `batolin: more messages: batolin msg recent ${String(params["subject"])} --before ${r.next}\n`,

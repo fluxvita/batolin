@@ -22,6 +22,10 @@ export function defaultArgv(
       return ["agy"];
     case "dsh":
       return ["dsh", "--profile", profile];
+    case "codex":
+      return ["codex"];
+    case "opencode":
+      return ["opencode"];
     default:
       return null;
   }

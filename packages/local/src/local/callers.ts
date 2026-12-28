@@ -8,8 +8,10 @@ import {
   RESERVED_SEAT_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { runsHeadless, HOST as WINDOW_HOST } from "../adapters/antigravity/declaration.ts";
 import type { Upstream } from "../cloud/deployment.ts";
-import { type CloudNames, NameLocks } from "../cloud/names.ts";
+import { NameLocks } from "../cloud/names.ts";
+import { quoted } from "../names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
   type AdapterDeclaration,
@@ -32,10 +34,17 @@ import {
   operatorFull,
   topProcesses,
 } from "./connection-caps.ts";
-import { type Conn, type RequestContext, Written } from "./connections.ts";
+import {
+  type Conn,
+  type RequestContext,
+  type Stream,
+  type StreamHandler,
+  Written,
+} from "./connections.ts";
 import type { ClaimedHow } from "./format.ts";
 import { BUILTIN_HOST_PROCESS, hostByFeatures, type KnownHost } from "./host-process.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
+import type { NamesPort } from "./hubs.ts";
 import type { JoinRefusal } from "./joined-sessions.ts";
 import type { LineGoneTold } from "./line-gone.ts";
 import { HookTurns, LOOK_WAIT_MS, type LookFor } from "./look-for.ts";
@@ -48,6 +57,7 @@ import {
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
+  startsTheTool,
 } from "./proctree.ts";
 import type {
   Identities,
@@ -57,6 +67,8 @@ import type {
   SeatRecord,
 } from "./store/identities.ts";
 import type { RunEvent } from "./store/store.ts";
+import type { WindowListens } from "./store/window-listens.ts";
+import type { WindowListening } from "./window-listening.ts";
 
 // Who is calling (specification 4.2, 4.14 "callers"), and registration of seats and sources
 // (4.1, 4.14 seat.register / source.register). Everything here rests on what the caller says
@@ -95,7 +107,7 @@ export type LineFrom = "given" | "current" | "process" | "default";
  * Why nothing tells where a caller comes from (4.2): it gave no pid; one that does not check out;
  * the process table could not be read; or a process above it could not.
  */
-export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread";
+export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread" | "no_session";
 
 /** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
@@ -175,6 +187,15 @@ interface Identity extends CallerOrigin {
 const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
+  /**
+   * Whether a seat batolin started is to reach it by its own endpoint alone, open or not (4.14
+   * `seat_socket_modes`, decision 0044).
+   */
+  ownEndpointOnly?: (line: string, seat: string) => boolean;
+  /** The conversations that wait for their messages in their window (4.11, seat.listen). */
+  windows?: Pick<WindowListening, "waits" | "wait" | "end">;
+  /** Which conversations have that on, and their window's process. */
+  windowListens?: WindowListens;
   /** What a session that is no seat is told of its line removed (LineGone.take). */
   lineGone?: (session: RecordedSession) => LineGoneTold | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
@@ -191,7 +212,7 @@ export interface CallersOptions {
    */
   currentLine?: () => string;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
-  cloudNames?: Pick<CloudNames, "isJoined" | "holds" | "register" | "unregister" | "locks">;
+  cloudNames?: Pick<NamesPort, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
    * After a seat is unregistered here (seat.unregister): what it leaves in the store goes (its
    * subscriptions, caps and unfinished messages, each with an `expired` run log entry). Called
@@ -244,6 +265,12 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The seat of this instance was unregistered (Adapters.leftByUnregister): its session, when listed. */
+  leftByUnregister?: (
+    line: string,
+    seat: string,
+    instance: InstanceRecord | null,
+  ) => { host: string; session_name: string | null } | null;
   /** The names of a line's seats on this device (Status.seatNames). */
   seatNames?: (line: string) => string[];
   /** The seat of a session closed for long, taken for one that joins it (Adapters.takeOver). */
@@ -264,6 +291,9 @@ export interface CallersOptions {
     seat: string,
   ) => JoinRefusal | "unlisted" | "started" | null;
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
+  /** A session that is no seat is not to be asked about the one it was (Adapters.askNoMore). */
+  askNoMore?: (session: RecordedSession) => { line: string; seat: string } | null;
+  tellWasSeat?: (session: RecordedSession) => boolean;
   hasLeft?: (session: RecordedSession) => boolean;
   /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
   looking?: LookFor;
@@ -310,6 +340,8 @@ export interface CallersOptions {
    * does not enable (4.13): its sessions register no seat, and none is rebound to one.
    */
   hostOff?: (host: string) => boolean;
+  /** The hub of `line`'s star (4.4), or null: its session is not changed from the page (0057). */
+  starHub?: (line: string) => string | null;
   /**
    * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
    * `session_start_hint: false`): each new instance of it is sent a claimed notice instead (4.6).
@@ -334,6 +366,15 @@ const notTold = (inDsh: string) =>
     `which session this command runs in cannot be told; in dsh, use the batolin tool there instead; without it, ${inDsh}`,
   );
 
+/** Why `line` or the seat's `name` is none to join, with one that works where a small change does. */
+function notAName(what: string, line: unknown, name: unknown): string {
+  const given = what === "line" ? line : name;
+  const its = typeof given === "string" && given.length <= 64 ? `: not ${quoted(given)}` : "";
+  const as = [line, name].map((v) => (typeof v === "string" ? v.toLowerCase() : ""));
+  const example = as.every(isName) ? `; for example: batolin join ${as.join(":")}` : "";
+  return `a ${what === "line" ? "line" : "seat"}'s name has only lowercase letters, digits, - and _ (at most 64)${its}${example}`;
+}
+
 export class Callers {
   /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
   claimedNotice: ((line: string, seat: string, how?: ClaimedHow) => void) | null = null;
@@ -341,6 +382,8 @@ export class Callers {
   private readonly o: CallersOptions;
   /** What batolin's hooks said their processes run (4.14 `look_for`). */
   private readonly hookTurns = new HookTurns();
+  /** What ends the wait of a connection (seat.listen). */
+  private readonly listening = new Map<Conn, () => void>();
   private readonly identities = new Map<Conn, Identity>();
   /** host kind → the adapter connection for it (one at a time, 4.14). */
   private readonly adapters = new Map<string, Conn>();
@@ -350,7 +393,7 @@ export class Callers {
   /** The name locks when there is no cloud (CloudNames.locks otherwise, shared). */
   private readonly ownLocks = new NameLocks();
 
-  private locks(): NameLocks {
+  private locks(): Pick<NameLocks, "run"> {
     return this.o.cloudNames?.locks ?? this.ownLocks;
   }
 
@@ -380,6 +423,7 @@ export class Callers {
     this.o = options;
     this.euid = options.euid ?? process.geteuid?.() ?? -1;
     this.now = options.now ?? Date.now;
+    if (options.identities) options.identities.onRevoked = (ids) => this.retireCredentials(ids);
   }
 
   /** Identifies the caller of a connection from its hello. Throws ProtocolError to refuse. */
@@ -387,8 +431,11 @@ export class Callers {
     let identity: Identity;
     for (let attempt = 1; ; attempt++) {
       const revision = this.o.identities?.revision ?? 0;
-      identity = await this.resolve(hello, conn);
-      if (hello.pid !== undefined && identity.caller.kind !== "adapter") {
+      identity =
+        conn.launch === null
+          ? await this.resolve(hello, conn)
+          : await this.byEndpoint(hello, conn, conn.launch);
+      if (hello.pid !== undefined && identity.caller.kind !== "adapter" && conn.launch === null) {
         const t = await this.o.snapshots.current();
         if (t !== null) identity.chain = ancestors(t, hello.pid);
         const hint = this.hintSession(hello);
@@ -418,7 +465,7 @@ export class Callers {
       throw new ProtocolError("bad_credential", BAD_CREDENTIAL);
     }
     // The last thing that can refuse it: before a seat's next instance is started for it.
-    if (hello.pid !== undefined) identity.pid = hello.pid;
+    if (hello.pid !== undefined && conn.launch === null) identity.pid = hello.pid;
     const open = this.identities;
     if (identity.caller.kind === "operator" && open.size >= CONNECTION_CAPS.operator) {
       // Names for a refusal: read before the count, nothing is awaited after it.
@@ -458,7 +505,7 @@ export class Callers {
   /** What a request a reserved connection may not make is answered. */
   async reservedRefusal(): Promise<ProtocolError> {
     const top = topProcesses(this.identities.values(), await this.processNames());
-    return new ProtocolError("limit_reached", operatorFull(top));
+    return new ProtocolError("limit_reached", operatorFull(top, "en"));
   }
 
   /** Whether `conn`'s hello is held for a launch (within MAX_HELD). */
@@ -478,7 +525,9 @@ export class Callers {
         ? `this computer's processes could not be read when it connected (${this.identities.get(conn)?.tableProblem}), so it counts as a session: try again`
         : origin === "unread"
           ? "a process above this one could not be read, so it counts as a session: try again"
-          : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
+          : origin === "no_session"
+            ? "no session of a host batolin knows is above this process"
+            : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
     return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
@@ -615,6 +664,15 @@ export class Callers {
         }
         return { caller: { kind: "unclaimed", line: hello.line }, session, ...some };
       }
+      if (
+        hello.client.agent === true &&
+        this.o.ownEndpointOnly?.(where.seat.line, where.seat.name) === true
+      ) {
+        throw new ProtocolError(
+          "not_allowed",
+          `seat ${where.seat.name} was started by batolin with a way of its own to send and receive: only by that one, not by a server set up in its host`,
+        );
+      }
       this.checkLine(hello, where.seat.line);
       return { caller: { kind: "seat", ...where.seat }, ...some };
     }
@@ -635,12 +693,56 @@ export class Callers {
         ...some,
       };
     }
+    // One that calls for an agent is nobody's terminal: its host may run it apart from any session.
+    if (hello.client.agent === true) {
+      return {
+        caller: { kind: "unclaimed", line },
+        session: EMPTY_SESSION,
+        unknownOrigin: "no_session",
+      };
+    }
     // 4.14 hello `line`: an operator without one is on the current line.
     return {
       caller: {
         kind: "operator",
         line: hello.line ?? this.o.currentLine?.() ?? DEFAULT_LINE,
       },
+    };
+  }
+
+  /**
+   * A connection on the endpoint of a sandboxed seat's launch (4.14, decision 0044): the instance
+   * that launch started, whatever pid or marker it gives; its hello waits while the launch is
+   * under way. One that says to be something else is refused.
+   */
+  private async byEndpoint(hello: Hello, conn: Conn, launch: string): Promise<Identity> {
+    const refuse = (why: string) =>
+      new ProtocolError("not_allowed", `this is a sandboxed seat's own endpoint: ${why}`);
+    if (hello.client.kind === "adapter" || hello.adapter !== undefined) {
+      throw refuse("no adapter connects here");
+    }
+    const identities = this.requireIdentities();
+    if (identities.launch(launch)?.state === "pending") await this.hold(launch, conn);
+    const l = identities.launch(launch);
+    const instance = l === null ? null : (identities.seat(l.line, l.seat)?.instance ?? null);
+    if (
+      l === null ||
+      l.state !== "started" ||
+      instance === null ||
+      instance.seq !== l.instanceSeq ||
+      instance.ended !== null
+    ) {
+      throw refuse("its session is not there any more");
+    }
+    if (hello.line !== undefined && hello.line !== l.line) throw refuse(`it is on line ${l.line}`);
+    if (hello.credential !== undefined) {
+      const holder = identities.verifyCredential(hello.credential);
+      if (holder?.kind !== "seat" || holder.line !== l.line || holder.name !== l.seat) {
+        throw refuse("the credential is not its seat's");
+      }
+    }
+    return {
+      caller: { kind: "seat", line: l.line, name: l.seat, instance: instance.instance },
     };
   }
 
@@ -860,7 +962,7 @@ export class Callers {
     let within: HostProcessRef | undefined;
     let unread: number | undefined;
     if (hello.pid !== undefined) {
-      const walked = await this.walk(hello.pid);
+      const walked = await this.walk(hello.pid, hello.client.agent === true);
       if (walked === "ps_failed") {
         // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
         const { problem } = this.o.snapshots;
@@ -933,9 +1035,12 @@ export class Callers {
   /**
    * Walks up from `pid` in the process table. A pid (or an ancestor) missing from a shared
    * snapshot may simply be newer than it: the table is read again once before deciding.
+   * `strict`: only past what starts a program for another (4.2, `client.agent`): a host batolin
+   * does not know, opened from a session, is not that session.
    */
   private async walk(
     pid: number,
+    strict: boolean,
   ): Promise<"ps_failed" | "unverified" | null | Omit<Location, "pid" | "hint">> {
     let table = await this.o.snapshots.current();
     if (table === null) return "ps_failed";
@@ -998,6 +1103,7 @@ export class Callers {
         }
         const host = hostByFeatures(entry, hosts);
         if (host !== null) return someSession(host, p, start);
+        if (strict && !startsTheTool(entry)) return null;
       }
       return null;
     }
@@ -1069,6 +1175,7 @@ export class Callers {
       ["seat.unregister", (ctx) => this.unregisterSeat(ctx)],
       ["session.join", (ctx) => this.joinSeat(ctx)],
       ["session.leave", (ctx) => this.leaveSeat(ctx)],
+      ["session.tell_was_seat", (ctx) => this.tellWasSeat(ctx)],
       ["session.cleared", (ctx) => this.sessionCleared(ctx)],
       ["adapter.join", (ctx) => this.adapterJoin(ctx)],
       ["adapter.leave", (ctx) => this.adapterLeave(ctx)],
@@ -1120,7 +1227,10 @@ export class Callers {
       throw new ProtocolError("bad_request", "via must be command or env");
     }
     const line = caller.line;
-    if (via === "command") this.lineThere(line, frame["new_line"]);
+    // One removed here is not made anew by an environment that still says it (4.2).
+    if (via === "command" || this.o.policy.removed?.(line) === true) {
+      this.lineThere(line, frame["new_line"]);
+    }
     // 4.2 "离开": its environment says a seat for this run, which it left since.
     if (
       via === "env" &&
@@ -1311,12 +1421,7 @@ export class Callers {
     const caller = spokenFor ?? ctx.caller;
     const { line, name, new_line: create } = ctx.request.frame;
     for (const [what, value] of Object.entries({ line, name })) {
-      if (!isName(value)) {
-        throw new ProtocolError(
-          "bad_request",
-          `${what} must be a name: [a-z0-9_-]+, at most 64 bytes`,
-        );
-      }
+      if (!isName(value)) throw new ProtocolError("bad_request", notAName(what, line, name));
     }
     const [to, seat] = [line as string, name as string];
     if (isReservedSeatName(seat)) {
@@ -1537,6 +1642,15 @@ export class Callers {
     return this.leaveAs(caller, await this.sessionOf(ctx));
   }
 
+  /** `session.tell_was_seat` (4.14): whether its hook is to say so now; kept as said, if it is. */
+  private async tellWasSeat(ctx: RequestContext): Promise<unknown> {
+    if (ctx.caller.kind !== "unclaimed") {
+      throw new ProtocolError("not_allowed", "only a session that is no seat asks this");
+    }
+    const { session } = await this.sessionOf(ctx);
+    return { tell: this.o.tellWasSeat?.(session) ?? false };
+  }
+
   /** session.leave for that session, as `caller`: its own request's, or an adapter's for it. */
   private leaveAs(
     caller: Caller,
@@ -1548,7 +1662,10 @@ export class Callers {
     }
     if (caller.kind === "unclaimed") {
       const seat = this.o.stopWaiting?.(session) ?? null;
-      return { left: seat === null ? null : { ...seat, waiting: true } };
+      if (seat !== null) return { left: { ...seat, waiting: true } };
+      // No seat, and none waited for: its person does not want back the one it is named for.
+      const was = this.o.askNoMore?.(session) ?? null;
+      return was === null ? { left: null } : { left: null, asked_no_more: true, was };
     }
     if (instance === null) return { left: null };
     if (session.host === null) {
@@ -1564,12 +1681,147 @@ export class Callers {
         `batolin started this session as seat ${seat}: it stays that seat`,
       );
     }
+    this.listensNoMore(line, seat, instance);
     this.o.takenFrom?.([line, seat], instance, "left", session.hostStart);
     this.o.leaveJoined?.(line, seat);
     // Its credentials go too: nothing of it is the seat any more.
     this.retireCredentials(this.requireIdentities().revokeSeatCredentials(line, seat));
     this.o.judgeJoined?.(session.host);
     return { left: { line, seat, waiting: false } };
+  }
+
+  /** Streams of 4.14 the callers have. */
+  streams(): [string, StreamHandler][] {
+    return [
+      ["seat.listen", { policy: "lossless", open: (ctx, stream) => this.listen(ctx, stream) }],
+    ];
+  }
+
+  /**
+   * `seat.listen` (4.11, 4.14, decision 0050): one event, `listen`, once there is a message that
+   * may wake the seat, never with the message; its command then ends, and the window starts a turn.
+   * It is on for the conversation from then on. `off`: no more, and no stream.
+   */
+  private async listen(ctx: RequestContext, stream: Stream): Promise<unknown> {
+    const { caller, conn } = ctx;
+    const { off, due } = ctx.request.frame;
+    for (const [name, value] of Object.entries({ off, due })) {
+      if (value !== undefined && typeof value !== "boolean") {
+        throw new ProtocolError("bad_request", `${name} must be true or false`);
+      }
+    }
+    const { windows, windowListens } = this.o;
+    const its = () => {
+      if (caller.kind !== "seat" || conn.retiring) return null;
+      const i = this.requireIdentities().seat(caller.line, caller.name)?.instance ?? null;
+      return i !== null && i.ended === null && i.instance === caller.instance ? i : null;
+    };
+    const instance = its();
+    if (caller.kind !== "seat" || instance === null || windows === undefined || !windowListens) {
+      throw new ProtocolError(
+        "not_allowed",
+        "only a session that is a seat waits for its messages",
+      );
+    }
+    const { line, name: seat } = caller;
+    if (off === true) {
+      this.listensNoMore(line, seat, instance);
+      stream.close();
+      return { off: true };
+    }
+    if (due === true) {
+      // The hook at a turn's end: whether to remind the conversation that it waits no more. Not in
+      // an agy without a window, nor where it is not known to be the one it waited in.
+      stream.close();
+      const on = windowListens.of(WINDOW_HOST, instance.sessionId ?? "") !== null;
+      if (!on || windows.waits(line, seat)) return { due: false };
+      const there = await this.windowOf(conn, instance).catch(() => null);
+      return { due: there !== null && !windows.waits(line, seat) };
+    }
+    const window = await this.windowOf(conn, instance);
+    if (its()?.seq !== instance.seq) {
+      throw new ProtocolError("caller_changed", "this connection's caller has changed");
+    }
+    if (windows.waits(line, seat)) {
+      throw new ProtocolError("taken", "a command of this conversation waits already");
+    }
+    const first = windowListens.of(WINDOW_HOST, instance.sessionId as string) === null;
+    windowListens.on(WINDOW_HOST, instance.sessionId as string, window, Date.now());
+    const gone = windows.wait(line, seat, (end) => {
+      this.listening.delete(conn);
+      // Nothing to say: the connection goes with this process, or its caller has changed.
+      if (end === null) stream.end("closed");
+      else stream.emitWritten("listen", { reason: end }, () => stream.end("done"));
+    });
+    if (windows.waits(line, seat)) this.listening.set(conn, gone);
+    stream.onClose(gone);
+    return { first };
+  }
+
+  /** A connection started retiring: its wait ends (seat.listen). */
+  connRetiring(conn: Conn): void {
+    this.listening.get(conn)?.();
+  }
+
+  private listensNoMore(line: string, seat: string, instance: InstanceRecord): void {
+    const { host, sessionId } = instance;
+    if (host === null || sessionId === null) return;
+    this.o.windowListens?.off(host, sessionId);
+    this.o.windows?.end(line, seat);
+  }
+
+  /**
+   * The window the caller's conversation is open in (4.11): the `agy` process its command runs
+   * under, which has said by batolin's hook that it runs this very conversation, now or, before a
+   * restart of this process, when it first waited. Refused otherwise: a window woken for a
+   * conversation it does not run would leave the messages where nobody sees them. All of it rests
+   * on what callers say of themselves: a guardrail.
+   */
+  private async windowOf(
+    conn: Conn,
+    instance: InstanceRecord,
+  ): Promise<{ pid: number; start: RecordedStart }> {
+    const refuse = (why: string) => new ProtocolError("not_allowed", why);
+    if (instance.host !== WINDOW_HOST) {
+      throw refuse(
+        "messages reach this session in its window already: there is nothing to wait for",
+      );
+    }
+    const identity = this.identities.get(conn);
+    const within = identity?.within;
+    const { sessionId } = instance;
+    if (sessionId === null || within?.host !== WINDOW_HOST || typeof within.start !== "number") {
+      throw refuse("it is not known which window this conversation is open in");
+    }
+    const marked = identity?.hint?.sessionId ?? identity?.session?.sessionId ?? null;
+    if (marked !== sessionId) {
+      throw refuse("this command is not the conversation's that is the seat (a subagent's, say)");
+    }
+    const { pid, start } = within;
+    if (!(await this.runsOne(within))) {
+      throw refuse("only a conversation of the command line, in an agy of its own, waits so");
+    }
+    const table = await this.o.snapshots.current();
+    const is =
+      table === null ? undefined : (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
+    if (is === undefined || runsHeadless(is.args)) {
+      const why = "this agy runs without a window: there is none to wake";
+      throw new ProtocolError("not_allowed", why, { reason: "no_window" });
+    }
+    const ran = this.hookTurns.of(pid, start);
+    const before = this.o.windowListens?.of(WINDOW_HOST, sessionId) ?? null;
+    const known =
+      ran === null
+        ? before !== null && before.pid === pid && sameStart(before.start, start)
+        : ran === sessionId;
+    if (!known) {
+      throw refuse(
+        ran === null
+          ? "batolin's hook has not said yet which conversation this window runs: try again in its next turn"
+          : "this window runs another conversation",
+      );
+    }
+    return { pid, start };
   }
 
   /**
@@ -1618,21 +1870,25 @@ export class Callers {
         // The cloud has released the name: it goes here too, whatever changed meanwhile (a
         // declaration added since names it again, and is registered on the next look). Only a
         // seat already gone is nothing more to do.
-        if (identities.seat(line, name) === null) return { taken_by: null };
+        if (identities.seat(line, name) === null) return { taken_by: null, session: null };
       }
       // Revoked first (its own transaction): should what follows fail, the seat is still there
       // to unregister again, and no one is using it meanwhile.
       const revoked = identities.revokeSeatCredentials(line, name);
       this.o.seatGoing?.(line, name);
       const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
-      transaction(() => {
+      const instance = identities.seat(line, name)?.instance ?? null;
+      const session = transaction(() => {
         identities.removeSeat(line, name);
+        // Before what is kept of the sessions that joined it goes (seatUnregistered).
+        const its = this.o.leftByUnregister?.(line, name, instance) ?? null;
         this.o.seatUnregistered?.(line, name);
+        return its;
       });
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.
       this.retireSeat(line, name, "");
-      return { taken_by: this.o.nextFor?.(line, name) ?? null };
+      return { taken_by: this.o.nextFor?.(line, name) ?? null, session };
     });
   }
 
@@ -1696,7 +1952,7 @@ export class Callers {
     line: string,
     name: string,
     capabilities: Capabilities,
-    /** 4.14 `via`: by the command in the session, it follows a rename (4.2); or by its hook. */
+    /** 4.14 `via`: by the command in the session, or by its hook. */
     via: "command" | "env" | "join" | undefined,
     /**
      * The session meant, and whether its process (or its adapter) says so, not its marker alone; as
@@ -1865,6 +2121,31 @@ export class Callers {
     }
     const line = caller.line;
     const identities = this.requireIdentities();
+    const { expect_instance: expected, limited = false } = p;
+    if (expected !== undefined && expected !== null && typeof expected !== "string") {
+      throw new ProtocolError("bad_request", "expect_instance must be an instance or null");
+    }
+    if (typeof limited !== "boolean") {
+      throw new ProtocolError("bad_request", "limited must be true or false");
+    }
+    // What the page may do is held to what it can do in other hands (0057, as 0051).
+    if (limited && (this.o.policy.hasAdmin(line, name) || this.o.starHub?.(line) === name)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${name} manages other seats, or is the hub of line ${line}: its session is changed in a terminal: batolin seat rebind ${name} <session> --line ${line}`,
+      );
+    }
+    /** The seat's live instance is still the one that was looked at; else nothing is done. */
+    const asExpected = () => {
+      if (expected === undefined) return;
+      const now = identities.seat(line, name)?.instance ?? null;
+      if ((now === null || now.ended !== null ? null : now.instance) === expected) return;
+      throw new ProtocolError(
+        "instance_changed",
+        `seat ${name} has another session than the one looked at: nothing was changed, look again`,
+      );
+    };
+    asExpected();
     if (this.o.policy.sourceListed(line, name)) {
       throw new ProtocolError("not_allowed", `${name} is the name of a source on line ${line}`);
     }
@@ -2009,6 +2290,7 @@ export class Callers {
     }
     // From here on nothing is awaited: what was checked still holds. The seat is read again,
     // after the awaits (an adapter's started may have given it an instance meanwhile).
+    asExpected();
     const current = identities.seat(line, name)?.instance ?? null;
     // The session it has already: nothing to do.
     if (
@@ -2127,6 +2409,8 @@ export class Callers {
         `line ${caller.line} is on ${this.o.upstream?.() ?? "the cloud"}, whose rules list no sources yet`,
       );
     }
+    const closed = this.o.policy.closed?.(caller.line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (!this.o.policy.sourceListed(caller.line, name)) {
       throw new ProtocolError(
         "not_allowed",
@@ -2141,6 +2425,8 @@ export class Callers {
   /** 4.1, 4.2 "names sessions cannot take", 4.14 declared seats and source names. */
   private checkName(line: string, name: string, bySession: boolean): void {
     const p = this.o.policy;
+    const closed = p.closed?.(line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
     if (p.isDeclared(line, name)) {
       throw new ProtocolError(
         "not_allowed",
@@ -2190,11 +2476,13 @@ export class Callers {
    * A seat of a wildcard seat's name let go here (4.8: idle, its wildcard seat gone, or its name
    * no longer allowed): its record, credentials and what was queued go as seat.unregister's do,
    * and every connection identified as it is retired. A wildcard's has no instance and nothing
-   * queued by then; one whose name the hub refused (5.0) may have both.
+   * queued by then; one whose name the hub refused (5.0) may have both. `neverHeld`: also one with
+   * no record, declared and never started (0051), which may have a queue all the same.
    */
-  retireName(line: string, name: string): void {
+  retireName(line: string, name: string, neverHeld = false): void {
     const identities = this.o.identities;
-    if (identities === null || identities.seat(line, name) === null) return;
+    if (identities === null) return;
+    if (!neverHeld && identities.seat(line, name) === null) return;
     const revoked = identities.revokeSeatCredentials(line, name);
     this.o.seatGoing?.(line, name);
     const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
@@ -2204,6 +2492,14 @@ export class Callers {
     });
     this.retireCredentials(revoked);
     this.retireSeat(line, name, "");
+  }
+
+  /** A line was removed (4.13): every connection that was a seat or a source of it is retired. */
+  lineRemoved(line: string): void {
+    for (const [conn, identity] of this.identities) {
+      const c = identity.caller;
+      if ((c.kind === "seat" || c.kind === "source") && c.line === line) this.o.retire(conn);
+    }
   }
 
   /** A seat got a new instance elsewhere (an adapter's claim or start): its earlier go. */
@@ -2238,8 +2534,22 @@ export class Callers {
             ? "process"
             : "default";
     // By its process alone; one that its marker names is known.
-    const unknown = identity.within !== undefined && identity.session?.sessionId == null;
+    const unknown =
+      identity.session?.sessionId == null &&
+      (identity.within !== undefined || identity.unknownOrigin === "no_session");
     return { from, unknownSession: kind === "unclaimed" && unknown };
+  }
+
+  /**
+   * What is known of the session a program calls for (4.14 `client.agent`), when it is no seat:
+   * `known`, `none` above it that batolin knows, or `unsure`: which it is cannot be told this time.
+   */
+  agentSession(conn: Conn): "known" | "none" | "unsure" | null {
+    const identity = this.identities.get(conn);
+    if (identity?.caller.kind !== "unclaimed") return null;
+    const { session, unknownOrigin } = identity;
+    if (unknownOrigin === "no_session" || unknownOrigin === "no_pid") return "none";
+    return unknownOrigin === undefined && session?.sessionId != null ? "known" : "unsure";
   }
 
   /**

@@ -155,7 +155,7 @@ describe("a LAN hub's hand-over between hub storage versions (0040, 5.11)", () =
     assert.deepEqual((details["hub"] as Record<string, unknown>)["hub_schema"], own);
     assert.match(
       String((older["error"] as { message: string }).message),
-      /upgrade batolin on other/,
+      /upgrade batolin on "other"/,
     );
     db.prepare("DELETE FROM lan_device_schemas WHERE device = ?").run(other);
     const unsaid = await propose();

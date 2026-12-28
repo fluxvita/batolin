@@ -83,7 +83,7 @@ function fakeCloud(device: () => string) {
 
 async function serve(
   t: TestContext,
-  o: { declared?: string[]; setup?: (s: Store, device: string) => void },
+  o: { declared?: string[]; setup?: (s: Store, device: string) => void; keptMs?: number },
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -131,6 +131,7 @@ async function serve(
       ...parts,
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
+      ...(o.keptMs === undefined ? {} : { undeclaredKeptMs: o.keptMs }),
     };
   });
   await local.start(identity(sb.home));
@@ -192,6 +193,66 @@ describe("after hello", () => {
   });
 });
 
+describe("a message that waited for a hub restored from an older backup (5.11)", () => {
+  /** This device on ops, one message of it waiting; what is sent to the hub, by id. */
+  const waiting = async (t: TestContext) => {
+    const id = `01JF${"1".padStart(22, "0")}`;
+    const s = await serve(t, {
+      setup: (store, device) => {
+        store.cloudLines.claim(ORIGIN, device);
+        store.cloudLines.setJoined(["ops"]);
+        const ts = new Date().toISOString();
+        store.accept(
+          {
+            id,
+            line: "ops",
+            ts,
+            subject: "seat.ops",
+            from: { kind: "seat", name: "dev", instance: "1.1" },
+            origin: "session",
+            deliver: "turn",
+            reply_to: null,
+            refs: [],
+            body: "waited",
+            sig: null,
+          },
+          [],
+          [],
+          () => store.cloudLines.outboxAdd(id, "ops", ts),
+        );
+      },
+    });
+    const ready = async (lines: string[], times: number) => {
+      await s.hello(lines);
+      const done = () => s.cloud.ops.filter((o) => o.startsWith("sync.ready")).length === times;
+      await until(done, 10_000);
+    };
+    const sends = () => s.cloud.ops.filter((o) => o.startsWith("msg.send")).length;
+    return { s, ready, sends, left: () => s.store.cloudLines.outbox().length };
+  };
+
+  // Fails if it is not sent where the line is still taken part in: the next one proves nothing then.
+  it("the line there: sent, after sync.ready", async (t) => {
+    const w = await waiting(t);
+    await w.ready(["ops"], 1);
+    await until(() => w.sends() === 1, 10_000);
+    const ops = w.s.cloud.ops;
+    const at = (op: string) => ops.findIndex((o) => o.startsWith(op));
+    assert.ok(at("sync.ready") < at("msg.send"), ops.join());
+  });
+
+  // Fails if it is sent to a hub that does not have this device on the line, or is kept and gets
+  // into a line of that name shared later.
+  it("the line not there: let go before anything is sent; not in one of that name later", async (t) => {
+    const w = await waiting(t);
+    await w.ready([], 1);
+    assert.equal(w.left(), 0);
+    await w.ready(["ops"], 2);
+    await w.s.hello(["ops"]);
+    assert.equal(w.sends(), 0, w.s.cloud.ops.join());
+  });
+});
+
 describe("a line joined while connected", () => {
   // Fails if a line joined by lines.changed while connected does not have its subscriptions
   // here sent at once (only at the next hello), or later changes on it are queued behind them
@@ -230,10 +291,11 @@ describe("a line joined while connected", () => {
 });
 
 describe("a declared seat unregistered", () => {
-  // Fails if a declared seat removed from config.json is unregistered on the cloud but its
-  // queued subscription changes are kept, to be sent for a name no longer this device's.
+  // Fails if a declared seat removed from config.json by hand loses its name on the cloud before its
+  // time is over (4.8), or keeps it after; or if its queued subscription changes are kept, to be
+  // sent for a name no longer this device's.
   it("its queued subscription changes go", async (t) => {
-    const s = await serve(t, { declared: ["w-1"] });
+    const s = await serve(t, { declared: ["w-1"], keptMs: 1000 });
     await s.hello(["ops"]);
     await until(() => s.store.cloudLines.declared().length === 1, 10_000);
     s.store.cloudLines.enqueue("ops", {
@@ -245,7 +307,9 @@ describe("a declared seat unregistered", () => {
     writeFileSync(join(s.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
       mode: 0o600,
     });
+    const at = Date.now();
     await until(() => s.cloud.ops.includes("name.unregister ops"), 10_000);
+    assert.ok(Date.now() - at >= 900, "not before its time");
     await until(() => s.store.cloudLines.queued().length === 0, 10_000);
   });
 });

@@ -1,6 +1,11 @@
 // The local store's schema, as an ordered list of migrations (PRAGMA user_version counts the
 // ones applied). Each later step adds its tables by appending a migration; existing ones are
-// never edited once released.
+// never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
+// which says what a step may therefore not hold).
+
+import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
+import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+import { LINE_DESCRIPTIONS, LINE_SHARES } from "./line-descriptions.ts";
 
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
@@ -502,6 +507,11 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What the sender says its message is (4.14 `mark`, 0042); null for none.
+const MARK = `
+  ALTER TABLE messages ADD COLUMN mark TEXT;
+`;
+
 // What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
 // 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
 // at. `told`: its sender was told that it stopped (1), and how it ended (2).
@@ -529,6 +539,39 @@ const LINE_GONE = `
   ) STRICT;
   CREATE INDEX line_gone_by_session ON line_gone (session_id);
   CREATE INDEX line_gone_by_pid ON line_gone (host_pid);
+`;
+
+// The conversations that wait for their messages in their window (4.11, decision 0050), with the
+// window's process when they first did.
+const WINDOW_LISTENS = `
+  CREATE TABLE window_listens (
+    host       TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    pid        INTEGER NOT NULL,
+    start      TEXT,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
+  ) STRICT;
+`;
+
+/**
+ * Messages whose sender is to be told when the recipient has finished (4.14 `notify`, 0046): until
+ * when that is waited for (Unix ms); when the turn it went into started, and in which instance (its
+ * seq), null until then: kept here, as a finished delivery may be pruned while that turn goes on;
+ * and whether the sender was told that the recipient is stuck.
+ */
+const FINISH_WAITS = `
+  CREATE TABLE finish_waits (
+    message_id TEXT PRIMARY KEY,
+    line       TEXT NOT NULL,
+    sender     TEXT NOT NULL,
+    recipient  TEXT NOT NULL,
+    until      INTEGER NOT NULL,
+    started    TEXT,
+    instance   INTEGER,
+    stuck_told INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX finish_waits_by_recipient ON finish_waits (line, recipient);
 `;
 
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
@@ -689,6 +732,180 @@ const CLOUD_INBOX = `
     PRIMARY KEY (kind, message_id, seat)
   ) STRICT;
   CREATE INDEX cloud_relay_notices_by_at ON cloud_relay_notices (at);
+`;
+
+// Removing a line from this device (4.13, decision 0047): the removals under way, each with the
+// last step done (line-removals.ts REMOVAL_STEPS) and what it took away so far (JSON), to go on
+// after a restart; the lines removed here, which no session's name alone makes again (4.2); and the
+// line.remove proposals this device submitted, with the line each is about: a hub says of a
+// proposal that it was confirmed, not what it was.
+const LINE_REMOVALS = `
+  CREATE TABLE line_removals (
+    line     TEXT PRIMARY KEY,
+    step     TEXT NOT NULL
+             CHECK (step IN ('begun', 'let_go', 'cleared', 'undeclared', 'moved')),
+    use_line TEXT,
+    since    INTEGER NOT NULL,
+    result   TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE removed_lines (
+    line TEXT PRIMARY KEY,
+    at   INTEGER NOT NULL
+  ) STRICT;
+  -- Removed on another of the user's computers (5.0): still here, until clears_at (null: for good).
+  CREATE TABLE ending_lines (
+    line       TEXT PRIMARY KEY,
+    removed_by TEXT,
+    at         INTEGER NOT NULL,
+    learned_at INTEGER NOT NULL,
+    clears_at  INTEGER
+  ) STRICT;
+  -- The line's version when the message was queued (JSON), to tell it from one made again.
+  ALTER TABLE cloud_outbox ADD COLUMN line_version TEXT;
+  -- done: when this computer had cleared the line by it; it is good for no other after that.
+  CREATE TABLE removal_proposals (
+    proposal_id TEXT PRIMARY KEY,
+    line        TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    done        INTEGER
+  ) STRICT;
+  -- The lines here that were shared once and are not any more, each with its last version (JSON):
+  -- only such a one can be what a hub's line.removed is about. Gone with the line, so that one
+  -- made since under its name is not taken for it.
+  CREATE TABLE former_lines (
+    line    TEXT PRIMARY KEY,
+    version TEXT
+  ) STRICT;
+`;
+
+// The names config.json declares as seats, as last seen adopted, and who had registered the seat
+// before (null: nobody): one gone from the file since (gone_at, Unix ms when it was first seen so; 0:
+// taken out by a person who was asked) is let go (4.8, decision 0051).
+const DECLARED_NAMES = `
+  CREATE TABLE declared_names (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT CHECK (registered_by IN ('operator', 'session')),
+    gone_at       INTEGER,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+`;
+
+// What the hub calls the numbering of its notices (5.10 hello's `notices_id`), as it last said, by
+// this device's id there. Another one: its storage went back, and it gives the numbers again.
+const CLOUD_NOTICES_NUMBERING = `
+  CREATE TABLE cloud_notice_numbering (
+    device_id  TEXT PRIMARY KEY,
+    notices_id TEXT NOT NULL
+  ) STRICT;
+`;
+
+// What a person's message quotes and sends along, and the other seats it was written to (4.14
+// `parts`, `also_to`, 0059), as JSON; null for none.
+const PARTS = `
+  ALTER TABLE messages ADD COLUMN parts TEXT;
+  ALTER TABLE messages ADD COLUMN also_to TEXT;
+`;
+
+// The person said that a session named for a seat it left, or lost, is not to be asked about it any
+// more (4.2 "离开", #866); and when it was last told of it, by a hook that has to ask whether to
+// (session.tell_was_seat). Both go with the departure: named otherwise, or a seat again, no more.
+const ASKED_NO_MORE = `
+  ALTER TABLE departures ADD COLUMN asked_no_more INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE departures ADD COLUMN told_at INTEGER;
+`;
+
+// The salt of the digests kept in the place of start.env's values (4.8), and whether the file is
+// still to be cleared of the values it had (start-values.ts, which makes the one row).
+const START_VALUES = `
+  CREATE TABLE start_values (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    salt     BLOB NOT NULL,
+    to_clear INTEGER NOT NULL
+  ) STRICT;
+`;
+
+// Lines of another person's that this user is no longer on, still here (5.0 "不再是协作者"): said by
+// status until a person clears the line, keeps it, or takes part in it again. quiet: this is where
+// they left it, and were told so: status does not say it, only what refuses a message to it.
+const LEFT_LINES = `
+  CREATE TABLE left_lines (
+    line  TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    at    INTEGER NOT NULL,
+    quiet INTEGER NOT NULL
+  ) STRICT;
+`;
+
+// Which registration's each is (decision 0043), by its place (registrations.ts); '' is the first, the
+// only one until now. What waits for a hub, or is held at one, says so itself, and not by its line
+// alone: it may outlast that (a name registered just as its line was left), and has to go with it.
+const HUBS = `
+  ALTER TABLE cloud_lines ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cloud_sub_queue ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cloud_outbox ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  -- Two hubs may each have one of the same name: the hub is in the key.
+  CREATE TABLE of_hub_declared (
+    hub TEXT NOT NULL, line TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (hub, line, name)
+  ) STRICT;
+  INSERT INTO of_hub_declared SELECT '', line, name FROM cloud_declared;
+  DROP TABLE cloud_declared;
+  ALTER TABLE of_hub_declared RENAME TO cloud_declared;
+  CREATE TABLE of_hub_holds (
+    hub TEXT NOT NULL, line TEXT NOT NULL, prefix TEXT NOT NULL, PRIMARY KEY (hub, line, prefix)
+  ) STRICT;
+  INSERT INTO of_hub_holds SELECT '', line, prefix FROM cloud_holds;
+  DROP TABLE cloud_holds;
+  ALTER TABLE of_hub_holds RENAME TO cloud_holds;
+  -- seq: the order they were left in, for which hub a line was last on.
+  CREATE TABLE of_hub_former (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    hub TEXT NOT NULL, line TEXT NOT NULL, version TEXT, UNIQUE (hub, line)
+  ) STRICT;
+  INSERT INTO of_hub_former (hub, line, version)
+    SELECT '', line, version FROM former_lines ORDER BY rowid;
+  DROP TABLE former_lines;
+  ALTER TABLE of_hub_former RENAME TO former_lines;
+  -- Whose the cache is, one row for each: before, one row in all.
+  CREATE TABLE cloud_owners (
+    hub       TEXT PRIMARY KEY,
+    origin    TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    user      TEXT
+  ) STRICT;
+  INSERT INTO cloud_owners (hub, origin, device_id, user)
+    SELECT '', origin, device_id, user FROM cloud_cache_owner;
+  DROP TABLE cloud_cache_owner;
+`;
+
+// What the page puts a notice away by (4.14 notice.dismiss), and when it did. By an id of its own:
+// the hub may number its notices anew (cloud-notices.ts countAnew), and the same seq is then
+// another's. The ones there are named by their row, so that one store comes out the same always.
+const NOTICE_IDS = `
+  ALTER TABLE cloud_notices ADD COLUMN id TEXT;
+  ALTER TABLE cloud_notices ADD COLUMN put_away_at INTEGER;
+  UPDATE cloud_notices SET id = 'n' || rowid;
+  CREATE UNIQUE INDEX cloud_notices_id ON cloud_notices (id);
+`;
+
+// What is remembered of a hub besides its lines, a row for each registration (as HUBS; hub-settings.ts):
+// it was one row in local_settings, the first registration's.
+const HUB_SETTINGS = `
+  CREATE TABLE hub_settings (
+    hub   TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (hub, key)
+  ) STRICT;
+  INSERT INTO hub_settings (hub, key, value)
+    SELECT '', CASE key
+      WHEN 'cloud_last_connected_at' THEN 'last_connected_at'
+      WHEN 'hub_went_back_at' THEN 'went_back_at'
+      ELSE 'follows' END, value
+    FROM local_settings
+    WHERE key IN ('cloud_last_connected_at', 'hub_went_back_at', 'hub_follows');
+  DELETE FROM local_settings
+    WHERE key IN ('cloud_last_connected_at', 'hub_went_back_at', 'hub_follows');
 `;
 
 export const MIGRATIONS: readonly string[] = [
@@ -852,6 +1069,24 @@ export const MIGRATIONS: readonly string[] = [
   OWN_APPROVALS,
   FAILED_AGAIN,
   LINE_GONE,
+  LINE_REMOVALS,
+  WINDOW_LISTENS,
+  DECLARED_NAMES,
+  FINISH_WAITS,
+  CLOUD_NOTICES_NUMBERING,
+  MARK,
+  FOR_PERSON,
+  FOR_PERSON_COUNTED,
+  SEAT_DESCRIPTIONS,
+  LINE_DESCRIPTIONS,
+  LINE_SHARES,
+  PARTS,
+  ASKED_NO_MORE,
+  START_VALUES,
+  LEFT_LINES,
+  HUBS,
+  NOTICE_IDS,
+  HUB_SETTINGS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -867,6 +1102,9 @@ export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
  * number. Kept in one place so renumbering (when another migration lands first) is one move.
  */
 export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
+
+/** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
+export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

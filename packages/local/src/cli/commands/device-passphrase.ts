@@ -5,6 +5,7 @@
 // command's environment and process tree: it needs no local process, and never asks one.
 
 import { RequestError } from "../../client.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import {
   ConfirmKeyError,
   changePassphrase,
@@ -19,7 +20,7 @@ import { isSession } from "../setup-run.ts";
 
 export const devicePassphrase: Command = {
   name: "device passphrase",
-  summary: "change the passphrase of this device's confirm key (LAN hub)",
+  summary: "change the batolin passphrase of this computer (its confirm key's, on a LAN hub)",
   usage: "batolin device passphrase [--passphrase-file <path>] [--new-passphrase-file <path>]",
   options: {
     "passphrase-file": { type: "string" },
@@ -33,9 +34,9 @@ export const devicePassphrase: Command = {
         message: "batolin device passphrase is for operators: run it in your own terminal",
       });
     }
-    const home = prepareHome(resolveHome(ctx.env)).path;
+    const { dir } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
     try {
-      if (readConfirmKey(home) === null) {
+      if (readConfirmKey(dir) === null) {
         throw new RequestError({
           code: "not_found",
           message:
@@ -49,32 +50,34 @@ export const devicePassphrase: Command = {
         return EXIT.ok;
       };
       const old = await askPassphrase(ctx, {
-        prompt: "Current passphrase of this device's confirm key",
+        language: "en",
+        prompt: "Your batolin passphrase on this computer, the one until now",
         file: given(values["passphrase-file"]),
         option: "--passphrase-file",
       });
       if (old === null) return nothing();
       // The current one checked before a new one is asked for.
-      const current = readConfirmKey(home);
+      const current = readConfirmKey(dir);
       if (current === null) throw new ConfirmKeyError("this device has no confirm key");
       unlockConfirmKey(current, old);
       const next = await askPassphrase(ctx, {
-        prompt: "New passphrase",
+        language: "en",
+        prompt: "New batolin passphrase for this computer",
         fresh: true,
         file: given(values["new-passphrase-file"]),
         option: "--new-passphrase-file",
       });
       if (next === null) return nothing();
-      const problem = passphraseProblem(next);
+      const problem = passphraseProblem(next, "en");
       if (problem !== null) throw new UsageError(problem);
-      changePassphrase(home, old, next);
+      changePassphrase(dir, old, next);
     } catch (e) {
       if (e instanceof ConfirmKeyError) {
         throw new RequestError({ code: "bad_request", message: e.message });
       }
       throw e;
     }
-    ctx.emit({}, () => "the passphrase of this device's confirm key is changed");
+    ctx.emit({}, () => "the batolin passphrase of this computer is changed");
     return EXIT.ok;
   },
 };

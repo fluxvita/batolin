@@ -18,7 +18,10 @@ import {
   INITIAL_LIMITS,
   type LimitName,
   type Lists,
+  mayPublishByRules,
   type NameEntry,
+  type Parties,
+  PERSON_VERSION,
   type Problem,
   type Rules,
 } from "@fluxvita/batolin-protocol/rules.ts";
@@ -44,6 +47,7 @@ const GRANT_KEYS = ["publish", "subscribe", "caps", "limits", "sources"];
 const LIMIT_ORDER: readonly LimitName[] = [
   "seat_hour",
   "sender_seat_hour",
+  "person_seat_hour",
   "line_external_day",
   "line_day",
   "queue_messages",
@@ -100,7 +104,10 @@ export function rulesDocument(rules: Rules): {
     }));
   }
   const limits: Record<string, number> = {};
+  const people = rules.version >= PERSON_VERSION;
   for (const k of LIMIT_ORDER) {
+    // Below version 4 it cannot be written (0042): only leaving it out says its default.
+    if (k === "person_seat_hour" && !people) continue;
     const v = rules.limits[k];
     if (v === undefined) {
       limits[k] = INITIAL_LIMITS[k];
@@ -110,6 +117,7 @@ export function rulesDocument(rules: Rules): {
     }
   }
   doc["limits"] = limits;
+  if (!people) defaulted.push({ path: "/limits/person_seat_hour", written: false });
   if (rules.devices.length > 0) {
     doc["devices"] = rules.devices.map((d) => ({ device: d.device, match: d.match.map(entry) }));
   }
@@ -155,6 +163,16 @@ export function rulesDocument(rules: Rules): {
   return { rules: doc, defaulted };
 }
 
+/** The person's seats whose rules do not let them answer the person (4.13, 0042). */
+function cannotAnswer(
+  rules: Rules,
+  person: { subject: string; seats: string[]; parties: Parties },
+): string[] {
+  return person.seats.filter(
+    (name) => !mayPublishByRules(rules, { kind: "seat", name }, person.subject, person.parties).ok,
+  );
+}
+
 export interface LineRequestsOptions {
   home: string;
   /** The rules of a line as the rules store gives them (RulesStore.view); null without them. */
@@ -165,6 +183,11 @@ export interface LineRequestsOptions {
   isJoined: (line: string) => boolean;
   /** Whether a line exists here (4.15): declared or registered seats, sources, its directory. */
   lineExists: (line: string) => boolean;
+  /**
+   * Who a person is on a line (0042) and which seats are theirs to write to, as this device knows:
+   * null while it has not been told whose it is.
+   */
+  person?: (line: string) => { subject: string; seats: string[]; parties: Parties } | null;
   /** How a text would be judged as a line's rules file now (RulesStore.judgeText). */
   judge?: (line: string, text: string) => Problem[];
 }
@@ -364,7 +387,13 @@ export function lineRequestHandlers(o: LineRequestsOptions): [string, RequestHan
                 : hasFile(o.home, line)
                   ? "file"
                   : "default";
-        return { line, source, ...rulesDocument(v.rules) };
+        const person = caller.kind === "operator" ? (o.person?.(line) ?? null) : null;
+        return {
+          line,
+          source,
+          ...rulesDocument(v.rules),
+          ...(person === null ? {} : { cannot_answer: cannotAnswer(v.rules, person) }),
+        };
       },
     ],
   ];

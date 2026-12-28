@@ -28,6 +28,8 @@ export const ERROR_CODES = [
   "rules_changed",
   // 4.2, 4.14 adapter.claim: the session is another seat's instance already (one seat at a time).
   "session_held",
+  // 4.14 seat.rebind with expect_instance: the seat has another instance now (decision 0057).
+  "instance_changed",
   // 5.10, 5.11: a LAN hub handing over takes no change (until it is handed over, or unfrozen);
   // its hand-over's transfer failed (hub.transfer.commit after it was unfrozen, or not the
   // target's).

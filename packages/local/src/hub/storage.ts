@@ -5,7 +5,7 @@
 // converts a database of the single chain from before (the public deployment's storage).
 
 import type { DatabaseSync } from "node:sqlite";
-import { StoreError } from "../sqlite.ts";
+import { runSteps, StoreError } from "../sqlite.ts";
 
 /** Version 1 records only when the database was created: the schemas come with their steps. */
 export const CREATED = `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -417,6 +417,48 @@ export const NAME_HOLDS_HANDED_OVER = `
 `;
 
 /**
+ * What the notices' numbering is called (5.10 hello's `notices_id`): at most one row, none while
+ * the numbers have gone on from the first. A hub whose storage has gone back, restored from a
+ * backup, gives some of its numbers again: it takes a new name for them, and its devices begin anew.
+ */
+export const NOTICES_NUMBERING = `
+  CREATE TABLE notices_numbering (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    id  TEXT NOT NULL
+  ) STRICT;
+`;
+
+/**
+ * A line's name and description (5.10 line.describe, decision 0058), with the line: they go when it
+ * is removed, and along in a hand-over and a backup. `described_by`: the name of the device they
+ * were last changed on, as it was then; it and `described_at` are null until they are first set.
+ */
+export const LINE_DESCRIPTIONS = `
+  ALTER TABLE lines ADD COLUMN title TEXT;
+  ALTER TABLE lines ADD COLUMN about TEXT;
+  ALTER TABLE lines ADD COLUMN described_by TEXT;
+  ALTER TABLE lines ADD COLUMN described_at TEXT;
+`;
+
+/**
+ * The invitations go along in a hand-over (0053). No table changes: an earlier batolin would refuse
+ * a table it does not expect only once the hub is frozen, another version is refused before (0040).
+ */
+export const INVITES_HANDED_OVER = "SELECT 1;";
+
+/**
+ * The version a line made from here on is past, one the hub knows nothing of included: at most one
+ * row, none but on a hub restored from a backup (decision 0052). A line made since the backup is
+ * not in it, nor is that it was removed, and a device still has the version it had.
+ */
+export const VERSIONS_FLOOR = `
+  CREATE TABLE versions_floor (
+    one     INTEGER PRIMARY KEY CHECK (one = 1),
+    version INTEGER NOT NULL
+  ) STRICT;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -437,6 +479,10 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NAME_HOLDS,
   REMOVED_LINES,
   NAME_HOLDS_HANDED_OVER,
+  NOTICES_NUMBERING,
+  LINE_DESCRIPTIONS,
+  INVITES_HANDED_OVER,
+  VERSIONS_FLOOR,
 ];
 
 /**
@@ -470,12 +516,21 @@ export const RELAY_SOURCE_DEDUP = `
   CREATE INDEX source_dedup_by_expiry ON source_dedup (expires_at);
 `;
 
+/**
+ * The envelope versions each device said it reads in its last hello (5.10 `envelope_versions`, a
+ * JSON array): asked when a message from or to a person is routed, its device connected or not.
+ */
+export const RELAY_ENVELOPE_VERSIONS = `
+  ALTER TABLE relay_devices ADD COLUMN envelope_versions TEXT NOT NULL DEFAULT '[1]';
+`;
+
 export const RELAY_MIGRATIONS: readonly string[] = [
   CREATED,
   RELAY_QUEUES,
   RELAY_PUSHED,
   RELAY_SEND_EXPIRY,
   RELAY_SOURCE_DEDUP,
+  RELAY_ENVELOPE_VERSIONS,
 ];
 
 /**
@@ -491,38 +546,36 @@ export interface MetaChain {
 }
 
 /**
- * Runs `chain` on `db` from its count on: each step and its count in one transaction. Throws
- * StoreError for a count newer than the steps, or a step that fails (rolled back).
+ * Runs `chain` on `db` from its count on (runSteps: all of it or nothing). Throws StoreError for
+ * a count newer than the steps, or a step that fails (rolled back).
  */
 export function migrateChain(db: DatabaseSync, path: string, chain: MetaChain): void {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
-    | { value: string }
-    | undefined;
-  const version = row === undefined ? 0 : Number(row.value);
-  // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
-  if (row !== undefined && (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version))) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
-    );
-  }
-  if (version > chain.steps.length) {
-    throw new StoreError(
-      `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
-    );
-  }
-  for (let v = version; v < chain.steps.length; v++) {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      db.exec(chain.steps[v] as string);
+  runSteps(db, path, {
+    steps: chain.steps,
+    count: () => {
+      const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(chain.key) as
+        | { value: string }
+        | undefined;
+      if (row === undefined) return 0;
+      const version = Number(row.value);
+      // A count that is not a whole number from 0 (a meta row written by hand, say) is not skipped.
+      if (!/^(0|[1-9]\d*)$/.test(row.value) || !Number.isSafeInteger(version)) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${JSON.stringify(row.value)}, not a count of steps`,
+        );
+      }
+      if (version > chain.steps.length) {
+        throw new StoreError(
+          `${path} has ${chain.name} schema version ${version}, newer than this batolin knows`,
+        );
+      }
+      return version;
+    },
+    ran: (version) => {
       db.prepare(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-      ).run(chain.key, String(v + 1));
-      db.exec("COMMIT");
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw new StoreError(
-        `migrating ${path} to ${chain.name} version ${v + 1} failed: ${(err as Error).message}`,
-      );
-    }
-  }
+      ).run(chain.key, String(version));
+    },
+    named: `${chain.name} version`,
+  });
 }

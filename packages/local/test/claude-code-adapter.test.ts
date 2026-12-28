@@ -1692,6 +1692,18 @@ test("launch: each failure with its code", async () => {
       "not_started",
     ],
   ];
+  // The error Node.js has for a directory that is not there is that of a program that is not.
+  const gone = new FakeHost();
+  gone.runError = Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
+  const r = await rig({}, gone);
+  try {
+    const cwd = "/nowhere/of/these/tests";
+    await r.link.emit({ event: "launch", ...LAUNCH, start: { ...LAUNCH.start, cwd } });
+    const { code, reason } = r.link.ops("adapter.failed").at(-1)?.params ?? {};
+    assert.deepEqual([code, reason], ["not_started", `its directory ${cwd} does not exist`]);
+  } finally {
+    await r.done();
+  }
   for (const [what, over, setup, event, code] of cases) {
     const host = new FakeHost();
     setup(host);
@@ -2058,6 +2070,18 @@ test("written while a report is not answered yet: the next scan reports all the 
     assert.equal(r.link.ops("seat.report").length, n + 1);
     await r.adapter.scanOnce();
     assert.equal(r.link.ops("seat.report").length, n + 1, "and not at every scan");
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async () => {
+  const r = await rig();
+  try {
+    const broken = { event: "launch", ...LAUNCH, start: null };
+    await assert.rejects(r.adapter.onEvent(broken as never), TypeError);
   } finally {
     await r.done();
   }

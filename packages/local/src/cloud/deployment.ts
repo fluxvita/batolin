@@ -2,7 +2,7 @@
 // public deployment (or none yet) "the cloud". Text a person reads says the one it is.
 
 import { resolveHome } from "../home.ts";
-import { readCloudFile } from "./cloud-file.ts";
+import { theRegistration } from "./registrations.ts";
 
 export type Upstream = "the hub" | "the cloud";
 
@@ -14,7 +14,7 @@ export function upstreamOf(mode: string | null | undefined): Upstream {
 /** What the device whose data directory is `home` is joined to, by its cloud.json. */
 export function upstreamIn(home: string): Upstream {
   try {
-    const f = readCloudFile(home);
+    const f = theRegistration(home).cloud;
     return upstreamOf(f.kind === "present" ? f.file.mode : null);
   } catch {
     return "the cloud";

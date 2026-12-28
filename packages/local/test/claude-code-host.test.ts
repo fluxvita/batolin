@@ -104,7 +104,8 @@ test("the hello declaration", () => {
   assert.deepEqual(declaration("2.1.330"), {
     host: "claude-code",
     host_process: {
-      exe: ["claude"],
+      exe: ["claude", "claude.exe"],
+      exe_paths: ["claude/versions/*"],
       exclude_args: ["daemon run", "bg-pty-host"],
       resident_args: ["daemon run"],
     },
@@ -214,6 +215,7 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
       name: "default:orch",
       status: "busy",
       state: null,
+      cwd: "/home/alice/project",
     },
     {
       session_id: "37e39487-0594-427d-901d-fde89620dd6d",
@@ -221,6 +223,7 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
       name: "default:dev",
       status: "busy",
       state: "working",
+      cwd: "/home/alice/project",
       // A background session: the short id the host lists for it (4.14 `host_id`).
       host_id: "37e39487",
     },
@@ -230,6 +233,7 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
       name: "review",
       status: "waiting",
       state: null,
+      cwd: "/home/alice/project",
     },
     {
       session_id: "a1b2c3d4-0000-4000-8000-000000000001",
@@ -237,6 +241,7 @@ test("parseSessionList and adapter.sessions carry the host's raw values", () => 
       name: null,
       status: "idle",
       state: null,
+      cwd: "/home/alice/other",
     },
   ]);
   assert.equal(sessions[1]?.shortId, "37e39487");
@@ -300,6 +305,7 @@ test("parseSessionList merges a session listed twice into one with both halves",
         status: "idle",
         state: "done",
         host_id: "5e55a0b1",
+        cwd: "/home/alice/projects/app",
       },
     ]);
     assert.equal(sessions[0]?.kind, "background");

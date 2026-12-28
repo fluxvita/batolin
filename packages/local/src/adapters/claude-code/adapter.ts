@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
+import { startError } from "../start-error.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
@@ -409,7 +410,8 @@ export class ClaudeCodeAdapter {
       case "deliver":
         return this.deliver(event);
       case "launch":
-        return this.launch(event).catch((e) => this.o.log(`launch: ${(e as Error).message}`));
+        // What it throws is the link's to log and report (wire.ts).
+        return this.launch(event);
       case "stop":
         // The event itself, so its host_env reaches stopInstance.
         return this.stopInstance(event).catch((e) => this.o.log(`stop: ${(e as Error).message}`));
@@ -869,7 +871,8 @@ export class ClaudeCodeAdapter {
         return;
       }
       const push = this.pushCapabilities;
-      const result = (await this.request("adapter.started", {
+      // Not taken, it is logged alone: the session runs, and the next scan claims it by its name.
+      const result = (await this.tryRequest("adapter.started", {
         launch: event.launch,
         session_id: outcome.session.sessionId,
         pid: outcome.session.pid,
@@ -877,7 +880,7 @@ export class ClaudeCodeAdapter {
         // The host's own id for it, which open_command uses (4.14): the short id the host printed,
         // by which the session was just found in its list.
         host_id: outcome.hostId,
-      })) as { instance?: unknown } | null;
+      })) as { instance?: unknown } | null | undefined;
       if (typeof result?.instance === "string") {
         this.owned.set(key({ line: event.line, seat: event.seat, instance: result.instance }), {
           ref: {
@@ -968,9 +971,12 @@ export class ClaudeCodeAdapter {
     try {
       output = await this.o.host.run(buildLaunchCommand(event, path));
     } catch (error) {
-      const message = (error as Error).message;
+      const message = startError(error, event.start.cwd);
       this.o.log(`${tag}: claude --bg failed after ${this.o.now() - began} ms: ${message}`);
       if (hostUntrusted(message)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
+      if (message !== (error as Error).message) {
+        return { ok: false, reason: message, code: "not_started" };
+      }
       // No short id: nothing is stopped by name, which could be a person's session (4.8).
       this.o.log(`${tag}: a session named ${name} may have been left running`);
       return {

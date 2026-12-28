@@ -77,7 +77,7 @@ function hubHome(t: TestContext, cloud?: Partial<CloudFile> | "none") {
   const me = deviceKey(home).thumbprint;
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: me, name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
@@ -141,12 +141,16 @@ async function cli(t: TestContext, home: string, argv: string[], typed?: (string
       text += d.toString();
     });
   }
-  const { interactive, ask } = hubRemoveHooks;
-  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask }));
+  const { interactive, ask, yes } = hubRemoveHooks;
+  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask, yes }));
   hubRemoveHooks.interactive = () => typed !== undefined;
   hubRemoveHooks.ask = async (_ctx, q) => {
     text += q;
     return typed?.shift() ?? null;
+  };
+  hubRemoveHooks.yes = async (_ctx, q) => {
+    text += q;
+    return typed?.shift() === "y";
   };
   const io = {
     env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
@@ -210,7 +214,7 @@ describe("a hub left from before is not run (5.11)", () => {
     assert.match(r.text, new RegExp(`another network \\(${NET}\\).*1 device .*192\\.168\\.1\\.9`));
     assert.match(r.text, /batolin hub remove/);
     assert.deepEqual(await renewHub(h.home), { state: "none" });
-    const codes = (await hubMachineChecks(h.home, [])).map((c) => [c.level, c.code]);
+    const codes = (await hubMachineChecks("en", h.home, [])).map((c) => [c.level, c.code]);
     assert.deepEqual(codes, [["warning", "hub_left"]]);
     const local = await runLocalProcess(h.home);
     t.after(() => local?.stop());
@@ -220,7 +224,7 @@ describe("a hub left from before is not run (5.11)", () => {
     assert.equal(await runningHub(h.dir), null);
     // Running all the same, started by an older batolin say: said too.
     assert.ok((await spawnHub(h.home)).ok);
-    const on = (await hubMachineChecks(h.home, [])).filter((c) => c.code === "hub_left");
+    const on = (await hubMachineChecks("en", h.home, [])).filter((c) => c.code === "hub_left");
     assert.match(on[0]?.message ?? "", /is running: .*hub stop, then batolin hub remove/);
   });
 
@@ -278,7 +282,7 @@ describe("hub remove (5.11)", () => {
     });
     for (const [h, why] of [
       [run, /the hub is running.*\n.*hub stop first/],
-      [moving, /handed over to desk.*\n.*hub accept/],
+      [moving, /handed over to "desk".*\n.*hub accept/],
       ...taking.map((x) => [x, /taken over here.*\n.*hub accept/] as const),
     ] as const) {
       const got = await cli(t, h.home, ["hub", "remove", "--yes"], ["y", "y"]);
@@ -348,7 +352,7 @@ describe("hub remove (5.11)", () => {
     const r = await spawnHub(h.home);
     assert.ok(r.ok, r.ok ? "" : r.reason);
     const no = await cli(t, h.home, ["hub", "remove"], ["n"]);
-    assert.match(no.text, /handed over to desk.*join again/);
+    assert.match(no.text, /handed over to "desk".*join again/);
     assert.equal(processAlive(r.pid), true);
     const yes = await cli(t, h.home, ["hub", "remove"], ["y"]);
     assert.equal(yes.code, EXIT.ok, yes.text);

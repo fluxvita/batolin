@@ -8,6 +8,8 @@ import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOOK_EVENTS } from "../adapters/claude-code/launch.ts";
 import { type HookOwner, ownHook, planHookInstall } from "../adapters/claude-code/user-settings.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
+import { doctorWords } from "./words/doctor.ts";
 
 /** This data directory's hook entries in a settings file's text: each event's, and its form. */
 export function installedHooks(
@@ -49,7 +51,8 @@ export interface HookWarning {
  * start; hook print for a symbolic link, which install leaves alone; the file first, when install
  * could not read it); then the events whose hook is still written the older way.
  */
-export function hookChecks(dir: string, own: HookOwner): HookWarning[] {
+export function hookChecks(language: Language, dir: string, own: HookOwner): HookWarning[] {
+  const say = doctorWords(language);
   try {
     if (!statSync(dir).isDirectory()) return [];
   } catch {
@@ -58,17 +61,16 @@ export function hookChecks(dir: string, own: HookOwner): HookWarning[] {
   const file = join(dir, "settings.json");
   let text = "";
   // What batolin start (through hook install) would make of the file.
-  let fix = "run batolin start";
+  let fix = say("run_start");
   try {
     if (lstatSync(file).isSymbolicLink()) {
-      fix =
-        "it is a symbolic link, which batolin start and hook install leave alone: add them yourself (batolin hook print)";
+      fix = say("hook_link");
     }
     text = readFileSync(file, "utf8");
     planHookInstall(text, own);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-      fix = `batolin hook install cannot read it (${(e as Error).message}): fix the file first, then run batolin start`;
+      fix = say("hook_unreadable", { why: (e as Error).message });
     }
   }
   const installed = installedHooks(text, own);
@@ -77,14 +79,14 @@ export function hookChecks(dir: string, own: HookOwner): HookWarning[] {
   if (missing.length > 0) {
     found.push({
       kind: "hook_missing",
-      message: `batolin's hook for ${missing.join(", ")} is not in ${file}: sessions you open with this account get no hint at their start and take no messages at the start of a turn; ${fix}`,
+      message: say("hook_missing", { events: inARow(missing, language), file, fix }),
     });
   }
   const older = [...new Set(installed.filter((h) => h.form === "older").map((h) => h.event))];
   if (older.length > 0) {
     found.push({
       kind: "hook_older",
-      message: `batolin's hook for ${older.join(", ")} in ${file} is written the older way (it does not run the data directory's fixed entry, and breaks when its program goes): run batolin start`,
+      message: say("hook_older", { events: inARow(older, language), file }),
     });
   }
   return found;

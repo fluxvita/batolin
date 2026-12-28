@@ -390,7 +390,7 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
   }
   for (const k of Object.keys(out.env)) {
     if (k.startsWith("BATOLIN_"))
-      c.error([...path, "env", k], "BATOLIN_ variables are set by batolin (4.14)");
+      c.error([...path, "env", k], "BATOLIN_ variables are set by batolin");
   }
   // Variables that belong to one host session never reach an instance (4.11): a child-session
   // marker would hide it from the host's session list, a session id would forge the hint.
@@ -405,7 +405,7 @@ function start(c: Checker, value: JsonValue | undefined, path: Path): Start | nu
   }
   for (const [i, k] of out.env_pass.entries()) {
     if (k.startsWith("BATOLIN_"))
-      c.error([...path, "env_pass", i], "BATOLIN_ variables are set by batolin (4.14)");
+      c.error([...path, "env_pass", i], "BATOLIN_ variables are set by batolin");
     if (Object.hasOwn(out.env, k)) c.error([...path, "env_pass", i], `${k} is also in env`);
   }
   if (o["requires"] !== undefined) {
@@ -454,7 +454,7 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
   const top = c.object(parsed.value, [], TOP_KEYS, ["version"]);
   if (top === null) return { config: null, problems: c.problems };
   if (top["templates"] !== undefined) {
-    c.error(["templates"], "templates (4.9) are not supported by this version");
+    c.error(["templates"], "templates are not supported by this version");
   }
   const config = defaultConfig();
 
@@ -482,11 +482,11 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
         if (o[k] !== undefined)
           c.error([...path, k], 'only a wildcard seat ({"prefix": …}) has it');
       }
-      // source (reserved by 0037): this entry is not used, the others are.
-      if (o["name"] === "source") {
+      // source and person (reserved by 0037, 0042): this entry is not used, the others are.
+      if (o["name"] === "source" || o["name"] === "person") {
         c.dropEntry(
           [...path, "name"],
-          `must not be a reserved name, so not used: ${SOURCE_REASON}`,
+          `must not be a reserved name, so not used: ${LATER_RESERVED[o["name"]]}`,
         );
         continue;
       }
@@ -796,7 +796,11 @@ function wildcard(
  */
 const RESERVED_FOR_WILDCARDS: readonly string[] = ["system"];
 
-const SOURCE_REASON = "source is reserved: `From source <name>` in a session's text names a source";
+/** Seat names reserved only after they could be taken (0037, 0042), and why. */
+const LATER_RESERVED = {
+  source: "source is reserved: `From source <name>` in a session's text names a source",
+  person: "person is reserved: `From person <user>` in a session's text names a person",
+};
 
 function reservedPrefix(c: Checker, path: Path): null {
   c.error([...path, "name", "prefix"], `must not match a reserved name: ${RESERVED_REASON}`);

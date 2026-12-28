@@ -9,9 +9,10 @@
 // re-entered: a trigger while planning plans once more afterwards.
 
 import { UNSEEN } from "../cloud/join.ts";
+import type { Access, ReplyBlocked, SeatAccess } from "../local/seat-access.ts";
 import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
 import type { RunEvent } from "../local/store/store.ts";
-import type { Config, DeclaredSeat } from "../protocol/config.ts";
+import type { Config, DeclaredSeat, Start } from "../protocol/config.ts";
 import { instanceEnv } from "../protocol/config.ts";
 import {
   type AccountNotTakenIn,
@@ -27,6 +28,7 @@ import {
   WAIT_FOR_SESSION,
   type WaitingForSession,
 } from "./plan.ts";
+import { type Digest, keptAsIs } from "./start-env.ts";
 import { type LauncherView, launcherView } from "./view.ts";
 
 /** An instance ended for a stale holder is stopped by then at the latest, busy or not (4.14). */
@@ -43,7 +45,8 @@ export interface LaunchEvent {
     argv: string[];
     cwd: string;
     permission_mode: string | null;
-    prompt: string | null;
+    /** Empty when the declaration has none, never null: the adapter then sends its host none. */
+    prompt: string;
     env: Record<string, string>;
     /** 4.15 `start.options`, as checked against the adapter's declaration. */
     options: Record<string, string>;
@@ -52,6 +55,17 @@ export interface LaunchEvent {
   resume: string | null;
   /** The launch that first started this session (4.14): this one for a fresh start. */
   first_launch: string;
+  /**
+   * For a seat whose sandbox keeps it from batolin's endpoint (4.14 `seat_socket_modes`): its own,
+   * which BATOLIN_SOCKET names too, or null, with why. Absent for any other seat.
+   */
+  seat_socket?: string | null;
+  reply_blocked?: string | null;
+  /**
+   * In the `instances` event, where start.env has a credential issued again (4.11): what names it,
+   * said back in seat.report with a batch begun with it, and with that batch's end.
+   */
+  credential_ref?: string;
 }
 
 /** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
@@ -74,6 +88,8 @@ export interface AdapterPort {
    * lists) or unknown (no list yet). For an instance detached from its seat (seat rebind).
    */
   sessionState?(kind: string, sessionId: string): "idle" | "busy" | "gone" | "unknown";
+  /** What the instances of this kind start their batches with is known now (`instances`, 4.14). */
+  instancesAnew?(kind: string): void;
 }
 
 /**
@@ -197,6 +213,8 @@ export interface LauncherOptions {
    * uninstall stopped). Checked at each launch; the plan is rechecked regularly.
    */
   disabled?: () => boolean;
+  /** A line being removed from this device (4.13): nothing is started there. */
+  closed?: (line: string) => boolean;
   /** The local configuration (ConfigStore). */
   config: { view(): { config: Config | null }; configInvalid(): boolean };
   /** A declared seat on a line on the cloud not registered there yet (5.0): not started. */
@@ -263,6 +281,14 @@ export interface LauncherOptions {
     env: Readonly<Record<string, string>>,
     config: Config,
   ) => Record<string, string> | null;
+  /**
+   * Why a seat of `kind` started like this may not be (4.8 "沙箱改得了 batolin 自己的，不启动"), for a
+   * person; null when it may (the default).
+   */
+  covers?: (
+    kind: string,
+    start: Pick<Start, "argv" | "cwd" | "permission_mode" | "env" | "env_pass">,
+  ) => string | null;
   now?: () => number;
   random?: () => number;
   timers?: Timers;
@@ -272,6 +298,9 @@ export interface LauncherOptions {
 }
 
 const seatKey = (line: string, seat: string) => `${line}\u0000${seat}`;
+
+/** The reason of a seat whose sandbox could write batolin's own (local/sandbox-cover.ts). */
+const SANDBOX_COVERS = "sandbox_covers_batolin";
 
 /** The longest `message` of a start_failed (4.14), in characters. */
 export const START_FAILED_MESSAGE_MAX = 256;
@@ -344,6 +373,8 @@ export class Launcher implements AdapterListener {
   private readonly random: () => number;
   private readonly log: (line: string) => void;
   /** The current report for each seat (the state object's `launcher`, through view()). */
+  /** Since when each such seat is known not to start: its report's `at` stays the same. */
+  private readonly coveredSince = new Map<string, number>();
   private readonly reports = new Map<string, Reason>();
   /**
    * The stops this process has pushed, by launch handle, with the host kind. A stop recorded but
@@ -352,6 +383,17 @@ export class Launcher implements AdapterListener {
    */
   private readonly sentStops = new Map<string, string>();
   /** Launch timers by launch handle. */
+  /**
+   * start.env of each launch that runs, with its values: in memory alone (4.11). What was launched
+   * before this process began is put together again (startEnv).
+   */
+  private readonly startEnvs = new Map<string, Readonly<Record<string, string>>>();
+  /** The host's command that was not found here (plan.ts): set by who starts the adapters. */
+  programMissing: (kind: string) => string | null = () => null;
+  /** What waited for the seat (holds) can go now: set by who hands it over. */
+  released: (line: string, seat: string) => void = () => {};
+  /** The launches an adapter was told of without their environment, which was not known. */
+  private readonly toldWithout = new Set<string>();
   private readonly launchTimers = new Map<string, unknown>();
   /** Which of the two shared limits held the last plan back (degraded is written on a change). */
   private limitsHit = { instances: false, starts: false };
@@ -440,6 +482,20 @@ export class Launcher implements AdapterListener {
       out.push({ launch: l.launch, line: l.line, seat: l.seat, instance: l.instance, online });
     }
     return out;
+  }
+
+  /**
+   * A line being removed (4.13 "清掉什么", step 2): every instance of ours on it is asked to stop,
+   * as seat.stop does, one still starting as soon as it has; nobody's else. Returns how many are
+   * not over yet: asked again, it asks no instance twice.
+   */
+  stopLine(line: string): number {
+    const mine = this.o.records.active().filter((l) => l.line === line);
+    for (const l of mine) {
+      if (!l.stoppedByUs) this.o.records.markStopping(l.launch);
+      if (l.result === "started") this.requestStop({ ...l, stoppedByUs: true });
+    }
+    return mine.length;
   }
 
   /**
@@ -718,8 +774,54 @@ export class Launcher implements AdapterListener {
 
   // ---- planning ----
 
+  /** The endpoints of sandboxed seats (4.14): given once the local process has them. */
+  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs"> | null = null;
+
+  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs">): void {
+    this.access = access;
+  }
+
+  /** Why the seat's instance of ours cannot reach batolin (4.14 `reply_blocked`), or null. */
+  replyBlocked(line: string, seat: string, instance: string | null): ReplyBlocked | null {
+    const l = instance === null ? null : this.o.records.running(line, seat, instance);
+    return l === null ? null : (this.access?.blocked(l.launch) ?? null);
+  }
+
+  /** Whether the seat's instance of ours reaches batolin on an endpoint of its own (4.14). */
+  ownEndpoint(line: string, seat: string): boolean {
+    const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
+    return l !== undefined && this.access?.has(l.launch) === true;
+  }
+
+  /** Whether the seat is ours and is to reach batolin by an endpoint of its own alone (4.2). */
+  ownEndpointOnly(line: string, seat: string): boolean {
+    const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
+    const spec = l === undefined ? null : parseRunSpec(l.runSpec);
+    if (l === undefined) return false;
+    // Not known how it was started: not let in, rather than past what decides whether it may send.
+    if (spec === null) return true;
+    return this.access?.needs(l.kind, spec.permission_mode) === true;
+  }
+
+  /** The adapters whose instances' environments are known now are told; what is over is let go. */
+  private lookForEnvs(running: readonly LaunchRow[]): void {
+    const ids = new Set(running.map((l) => l.launch));
+    for (const id of this.startEnvs.keys()) if (!ids.has(id)) this.startEnvs.delete(id);
+    for (const id of this.toldWithout) if (!ids.has(id)) this.toldWithout.delete(id);
+    const found = running.filter(
+      (l) => this.toldWithout.has(l.launch) && this.envLacks(l) === null,
+    );
+    for (const l of found) this.toldWithout.delete(l.launch);
+    for (const kind of new Set(found.map((l) => l.kind))) this.o.adapters.instancesAnew?.(kind);
+    for (const l of found) this.released(l.line, l.seat);
+  }
+
   private planOnce(): void {
     const now = this.o.now();
+    // Before anything is started: the endpoints of what is over go.
+    const running = this.o.records.active();
+    this.access?.keep(running.map((l) => l.launch));
+    this.lookForEnvs(running);
     if (now - this.lastPrune >= HOUR_MS / 6) {
       this.o.records.prune(now);
       this.lastPrune = now;
@@ -733,7 +835,10 @@ export class Launcher implements AdapterListener {
       return;
     }
     const declared = new Map<string, DeclaredSeat>();
-    for (const s of config.seats) declared.set(seatKey(s.line, s.name), s);
+    for (const s of config.seats) {
+      // On a line being removed nothing starts (4.13); what runs there is stopped as asked.
+      if (this.o.closed?.(s.line) !== true) declared.set(seatKey(s.line, s.name), s);
+    }
     const active = new Map<string, LaunchRow>();
     /** Seats whose previous instance (ours) was ended for a stale holder and still runs. */
     const stale = new Set<string>();
@@ -765,7 +870,7 @@ export class Launcher implements AdapterListener {
       seats.push({
         line,
         name,
-        spec: d === null ? null : specOf(d),
+        spec: d === null ? null : specOf(d, this.o.records.digest),
         control: { paused: rec.paused, failed: rec.failed },
         current: this.currentOf(line, name, l),
         history: {
@@ -813,8 +918,21 @@ export class Launcher implements AdapterListener {
           ? null
           : this.outside(d.kind, line, name, d.start, config);
       },
+      covers: (line, name) => {
+        const key = seatKey(line, name);
+        const d = declared.get(key);
+        const why = d === undefined || d.start === null ? null : this.o.covers?.(d.kind, d.start);
+        if (why == null) {
+          this.coveredSince.delete(key);
+          return null;
+        }
+        const at = this.coveredSince.get(key) ?? now;
+        this.coveredSince.set(key, at);
+        return startFailure(at, SANDBOX_COVERS, why);
+      },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
+      programMissing: this.programMissing,
     });
 
     this.reports.clear();
@@ -854,6 +972,65 @@ export class Launcher implements AdapterListener {
     return this.o.notTakenIn(kind, env, config);
   }
 
+  /**
+   * The environment a launch was given in start.env, its values from memory; after a restart of
+   * this process from what the seat declares now, each by its digest (4.11). `waits`: nothing is
+   * declared to look at (config.json is not valid, or the seat is not in it at the moment);
+   * `gone`: what is declared has other values.
+   */
+  private startEnv(l: LaunchRow, spec: RunSpec): Record<string, string> | "waits" | "gone" {
+    const names = Object.keys(spec.env_digests);
+    if (names.length === 0) return spec.env;
+    const known = this.startEnvs.get(l.launch);
+    if (known !== undefined) return { ...known };
+    const seats = this.o.config.view().config?.seats;
+    const now = seats?.find((d) => d.line === l.line && d.name === l.seat)?.start?.env;
+    if (now === undefined) return "waits";
+    const env = { ...spec.env };
+    for (const k of names) {
+      const value = Object.hasOwn(now, k) ? now[k] : undefined;
+      if (value === undefined || this.o.records.digest(k, value) !== spec.env_digests[k])
+        return "gone";
+      env[k] = value;
+    }
+    this.startEnvs.set(l.launch, env);
+    return env;
+  }
+
+  /** What a launch was started with, as far as it is known now: without the values that are not. */
+  private launchedWith(l: LaunchRow): RunSpec | null {
+    const spec = parseRunSpec(l.runSpec);
+    if (spec === null) return null;
+    const env = this.startEnv(l, spec);
+    return typeof env === "string" ? spec : { ...spec, env };
+  }
+
+  /** Whether no batch can be started for it: its environment is not known, or not any more. */
+  private envLacks(l: LaunchRow): "waits" | "gone" | null {
+    if (l.result !== "started" || this.o.perBatch?.(l.kind) !== true) return null;
+    const spec = parseRunSpec(l.runSpec);
+    const env = spec === null ? null : this.startEnv(l, spec);
+    return typeof env === "string" ? env : null;
+  }
+
+  /**
+   * Whether what comes for the seat is to wait (4.11): the environment of its instance's batches
+   * is not known at the moment, or is no more and a new one is to begin.
+   */
+  holds(line: string, seat: string): boolean {
+    const l = this.o.records
+      .active()
+      .find((r) => !r.detached && r.line === line && r.seat === seat);
+    return l !== undefined && this.envLacks(l) !== null;
+  }
+
+  /** The same of one running: whether where it was launched its sandbox could write batolin's own. */
+  private launchedCovering(l: LaunchRow): StartFailure | null {
+    const spec = l.result === "started" ? this.launchedWith(l) : null;
+    const why = spec === null ? null : (this.o.covers?.(l.kind, spec) ?? null);
+    return why === null ? null : startFailure(l.requested, SANDBOX_COVERS, why);
+  }
+
   /** The variables that name the account of this start, when it is taken in by name only (4.8). */
   private accountName(
     d: DeclaredSeat,
@@ -869,7 +1046,7 @@ export class Launcher implements AdapterListener {
 
   /** The same of one running, by what it was launched with. */
   private launchedOutside(l: LaunchRow): AccountNotTakenIn | null {
-    const spec = l.result === "started" ? parseRunSpec(l.runSpec) : null;
+    const spec = l.result === "started" ? this.launchedWith(l) : null;
     if (spec === null) return null;
     const { config } = this.o.config.view();
     return this.outside(l.kind, l.line, l.seat, { ...spec, requires: [] }, config);
@@ -881,10 +1058,13 @@ export class Launcher implements AdapterListener {
         instance: l.instance ?? "",
         ours: true,
         phase: l.result === "pending" ? "starting" : "running",
-        start: l.start,
+        // Emptied: a record of an older version that could not be read. As one not changed.
+        start: l.start === "" ? null : l.start,
         idle: l.result === "started" && this.o.idle.isIdle(line, seat),
         ...(this.o.perBatch?.(l.kind) === true ? { perBatch: true } : {}),
         notTakenIn: this.launchedOutside(l),
+        covers: this.launchedCovering(l),
+        envGone: this.envLacks(l) === "gone",
       };
     }
     const other = this.o.claimed.current(line, seat);
@@ -1047,8 +1227,16 @@ export class Launcher implements AdapterListener {
    */
   perBatchLaunch(line: string, seat: string, instance: string): LaunchEvent | null {
     const l = this.o.records.running(line, seat, instance);
-    const spec = l === null ? null : parseRunSpec(l.runSpec);
-    if (l === null || spec === null) return null;
+    const kept = l === null ? null : parseRunSpec(l.runSpec);
+    if (l === null || kept === null) return null;
+    const env = this.startEnv(l, kept);
+    if (typeof env === "string") {
+      // Told again once it is known (planOnce); what comes meanwhile waits (holds).
+      this.toldWithout.add(l.launch);
+      return null;
+    }
+    const spec = { ...kept, env };
+    const access = this.access?.open({ ...spec, launch: l.launch, line, seat, kind: l.kind });
     return {
       launch: l.launch,
       line,
@@ -1057,7 +1245,7 @@ export class Launcher implements AdapterListener {
         argv: [...spec.argv],
         cwd: spec.cwd,
         permission_mode: spec.permission_mode,
-        prompt: spec.prompt,
+        prompt: spec.prompt ?? "",
         options: { ...spec.options },
         env: this.outsideWritable(
           l,
@@ -1065,7 +1253,7 @@ export class Launcher implements AdapterListener {
           instanceEnv(
             { ...spec, requires: [] },
             this.o.env,
-            { line, seat, socket: this.o.socket },
+            { line, seat, socket: access?.socket ?? this.o.socket },
             this.o.sessionOnlyEnv?.() ?? [],
             this.o.accountEnv?.(l.kind) ?? [],
           ),
@@ -1073,6 +1261,7 @@ export class Launcher implements AdapterListener {
       },
       resume: null,
       first_launch: l.firstLaunch ?? l.launch,
+      ...accessFields(access),
     };
   }
 
@@ -1105,7 +1294,8 @@ export class Launcher implements AdapterListener {
 
   private launch(d: DeclaredSeat, a: Action & { kind: "launch" }, now: number): void {
     const declared = d.start as NonNullable<DeclaredSeat["start"]>;
-    const fingerprint = startFingerprint(d.kind, declared);
+    const { digest } = this.o.records;
+    const fingerprint = startFingerprint(d.kind, declared, digest);
     // The default account taken in by its directory's name: started under that name, its later
     // batches too (runSpec). Not a changed start: the session goes on.
     const named = this.accountName(d, declared);
@@ -1127,6 +1317,11 @@ export class Launcher implements AdapterListener {
       this.again = true;
       return;
     }
+    const { launch } = issued;
+    const access = this.access?.open({
+      ...{ launch, line: d.line, seat: d.name, kind: d.kind },
+      ...{ permission_mode: start.permission_mode, options: start.options },
+    });
     const env = this.outsideWritable(
       { kind: d.kind, line: d.line, seat: d.name },
       start,
@@ -1136,7 +1331,7 @@ export class Launcher implements AdapterListener {
         {
           line: d.line,
           seat: d.name,
-          socket: this.o.socket,
+          socket: access?.socket ?? this.o.socket,
           credential: issued.credential,
         },
         this.o.sessionOnlyEnv?.() ?? [],
@@ -1160,10 +1355,11 @@ export class Launcher implements AdapterListener {
       start: fingerprint,
       requested: now,
       firstLaunch,
-      // What it was launched with, nothing secret in it: env as config.json writes it, env_pass
-      // by name (its values are taken again for each later batch), no credential (4.14).
-      runSpec: JSON.stringify(runSpecOf(start)),
+      // What it was launched with, nothing secret in it: the values of env by digest, env_pass by
+      // name (its values are taken again for each later batch), no credential (4.14).
+      runSpec: JSON.stringify(runSpecOf(start, digest, named)),
     });
+    this.startEnvs.set(launch, start.env);
     if (a.restart) this.o.records.addRestart(d.line, d.name, now);
     // The start of the last launch sent, started or not: the exception for the first start after
     // start changed applies once (plan.ts, History.lastLaunchStart).
@@ -1189,12 +1385,13 @@ export class Launcher implements AdapterListener {
         argv: [...start.argv],
         cwd: start.cwd,
         permission_mode: start.permission_mode,
-        prompt: start.prompt,
+        prompt: start.prompt ?? "",
         env,
         options: { ...start.options },
       },
       resume,
       first_launch: firstLaunch,
+      ...accessFields(access),
     });
   }
 
@@ -1315,14 +1512,14 @@ export class Launcher implements AdapterListener {
 /** How often to look again while the local configuration has no valid version. */
 const CONFIG_RECHECK_MS = 60_000;
 
-function specOf(d: DeclaredSeat): SeatSpec {
+function specOf(d: DeclaredSeat, digest: Digest): SeatSpec {
   return {
     line: d.line,
     name: d.name,
     kind: d.kind,
     run: d.run,
     restart: d.restart,
-    start: d.start === null ? null : startFingerprint(d.kind, d.start),
+    start: d.start === null ? null : startFingerprint(d.kind, d.start, digest),
     requires: d.start?.requires ?? [],
     ...(d.wildcard === undefined
       ? {}
@@ -1342,23 +1539,42 @@ export interface RunSpec {
   cwd: string;
   permission_mode: string | null;
   prompt: string | null;
-  /** As config.json writes it. */
+  /** The variables kept with their values: directories (start-env.ts). */
   env: Record<string, string>;
+  /** The others, by name, each with its value's digest. */
+  env_digests: Record<string, string>;
   /** By name only: the values are taken again for each batch. */
   env_pass: string[];
   options: Record<string, string>;
 }
 
-export function runSpecOf(start: NonNullable<DeclaredSeat["start"]>): RunSpec {
+/** `named`: the account's variables batolin put into start.env itself (4.8), directories too. */
+export function runSpecOf(
+  start: NonNullable<DeclaredSeat["start"]>,
+  digest: Digest,
+  named: Readonly<Record<string, string>> | null = null,
+): RunSpec {
+  const env: Record<string, string> = {};
+  const digests: Record<string, string> = {};
+  for (const [k, v] of Object.entries(start.env)) {
+    if (keptAsIs(k) || (named !== null && Object.hasOwn(named, k))) env[k] = v;
+    else digests[k] = digest(k, v);
+  }
   return {
     argv: [...start.argv],
     cwd: start.cwd,
     permission_mode: start.permission_mode,
     prompt: start.prompt,
-    env: { ...start.env },
+    env,
+    env_digests: digests,
     env_pass: [...start.env_pass],
     options: { ...start.options },
   };
+}
+
+/** What a launch says of a sandboxed seat's own endpoint (4.14); nothing for any other seat. */
+function accessFields(a: Access | null | undefined): Partial<LaunchEvent> {
+  return a ? { seat_socket: a.socket, reply_blocked: a.blocked } : {};
 }
 
 /** A stored RunSpec, or null when there is none or it is not one. */
@@ -1384,6 +1600,7 @@ export function parseRunSpec(text: string | null): RunSpec | null {
       permission_mode: typeof o["permission_mode"] === "string" ? o["permission_mode"] : null,
       prompt: typeof o["prompt"] === "string" ? o["prompt"] : null,
       env: env as Record<string, string>,
+      env_digests: stringsOnly(o["env_digests"]),
       env_pass: o["env_pass"] as string[],
       // A RunSpec kept before options were: none.
       options: stringsOnly(o["options"]),

@@ -50,6 +50,15 @@ export const HOST_PROCESS = {
 } as const;
 
 /**
+ * Whether an `agy` runs without a window (4.11, 0050): `--print`, `-p` and `--prompt` are one
+ * option, its value in the same word or the next. `--prompt-interactive` opens a window. One with
+ * such a word in its prompt counts too: the stricter side.
+ */
+export function runsHeadless(args: string): boolean {
+  return args.split(" ").some((w) => /^(?:--?print|-p|--?prompt)(?:=|$)/.test(w));
+}
+
+/**
  * Whether a process of these runs several conversations at a time (4.14 `look_for`): the app's
  * language server, and agy's own shared server (`agy … server run`, research §12). Which of them a
  * command under it is in, only its marker says. An agy with those words in its prompt counts too:

@@ -1,6 +1,8 @@
 # @fluxvita/batolin
 
-The `batolin` command: message channels and resource scheduling for agent sessions. Sessions, and external events and sessions, exchange messages by name and by subject; sessions become resources that can be started, stopped, watched and woken.
+Your agent sessions (Claude Code, dsh, Antigravity; Codex and OpenCode for trying out) hand work to each other by name, and tell you when they need you. One page shows them all: `btl ui`.
+
+What it does, with a picture, and what it does not do yet: [github.com/fluxvita/batolin](https://github.com/fluxvita/batolin).
 
 ```sh
 npm install --global @fluxvita/batolin

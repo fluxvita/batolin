@@ -1,18 +1,30 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { isMark, type Mark } from "@fluxvita/batolin-protocol/message.ts";
+import { type Part, partsBytes } from "@fluxvita/batolin-protocol/parts.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
+import type { StatsLog } from "../stats.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
+import { DeclaredNames } from "./declared-names.ts";
+import { Descriptions } from "./descriptions.ts";
+import { ForPerson } from "./for-person.ts";
+import { HubSettings } from "./hub-settings.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
+import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
-import { MIGRATIONS } from "./schema.ts";
+import { notDelivered } from "./not-delivered.ts";
+import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
+import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
 import { CloudHolds, WildcardNames } from "./wildcard-names.ts";
+import { WindowListens } from "./window-listens.ts";
 
 export { StoreError } from "../../sqlite.ts";
 
@@ -37,16 +49,24 @@ export interface StoredMessage {
   from:
     | { kind: "seat"; name: string; instance: string }
     | { kind: "source"; name: string }
+    /** A person (0042): their stable identifier, null on a line only here. */
+    | { kind: "person"; user: string | null }
     | { kind: "system" };
   origin: string;
   deliver: string;
   /** Only when true (4.6): not to wait to go along with others. */
   urgent?: true;
+  /** What its sender says it is (0042); absent for none. */
+  mark?: Mark;
   reply_to: string | null;
   refs: string[];
   author?: string;
   dedup_key?: string;
   body: string;
+  /** What a person's message quotes and sends along (0059); absent for none. */
+  parts?: Part[];
+  /** The other seats a person wrote it to (0059); absent for none. */
+  also_to?: string[];
   /**
    * The sending device's signature (5.6), a string or null: always null while there is only
    * the local layer. Filled by the sending device's local process, never by the caller; kept
@@ -55,6 +75,13 @@ export interface StoredMessage {
   sig: string | null;
   redelivered?: boolean;
 }
+
+/** What a message counts for in a queue (4.10): its body and its parts (0059). */
+export const messageBytes = (m: Pick<StoredMessage, "body" | "parts">): number =>
+  Buffer.byteLength(m.body) + partsBytes(m.parts ?? []);
+
+/** The run log's reason for a message a person took out of a queue (`expired`, 4.14). */
+export const DROPPED = "dropped";
 
 /** A run log event (4.14). */
 export interface RunEvent {
@@ -137,7 +164,9 @@ export const storeFaults: {
   afterCheck: (() => void) | null;
   /** Runs inside a migration's transaction, after its statements, before COMMIT. */
   midMigration: ((version: number) => void) | null;
-} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null };
+  /** Runs inside clearLine's transaction after its writes, before COMMIT. */
+  midClear: (() => void) | null;
+} = { midAccept: null, afterCommit: null, afterCheck: null, midMigration: null, midClear: null };
 
 /** The shortest short id (4.6). */
 export const SHORT_ID_MIN = 4;
@@ -149,20 +178,35 @@ export class Store {
   readonly joins: Joins;
   /** The sessions a line was removed under, and whether they were told (4.13). */
   readonly lineGone: LineGoneNotes;
+  /** The conversations that wait for their messages in their window (4.11). */
+  readonly windowListens: WindowListens;
+  /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
+  readonly startValues: StartValues;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
   readonly messaging: Messaging;
+  /** What the seats wrote to the person here, and what became of it (0055). */
+  readonly forPerson: ForPerson;
+  /** Seats' names and descriptions (0057). */
+  readonly descriptions: Descriptions;
+  /** Lines' names and descriptions, as this computer last had them (0058). */
+  readonly lineDescriptions: LineDescriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
   readonly cloudLines: CloudLines;
   /** The cloud's notices to this user's devices, kept once each (5.10). */
   readonly cloudNotices: CloudNotices;
+  private readonly settingsOf = new Map<string, HubSettings>();
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
+  /** The names config.json declares, as last seen (4.8, 0051). */
+  readonly declaredNames: DeclaredNames;
   /** The prefixes this device holds on the cloud (5.10 name.hold). */
   readonly cloudHolds: CloudHolds;
+  /** The lines being removed from this device, and those that were (4.13, 0047). */
+  readonly lineRemovals: LineRemovals;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private readonly stmt: Record<string, StatementSync>;
@@ -183,15 +227,23 @@ export class Store {
     this.db = db;
     this.now = now;
     this.identities = new Identities(db, now);
-    this.launcher = new LauncherRecords(db);
+    this.startValues = new StartValues(db);
+    this.launcher = new LauncherRecords(db, this.startValues.digest);
     this.joins = new Joins(db);
     this.lineGone = new LineGoneNotes(db);
+    this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
+    this.forPerson = new ForPerson(db);
+    this.descriptions = new Descriptions(db);
+    this.lineDescriptions = new LineDescriptions(db);
+    this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
+    this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);
+    this.lineRemovals = new LineRemovals(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
@@ -206,8 +258,8 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -232,13 +284,27 @@ export class Store {
    * with the reason; the local process then refuses to start.
    */
   static open(path: string, options: StoreOptions = {}): Store {
+    let isNew = false;
     const db = openDatabase(path, {
       migrations: MIGRATIONS,
+      beforeMigrate: (raw) => {
+        const { user_version } = raw.prepare("PRAGMA user_version").get() as Record<string, number>;
+        isNew = user_version === 0;
+      },
       ...(options.fullfsync === undefined ? {} : { fullfsync: options.fullfsync }),
       afterCheck: () => storeFaults.afterCheck?.(),
+      withMigration: (raw, v) => {
+        if (v === START_VALUES_INDEX + 1) takeOutValues(raw, isNew);
+      },
       midMigration: (v) => storeFaults.midMigration?.(v),
     });
-    return new Store(db, options.now ?? Date.now);
+    try {
+      db.exec("PRAGMA secure_delete = OFF");
+      return new Store(db, options.now ?? Date.now);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -297,7 +363,7 @@ export class Store {
       message.ts,
       message.subject,
       from.kind,
-      from.kind === "system" ? null : from.name,
+      from.kind === "system" ? null : from.kind === "person" ? from.user : from.name,
       from.kind === "seat" ? from.instance : null,
       message.origin,
       message.deliver,
@@ -309,7 +375,11 @@ export class Store {
       message.redelivered === true ? 1 : 0,
       message.sig,
       message.urgent === true ? 1 : 0,
+      message.mark ?? null,
+      message.parts === undefined ? null : JSON.stringify(message.parts),
+      message.also_to === undefined ? null : JSON.stringify(message.also_to),
     );
+    this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
     this.stmt["insertSeen"]?.run(message.id, arrived);
@@ -371,7 +441,7 @@ export class Store {
 
   /**
    * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
-   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, some types, events with a
    * sequence number below `before`. Each comes with its sequence number (the page token).
    */
   queryEvents(filter: {
@@ -379,6 +449,7 @@ export class Store {
     from?: string;
     to?: string;
     seat?: string;
+    types?: readonly string[];
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
@@ -399,6 +470,10 @@ export class Store {
       where.push("seat = ?");
       args.push(filter.seat);
     }
+    if (filter.types !== undefined) {
+      where.push(`type IN (${filter.types.map(() => "?").join(", ")})`);
+      args.push(...filter.types);
+    }
     if (filter.before !== undefined) {
       where.push("seq < ?");
       args.push(filter.before);
@@ -407,6 +482,116 @@ export class Store {
       .prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`)
       .all(...args, filter.limit) as Record<string, unknown>[];
     return rows.map((r) => ({ seq: Number(r["seq"]), event: toEvent(r) }));
+  }
+
+  /**
+   * What log.stats goes through (stats.ts): a line's messages since `from`, and its seats' states.
+   * Some seconds' worth of messages may come meanwhile: between two readings the others have a turn.
+   */
+  async statsLog(line: string, from: string): Promise<StatsLog> {
+    const rows = async (sql: string, ...args: string[]) => {
+      await new Promise((next) => setImmediate(next));
+      return this.db.prepare(sql).all(...args) as Record<string, unknown>[];
+    };
+    const text = (v: unknown) => v as string | null;
+    const parsed = (v: unknown) =>
+      v === null ? null : (JSON.parse(v as string) as StoredMessage["from"]);
+    const answers = new Map<string, string>();
+    for (const r of await rows(
+      `SELECT reply_to, from_name, min(ts) AS ts FROM messages
+       WHERE line = ? AND ts >= ? AND reply_to IS NOT NULL AND from_kind = 'seat'
+       GROUP BY reply_to, from_name`,
+      ...[line, from],
+    ))
+      answers.set(`${r["reply_to"]}\u0000${r["from_name"]}`, r["ts"] as string);
+    const accepted = new Map<string, string>();
+    const writers = new Map<string, { from: StoredMessage["from"]; subject: string; n: number }>();
+    for (const r of await rows(
+      `SELECT ts, message_id, subject, from_json FROM events
+       WHERE line = ? AND ts >= ? AND type = 'accepted' AND from_json IS NOT NULL`,
+      ...[line, from],
+    )) {
+      accepted.set(r["message_id"] as string, r["ts"] as string);
+      const subject = r["subject"] as string;
+      const k = `${r["from_json"]}\u0000${subject}`;
+      const w = writers.get(k);
+      if (w !== undefined) w.n++;
+      else writers.set(k, { from: parsed(r["from_json"]) as StoredMessage["from"], subject, n: 1 });
+    }
+    const handed = (
+      await rows(
+        `SELECT e.ts, e.seat, e.message_id, e.mode, e.urgent, e.urgent_ignored, e.from_json,
+              d.queued_at FROM events e
+       LEFT JOIN deliveries d ON d.message_id = e.message_id AND d.seat = e.seat
+       WHERE e.line = ? AND e.ts >= ? AND e.type = 'handed' ORDER BY e.seq`,
+        ...[line, from],
+      )
+    )
+      .map((r) => ({
+        ts: r["ts"] as string,
+        seat: r["seat"] as string,
+        messageId: r["message_id"] as string,
+        mode: text(r["mode"]),
+        urgent: r["urgent"] === 1 && r["urgent_ignored"] !== 1,
+        from: parsed(r["from_json"]),
+        queued: text(r["queued_at"] ?? null),
+        accepted: accepted.get(r["message_id"] as string) ?? null,
+        answered: answers.get(`${r["message_id"]}\u0000${r["seat"]}`) ?? null,
+      }))
+      .filter((h) => h.from?.kind !== "system");
+    // From before the first of them was queued: what its seat was then.
+    const first = handed.reduce((t, h) => ((h.queued ?? h.ts) < t ? (h.queued ?? h.ts) : t), from);
+    const STATES = "type IN ('state', 'claimed', 'started', 'exited') AND seat IS NOT NULL";
+    const before: Record<string, unknown>[] = [];
+    for (const seat of new Set(handed.map((h) => h.seat)))
+      before.push(
+        ...(await rows(
+          `SELECT ts, seat, type, reason FROM events
+         WHERE seat = ? AND ts < ? AND line = ? AND ${STATES} ORDER BY ts DESC, seq DESC LIMIT 1`,
+          ...[seat, first, line],
+        )),
+      );
+    const since = await rows(
+      `SELECT ts, seat, type, reason FROM events
+       WHERE line = ? AND ts >= ? AND ${STATES} ORDER BY seq`,
+      ...[line, first],
+    );
+    const held = await rows(
+      `SELECT type, seat, message_id FROM events
+       WHERE line = ? AND ts >= ? AND type IN ('limited', 'failed') AND message_id IS NOT NULL`,
+      ...[line, first],
+    );
+    const lost = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
+    for (const r of await rows(
+      `SELECT CASE WHEN e.type = 'expired' AND e.reason = '${DROPPED}' THEN 'dropped' ELSE e.type END
+                AS what,
+              count(DISTINCT coalesce(e.message_id, e.seq) || coalesce(e.seat, '')) AS n
+       FROM events e LEFT JOIN messages m ON m.id = e.message_id
+       WHERE e.line = ? AND e.ts >= ? AND e.type IN ('rejected', 'expired', 'not_sent')
+         AND e.subject IS NOT NULL AND coalesce(m.from_kind, '') <> 'system'
+         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system' GROUP BY what`,
+      ...[line, from],
+    ))
+      lost[r["what"] as Exclude<keyof typeof lost, "failed">] = Number(r["n"]);
+    lost.failed = Number(
+      (
+        await rows(
+          `SELECT count(*) AS n FROM deliveries
+         WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+          ...[line, from],
+        )
+      )[0]?.["n"] ?? 0,
+    );
+    return {
+      handed,
+      states: [...before, ...since] as unknown as StatsLog["states"],
+      held: held.map((r) => ({
+        ...{ type: r["type"] as string, seat: text(r["seat"]) },
+        messageId: text(r["message_id"]),
+      })),
+      accepted: [...writers.values()],
+      notDelivered: lost,
+    };
   }
 
   /**
@@ -451,6 +636,11 @@ export class Store {
   /** Appends a run log event (committed when this returns). */
   appendEvent(event: RunEvent): void {
     this.insertEvent(event);
+  }
+
+  /** What the person here wrote in the last day that did not get to a session (#993). */
+  notDelivered(): ReturnType<typeof notDelivered> {
+    return notDelivered(this.db, this.now(), this.cloudLines.selfUser());
   }
 
   getMessage(id: string): StoredMessage | null {
@@ -588,6 +778,57 @@ export class Store {
     ).map((r) => r.name);
   }
 
+  /**
+   * Takes away everything the store has of `line`, whose removal is under way (4.13 "清掉什么",
+   * step 3), in one transaction with the record that it did, and with an `expired` entry in the
+   * run log for each message that will not be delivered (as seat.unregister's).
+   */
+  clearLine(line: string): void {
+    const live = (
+      this.db.prepare("SELECT seq FROM instances WHERE line = ? AND ended IS NULL").all(line) as {
+        seq: number;
+      }[]
+    ).map((r) => Number(r.seq));
+    this.transaction(() => {
+      const ts = new Date(this.now()).toISOString();
+      const dropped = this.lineRemovals.clear(line);
+      for (const d of dropped) {
+        this.insertEvent({
+          ts,
+          type: "expired",
+          line,
+          seat: d.seat,
+          subject: d.subject,
+          message_id: d.messageId,
+          reason: "unregistered",
+        });
+      }
+      storeFaults.midClear?.();
+    });
+    this.identities.lineCleared(line, this.lineRemovals.get(line)?.seats ?? [], live);
+  }
+
+  /**
+   * The removal of `line` is complete (4.13, step 6): remembered, told in the run log; if it is
+   * the current line, the one named when it was begun is now, or `default` when none was.
+   * Returns the new current line, or null when that did not change.
+   */
+  finishRemoval(line: string): string | null {
+    return this.transaction(() => {
+      const use = this.lineRemovals.get(line)?.use ?? "default";
+      this.lineRemovals.finish(line);
+      this.insertEvent({
+        ts: new Date(this.now()).toISOString(),
+        type: "line",
+        line,
+        action: "removed",
+      });
+      if (this.currentLine() !== line) return null;
+      this.setCurrentLine(use);
+      return use;
+    });
+  }
+
   /** The current line (4.13 "当前 line"): set by line.use; null while never set. */
   currentLine(): string | null {
     const r = this.db
@@ -605,34 +846,12 @@ export class Store {
       .run(line);
   }
 
-  /**
-   * When a connection to the cloud (or LAN hub) was last accepted, Unix ms; null: never. Kept
-   * across restarts (5.11 "中枢不在线": a laptop back after long is when it matters).
-   */
-  /**
-   * When a connection to `link` (cloud-link.ts linkOf: a LAN hub's network, or a public
-   * deployment's origin) was last accepted, in Unix milliseconds; null when never, or when the
-   * one recorded is another's (joined elsewhere since: its time is not this one's).
-   */
-  lastConnectedAt(link: string): number | null {
-    const r = this.db
-      .prepare("SELECT value FROM local_settings WHERE key = 'cloud_last_connected_at'")
-      .get() as { value: string } | undefined;
-    if (r === undefined) return null;
-    const v = parseJson(r.value);
-    if (!v.ok || typeof v.value !== "object" || v.value === null) return null;
-    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
-    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
-  }
-
-  /** Records a connection to `link` accepted at `ms`: the one recorded before goes. */
-  setLastConnectedAt(link: string, ms: number): void {
-    this.db
-      .prepare(
-        `INSERT INTO local_settings (key, value) VALUES ('cloud_last_connected_at', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(JSON.stringify({ link, at: ms }));
+  /** What is remembered of the hub of one registration, by its place ("" the first). */
+  hubSettings(hub: string): HubSettings {
+    const its =
+      this.settingsOf.get(hub) ?? new HubSettings(this.db, this.now, this.cloudNotices, hub);
+    this.settingsOf.set(hub, its);
+    return its;
   }
 
   /**
@@ -716,6 +935,7 @@ export class Store {
   }
 
   private insertEvent(e: RunEvent): void {
+    this.forPerson.logged(e.type, e.message_id);
     this.stmt["insertEvent"]?.run(
       e.ts,
       e.type,
@@ -795,7 +1015,9 @@ function toMessage(r: Row): StoredMessage {
       ? { kind, name: r["from_name"] as string, instance: r["from_instance"] as string }
       : kind === "source"
         ? { kind, name: r["from_name"] as string }
-        : { kind: "system" };
+        : kind === "person"
+          ? { kind, user: r["from_name"] as string | null }
+          : { kind: "system" };
   const m: StoredMessage = {
     id: r["id"] as string,
     line: r["line"] as string,
@@ -813,5 +1035,8 @@ function toMessage(r: Row): StoredMessage {
   if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;
   if (r["redelivered"] === 1) m.redelivered = true;
   if (r["urgent"] === 1) m.urgent = true;
+  if (isMark(r["mark"])) m.mark = r["mark"];
+  if (typeof r["parts"] === "string") m.parts = JSON.parse(r["parts"]) as Part[];
+  if (typeof r["also_to"] === "string") m.also_to = JSON.parse(r["also_to"]) as string[];
   return m;
 }

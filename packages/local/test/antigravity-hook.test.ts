@@ -150,6 +150,8 @@ test("Stop: the turn's end reported; decision stop, explicit", async () => {
         seq: 1_765_000_000_000,
         observed: { turn: "end", background_tasks: tasks },
       },
+      // Whether to remind it that it waits no more (4.11); no answer here: nothing said.
+      { op: "seat.listen", due: true },
     ]);
     assert.equal(r.raw, STOP_OUTPUT);
     assert.deepEqual(r.out, { decision: "stop" });

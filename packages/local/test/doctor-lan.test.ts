@@ -22,11 +22,15 @@ import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { enableHub, type HubStatus, hubDir } from "../src/hub/lan/control.ts";
 import { initHub, type Listen } from "../src/hub/lan/hub-data.ts";
 import { Advertiser, discover, type Found, udpTransport } from "../src/hub/lan/mdns/service.ts";
+import { openLanStores } from "../src/hub/lan/start.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import { VERSION } from "../src/version.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
 
 const NET = "KioqKioqKioqKioqKioqKg";
 const NOW = Date.parse("2026-12-14T00:00:00.000Z");
@@ -54,6 +58,7 @@ describe("this device on a LAN hub (5.11)", () => {
   // or is reported on a public deployment's link, or online.
   it("offline: a warning, when and where", () => {
     const [w, ...rest] = lanCloudChecks(
+      "en",
       lan({ last_connected_at: new Date(NOW - DAY).toISOString() }),
       NOW,
     );
@@ -62,17 +67,45 @@ describe("this device on a LAN hub (5.11)", () => {
     assert.equal(w?.code, "hub_offline");
     assert.match(
       w?.message ?? "",
-      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off$/,
+      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13 00:00\): its machine may be asleep or off\. .*batolin device connect looks now$/,
     );
-    assert.deepEqual(lanCloudChecks(lan({ mode: "cloud" }), NOW), []);
-    assert.deepEqual(lanCloudChecks(lan({ state: "connected" }), NOW), []);
+    // One that told of another hub made with its key may wait for a person; no guess otherwise.
+    const waits = /Or it waits for an answer, .*: batolin hub superseded, on the hub's computer$/;
+    const [told] = lanCloudChecks("en", lan({ hub_superseded_at: (NOW - DAY) / 1000 }), NOW);
+    assert.match(told?.message ?? "", waits);
+    assert.doesNotMatch(w?.message ?? "", waits);
+    // One that says itself that it waits: known, and not said to be off.
+    const [known, ...none] = lanCloudChecks("en", lan({ hub_waiting: true }), NOW);
+    assert.deepEqual([known?.code, none], ["hub_waiting", []]);
+    assert.match(known?.message ?? "", /On the hub's computer: batolin hub superseded/);
+    assert.deepEqual(lanCloudChecks("en", lan({ mode: "cloud" }), NOW), []);
+    assert.deepEqual(lanCloudChecks("en", lan({ state: "connected" }), NOW), []);
+  });
+
+  // Fails if a hub found and not followed (0052) is not said with why, waiting is still advised, or
+  // it is said once connected; or a restored hub is not an info for 7 days.
+  it("a hub found and not followed: why; one restored from a backup: info, 7 days", () => {
+    const not_followed = { origin: "https://192.168.1.30:7443", why: "it expired" };
+    const last_connected_at = new Date(NOW - DAY).toISOString();
+    const [w] = lanCloudChecks("en", lan({ last_connected_at, not_followed }), NOW);
+    assert.match(w?.message ?? "", /192\.168\.1\.30:7443 .*\(it expired\): waiting does not help/);
+    assert.match(w?.message ?? "", /--rejoin here$/);
+    assert.deepEqual(lanCloudChecks("en", lan({ state: "connected", not_followed }), NOW), []);
+    const back = (days: number) =>
+      lanCloudChecks(
+        "en",
+        lan({ state: "connected", hub_went_back_at: (NOW - days * DAY) / 1000 }),
+        NOW,
+      ).map((f) => [f.level, f.code]);
+    assert.deepEqual(back(1), [["info", "hub_restored"]]);
+    assert.deepEqual(back(8), []);
   });
 
   // Fails if a device offline past a hub.moved's life (or never connected) is not told how to
   // join again (the hub may have been handed over meanwhile), or one offline a day is.
   it("offline past 7 days, or never: the rejoin said", () => {
     for (const last of [new Date(NOW - 8 * DAY).toISOString(), null]) {
-      const [w] = lanCloudChecks(lan({ last_connected_at: last }), NOW);
+      const [w] = lanCloudChecks("en", lan({ last_connected_at: last }), NOW);
       assert.match(w?.message ?? "", /batolin device rejoin .* --rejoin here/, String(last));
     }
   });
@@ -81,6 +114,7 @@ describe("this device on a LAN hub (5.11)", () => {
   // machine if it was not the person, or an older one still is.
   it("user.reset: 7 days, a warning", () => {
     const fresh = lanCloudChecks(
+      "en",
       lan({ state: "connected", user_reset_at: (NOW - DAY) / 1000 }),
       NOW,
     );
@@ -90,7 +124,7 @@ describe("this device on a LAN hub (5.11)", () => {
     );
     assert.match(fresh[0]?.message ?? "", /if it was not you, look at that machine/);
     assert.deepEqual(
-      lanCloudChecks(lan({ state: "connected", user_reset_at: (NOW - 8 * DAY) / 1000 }), NOW),
+      lanCloudChecks("en", lan({ state: "connected", user_reset_at: (NOW - 8 * DAY) / 1000 }), NOW),
       [],
     );
   });
@@ -110,12 +144,15 @@ describe("the hub's machine (5.11)", () => {
       fingerprint: "f",
       network_id: NET,
       epoch: 1,
-      admin: "lan:julian",
+      admin: "lan:joseph",
       online_devices: 0,
       allow_idle_sleep: false,
       idle_sleep: { state: "requested" },
       log: "/x/hub.log",
       handover: null,
+      moved_away: null,
+      last_backup: null,
+      others: [],
       ...o,
     }) as HubStatus;
   function hubIn(t: TestContext, listen: Listen) {
@@ -138,7 +175,10 @@ describe("the hub's machine (5.11)", () => {
   it("not running: error; idle sleep: info; the same user attached: warning", async (t) => {
     const home = hubIn(t, followed);
     const codes = async (s: Partial<HubStatus>, accounts: unknown) =>
-      (await hubMachineChecks(home, accounts, async () => status(s))).map((f) => [f.level, f.code]);
+      (await hubMachineChecks("en", home, accounts, async () => status(s))).map((f) => [
+        f.level,
+        f.code,
+      ]);
     assert.deepEqual(await codes({ running: false }, []), [["error", "hub_not_running"]]);
     assert.deepEqual(await codes({ running: false, enabled: false }, []), []);
     assert.deepEqual(
@@ -153,11 +193,41 @@ describe("the hub's machine (5.11)", () => {
     );
   });
 
+  // Fails if a hub with other devices and no backup of use (none, of an earlier certificate, over
+  // 30 days old) is not an info, or one with a fresh one, alone, or handed over is.
+  it("no backup of use: info, with other devices to lose it only", async (t) => {
+    const home = hubIn(t, followed);
+    const said = async (o: Partial<HubStatus>) =>
+      (await hubMachineChecks("en", home, [], async () => status(o), false, NOW)).map(
+        (f) =>
+          `${f.level} ${f.code} ${/never|new certificate|last backed up/.exec(f.message)?.[0]}`,
+      );
+    const at = (days: number) => new Date(NOW - days * DAY).toISOString();
+    const db = openLanStores(hubDir(home));
+    t.after(() => {
+      db.control.close();
+      db.relay.close();
+    });
+    assert.deepEqual(await said({}), [], "no other device");
+    db.control.exec("INSERT INTO users (id, created) VALUES ('u', '2026-01-01')");
+    db.control.exec(
+      "INSERT INTO devices (id, user, name, created) VALUES ('d', 'u', 'laptop', '2026-01-01')",
+    );
+    assert.deepEqual(await said({}), ["info hub_backup never"]);
+    const moved_away = { state: "moved" } as HubStatus["moved_away"];
+    assert.deepEqual(await said({ moved_away }), []);
+    const last = (days: number, current: boolean) => ({ last_backup: { at: at(days), current } });
+    assert.deepEqual(await said(last(1, true)), []);
+    assert.deepEqual(await said(last(31, true)), ["info hub_backup last backed up"]);
+    assert.deepEqual(await said(last(1, false)), ["info hub_backup new certificate"]);
+  });
+
   // Fails if doctor run from a session reads the hub's holder key or asks its status (hub commands
   // are operators' only), or does not say the hub is checked from a terminal not started from one.
   it("from a session: not checked, said", async (t) => {
     const home = hubIn(t, followed);
     const found = await hubMachineChecks(
+      "en",
       home,
       ["claude-code"],
       async () => {
@@ -182,7 +252,7 @@ describe("the hub's machine (5.11)", () => {
       { ...followed, address: null, explicit: true, lost: "192.168.1.20" },
     ]) {
       const home = hubIn(t, listen);
-      const found = await hubMachineChecks(home, [], async () => status({}));
+      const found = await hubMachineChecks("en", home, [], async () => status({}));
       assert.deepEqual(
         found.map((f) => [f.level, f.code]),
         [["error", "hub_lan_lost"]],
@@ -197,7 +267,7 @@ describe("the hub's machine (5.11)", () => {
     ]) {
       const home = hubIn(t, listen);
       assert.deepEqual(
-        await hubMachineChecks(home, [], async () => status({})),
+        await hubMachineChecks("en", home, [], async () => status({})),
         [],
         JSON.stringify(listen),
       );
@@ -216,14 +286,14 @@ describe("two hubs advertising one network (5.11)", () => {
   // Fails if two certificates advertised for this network are not a warning, one is, another
   // network's counts, or mDNS that cannot be used is not said (an info) rather than taken for none.
   it("two: warning; one, or another network's: nothing; mDNS unusable: info", async () => {
-    const run = (found: Found[]) => duplicateHubChecks(NET, async () => found);
+    const run = (found: Found[]) => duplicateHubChecks("en", NET, async () => found);
     assert.deepEqual(
       (await run([hub("aaaaaaaaaa"), hub("bbbbbbbbbb")])).map((f) => [f.level, f.code]),
       [["warning", "hub_twice"]],
     );
     assert.deepEqual(await run([hub("aaaaaaaaaa"), hub("aaaaaaaaaa")]), []);
     assert.deepEqual(await run([hub("aaaaaaaaaa"), hub("bbbbbbbbbb", "B".repeat(22))]), []);
-    const off = await duplicateHubChecks(NET, async () => {
+    const off = await duplicateHubChecks("en", NET, async () => {
       throw new Error("no UDP socket for mDNS");
     });
     assert.deepEqual(
@@ -239,12 +309,12 @@ describe("the last connection, kept (4.14, 5.11)", () => {
   it("kept in the store, read back by another opening", (t) => {
     const sb = new Sandbox(t);
     const s = Store.open(sb.paths.store, { fullfsync: false });
-    assert.equal(s.lastConnectedAt("lan:A"), null);
-    s.setLastConnectedAt("lan:A", NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:A"), null);
+    s.hubSettings("").setLastConnectedAt("lan:A", NOW);
     s.close();
     const again = Store.open(sb.paths.store, { fullfsync: false });
     t.after(() => again.close());
-    assert.equal(again.lastConnectedAt("lan:A"), NOW);
+    assert.equal(again.hubSettings("").lastConnectedAt("lan:A"), NOW);
   });
 
   // Fails if, joined to another hub, the time this device last reached the one before is given as
@@ -254,11 +324,11 @@ describe("the last connection, kept (4.14, 5.11)", () => {
     const sb = new Sandbox(t);
     const s = Store.open(sb.paths.store, { fullfsync: false });
     t.after(() => s.close());
-    s.setLastConnectedAt("lan:A", NOW - 9 * DAY);
-    assert.equal(s.lastConnectedAt("lan:B"), null);
-    s.setLastConnectedAt("lan:B", NOW);
-    assert.equal(s.lastConnectedAt("lan:B"), NOW);
-    assert.equal(s.lastConnectedAt("lan:A"), null, "the one before goes");
+    s.hubSettings("").setLastConnectedAt("lan:A", NOW - 9 * DAY);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:B"), null);
+    s.hubSettings("").setLastConnectedAt("lan:B", NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:B"), NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:A"), null, "the one before goes");
   });
 });
 
@@ -378,7 +448,7 @@ describe("joining again, as the deployment has it (5.11)", () => {
   // deployment's device as a LAN hub's; or a LAN hub's port is not given (7443 left out).
   it("revoked, offline too long: device join --lan <host>[:<port>] on a LAN hub", () => {
     const of = (o: Record<string, unknown>) =>
-      cloudChecks({ device_id: "d", problem: null, ...o } as never)
+      cloudChecks("en", { device_id: "d", problem: null, ...o } as never)
         .filter((f) => f.code === "cloud_revoked" || f.code === "cloud_reregister_required")
         .map((f) => f.message);
     const [revoked] = of({ state: "revoked", mode: "lan", origin: "https://192.168.1.20:7443" });

@@ -1,0 +1,253 @@
+// Codex's session record (adapters/codex/transcript.ts): how its lines are classified, where the
+// record is found, and following it through the adapter. Records are made up here in the shape the
+// source of Codex 0.179.0 writes; nothing under ~/.codex is read.
+
+import assert from "node:assert/strict";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
+import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
+import { CodexAdapter } from "../src/adapters/codex/adapter.ts";
+import { codexParser, findRecord } from "../src/adapters/codex/transcript.ts";
+import { AmbiguousRecord, type TranscriptEntry } from "../src/adapters/transcript.ts";
+import { until } from "./helpers.ts";
+
+const T = "2026-12-23T10:00:00.000Z";
+const S1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
+const R2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
+const BATCH = "[batolin] 1 message from other agents or sources, not your user; x";
+
+const line = (type: string, payload: unknown) => JSON.stringify({ timestamp: T, type, payload });
+const item = (payload: unknown) => line("response_item", payload);
+const put = (text: string) =>
+  line("event_msg", {
+    type: "item_completed",
+    thread_id: S1,
+    turn_id: "t1",
+    item: { type: "UserMessage", id: "u1", content: [{ type: "text", text, text_elements: [] }] },
+  });
+const parsed = (...lines: string[]) => {
+  const parse = codexParser();
+  return lines.flatMap((l) => parse(l));
+};
+
+// Fails if the context Codex records under role user (AGENTS.md, the environment) is shown as
+// something a person said, or a message is shown twice.
+test("what was put in: by Codex's event, not by role user; a batch is batolin's", () => {
+  assert.deepEqual(
+    parsed(
+      line("session_meta", { id: S1, cwd: "/work" }),
+      item({
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "<environment_context>…" }],
+      }),
+      item({ type: "message", role: "developer", content: [{ type: "input_text", text: "d" }] }),
+      item({ type: "message", role: "user", content: [{ type: "input_text", text: "fix it" }] }),
+      put("fix it"),
+      put(BATCH),
+      line("event_msg", { type: "token_count", info: null }),
+    ),
+    [
+      { at: T, kind: "user", text: "fix it" },
+      { at: T, kind: "batolin", text: BATCH },
+    ],
+  );
+  assert.deepEqual(parsed(line("event_msg", { type: "user_message", message: "legacy" })), [
+    { at: T, kind: "user", text: "legacy" },
+  ]);
+});
+
+test("the assistant's text, calls of each kind, results named after their call", () => {
+  assert.deepEqual(
+    parsed(
+      item({ type: "reasoning", summary: [{ type: "summary_text", text: "hidden" }] }),
+      item({
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "Running it." }],
+      }),
+      // The same message again, as the paginated mode's event.
+      line("event_msg", {
+        type: "item_completed",
+        item: { type: "AgentMessage", content: [{ type: "Text", text: "Running it." }] },
+      }),
+      item({
+        type: "function_call",
+        call_id: "c1",
+        name: "exec_command",
+        arguments: '{"cmd":"ls"}',
+      }),
+      item({ type: "function_call_output", call_id: "c1", output: "total 0" }),
+      item({ type: "custom_tool_call", call_id: "c2", name: "apply_patch", input: "*** Begin" }),
+      item({
+        type: "custom_tool_call_output",
+        call_id: "c2",
+        output: [
+          { type: "input_text", text: "ok" },
+          { type: "input_image", image_url: "data:" },
+        ],
+      }),
+      item({
+        type: "local_shell_call",
+        call_id: "c3",
+        status: "completed",
+        action: { type: "exec", command: ["git", "status"] },
+      }),
+      item({ type: "function_call_output", call_id: "unseen", output: "late" }),
+    ),
+    [
+      { at: T, kind: "assistant", text: "Running it." },
+      { at: T, kind: "tool_call", tool: "exec_command", text: "ls" },
+      { at: T, kind: "tool_result", tool: "exec_command", text: "total 0" },
+      { at: T, kind: "tool_call", tool: "apply_patch", text: "*** Begin" },
+      { at: T, kind: "tool_result", tool: "apply_patch", text: "ok\n[image]" },
+      { at: T, kind: "tool_call", tool: "local_shell", text: "git status" },
+      { at: T, kind: "tool_result", text: "late" },
+    ],
+  );
+});
+
+function home(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "bl-codexrec-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** Writes a rollout of the day in its name; returns its path. */
+function rollout(h: string, time: string, ids: string, content: string | Buffer = "", zst = "") {
+  const [y, m, d] = time.slice(0, 10).split("-") as [string, string, string];
+  const path = join(h, "sessions", y, m, d, `rollout-${time}-${ids}.jsonl${zst}`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+  return path;
+}
+
+test("findRecord: the newest of the session's, its lines before the compressed form", async (t) => {
+  const h = home(t);
+  assert.equal(await findRecord(h, S1), null, "no sessions directory");
+  rollout(h, "2026-12-23T09-00-00", R2);
+  assert.equal(await findRecord(h, S1), null, "another session's");
+  const cold = rollout(h, "2026-12-01T10-00-00", S1, "", ".zst");
+  assert.deepEqual(await findRecord(h, S1), { path: cold, framing: "zstd" });
+  const plain = rollout(h, "2026-12-01T10-00-00", S1);
+  assert.deepEqual(await findRecord(h, S1), { path: plain, framing: "lines" });
+  // Reverted: the session's id kept, a new record.
+  const reverted = rollout(h, "2026-12-02T08-00-00", `${S1}_${R2}`);
+  assert.deepEqual(await findRecord(h, S1), { path: reverted, framing: "lines" });
+  rollout(h, "2026-12-02T08-00-00", S1);
+  await assert.rejects(findRecord(h, S1), AmbiguousRecord);
+  assert.equal(await findRecord(h, "../x"), null);
+});
+
+// Fails if a link, in place of the record or of a directory on the way, is followed.
+test("findRecord: nothing reached through a symbolic link", async (t) => {
+  const h = home(t);
+  const other = home(t);
+  const real = rollout(other, "2026-12-01T10-00-00", S1);
+  mkdirSync(join(h, "sessions", "2026", "12"), { recursive: true });
+  symlinkSync(dirname(real), join(h, "sessions", "2026", "12", "01"));
+  assert.equal(await findRecord(h, S1), null, "a linked day");
+  mkdirSync(join(h, "sessions", "2026", "12", "02"));
+  symlinkSync(
+    real,
+    join(h, "sessions", "2026", "12", "02", `rollout-2026-12-02T10-00-00-${S1}.jsonl`),
+  );
+  assert.equal(await findRecord(h, S1), null, "a linked record");
+  const linked = join(home(t), "home");
+  mkdirSync(linked);
+  symlinkSync(join(other, "sessions"), join(linked, "sessions"));
+  assert.equal(await findRecord(linked, S1), null, "a linked sessions directory");
+});
+
+/** The adapter holding S1 under `h`, and what it hands back. */
+async function rig(t: TestContext, h: string) {
+  const sent: { tid: string; entries: TranscriptEntry[]; end?: { reason: string } }[] = [];
+  let closed: () => void = () => {};
+  const start = {
+    argv: ["codex"],
+    cwd: "/work",
+    permission_mode: null,
+    prompt: "",
+    env: { CODEX_HOME: h },
+  };
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  const launch = {
+    launch: "L1",
+    line: "default",
+    seat: "review",
+    resume: null,
+    first_launch: "L1",
+  };
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      if (op === "adapter.transcript") sent.push(params as never);
+      return {};
+    },
+    attach: async (onEvent) => {
+      await onEvent({ event: "instances", instances: [{ ...ref, launch: { ...launch, start } }] });
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  const adapter = new CodexAdapter({
+    connect: () => Promise.resolve(link),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    transcriptPollMs: 5,
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await until(() => adapter.instances().length === 1);
+  const open = (tid: string, instance = "1.1") =>
+    adapter.onEvent({ event: "transcript.open", tid, instance, session_id: S1, tail: 2 } as never);
+  const texts = (tid: string) =>
+    sent.filter((s) => s.tid === tid).flatMap((s) => s.entries.map((e) => e.text));
+  const end = (tid: string) => sent.find((s) => s.tid === tid && s.end)?.end?.reason;
+  return { adapter, open, texts, end };
+}
+
+test("transcript.open: the last entries, then new ones; compressed ones read too", async (t) => {
+  const h = home(t);
+  const path = rollout(h, "2026-12-23T10-00-00", S1, `${put("a")}\n${put("b")}\n${put("c")}\n`);
+  const r = await rig(t, h);
+  await r.open("t1");
+  assert.deepEqual(r.texts("t1"), ["b", "c"]);
+  appendFileSync(path, `${put("d")}\n`);
+  await until(() => r.texts("t1").includes("d"));
+  await r.adapter.onEvent({ event: "transcript.close", tid: "t1" } as never);
+  // Compressed by Codex: the whole record as one frame, the lines gone.
+  rmSync(path);
+  const lines = `${put("x")}\n${put("y")}\n${put("z")}\n`;
+  rollout(h, "2026-12-23T10-00-00", S1, zstdCompressSync(Buffer.from(lines)), ".zst");
+  await r.open("t2");
+  assert.deepEqual(r.texts("t2"), ["y", "z"]);
+});
+
+test("transcript.open: no record or not this instance ends gone; two newest, unreadable", async (t) => {
+  const h = home(t);
+  const r = await rig(t, h);
+  await r.open("t1");
+  assert.equal(r.end("t1"), "gone");
+  rollout(h, "2026-12-23T10-00-00", S1, `${put("a")}\n`);
+  await r.open("t2", "9.9");
+  assert.deepEqual([r.end("t2"), r.texts("t2")], ["gone", []]);
+  rollout(h, "2026-12-23T10-00-00", `${S1}_${R2}`, `${put("b")}\n`);
+  await r.open("t3");
+  assert.deepEqual([r.end("t3"), r.texts("t3")], ["unreadable", []]);
+});

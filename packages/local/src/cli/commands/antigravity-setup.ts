@@ -18,9 +18,10 @@ import {
   planPluginInstall,
   planPluginRemove,
 } from "../antigravity-plugin.ts";
+import { yesNo } from "../asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { SetupRecorder } from "../setup-run.ts";
-import { confirm, entryNote, hookOwner } from "./hook-setup.ts";
+import { entryNote, hookOwner } from "./hook-setup.ts";
 
 /**
  * Antigravity's shared configuration directory for this command: under the home directory's
@@ -119,7 +120,7 @@ export async function pluginStep(
       }
       const question =
         mode === "install" ? "Write batolin's plugin?" : "Take batolin's plugin out?";
-      if (!(await confirm(ctx, question))) {
+      if (!(await yesNo(ctx, question, true))) {
         return {
           out: { dir: plan.dir, result: "declined", message: "nothing written: you said no" },
           exit: EXIT.ok,

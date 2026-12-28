@@ -75,6 +75,7 @@ function device(t: TestContext, origin: string, c: ReturnType<typeof clock> = cl
       name: "laptop",
       confirmJwk,
       account: null,
+      language: "en" as const,
       recognize: async () => true,
       signal: new AbortController().signal,
       onPending: () => {},
@@ -125,8 +126,8 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
   for (const [what, o] of [
     ["--account another", { account: "lan:maria" }],
     // Exactly the same text: not by case, not with spaces.
-    ["--account in another case", { account: "lan:Julian" }],
-    ["--account with spaces", { account: " lan:julian " }],
+    ["--account in another case", { account: "lan:Joseph" }],
+    ["--account with spaces", { account: " lan:joseph " }],
     ["not recognized", { recognize: async () => false }],
     [
       "interrupted while asked",
@@ -232,7 +233,7 @@ async function fakeHub(
           token_type: "DPoP",
           expires_in: 3600,
           device_id: (joining as { device: string }).device,
-          account: "lan:julian",
+          account: "lan:joseph",
           network_id: NETWORK,
           epoch: 1,
           fingerprint,
@@ -330,9 +331,9 @@ describe("a rejoin approved, then a token reply not right (5.11 移交中枢)", 
         epoch: 4,
       };
       writeCloudFile(d.sb.home, had);
-      const e = (await joinLan(d.options({ rejoin: had })).catch((x: LanJoinError) => x)) as
-        | LanJoinError
-        | undefined;
+      const e = (await joinLan(d.options({ rejoin: { dir: d.sb.home, file: had } })).catch(
+        (x: LanJoinError) => x,
+      )) as LanJoinError | undefined;
       assert.ok(e instanceof Error, "refused");
       assert.match(e.message, /cloud.json is as it was/);
       assert.equal(hub.upgrades(), 0, "no withdrawal tried");
@@ -456,7 +457,7 @@ describe("what a hub not trusted yet may ask of a joining device (5.11)", () => 
       "a-token",
       { certificate: seenCert.der.toString("base64url"), fingerprint: fingerprintOf(seenCert.der) },
       // Not tried again: refused by its first try's failing at once.
-      { networkId: "A".repeat(22), epoch: 1, deadlineMs: 0 },
+      { language: "en", networkId: "A".repeat(22), epoch: 1, deadlineMs: 0 },
     );
     assert.deepEqual(w, { kind: "not_done", stopped: false });
     assert.equal(bytes, 0, "no token, no proof reached it");

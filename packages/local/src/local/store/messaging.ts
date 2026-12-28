@@ -29,7 +29,7 @@ export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed"
 export const COUNTED: readonly Stage[] = ["queued"];
 
 /** Who a delivery counts against in the queue share: a seat, a source, or nobody (system). */
-export type Sender = `seat:${string}` | `source:${string}` | "system";
+export type Sender = `seat:${string}` | `source:${string}` | `person:${string}` | "system";
 
 /** A delivery to write when a message is accepted. */
 export interface NewDelivery {
@@ -68,6 +68,22 @@ export interface Delivery extends NewDelivery {
   told: number;
 }
 
+/** A message whose sender is to be told when its recipient has finished (4.14 `notify`). */
+export interface FinishWait {
+  messageId: string;
+  line: string;
+  sender: string;
+  recipient: string;
+  /** Until when it is waited for (Unix ms). */
+  until: number;
+  /** When the turn it went into started, or null. */
+  started: string | null;
+  /** The seq of the instance it started in; null until then. */
+  instance: number | null;
+  /** Its sender was told that the recipient is stuck. */
+  stuckTold: boolean;
+}
+
 /**
  * Whether the sender was told not to send it again yet (it stopped, and is tried once more) and has
  * not heard how it ended: it is told, whatever way it ends (4.14).
@@ -79,6 +95,14 @@ export function owesOutcome(d: Pick<Delivery, "told" | "again">): boolean {
 /** Whether it stopped at `failed`, and its sender was told that it will not be delivered (4.14). */
 export function knownUndelivered(d: Pick<Delivery, "stage" | "told" | "again">): boolean {
   return d.stage === "failed" && d.told > 0 && d.again !== 1;
+}
+
+/** A message of a person, and when the turn it went into began. */
+export interface PersonTurn {
+  messageId: string;
+  line: string;
+  seat: string;
+  started: string;
 }
 
 /** One delivery handed over: which, and with what mode. */
@@ -109,6 +133,8 @@ const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
 export class Messaging {
   /** Deliveries were marked unconfirmed (4.14); maybe inside a transaction not committed yet. */
   onUnconfirmed: () => void = () => {};
+  /** Told of each message removed as finished, in the transaction (removeFinishedMessages). */
+  onRemoved: (messageId: string) => void = () => {};
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
@@ -331,6 +357,37 @@ export class Messaging {
     }
   }
 
+  /**
+   * The messages of a person whose turn began at `from` or later and that are finished (4.14
+   * "结束"), of one seat or of all: whose turn's end is looked for (`turn_ended`).
+   */
+  personTurns(from: string, at: { line: string; seat: string } | null): PersonTurn[] {
+    return this.db
+      .prepare(
+        `SELECT message_id AS messageId, line, seat, turn_started_at AS started FROM deliveries
+         WHERE sender LIKE 'person:%' AND turn_started_at >= ?
+           AND (stage = 'confirmed' OR (stage = 'handed' AND awaits_ack = 0))
+           ${at === null ? "" : "AND line = ? AND seat = ?"} ORDER BY message_id`,
+      )
+      .all(from, ...(at === null ? [] : [at.line, at.seat])) as unknown as PersonTurn[];
+  }
+
+  /**
+   * Whether `seat` answered the message: with one that has it as `reply_to`, whatever it says it is
+   * (`mark`), but for one that did not arrive.
+   */
+  answeredBy(line: string, seat: string, messageId: string): boolean {
+    const r = this.db
+      .prepare(
+        `SELECT 1 FROM messages m
+         WHERE m.line = ? AND m.reply_to = ? AND m.from_kind = 'seat' AND m.from_name = ?
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id
+             AND e.type IN ('rejected', 'not_sent', 'expired')) LIMIT 1`,
+      )
+      .get(line, messageId, seat);
+    return r !== undefined;
+  }
+
   /** A message's deliveries. */
   deliveriesOf(messageId: string): Delivery[] {
     const rows = this.db
@@ -372,6 +429,17 @@ export class Messaging {
     ).map((r) => ({ ...toDelivery(r), subject: r["subject"] as string }));
     this.dropDeliveries(rows);
     return rows;
+  }
+
+  /** How many messages on `line` have a delivery not finished (line.remove's `queued`). */
+  unfinishedOn(line: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT count(DISTINCT message_id) AS n FROM deliveries
+         WHERE line = ? AND stage IN ('queued', 'handed', 'unconfirmed', 'failed')`,
+      )
+      .get(line) as { n: number };
+    return Number(r.n);
   }
 
   /** Removes deliveries (the rules no longer allow them, 4.4); inside the caller's transaction. */
@@ -676,6 +744,7 @@ export class Messaging {
     for (const id of ids) {
       delDeliveries.run(id);
       delMessage.run(id);
+      this.onRemoved(id);
     }
     return ids.length;
   }
@@ -739,6 +808,31 @@ export class Messaging {
   }
 
   /**
+   * The host said that these entered the session (4.14 "结束", `entered`), in a turn that `at` is in:
+   * on a host that cannot confirm they are finished. Unconfirmed ones do not change.
+   */
+  markEntered(ids: readonly string[], seat: string, at: string): void {
+    const put = this.db.prepare(
+      `UPDATE deliveries SET turn_started_at = COALESCE(turn_started_at, ?1),
+         turn_seen = CASE WHEN stage = 'handed' AND awaits_ack = 0 THEN 1 ELSE turn_seen END,
+         updated = ?1
+       WHERE message_id = ?2 AND seat = ?3 AND stage IN ('handed', 'confirmed')`,
+    );
+    for (const id of ids) put.run(at, id, seat);
+  }
+
+  /** As markEntered, for one marked unconfirmed only because nothing said so in time. */
+  markEnteredLate(id: string, seat: string, at: string): void {
+    this.db
+      .prepare(
+        `UPDATE deliveries SET stage = 'handed', turn_seen = 1,
+           turn_started_at = COALESCE(turn_started_at, ?1), updated = ?1
+         WHERE message_id = ?2 AND seat = ?3 AND stage = 'unconfirmed' AND awaits_ack = 0`,
+      )
+      .run(at, id, seat);
+  }
+
+  /**
    * The recipient read the message (msg.get, 4.14): for seat.wait's `after` that counts as a
    * turn start, at `at`, whether or not it was handed over; an earlier turn start stays.
    */
@@ -749,6 +843,61 @@ export class Messaging {
            AND turn_started_at IS NULL`,
       )
       .run(at, messageId, seat);
+  }
+
+  // ---- what is waited for to finish (4.14 `notify`) ----
+
+  addFinishWait(w: Omit<FinishWait, "started" | "instance" | "stuckTold">): void {
+    this.db
+      .prepare(
+        "INSERT INTO finish_waits (message_id, line, sender, recipient, until) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(w.messageId, w.line, w.sender, w.recipient, w.until);
+  }
+
+  finishWait(messageId: string): FinishWait | null {
+    const r = this.db.prepare("SELECT * FROM finish_waits WHERE message_id = ?").get(messageId);
+    return r === undefined ? null : toFinishWait(r);
+  }
+
+  /** Those of messages to `recipient`, or all, oldest first. */
+  finishWaits(line?: string, recipient?: string): FinishWait[] {
+    const rows =
+      line === undefined || recipient === undefined
+        ? this.db.prepare("SELECT * FROM finish_waits ORDER BY message_id").all()
+        : this.db
+            .prepare(
+              "SELECT * FROM finish_waits WHERE line = ? AND recipient = ? ORDER BY message_id",
+            )
+            .all(line, recipient);
+    return rows.map(toFinishWait);
+  }
+
+  /** How many `sender` waits for. */
+  finishWaitsOf(line: string, sender: string): number {
+    const r = this.db
+      .prepare("SELECT count(*) AS n FROM finish_waits WHERE line = ? AND sender = ?")
+      .get(line, sender) as { n: number };
+    return Number(r.n);
+  }
+
+  setFinishStarted(messageId: string, started: string, instance: number | null): void {
+    this.db
+      .prepare("UPDATE finish_waits SET started = ?, instance = ? WHERE message_id = ?")
+      .run(started, instance, messageId);
+  }
+
+  setFinishStuck(messageId: string): void {
+    this.db.prepare("UPDATE finish_waits SET stuck_told = 1 WHERE message_id = ?").run(messageId);
+  }
+
+  removeFinishWait(messageId: string): void {
+    this.db.prepare("DELETE FROM finish_waits WHERE message_id = ?").run(messageId);
+  }
+
+  /** `sender` is unregistered: nobody waits. */
+  dropFinishWaitsOf(line: string, sender: string): void {
+    this.db.prepare("DELETE FROM finish_waits WHERE line = ? AND sender = ?").run(line, sender);
   }
 
   // ---- host tags (4.6, 4.14 adapter.host_tags) ----
@@ -764,6 +913,20 @@ export class Messaging {
     const put = this.db.prepare("INSERT INTO host_tags (tag) VALUES (?) ON CONFLICT DO NOTHING");
     for (const t of tags) if (t !== "") put.run(t);
   }
+}
+
+function toFinishWait(row: Record<string, unknown>): FinishWait {
+  const r = row as Record<string, string | number | null>;
+  return {
+    messageId: r["message_id"] as string,
+    line: r["line"] as string,
+    sender: r["sender"] as string,
+    recipient: r["recipient"] as string,
+    until: Number(r["until"]),
+    started: r["started"] as string | null,
+    instance: r["instance"] === null ? null : Number(r["instance"]),
+    stuckTold: r["stuck_told"] === 1,
+  };
 }
 
 function toDelivery(r: Record<string, string | number | null>): Delivery {

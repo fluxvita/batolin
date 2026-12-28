@@ -85,7 +85,7 @@ async function handedOver(t: TestContext, cut: Cut | null) {
     "--listen",
     `127.0.0.1:${port}`,
     "--admin",
-    "julian",
+    "joseph",
     "--passphrase-file",
     box.passFile,
     "--same-user",

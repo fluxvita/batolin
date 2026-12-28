@@ -172,6 +172,75 @@ export function initAmbientCanvas(canvas) {
 }
 
 /**
+ * Collects board item keys whose card/shape bounding boxes fall inside a marquee selection rect
+ * (within `tolerance` px), avoiding accidental selection when a drag merely grazes an outer halo.
+ *
+ * @param {ParentNode} graphHost
+ * @param {{ left: number, top: number, right: number, bottom: number }} rect
+ * @param {number} [tolerance]
+ * @returns {string[]}
+ */
+export function collectMarqueeContainedKeys(graphHost, rect, tolerance = 6) {
+  /** @type {string[]} */
+  const matched = [];
+  const seen = new Set();
+  for (const item of graphHost.querySelectorAll("[data-drag-key]")) {
+    const key = item.getAttribute("data-drag-key");
+    if (!key || seen.has(key)) continue;
+    const boxEl = item.querySelector(".t-node-box, .t-pool-box, .t-src-shape") ?? item;
+    const b = boxEl.getBoundingClientRect();
+    if (b.width <= 0 || b.height <= 0) continue;
+    const contained =
+      b.left >= rect.left - tolerance &&
+      b.right <= rect.right + tolerance &&
+      b.top >= rect.top - tolerance &&
+      b.bottom <= rect.bottom + tolerance;
+    if (contained) {
+      seen.add(key);
+      matched.push(key);
+    }
+  }
+  return matched;
+}
+
+/**
+ * Drops any selected board keys whose seat, inbound source (`src:<name>`), or folded wildcard pool
+ * (`pool:<key>`) is no longer present on the active line, returning true if `selectedNodes` changed.
+ *
+ * @param {Set<string>} selectedNodes
+ * @param {ReadonlyMap<string, Record<string, unknown>>} objects
+ * @param {readonly { key: string }[] | null} [pools]
+ * @returns {boolean}
+ */
+export function pruneStaleSelectedNodes(selectedNodes, objects, pools = null) {
+  if (selectedNodes.size === 0) return false;
+  const poolKeys = pools !== null ? new Set(pools.map((p) => `pool:${p.key}`)) : null;
+  let changed = false;
+  for (const key of [...selectedNodes]) {
+    if (key.startsWith("src:")) {
+      const name = key.slice(4);
+      const obj = objects.get(name);
+      if (obj === undefined || "instance" in obj) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    } else if (key.startsWith("pool:")) {
+      if (poolKeys !== null && !poolKeys.has(key)) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    } else {
+      const obj = objects.get(key);
+      if (obj === undefined || !("instance" in obj)) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
  * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
  * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
  *
@@ -193,6 +262,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   let tx = 0;
   let ty = 0;
   let scale = 1;
+  let userAdjusted = false;
   let mode = /** @type {"none" | "pan" | "marquee"} */ ("none");
   let activePointerId = -1;
   let startX = 0;
@@ -321,10 +391,13 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       viewportEl.classList.remove("is-select-mode");
     }
   });
+  const syncToolMode = () => {
+    viewportEl.classList.toggle("is-select-mode", !spaceHeld && opts.getToolMode() === "select");
+  };
   const resetSpacePan = () => {
     if (!spaceHeld) return;
     spaceHeld = false;
-    viewportEl.classList.toggle("is-select-mode", opts.getToolMode() === "select");
+    syncToolMode();
   };
   window.addEventListener("keyup", (e) => {
     if (e.code !== "Space") return;
@@ -337,10 +410,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
     const skipCanvasDragSel = e.shiftKey
-      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
+      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
       : opts.getToolMode() === "select"
-        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
-        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta";
+        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
     if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }
@@ -376,6 +449,9 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   viewportEl.addEventListener("pointermove", (e) => {
     if (mode === "none" || e.pointerId !== activePointerId) return;
     if (mode === "pan") {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 2) {
+        userAdjusted = true;
+      }
       tx += e.clientX - lastX;
       ty += e.clientY - lastY;
       lastX = e.clientX;
@@ -446,6 +522,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         const next = scale * factor;
         if (next < SEMANTIC_ZOOM_OUT && e.deltaY > 0 && Date.now() > pinchCooldownUntil) {
           pinchCooldownUntil = Date.now() + 450;
+          userAdjusted = false;
           tx = 0;
           ty = 0;
           scale = 1;
@@ -453,8 +530,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
           opts.onEnterConstellation();
           return;
         }
+        userAdjusted = true;
         zoomTo(next, e.clientX, e.clientY);
       } else {
+        userAdjusted = true;
         tx -= e.deltaX;
         ty -= e.deltaY;
         apply();
@@ -487,6 +566,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     const next = gestureBase * gScale;
     if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && Date.now() > pinchCooldownUntil) {
       pinchCooldownUntil = Date.now() + 450;
+      userAdjusted = false;
       tx = 0;
       ty = 0;
       scale = 1;
@@ -494,6 +574,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       opts.onEnterConstellation();
       return;
     }
+    userAdjusted = true;
     zoomTo(next);
   });
   constViewEl.addEventListener("gesturechange", (e) => {
@@ -506,16 +587,182 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     }
   });
 
+  /**
+   * Fits the SVG canvas cleanly inside the unobstructed viewport area.
+   * @param {{ leftPad?: number, rightPad?: number, topPad?: number, bottomPad?: number }} [pad]
+   * @param {boolean} [animate]
+   * @param {boolean} [clearUserAdjusted]
+   */
+  const runFitToView = (pad = {}, animate = true, clearUserAdjusted = true) => {
+    if (clearUserAdjusted) userAdjusted = false;
+    const svg = worldEl.querySelector("svg");
+    const r = viewportEl.getBoundingClientRect();
+    if (svg === null || r.width < 100 || r.height < 100) {
+      if (animate) animateTo(0, 0, 1, 240);
+      else {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+      }
+      return;
+    }
+    let measuredTop = Math.max(18, Math.ceil(98 - r.top));
+    let measuredBottom = 68;
+    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+      for (const sel of [
+        "header.top",
+        ".top-notes",
+        ".canvas-float-tr",
+        ".canvas-controls",
+        "#triage-dock .triage-pill",
+      ]) {
+        const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
+        if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
+          const bb = bar.getBoundingClientRect();
+          if (bb.height > 0 && bb.bottom > r.top) {
+            measuredTop = Math.max(measuredTop, Math.ceil(bb.bottom - r.top + 12));
+          }
+        }
+      }
+      for (const sel of ["#zoom-hud", "#skydive-pill", "#account-rail"]) {
+        const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
+        if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
+          const bb = bar.getBoundingClientRect();
+          if (bb.height > 0 && bb.top < r.bottom) {
+            measuredBottom = Math.max(measuredBottom, Math.ceil(r.bottom - bb.top + 10));
+          }
+        }
+      }
+    }
+    const leftPad = pad.leftPad ?? 36;
+    const rightPad = pad.rightPad ?? 36;
+    const topPad = pad.topPad ?? measuredTop;
+    const bottomPad = pad.bottomPad ?? measuredBottom;
+    const sw = Number(svg.getAttribute("width")) || 820;
+    const sh = Number(svg.getAttribute("height")) || 380;
+    const availW = Math.max(200, r.width - leftPad - rightPad);
+    const availH = Math.max(120, r.height - topPad - bottomPad);
+    const fit = Math.min(availW / sw, availH / sh);
+    const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
+    const nextTx = Math.round((leftPad - rightPad) / 2);
+    const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
+    const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
+    if (animate) animateTo(nextTx, nextTy, nextScale, 280);
+    else {
+      cancelCameraAnim();
+      scale = nextScale;
+      tx = nextTx;
+      ty = nextTy;
+      apply();
+    }
+  };
+
+  let autoFittedForTopNotes = false;
+  let lastTopNotesFitSig = "";
+  let topNotesFitRaf = 0;
+  const topNotesEl =
+    typeof document !== "undefined" && typeof document.querySelector === "function"
+      ? /** @type {HTMLElement | null} */ (document.querySelector(".top-notes"))
+      : null;
+
+  const syncTopNotesFit = () => {
+    topNotesFitRaf = 0;
+    if (userAdjusted || opts.isConstellation()) return;
+    if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+      const entryDesk = document.getElementById("entry-desk");
+      if (entryDesk !== null && !entryDesk.hidden) return;
+      const viewNow = document.getElementById("view-now");
+      if (viewNow?.hidden) return;
+    }
+    const vr = viewportEl.getBoundingClientRect();
+    if (vr.width < 100 || vr.height < 100) return;
+    const svg = worldEl.querySelector("svg");
+    if (svg === null) return;
+
+    let hasVisibleNote = false;
+    if (topNotesEl?.children) {
+      for (let i = 0; i < topNotesEl.children.length; i++) {
+        const child = /** @type {HTMLElement | undefined} */ (topNotesEl.children[i]);
+        if (child !== undefined && !child.hidden) {
+          hasVisibleNote = true;
+          break;
+        }
+      }
+    }
+    const notesH =
+      hasVisibleNote && topNotesEl !== null
+        ? Math.round(topNotesEl.getBoundingClientRect().height)
+        : 0;
+
+    if (notesH > 0) {
+      const sig = `${notesH}:${Math.round(vr.width)}x${Math.round(vr.height)}:${svg.getAttribute("width") ?? ""}x${svg.getAttribute("height") ?? ""}`;
+      if (sig === lastTopNotesFitSig) return;
+      lastTopNotesFitSig = sig;
+      autoFittedForTopNotes = true;
+      runFitToView({}, false, false);
+    } else if (autoFittedForTopNotes) {
+      autoFittedForTopNotes = false;
+      lastTopNotesFitSig = "";
+      const dock =
+        typeof document !== "undefined" && typeof document.getElementById === "function"
+          ? document.getElementById("timeline-dock")
+          : null;
+      if (dock !== null && !dock.classList.contains("is-compact")) {
+        runFitToView({}, false, false);
+      } else {
+        cancelCameraAnim();
+        tx = 0;
+        ty = 0;
+        scale = 1;
+        apply();
+      }
+    }
+  };
+
+  const scheduleTopNotesFit = () => {
+    if (userAdjusted || topNotesEl === null) return;
+    if (typeof requestAnimationFrame === "function") {
+      if (topNotesFitRaf === 0) topNotesFitRaf = requestAnimationFrame(syncTopNotesFit);
+    } else {
+      syncTopNotesFit();
+    }
+  };
+
+  if (topNotesEl !== null) {
+    if (typeof ResizeObserver === "function") {
+      const notesRo = new ResizeObserver(scheduleTopNotesFit);
+      notesRo.observe(topNotesEl);
+      notesRo.observe(viewportEl);
+    }
+    if (typeof MutationObserver === "function") {
+      const notesMo = new MutationObserver(scheduleTopNotesFit);
+      notesMo.observe(topNotesEl, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ["hidden", "open"],
+      });
+      const worldMo = new MutationObserver(scheduleTopNotesFit);
+      worldMo.observe(worldEl, { childList: true, subtree: true });
+    }
+  }
+
+  syncToolMode();
   apply();
 
   return {
     getCamera: () => ({ tx, ty, scale }),
     getScale: () => scale,
+    hasUserAdjusted: () => userAdjusted,
+    syncToolMode,
     /** @param {number} factor @param {boolean} [animate] */
     zoomBy: (factor, animate = true) => {
       const next = scale * factor;
       if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && factor < 1) {
         cancelCameraAnim();
+        userAdjusted = false;
         tx = 0;
         ty = 0;
         scale = 1;
@@ -523,11 +770,13 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         opts.onEnterConstellation();
         return;
       }
+      userAdjusted = true;
       if (animate) animateTo(tx, ty, next, 210);
       else zoomTo(next);
     },
     /** @param {boolean} [animate] */
     resetView: (animate = true) => {
+      userAdjusted = true;
       if (animate) animateTo(0, 0, 1, 260);
       else {
         cancelCameraAnim();
@@ -544,6 +793,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       /** @type {number} */ svgH,
       /** @type {boolean} */ animate = false,
     ) => {
+      userAdjusted = true;
       const nextTx = -(svgX - svgW / 2) * scale;
       const nextTy = -(svgY - svgH / 2) * scale;
       if (animate) animateTo(nextTx, nextTy, scale, 240);
@@ -560,39 +810,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
      * @param {boolean} [animate]
      */
     fitToView: (pad = {}, animate = true) => {
-      const svg = worldEl.querySelector("svg");
-      const r = viewportEl.getBoundingClientRect();
-      if (svg === null || r.width < 100 || r.height < 100) {
-        if (animate) animateTo(0, 0, 1, 240);
-        else {
-          cancelCameraAnim();
-          tx = 0;
-          ty = 0;
-          scale = 1;
-          apply();
-        }
-        return;
-      }
-      const leftPad = pad.leftPad ?? 36;
-      const rightPad = pad.rightPad ?? 36;
-      const topPad = pad.topPad ?? 48;
-      const bottomPad = pad.bottomPad ?? 68;
-      const sw = Number(svg.getAttribute("width")) || 820;
-      const sh = Number(svg.getAttribute("height")) || 380;
-      const availW = Math.max(240, r.width - leftPad - rightPad);
-      const availH = Math.max(180, r.height - topPad - bottomPad);
-      const fit = Math.min(availW / sw, availH / sh);
-      const nextScale = Math.max(0.58, Math.min(1.06, fit));
-      const nextTx = Math.round((leftPad - rightPad) / 2);
-      const nextTy = Math.round((topPad - bottomPad) / 2);
-      if (animate) animateTo(nextTx, nextTy, nextScale, 280);
-      else {
-        cancelCameraAnim();
-        scale = nextScale;
-        tx = nextTx;
-        ty = nextTy;
-        apply();
-      }
+      runFitToView(pad, animate, true);
     },
   };
 }
@@ -746,17 +964,15 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     const st = stateClass(n.obj["state"]);
     const fill = n.isHub
       ? "#0ea5e9"
-      : n.elevated
-        ? "rgba(229, 161, 25, 0.35)"
-        : st === "working"
-          ? "#38bdf8"
-          : st === "blocked"
-            ? "#f5b82e"
-            : st === "failed"
-              ? "#ef4444"
-              : st === "idle"
-                ? "#10b981"
-                : "#cbd5e1";
+      : st === "working"
+        ? "#38bdf8"
+        : st === "blocked"
+          ? "#f5b82e"
+          : st === "failed"
+            ? "#ef4444"
+            : st === "idle"
+              ? "#10b981"
+              : "#cbd5e1";
     svg.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 14, fill }));
   }
 

@@ -84,6 +84,9 @@ describe("line.list (4.14)", () => {
         blocked: 1,
         failed: 0,
         rules: { state: "ok", since: (d["rules"] as Record<string, unknown>)["since"] },
+        title: null,
+        about: null,
+        pending: false,
       },
     );
     const own = ok(await orch.request("line.list")) as unknown as Record<string, unknown>[];

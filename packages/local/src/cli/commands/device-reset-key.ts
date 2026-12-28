@@ -11,9 +11,10 @@
 // until the revocation is confirmed (8.2).
 
 import { AbortedError, type Client, RequestError } from "../../client.ts";
-import { type CloudFile, readCloudFile } from "../../cloud/cloud-file.ts";
+import type { CloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { ownHub } from "../../cloud/own-hub.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { type CloudStatus, resetKey } from "../../cloud/reset-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -33,7 +34,7 @@ export type ResetKeyDeps = WaitDeps;
 /** The warning `--force` prints whenever the old device is left unrevoked (4.13, 8.2). */
 const unrevokedWarning = (upstream: string) =>
   "batolin: WARNING: the old device is not revoked. Until its revocation is confirmed, whoever " +
-  `has the old private key can still connect to ${upstream} as this device (8.2).`;
+  `has the old private key can still connect to ${upstream} as this device.`;
 
 export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
   return {
@@ -59,7 +60,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
       let client: Client | null = null;
       let unreachable: string | null = null;
       let cloud: CloudStatus | null = null;
-      if (readCloudFile(home).kind === "present") {
+      if (theRegistration(home).cloud.kind === "present") {
         try {
           client = await ctx.connect();
           const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
@@ -71,7 +72,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           unreachable = (err as Error).message;
         }
       }
-      const before = readCloudFile(home);
+      const before = theRegistration(home).cloud;
       const own = before.kind === "present" && ownHub(home, before.file) !== null;
       const reset = await resetKey({
         home,
@@ -119,7 +120,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           ctx.emit({ state: "pending", ...submitted }, () =>
             [
               `To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`,
-              `  ${confirmWhere(submitted)}`,
+              `  ${confirmWhere(submitted, "en")}`,
               force
                 ? "Not waiting for it (--force)."
                 : "Waiting for the confirmation… (the old key stays in use until then)",
@@ -132,12 +133,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           // On a LAN hub, confirmed right here when this account confirms it (4.13); left
           // pending (by the person, or nothing to confirm it with here): not waited for.
           const done = await confirmHere(ctx, {
+            language: "en",
             command: "batolin device reset-key",
             submitted,
             kind: "device.revoke",
             passphraseFile:
               typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
-            ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+            ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null),
           });
           if (done === "leave" || done === "left") {
             throw new LeftPending(
@@ -153,6 +155,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             client as Client,
             submitted.proposal_id,
             {
+              language: "en",
               what: "the revocation",
               unchanged: "the old key stays in use",
               ms: timeoutS * 1000,
@@ -161,9 +164,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
                 "the revocation is not confirmed yet; nothing changed, the old key stays in use " +
                 "(the proposal can still be confirmed; run this again afterwards)",
               expiredMessage:
-                `${upstreamForEnv(ctx.env)} cannot be reached and the revocation's proposal has expired; nothing ` +
-                "changed, the old key stays in use. If it was confirmed meanwhile, run this " +
+                `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm the revocation is over; nothing ` +
+                "changed on this computer, the old key stays in use. If it was confirmed elsewhere in time, run this " +
                 "again once connected: the device is then seen revoked",
+              offlineTimeoutMessage:
+                `${upstreamForEnv(ctx.env)} cannot be reached, so it is not known whether the revocation was ` +
+                "confirmed; nothing changed on this computer, the old key stays in use. Run this " +
+                "again once connected",
             },
             deps,
           );

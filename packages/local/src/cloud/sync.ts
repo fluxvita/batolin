@@ -38,6 +38,7 @@ import type {
   LineView,
 } from "../local/store/cloud-lines.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
+import { hubWords } from "./line-words.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
@@ -190,7 +191,7 @@ export class CloudSync {
 
   /** Hello's lines pulled, then afterPull (steps 3 and 4). */
   private async helloPulls(epoch: number, lines: string[]): Promise<void> {
-    this.join(lines);
+    this.join(lines, true);
     for (const line of this.o.lines.joined()) {
       if (this.epoch !== epoch) return;
       try {
@@ -271,10 +272,11 @@ export class CloudSync {
 
   /**
    * The cache is for this cloud and device from now on: what it held for another (cloud.json
-   * naming another cloud or device, also across restarts) is forgotten.
+   * naming another cloud or device, also across restarts) is forgotten. A LAN hub at another
+   * address is the same one: what waits for it is sent there (CloudLines.claim).
    */
-  claim(origin: string, deviceId: string): void {
-    if (this.o.lines.claim(origin, deviceId)) {
+  claim(cloud: string, deviceId: string, origin?: string): void {
+    if (this.o.lines.claim(cloud, deviceId, origin)) {
       this.newEpoch();
       this.joinings.clear();
     }
@@ -285,7 +287,7 @@ export class CloudSync {
     if (f["event"] === "lines.changed") {
       const lines = this.lineNames(f["lines"], "lines.changed");
       if (lines === null) return true;
-      const added = this.join(lines);
+      const added = this.join(lines, true);
       if (added.length > 0) void this.pullJoined(added);
       return true;
     }
@@ -386,24 +388,34 @@ export class CloudSync {
   }
 
   /**
-   * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
-   * now) are returned.
+   * `line` is on the hub no more (5.10 line.remove, confirmed): not taken part in here from now on,
+   * without waiting for the hub's lines.changed.
    */
-  private join(given: string[]): string[] {
+  gone(line: string): void {
+    this.join(this.o.lines.joined().filter((l) => l !== line));
+  }
+
+  /**
+   * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
+   * now) are returned. `heard`: they are the hub's word, not what is known here less some.
+   */
+  private join(given: string[], heard = false): string[] {
     const leaving = new Set(this.o.leaving?.lines() ?? []);
     let lines = given.filter((l) => !leaving.has(l));
     // leaving.json cannot be read: which lines are being left is not known, so none is newly
     // taken part in (a leave not told yet is never undone by it).
     const problem = this.o.leaving?.problem() ?? null;
+    let held: string[] = [];
     if (problem !== null) {
       const now = new Set(this.o.lines.joined());
-      const held = lines.filter((l) => !now.has(l));
+      held = lines.filter((l) => !now.has(l));
       if (held.length > 0) {
         this.o.log(`cloud: not taking part in ${held.join(", ")}: leaving.json: ${problem}`);
       }
       lines = lines.filter((l) => now.has(l));
     }
     const { added, removed } = this.o.lines.setJoined(lines);
+    if (heard) this.o.lines.listHeard(held);
     for (const line of removed) {
       this.changed.delete(line);
       this.ensured.delete(line);
@@ -646,6 +658,7 @@ export class CloudSync {
         subscriptions,
         ...parties,
         holds,
+        described: hubWords(first, (first["described"] ?? {}) as Record<string, unknown>),
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),
@@ -664,7 +677,7 @@ export class CloudSync {
     const out: string[] = [];
     for (const l of value) {
       if (l === "default") {
-        this.o.log(`cloud: ${where} names line default, which is only ever local (5.0); ignored`);
+        this.o.log(`cloud: ${where} names line default, which is only ever local; ignored`);
       } else if (!isName(l)) {
         this.o.log(`cloud: ${where} names ${show(l)}, not a line name; ignored`);
       } else {

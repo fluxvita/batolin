@@ -32,11 +32,13 @@
 // What the connection is for (sync, names, messages, status, notices) is the caller's: it gets
 // hello's reply and the events, and makes requests.
 
+import { ENVELOPE_VERSIONS, PERSON_ENVELOPE } from "@fluxvita/batolin-protocol/message.ts";
+import { PARTS_ENVELOPE } from "@fluxvita/batolin-protocol/parts.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
 
 /** The rules versions this device acts on, reported in hello (5.10 rules_versions). */
-export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3];
+export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 import type { CloudAddress } from "./address.ts";
 import { dpopProof } from "./proofs.ts";
@@ -187,6 +189,16 @@ export class CloudConnection {
 
   /** The last hello reply taken; null before one. */
   private helloReply: Record<string, unknown> | null = null;
+  /** What the last try ended with (finish's code); null once connected, or without a code. */
+  private refusedWith: string | null = null;
+
+  /**
+   * Whether the pinned LAN hub is there and waits for a person's answer (0052, `hub_waiting`): it
+   * takes nothing meanwhile.
+   */
+  hubWaits(): boolean {
+    return this.refusedWith === "hub_waiting";
+  }
 
   /**
    * A LAN hub's `hub` in the last hello reply (0040): null before any reply, undefined when the
@@ -194,6 +206,21 @@ export class CloudConnection {
    */
   hubOfHello(): unknown {
     return this.helloReply === null ? null : this.helloReply["hub"];
+  }
+
+  /** Whether the last hello reply says the hub takes messages from and to people (0042). */
+  takesPeople(): boolean {
+    return this.hubReads(PERSON_ENVELOPE);
+  }
+
+  /** Whether it says so of what goes with a person's message: quotes and files (0059). */
+  takesParts(): boolean {
+    return this.hubReads(PARTS_ENVELOPE);
+  }
+
+  private hubReads(version: number): boolean {
+    const versions = this.helloReply?.["envelope_versions"];
+    return Array.isArray(versions) && versions.includes(version);
   }
 
   /** Starts connecting (and keeping connected). */
@@ -430,6 +457,8 @@ export class CloudConnection {
         device: {
           version: this.o.version,
           rules_versions: DEVICE_RULES_VERSIONS,
+          // 2: messages from and to people (0042).
+          envelope_versions: ENVELOPE_VERSIONS,
           hub_schema: hubSchema(),
         },
         queue: this.o.queue(),
@@ -441,6 +470,7 @@ export class CloudConnection {
   private helloTaken(link: Link, reply: Record<string, unknown>): void {
     this.timers.clearTimeout(link.helloTimer);
     link.helloDone = true;
+    this.refusedWith = null;
     this.helloReply = reply;
     this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
@@ -597,6 +627,7 @@ export class CloudConnection {
    */
   private finish(link: Link, code: string | null, retryAfterMs: number): void {
     this.forget(link);
+    this.refusedWith = code;
     if (code === "token_expired") {
       this.token = null;
       this.setState("offline");

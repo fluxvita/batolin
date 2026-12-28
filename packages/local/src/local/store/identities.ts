@@ -76,8 +76,8 @@ export interface InstanceRecord extends RecordedSession {
    */
   claimedName: string | null;
   /**
-   * How it became its seat, when it was not by its session's name, and that name then (null: the
-   * host had given none); it follows a rename to another seat's name (4.2). Null: neither.
+   * How it became its seat, when it joined it or was given it, and its session's name then (null:
+   * the host had given none); no rename moves it (4.2, 0057). Null: neither.
    */
   became: Became | null;
 }
@@ -149,6 +149,13 @@ function sha256(text: string): Buffer {
 
 /** Compared against when no record matches, so a miss takes as long as a mismatch. */
 const DUMMY_HASH = sha256("no such credential");
+/** The `reason` of the row that says a credential issued again was used: no launch of its own. */
+const AGAIN = "issued_again";
+/** Of a seat's credentials (its line, its name), those not revoked. */
+const VALID = "kind = 'seat' AND line = ? AND name = ? AND revoked IS NULL";
+/** Of credentials, but that of a launch that may still be bound: it goes with that launch. */
+const SETTLED =
+  "id NOT IN (SELECT credential_id FROM launches WHERE state IN ('pending', 'orphaned'))";
 
 export class Identities {
   private readonly db: DatabaseSync;
@@ -287,6 +294,24 @@ export class Identities {
     return () => this.endedListeners.delete(listener);
   }
 
+  /**
+   * A line's seats, sources and instances were taken away in the store (Store.clearLine): told as
+   * for each seat removed and each instance of `live` ended.
+   */
+  lineCleared(line: string, seats: readonly string[], live: readonly number[]): void {
+    this.rev++;
+    for (const seat of seats) this.changed(line, seat);
+    for (const seq of live) {
+      for (const l of [...this.endedListeners]) {
+        try {
+          l(seq);
+        } catch {
+          // A listener's failure is its own.
+        }
+      }
+    }
+  }
+
   private changed(line: string, seat: string): void {
     for (const l of [...this.listeners]) {
       try {
@@ -412,6 +437,11 @@ export class Identities {
       .run(value?.at ?? null, value?.error ?? null, seq);
   }
 
+  /** That judgement taken back. */
+  clearSkipsConfirmation(seq: number): void {
+    this.db.prepare("UPDATE instances SET skips_confirmation = NULL WHERE seq = ?").run(seq);
+  }
+
   /** Its seat was judged to skip confirmation (4.11): kept with the instance, on `reason`. */
   setSkipsConfirmation(seq: number, reason: string): void {
     this.db
@@ -427,6 +457,9 @@ export class Identities {
    * (revokeSeatCredentials). False when there was no such seat.
    */
   removeSeat(line: string, name: string): boolean {
+    // Its name and description are the seat's (0057): the next of that name says its own. One
+    // declared and never started has no record, and may have them all the same.
+    this.db.prepare("DELETE FROM seat_descriptions WHERE line = ? AND seat = ?").run(line, name);
     const seat = this.seat(line, name);
     if (seat === null) return false;
     if (seat.instance !== null && seat.instance.ended === null) this.endInstance(seat.instance.seq);
@@ -434,6 +467,15 @@ export class Identities {
     this.rev++;
     this.changed(line, name);
     return true;
+  }
+
+  /** The seat stays, as registered by `by`: it is no longer declared (4.8). */
+  setRegisteredBy(line: string, name: string, by: "operator" | "session"): void {
+    this.db
+      .prepare("UPDATE seats SET registered_by = ? WHERE line = ? AND name = ?")
+      .run(by, line, name);
+    this.rev++;
+    this.changed(line, name);
   }
 
   /**
@@ -448,6 +490,9 @@ export class Identities {
       .get(this.ts(), seq) as { line: string; seat: string } | undefined;
     if (r === undefined) return;
     this.rev++;
+    if (this.issuedAgain(r.line, r.seat)) {
+      this.onRevoked(this.revokeAllBut(r.line, r.seat, null));
+    }
     this.changed(r.line, r.seat);
     for (const l of [...this.endedListeners]) {
       try {
@@ -888,6 +933,104 @@ export class Identities {
     return ids;
   }
 
+  /** Whether a valid credential of the seat's was issued again: one more is there, or was used. */
+  private issuedAgain(line: string, seat: string): boolean {
+    const r = this.db
+      .prepare(
+        `SELECT count(*) AS valid, count((SELECT 1 FROM launches
+             WHERE credential_id = c.id AND reason = '${AGAIN}')) AS again
+           FROM credentials c WHERE ${VALID} AND ${SETTLED}`,
+      )
+      .get(line, seat) as { valid: number; again: number };
+    return r.valid > 1 || r.again > 0;
+  }
+  /** Told the ids of the credentials that go by themselves (not at a call that returns them). */
+  onRevoked: (ids: string[]) => void = () => {};
+
+  /**
+   * One more credential for a seat whose instance goes on (4.11): its host's commands are known by
+   * nothing else, and what was issued is kept nowhere. `ref` names it, and is no secret. The one
+   * that a batch last went into the session with stays, as that batch may still run; any other
+   * goes, so that two at most are valid.
+   */
+  issueCredentialAgain(line: string, seat: string): { credential: string; ref: string } {
+    this.db.exec("BEGIN IMMEDIATE");
+    let issued: { credential: string; id: string };
+    let revoked: string[];
+    try {
+      revoked = this.revokeAllBut(line, seat, this.lastUsed(line, seat));
+      issued = this.issueCredentialIn("seat", line, seat, false);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
+      throw err;
+    }
+    this.rev++;
+    if (revoked.length > 0) this.onRevoked(revoked);
+    return { credential: issued.credential, ref: issued.id };
+  }
+
+  /**
+   * A batch with the credential `ref` names went into the session, or (`done`) ended as it should:
+   * then those issued before it go. One that is not the seat's, or valid no more, is nothing.
+   */
+  credentialUsed(line: string, seat: string, ref: string, done: boolean): void {
+    if (
+      this.db
+        .prepare(`SELECT 1 FROM credentials WHERE id = ? AND ${VALID}`)
+        .get(ref, line, seat) === undefined
+    )
+      return;
+    if (this.db.prepare("SELECT 1 FROM launches WHERE credential_id = ?").get(ref) === undefined) {
+      // Beside the launch its session was started by: a credential without one was never used.
+      const now = this.ts();
+      this.db
+        .prepare(
+          `INSERT INTO launches (id, line, seat, credential_id, state, reason, instance_seq, created, settled)
+           SELECT ?, line, name, ?, 'started', '${AGAIN}', instance_seq, ?, ?
+             FROM seats WHERE line = ? AND name = ?`,
+        )
+        .run(randomBytes(9).toString("base64url"), ref, now, now, line, seat);
+    }
+    if (!done) return;
+    // Never one issued after it: a batch that ends late, its adapter come again meanwhile, would
+    // take away what the next ones have.
+    const revoked = this.revoke(
+      line,
+      seat,
+      "rowid < (SELECT rowid FROM credentials WHERE id = ?)",
+      ref,
+    );
+    if (revoked.length > 0) {
+      this.rev++;
+      this.onRevoked(revoked);
+    }
+  }
+
+  /** The valid credential of a seat's that its launch, or a batch since, was last begun with. */
+  private lastUsed(line: string, seat: string): string | null {
+    const r = this.db
+      .prepare(
+        `SELECT credential_id AS id FROM launches WHERE state = 'started' AND credential_id IN
+           (SELECT id FROM credentials WHERE ${VALID}) ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(line, seat) as { id: string } | undefined;
+    return r?.id ?? null;
+  }
+
+  private revokeAllBut(line: string, seat: string, kept: string | null): string[] {
+    return this.revoke(line, seat, "id IS NOT ?", kept);
+  }
+
+  private revoke(line: string, seat: string, which: string, id: string | null): string[] {
+    const rows = this.db
+      .prepare(
+        `UPDATE credentials SET revoked = ? WHERE ${VALID} AND ${SETTLED} AND ${which} RETURNING id`,
+      )
+      .all(this.ts(), line, seat, id) as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
   /**
    * The holder of a valid (known, not revoked) credential, or null. Never says why not: an
    * unknown id, a wrong secret, a revoked credential and a malformed string all give null, and
@@ -1015,11 +1158,12 @@ export class Identities {
     return null;
   }
 
-  /** The seat's latest launch, or null. */
+  /** The seat's latest launch, or null: not a credential issued again, which is no launch. */
   latestLaunch(line: string, seat: string): LaunchRecord | null {
     const r = this.db
       .prepare(
-        "SELECT * FROM launches WHERE line = ? AND seat = ? ORDER BY created DESC, rowid DESC LIMIT 1",
+        `SELECT * FROM launches WHERE line = ? AND seat = ? AND reason IS NOT '${AGAIN}'
+           ORDER BY created DESC, rowid DESC LIMIT 1`,
       )
       .get(line, seat) as Record<string, string | number | null> | undefined;
     return r === undefined ? null : toLaunch(r);

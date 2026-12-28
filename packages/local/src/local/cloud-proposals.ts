@@ -20,10 +20,11 @@
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
+import type { CloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { lookForIt, type Upstream, upstreamIn } from "../cloud/deployment.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
@@ -39,7 +40,14 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "line.remove",
   // A LAN hub's (5.11 "移交中枢"); a public deployment refuses them.
   "device.rejoin",
+  "user.add",
+  "user.reset",
+  "user.remove",
   "hub.handover",
+  "hub.rekey",
+  "invite.revoke",
+  "invite.accept",
+  "invite.open",
 ];
 
 const PROPOSAL_STATES: readonly string[] = [
@@ -63,6 +71,10 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.reject",
   "line.available",
   "line.contents",
+  "user.list",
+  "invite.list",
+  "invite.decline",
+  "confirm_key.reset",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */
@@ -125,7 +137,14 @@ export async function ask(
   const error = (reply["error"] ?? {}) as Record<string, unknown>;
   const code = typeof error["code"] === "string" ? error["code"] : "internal";
   const message = typeof error["message"] === "string" ? error["message"] : code;
-  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
+  // Of what a refusal has besides, only what a command here goes by, and only as it should be.
+  const { in_use: n, why, lines } = error;
+  const more = {
+    ...(typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { in_use: n } : {}),
+    ...(typeof why === "string" && /^[a-z_]{1,40}$/.test(why) ? { why } : {}),
+    ...(Array.isArray(lines) && lines.every(isName) ? { lines } : {}),
+  };
+  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message, more);
   throw new ProtocolError(
     "internal",
     `${channel.upstream?.() ?? "the cloud"} refused ${op}: ${code}: ${message}`,
@@ -153,6 +172,18 @@ export interface ProposalOptions {
   connected?: () => boolean;
   /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
   approved?: (proposal: string, a: Approved) => void;
+  /** `proposal` was confirmed or rejected through here just now; its state by the hub's answer. */
+  decided?: (proposal: string, state: unknown) => void;
+  /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
+  removing?: (proposal: string, line: string) => void;
+  /** When this computer's words for a line of its own were last changed; null: none (0058). */
+  describedAt?: (line: string) => string | null;
+  /** A line shared, its words shown before it (0058). */
+  shared?: (proposal: string, line: string) => void;
+  /** Whether a line of this name is here, whoever's (4.15): one accepted would take its place. */
+  lineHere?: (line: string) => boolean;
+  /** An invitation was answered here: those that wait are asked for again. */
+  invitesChanged?: () => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -163,14 +194,14 @@ export function operatorOnly(caller: Caller, op: string): void {
 
 /** The cloud this device joined and its key; not_found when it has not, or they are refused. */
 export function joined(home: string): { file: CloudFile; key: DeviceKey } {
-  const cloud = readCloudFile(home);
+  const { dir, cloud } = theRegistration(home);
   if (cloud.kind === "absent") {
     throw new ProtocolError(
       "not_found",
       "this device has not joined a cloud or a LAN hub (no cloud.json)",
     );
   }
-  const key = readDeviceKey(home);
+  const key = readDeviceKey(dir);
   if (
     cloud.kind === "unusable" ||
     key.kind !== "present" ||
@@ -253,6 +284,26 @@ export async function submitProposal(
   return { proposal_id: id, confirm_url: url };
 }
 
+/** What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). */
+export async function proposalState(
+  home: string,
+  channel: ProposalChannel | null,
+  id: string,
+): Promise<{ state: string; reason?: string }> {
+  joined(home);
+  const r = await ask(linked(channel), "proposal.get", { proposal_id: id });
+  const state = r["state"];
+  const reason = r["reason"];
+  if (
+    typeof state !== "string" ||
+    !PROPOSAL_STATES.includes(state) ||
+    (reason !== undefined && typeof reason !== "string")
+  ) {
+    throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
+  }
+  return reason === undefined ? { state } : { state, reason };
+}
+
 /** What a proposal shown would register (device.approve); null for any other, or a rejoin. */
 function approvedBy(shown: unknown): Approved | null {
   const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
@@ -263,13 +314,26 @@ function approvedBy(shown: unknown): Approved | null {
   return p["rejoin"] === true ? null : { device, confirmKey };
 }
 
+/** The line this device joins with an invite.accept shown to it; null for any other proposal. */
+function joinedBy(shown: unknown, device: string): string | null {
+  const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
+  if (content?.kind !== "invite.accept") return null;
+  const { line, joining } = (content.params ?? {}) as { line?: unknown; joining?: unknown };
+  const joins = (joining as { device?: unknown } | null | undefined)?.device === device;
+  return joins && typeof line === "string" ? line : null;
+}
+
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
   // proposal_id → the connection its last challenge was given on, and when.
   const challenges = new Map<string, { connection: number | null; at: number }>();
   // proposal_id → the device a device.approve was last shown with here: what is confirmed.
   const approving = new Map<string, Approved & { at: number }>();
+  // proposal_id → the line this device joins with it, as last shown here; null: none.
+  const joining = new Map<string, { line: string | null; at: number }>();
   const forget = (t: number) => {
+    for (const [id, j] of joining) if (t - j.at > SHOWN_KEPT_MS) joining.delete(id);
+    while (joining.size > CHALLENGES_KEPT) joining.delete(joining.keys().next().value as string);
     for (const [id, c] of challenges) {
       if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
     }
@@ -321,13 +385,32 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
+        // Looked at again as it is confirmed: a session may have made the line since it was asked.
+        // Whoever confirms, the page too, comes through here; the hub cannot know.
+        if (op === "proposal.confirm" && typeof id === "string") {
+          const line = joining.has(id)
+            ? (joining.get(id)?.line ?? null)
+            : joinedBy(await ask(channel, "proposal.show", { proposal_id: id }), file.device_id);
+          if (line !== null && o.lineHere?.(line) === true) {
+            throw new ProtocolError(
+              "bad_request",
+              `not accepted: this computer has a line ${line} of its own since. Run it again to see what that means`,
+              { line_here: true },
+            );
+          }
+        }
         const result = await ask(channel, op, params);
+        if (op === "invite.decline") o.invitesChanged?.();
         if (typeof id === "string") {
           // Kept by the connection it was asked on: one that changed meanwhile has the hub's
           // nonce bound to the old one.
           if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
-          else if (ANSWERS.includes(op)) challenges.delete(id);
+          else if (ANSWERS.includes(op)) {
+            challenges.delete(id);
+            o.decided?.(id, (result as { state?: unknown } | null)?.state);
+          }
           if (op === "proposal.show") {
+            joining.set(id, { line: joinedBy(result, file.device_id), at: t });
             const a = approvedBy(result);
             if (a === null) approving.delete(id);
             else approving.set(id, { ...a, at: t });
@@ -378,14 +461,41 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           }
         }
         const { file, key } = joined(o.home);
-        return submitProposal(
-          linked(o.channel),
-          file,
-          key,
-          kind,
-          params as Record<string, unknown>,
-          now(),
-        );
+        const p = params as Record<string, unknown>;
+        if (kind === "invite.accept" && p["join"] === true) {
+          const line = String(p["line"]);
+          if (o.lineHere?.(line) === true) {
+            throw new ProtocolError(
+              "bad_request",
+              `this computer has a line ${line} of its own, so it cannot take part in the one you are invited to`,
+              { line_here: true },
+            );
+          }
+        }
+        // A line shared with the name and description the person was shown (0058): those, or none.
+        const shown = request.frame["described"];
+        const named = p["name"];
+        if (shown !== undefined) {
+          if (kind !== "line.create" || typeof shown !== "string" || typeof named !== "string") {
+            throw new ProtocolError(
+              "bad_request",
+              "described goes with line.create: when the words shown were last changed",
+            );
+          }
+          if (o.describedAt?.(named) !== shown) {
+            throw new ProtocolError(
+              "bad_request",
+              `the name or description of ${named} changed since it was shown: nothing submitted, run it again`,
+            );
+          }
+        }
+        const made = await submitProposal(linked(o.channel), file, key, kind, p, now());
+        const line = p["line"];
+        if (kind === "line.remove" && typeof line === "string") {
+          o.removing?.(made.proposal_id, line);
+        }
+        if (shown !== undefined) o.shared?.(made.proposal_id, named as string);
+        return made;
       },
     ],
     [
@@ -431,18 +541,7 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id must be a proposal's id");
         }
-        joined(o.home);
-        const r = await ask(linked(o.channel), "proposal.get", { proposal_id: id });
-        const state = r["state"];
-        const reason = r["reason"];
-        if (
-          typeof state !== "string" ||
-          !PROPOSAL_STATES.includes(state) ||
-          (reason !== undefined && typeof reason !== "string")
-        ) {
-          throw new ProtocolError("internal", "the cloud's reply to proposal.get is not one");
-        }
-        return reason === undefined ? { state } : { state, reason };
+        return proposalState(o.home, o.channel, id);
       },
     ],
     [

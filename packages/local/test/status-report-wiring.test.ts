@@ -9,6 +9,7 @@ import { deviceKey } from "../src/device-key.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import type { SeatSignals } from "../src/local/signals.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
@@ -21,7 +22,8 @@ const ORIGIN = "https://cloud.example.test";
 
 // Fails if the local process does not hand its state objects to the reporter (step 6 reports
 // nothing), or a seat's change is not told to it (no report after the first), or a report does
-// not go on the cloud link with 5.10's fields.
+// not go on the cloud link with 5.10's fields, the signals among them at a change of state too:
+// the other computers would lose sight of them at every turn.
 it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -98,6 +100,7 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
     "instance",
     "line",
     "seat",
+    "signals",
     "since",
     "state",
     "waiting_for",
@@ -113,6 +116,21 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   assert.equal((await conn.helloReply({ credential, line: "ops" }))["ok"], true);
   await until(() => reports.length >= 2, 10_000);
   assert.notEqual(reports.at(-1)?.["state"], before);
+  // Its signals changing with the state as it was is reported (4.14), and the hub keeps the last
+  // report alone: one of a state carries them too.
+  const context_window = { used_percentage: 42, context_window_size: 200_000 };
+  let seq = Date.now();
+  const has42 = () => {
+    const signals = reports.at(-1)?.["signals"] as SeatSignals | undefined;
+    return signals?.context.state === "known" && signals.context.used_percent === 42;
+  };
+  for (const told of [{ observed: { context_window } }, { state: "working" }]) {
+    const n = reports.length;
+    assert.equal((await conn.request("seat.report", { seq: ++seq, ...told }))["ok"], true);
+    await until(() => reports.length > n, 10_000);
+    assert.ok(has42(), JSON.stringify(told));
+  }
+  assert.equal(reports.at(-1)?.["state"], "working");
   // The connection leaves connected (the link's handlers hear it): nothing more is reported.
   for (const h of handlers) h.state?.("offline");
   const sent = reports.length;
@@ -238,4 +256,111 @@ it("localParts: a seat first held here after a pull is reported then", async (t)
   pulled([{ kind: "seat", name: "w-1", device: me, holder: 1 }]);
   await until(() => reports.length === 1, 10_000);
   assert.deepEqual([reports[0]?.["line"], reports[0]?.["seat"]], ["ops", "w-1"]);
+});
+
+// Fails if an account's quota level changing reaches only the seats that reported signals of their
+// own, or only those whose state changes too: the others' followers here, and other devices, would
+// go on showing the old level (4.7 `quota_level`).
+it("localParts: an account's quota level changes: every seat in it is told and reported", async (t) => {
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+  const [work, home] = ["work", "home"].map((n) => {
+    mkdirSync(join(sb.home, n), { mode: 0o700 });
+    return join(sb.home, n);
+  }) as [string, string];
+  const scan = [work, home].map((d) => ({ CLAUDE_CONFIG_DIR: d }));
+  writeFileSync(
+    join(sb.home, "config.json"),
+    JSON.stringify({ version: 1, seats: [], adapters: { "claude-code": { scan } } }),
+    { mode: 0o600 },
+  );
+  const me = deviceKey(sb.home).thumbprint;
+  writeCloudFile(sb.home, { origin: ORIGIN, device_id: me, device_name: "box" });
+  const reports: Record<string, unknown>[] = [];
+  let linked = false;
+  const makeLink = (): Link => {
+    linked = true;
+    return {
+      state: "connected",
+      start() {},
+      stop() {},
+      wake() {},
+      connectNow() {},
+      request: async (op: string, params: Record<string, unknown> = {}) => {
+        if (op === "status.report") reports.push(params);
+        return { id: "1", ok: true, result: {} };
+      },
+      skew: () => null,
+    } as unknown as Link;
+  };
+  let parts: ReturnType<typeof localParts> | null = null;
+  const local = inProcessWithStore(t, sb, (store) => {
+    parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
+    return {
+      ...parts,
+      snapshots: new ProcessSnapshots({ read: async () => "" }),
+      envReader: async () => null,
+    };
+  });
+  await local.start(identity(sb.home));
+  await until(() => linked, 10_000);
+  const store = local.store as Store;
+  const seats = ["w-1", "w-2", "other"];
+  store.cloudLines.setJoined(["ops"]);
+  store.cloudLines.put({
+    ...{ line: "ops", version: 1, retention_days: 30, subscriptions: [] },
+    ...{ rulesText: JSON.stringify({ version: 1 }), rulesProblem: null },
+    names: seats.map((name) => ({ kind: "seat" as const, name, device: me, holder: 1 })),
+  });
+  for (const name of seats) {
+    const i = store.identities.newInstance("ops", name, "operator", DEFAULT_SEAT_CAPABILITIES, {
+      ...{ host: "claude-code", sessionId: `s-${name}`, hostPid: null, hostStart: null },
+    });
+    store.identities.setHost(i.seq, {
+      hostEnv: { CLAUDE_CONFIG_DIR: name === "other" ? home : work },
+    });
+  }
+  const wired = parts as unknown as ReturnType<typeof localParts>;
+  await wired.statusReporter.ready();
+  const op = await sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply({ line: "ops" }))["ok"], true);
+  const opened = await op.request("status.follow", {});
+  type Shown = { seat: string; account_ref: string; signals: { quota_level: string } };
+  const event = async () => {
+    const f = await op.next((x) => x["stream"] === opened["id"]);
+    return f["event"] === "state" ? (f["status"] as Shown) : null;
+  };
+  // "other" is told of w-1's state by messages: those are for its state only.
+  const { credential } = store.identities.issueCredential("seat", "ops", "other");
+  const watcher = await sb.raw();
+  t.after(() => watcher.close());
+  assert.equal((await watcher.helloReply({ credential, line: "ops" }))["ok"], true);
+  assert.equal((await watcher.request("sub.add", { subject: "$sys.seat.w-1" }))["ok"], true);
+  const notices = () => store.messaging.queueOf("ops", "other", ["queued", "handed"]).length;
+  const noticed = notices();
+  let ref = "";
+  for (let s = await event(); s !== null; s = await event()) {
+    if (s.seat === "w-1") ref = s.account_ref;
+  }
+  assert.ok(ref, "its account is taken in");
+  const level = (seat: string) => {
+    const last = reports.filter((r) => r["seat"] === seat).at(-1);
+    return (last?.["signals"] as Shown["signals"] | undefined)?.quota_level;
+  };
+  for (const [quota, want] of [
+    [{ state: "limited", source: "test" }, "at"],
+    [{ state: "unknown", reason: "reset" }, "unknown"],
+  ] as const) {
+    local.signals?.adapterQuota(ref, quota);
+    const told = [await event(), await event()];
+    assert.deepEqual(told.map((s) => [s?.seat, s?.signals.quota_level]).sort(), [
+      ["w-1", want],
+      ["w-2", want],
+    ]);
+    // Each at once: the second does not wait for SIGNALS_EVENT_MS, as other signals would.
+    await until(() => level("w-1") === want && level("w-2") === want, 10_000);
+  }
+  assert.equal(level("other"), "unknown", "not in that account");
+  assert.equal(notices(), noticed, "no message of it, which would cost a session its tokens");
 });

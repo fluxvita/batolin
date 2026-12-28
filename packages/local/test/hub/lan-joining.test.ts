@@ -167,7 +167,7 @@ describe("a device joining a LAN hub (5.11)", () => {
     const token = await poll(r, j, deviceCode);
     assert.equal(token.status, 200, JSON.stringify(token.json));
     assert.equal(token.json["device_id"], j.device.id);
-    assert.equal(token.json["account"], "lan:julian");
+    assert.equal(token.json["account"], "lan:joseph");
     assert.equal(token.json["network_id"], NETWORK);
     assert.equal(token.json["epoch"], 1);
     assert.equal(token.json["fingerprint"], r.fingerprint);
@@ -660,6 +660,34 @@ describe("members and pending joins (5.11)", () => {
   });
 });
 
+describe('whose computer it is, passed on by an approval (5.11 "放开")', () => {
+  // Fails if the hub does not pass it on as it carries the approval out: a computer whose check code
+  // was compared on a known one would be listed as unknown, or one approved on an unknown one not.
+  for (const known of [true, false])
+    it(`approved on a computer that is ${known ? "" : "not "}known`, async (t) => {
+      const r = await rig(t);
+      const ch = await r.connect(r.members.admin);
+      const db = r.reopen();
+      const rows = (device: string) =>
+        db
+          .prepare("SELECT owner FROM lan_known_devices WHERE device = ? ORDER BY owner")
+          .all(device)
+          .map((x) => (x as { owner: string }).owner);
+      const put = db.prepare("INSERT INTO lan_known_devices (owner, device) VALUES (?, ?)");
+      // hub start's is known to everyone from the start; here to one owner more, or to nobody.
+      assert.deepEqual(rows(r.members.admin.device.id), [""]);
+      if (known) put.run("an-owner", r.members.admin.device.id);
+      else db.prepare("DELETE FROM lan_known_devices").run();
+      const j = await joiner();
+      // Of the key's earlier time here: not of this one.
+      put.run("another-owner", j.device.id);
+      const { reveal } = await commitAndReveal(r, j, "laptop");
+      const { done } = await approve(r, ch, reveal["user_code"] as string);
+      assert.deepEqual(done, { state: "confirmed" });
+      assert.deepEqual(rows(j.device.id), known ? ["", "an-owner"] : []);
+    });
+});
+
 describe("device.approve's params by deployment (5.10, 5.11)", () => {
   // Fails if a LAN hub takes an approval without the confirm key and the check code (it would
   // register a device with no confirm key), or a public deployment takes one with them.
@@ -674,7 +702,7 @@ describe("device.approve's params by deployment (5.10, 5.11)", () => {
     });
     const db = stores.control;
     const { user } = initNetwork(db, {
-      admin: "julian",
+      admin: "joseph",
       device: { id: "dev-1", name: "box", confirmKey: confirmJwk() },
     });
     const control = new ControlPlane({ db, log: () => {} });
@@ -722,10 +750,10 @@ describe("device.approve's confirmation page (5.11)", () => {
       await ch.ask("join.claim", { user_code: reveal["user_code"] }),
     ) as { proposal_id: string };
     const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
-    const page = confirmPage(shown["content"] as Record<string, unknown>).join("\n");
+    const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(
       page,
-      /a new device that calls itself "[^"]+" asks to join lan:julian; compare the check code/,
+      /a new device asks to join lan:joseph; compare the check code.*\n {2}approve it into your account\n {2}the name it gives itself:\n {2}│ "[^"]+"/,
     );
     assert.doesNotMatch(page, /proposed by|on device/);
   });

@@ -252,6 +252,12 @@ export function parseAdapterQuota(value: unknown, observedAt: string): AccountQu
   return { state: "known", windows, level: quotaLevel(windows), source, observed_at: observedAt };
 }
 
+/** The level a quota as last read gives its account's seats (4.7 `quota_level`). */
+function levelOf(quota: AccountQuota | null | undefined): SeatSignals["quota_level"] {
+  if (quota?.state === "known") return quota.level;
+  return quota?.state === "limited" ? "at" : "unknown";
+}
+
 interface InstanceSignals {
   /** Whose: the seat the instance is of, for those told of changes. */
   line: string | null;
@@ -304,9 +310,6 @@ export class Signals {
       s.seat = seat.seat;
     }
     const before = JSON.stringify([s.question, s.context, s.background]);
-    const questionBefore = s.question;
-    const quotaBefore =
-      accountRef === null ? null : JSON.stringify(this.quotas.get(accountRef) ?? null);
     if ("question" in raw) {
       const q = parseQuestion(raw.question);
       if (q === "invalid") {
@@ -339,22 +342,19 @@ export class Signals {
     }
     if ("context_window" in raw) s.context = parseContext(raw.context_window, at);
     if ("rate_limits" in raw && accountRef !== null) {
-      this.quotas.set(accountRef, parseRateLimits(raw.rate_limits, at));
+      this.setQuota(accountRef, parseRateLimits(raw.rate_limits, at));
     }
     // The backstop (4.7): a turn's end clears what is still waiting.
     if (turnEnd) s.question = null;
     this.markerFromQuestions();
-    const quotaChanged =
-      accountRef !== null && JSON.stringify(this.quotas.get(accountRef) ?? null) !== quotaBefore;
     if (JSON.stringify([s.question, s.context, s.background]) !== before) {
-      // A question appearing or going is told at once (5.10 status.report); the rest may wait.
-      this.tell(s, s.question !== questionBefore);
+      this.tell(s);
     }
-    if (quotaChanged) this.tellAll();
   }
 
-  private readonly listeners = new Set<(line: string, seat: string, urgent: boolean) => void>();
+  private readonly listeners = new Set<(line: string, seat: string) => void>();
   private readonly quotaListeners = new Set<() => void>();
+  private readonly levelListeners = new Set<(accountRef: string) => void>();
 
   /** Called when an account's quota changes (account.report). Returns what removes it. */
   onQuota(listener: () => void): () => void {
@@ -362,27 +362,42 @@ export class Signals {
     return () => this.quotaListeners.delete(listener);
   }
 
-  /** Called when a seat's signals change (urgent: its question). Returns what removes it. */
-  onChange(listener: (line: string, seat: string, urgent: boolean) => void): () => void {
+  /**
+   * Called when an account's quota level changes: the `quota_level` of every seat in it, also of
+   * one that reported no signals (it is not known here). Returns what removes it.
+   */
+  onLevel(listener: (accountRef: string) => void): () => void {
+    this.levelListeners.add(listener);
+    return () => this.levelListeners.delete(listener);
+  }
+
+  /** Called when a seat's own signals change, or are read again. Returns what removes it. */
+  onChange(listener: (line: string, seat: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  private tell(s: InstanceSignals, urgent: boolean): void {
+  private tell(s: InstanceSignals): void {
     if (s.line === null || s.seat === null) return;
     for (const l of [...this.listeners]) {
       try {
-        l(s.line, s.seat, urgent);
+        l(s.line, s.seat);
       } catch {
         // A listener's failure is its own.
       }
     }
   }
 
-  /** An account's quota changed: every seat known here may show a new quota_level. */
-  private tellAll(): void {
-    for (const s of this.instances.values()) this.tell(s, false);
-    for (const l of [...this.quotaListeners]) {
+  /** An account's quota as read now; told when it changed. */
+  private setQuota(accountRef: string, quota: AccountQuota): void {
+    const before = this.quotas.get(accountRef);
+    this.quotas.set(accountRef, quota);
+    if (JSON.stringify(quota) === JSON.stringify(before)) return;
+    const told: (() => void)[] = [...this.quotaListeners];
+    if (levelOf(quota) !== levelOf(before)) {
+      for (const l of this.levelListeners) told.push(() => l(accountRef));
+    }
+    for (const l of told) {
       try {
         l();
       } catch {
@@ -393,9 +408,7 @@ export class Signals {
 
   /** An adapter's quota of an account (4.14 `adapter.quota`). */
   adapterQuota(accountRef: string, quota: unknown): void {
-    const before = JSON.stringify(this.quotas.get(accountRef) ?? null);
-    this.quotas.set(accountRef, parseAdapterQuota(quota, new Date(this.now()).toISOString()));
-    if (JSON.stringify(this.quotas.get(accountRef)) !== before) this.tellAll();
+    this.setQuota(accountRef, parseAdapterQuota(quota, new Date(this.now()).toISOString()));
   }
 
   /** The instance ended: what it reported goes with it. */
@@ -426,8 +439,7 @@ export class Signals {
       question,
       context: s?.context ?? NOT_READ,
       background: s?.background ?? NOT_READ,
-      quota_level:
-        quota?.state === "known" ? quota.level : quota?.state === "limited" ? "at" : "unknown",
+      quota_level: levelOf(quota),
     };
   }
 

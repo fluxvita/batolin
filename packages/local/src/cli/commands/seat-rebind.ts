@@ -5,9 +5,9 @@
 // mistyped would be one more seat, unnoticed.
 
 import { RequestError } from "../../client.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
-import { type Terminal, typeLine } from "../picker.ts";
 
 export const seatRebind: Command = {
   name: "seat rebind",
@@ -46,13 +46,7 @@ export const seatRebind: Command = {
           message: `${err.message}: --create makes it, a new seat`,
         });
       }
-      const term: Terminal = {
-        input: ctx.stdin as Terminal["input"],
-        output: ctx.stdout,
-        signal: ctx.signal,
-      };
-      const answer = await typeLine(term, `There is no seat ${seat}. Make it? [y/N] `);
-      if (typeof answer !== "string" || !/^y(es)?$/i.test(answer)) throw err;
+      if (!(await yesNo(ctx, `There is no seat ${seat}. Make it?`))) throw err;
       r = await rebind(true);
     }
     ctx.emit(r, () => `rebound ${seat} to ${byPid ? `process ${session}` : `session ${session}`}`);

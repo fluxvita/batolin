@@ -33,8 +33,14 @@ sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
 const MAIN = fileURLToPath(new URL("./pty-main.ts", import.meta.url));
 
 /** Runs `batolin <argv>` on a pseudo-terminal of its own, with this environment only. */
-export function onTerminal(t: TestContext, argv: string[], env: NodeJS.ProcessEnv) {
-  const child = spawn("python3", ["-I", "-c", BRIDGE, process.execPath, MAIN, ...argv], {
+export function onTerminal(
+  t: TestContext,
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  /** Another script than the command line. */
+  script = MAIN,
+) {
+  const child = spawn("python3", ["-I", "-c", BRIDGE, process.execPath, script, ...argv], {
     env: { ...env, TERM: "xterm" },
     stdio: ["pipe", "pipe", "inherit"],
   });

@@ -37,6 +37,14 @@ export const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
 /** Preloads loopback.ts into every process, by its URL (no spaces, where NODE_OPTIONS splits). */
 export const NODE_OPTIONS = `--import=${new URL("./loopback.ts", import.meta.url).href}`;
 
+/**
+ * The line of a wait (cli/waiting.ts), drawn over and taken away: no part of what a command says,
+ * which the answers are matched against to its end.
+ */
+const WAIT_LINE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: what the terminal is told to do
+  /\r?(?:\x1b\[\?25l)?\x1b\[2K(?:\x1b\[\?25h|(?:(?!\x1b\[\?25h)[^\r\n])*)/g;
+
 /** The most one command may take before it is killed and the test fails. */
 const COMMAND_MS = 60_000;
 
@@ -55,6 +63,8 @@ export interface Ran {
 export interface Answer {
   when: RegExp;
   type: string | ((match: RegExpExecArray) => string | Promise<string>);
+  /** Asked by some versions only: passed over once the next one is. */
+  optional?: true;
 }
 
 export interface RunOptions {
@@ -112,7 +122,7 @@ export interface Devices {
   /** Said at the end of the test: without it, the last commands and the logs are shown. */
   done(): void;
   /** Waits until `f` gives something other than null; else fails, saying `what`. */
-  wait<T>(what: string, f: () => Promise<T | null>): Promise<T>;
+  wait<T>(what: string, f: () => Promise<T | null>, ms?: number): Promise<T>;
 }
 
 /** The devices of one test, with everything they start gone after it. */
@@ -145,14 +155,17 @@ export function devices(t: TestContext): Devices {
   const logs = () =>
     [...homes]
       .flatMap(([name, home]) =>
-        [join(home, "local.log"), join(home, "adapter-dsh.log"), join(hubDir(home), "hub.log")].map(
-          (file) => {
-            const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
-            return text === ""
-              ? ""
-              : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
-          },
-        ),
+        [
+          join(home, "local.log"),
+          join(home, "adapter-dsh.log"),
+          join(home, "adapter-codex.log"),
+          join(hubDir(home), "hub.log"),
+        ].map((file) => {
+          const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
+          return text === ""
+            ? ""
+            : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
+        }),
       )
       .filter((x) => x !== "")
       .join("\n");
@@ -247,7 +260,12 @@ export function devices(t: TestContext): Devices {
     };
     const answer = async () => {
       for (let next = answers[0]; next !== undefined; next = answers[0]) {
-        const m = next.when.exec(out.all.slice(from));
+        let m = next.when.exec(out.all.slice(from));
+        if (m === null && next.optional === true && answers[1] !== undefined) {
+          m = answers[1].when.exec(out.all.slice(from));
+          if (m !== null) next = answers[1];
+          if (m !== null) answers.shift();
+        }
         if (m === null) return;
         from += m.index + m[0].length;
         answers.shift();
@@ -256,7 +274,9 @@ export function devices(t: TestContext): Devices {
       }
       child.stdin.end();
     };
-    const take = (k: "stdout" | "stderr") => (d: string) => {
+    const take = (k: "stdout" | "stderr") => (drawn: string) => {
+      const d = drawn.replace(WAIT_LINE, "");
+      if (d === "") return;
       out[k] += d;
       out.all += d;
       if (meanwhile === null) {
@@ -288,7 +308,7 @@ export function devices(t: TestContext): Devices {
     if (wrong !== null) throw wrong;
     assert.ok(!late, `${argv.join(" ")} on ${name}: not done in ${(o.ms ?? COMMAND_MS) / 1000} s`);
     assert.deepEqual(
-      answers.map((a) => String(a.when)),
+      answers.filter((a) => a.optional !== true).map((a) => String(a.when)),
       [],
       `questions ${argv.join(" ")} did not ask on ${name}\n${said}`,
     );
@@ -357,12 +377,12 @@ export function devices(t: TestContext): Devices {
     done() {
       done = true;
     },
-    async wait(what, f) {
-      const end = Date.now() + 30_000;
+    async wait(what, f, ms = 30_000) {
+      const end = Date.now() + ms;
       for (;;) {
         const r = await f();
         if (r !== null) return r;
-        assert.ok(Date.now() < end, `${what}: not within 30 s`);
+        assert.ok(Date.now() < end, `${what}: not within ${ms / 1000} s`);
         await sleep(200);
       }
     },

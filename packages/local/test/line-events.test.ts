@@ -146,6 +146,9 @@ describe("line events in the local process", () => {
         blocked: 0,
         failed: 0,
         rules: undefined,
+        title: null,
+        about: null,
+        pending: false,
       },
     );
     const both = listed.find((l) => l["line"] === "both");

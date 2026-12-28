@@ -223,6 +223,29 @@ export function formatHistoryTime(ts) {
 }
 
 /**
+ * Fires an optional desktop Notification while the page is open for a new waiting question in
+ * `"For you"` (decision 0055 §5, spec §4.13: off by default, questions only, no message body text).
+ * @param {{ enabled: boolean, isOverlay: boolean, title: string, body: string, tag: string, onAction?: () => void }} opts
+ */
+export function fireForYouDesktopNotification(opts) {
+  if (opts.isOverlay || !opts.enabled) return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    const n = new Notification(opts.title, {
+      body: opts.body,
+      tag: opts.tag,
+    });
+    n.onclick = () => {
+      window.focus();
+      opts.onAction?.();
+      n.close();
+    };
+  } catch {
+    // Ignore unsupported Notification options.
+  }
+}
+
+/**
  * Fires an optional background-tab desktop Notification (disabled by default).
  * @param {{ enabled: boolean, isOverlay: boolean, title: string, body: string, tag: string, urgent: boolean, onAction?: () => void }} opts
  */
@@ -252,7 +275,7 @@ export function fireBackgroundDesktopNotification(opts) {
  *   state: { liveNudgeTimer: number, liveNudgeSeq: number },
  *   cfg: {
  *     tone: "question" | "alert" | "done",
- *     priority: "P0" | "P1" | "P2" | "完成",
+ *     priority: "P0" | "P1" | "P2" | "Done",
  *     seat: string,
  *     title: string,
  *     sub?: string,

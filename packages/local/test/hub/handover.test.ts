@@ -56,7 +56,7 @@ async function moving(r: Rig, target: "other" | "spare" = "other") {
   const id = result(submitted)["proposal_id"] as string;
   assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
   // Second, on the target device itself with its own confirm key (5.11): maria's `other`, or
-  // julian's `spare`.
+  // joseph's `spare`.
   assert.deepEqual(result(await r.decide(by, r.members[target], id)), { state: "confirmed" });
   return { admin, target: by, id };
 }
@@ -146,6 +146,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       "device.withdraw",
       "join.reject",
       "join.claim",
+      "invite.decline",
       // A leave (0035): the device's record is kept until the new hub has it.
       "device.lines.leave",
     ]) {

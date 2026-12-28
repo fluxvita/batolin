@@ -61,11 +61,11 @@ export class Presence {
   }
 
   /**
-   * This device's confirm key (in `home`) unlocked with `passphrase` for `session`'s request.
+   * This device's confirm key (its registration's, in `dir`) unlocked with `passphrase` for `session`'s request.
    * Throws RequestError: no_confirm_key, bad_passphrase, busy.
    */
-  async unlock(session: string, home: string, passphrase: string): Promise<KeyObject> {
-    const file = readConfirmKey(home);
+  async unlock(session: string, dir: string, passphrase: string): Promise<KeyObject> {
+    const file = readConfirmKey(dir);
     if (file === null) {
       throw new RequestError({
         code: "no_confirm_key",
@@ -88,7 +88,7 @@ export class Presence {
     }
     this.held = true;
     try {
-      if (passphraseProblem(passphrase) !== null) throw this.wrong(session);
+      if (passphraseProblem(passphrase, "en") !== null) throw this.wrong(session);
       try {
         const key = await (this.o.unlock ?? unlockConfirmKeyAsync)(file, passphrase);
         this.failures.delete(session);
@@ -112,12 +112,12 @@ export class Presence {
     this.failures.set(session, { count, next: this.now() + wait });
     if (count % FAILURE_HINT === 0) {
       this.o.say(
-        `batolin ui: ${count} wrong passphrases in a row for this device's confirm key from one page; if that was not you, something else may be trying this address`,
+        `batolin ui: ${count} wrong batolin passphrases in a row from one page; if that was not you, something else may be trying this address`,
       );
     }
     return new RequestError({
       code: "bad_passphrase",
-      message: "the passphrase is not this device's confirm key's: nothing signed",
+      message: "that is not the batolin passphrase of this computer: nothing signed",
     });
   }
 }

@@ -41,6 +41,47 @@ const wakeN = (u: CountedUsage, n: number, seat: string, sender: string) => {
   for (let i = 0; i < n; i++) u.wake("default", seat, [sender]);
 };
 
+describe("until when a limit holds (4.14 queue.list)", () => {
+  // Fails if the time is that of the first wake to come back though more have to (a limit lowered,
+  // a second tier used up), or a time is given where none is left to come back.
+  it("when every tier used up has a wake back, not when the oldest leaves", (t) => {
+    const r = rig(t, { sender_seat_hour: 3, seat_hour: 30 });
+    const start = r.now();
+    const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+    for (let i = 0; i < 3; i++) {
+      wakeN(r.usage, 1, "dev", "seat:orch");
+      r.advance(10 * 60_000);
+    }
+    const held = () => r.usage.heldBy("default", "dev", "seat:orch");
+    assert.deepEqual(held(), { limit: "sender_seat_hour", max: 3, resets_at: at(60) });
+    assert.equal(r.usage.heldBy("default", "dev", "seat:pal"), null, "another sender");
+    r.setLimits({ sender_seat_hour: 1, seat_hour: 30 });
+    assert.deepEqual(held(), { limit: "sender_seat_hour", max: 1, resets_at: at(80) });
+    // The seat's too, by a wake of another's, later than its sender's.
+    wakeN(r.usage, 1, "dev", "seat:pal");
+    r.setLimits({ sender_seat_hour: 3, seat_hour: 1 });
+    assert.deepEqual(held(), { limit: "sender_seat_hour", max: 3, resets_at: at(90) });
+    r.setLimits({ sender_seat_hour: 0 });
+    assert.deepEqual(held(), { limit: "sender_seat_hour", max: 0, resets_at: null });
+    r.setLimits({ sender_seat_hour: 3 });
+    r.advance(30 * 60_000);
+    assert.equal(held(), null, "the first came back, as was said");
+  });
+
+  // Fails if the day's tiers are looked back over for an hour, or a source's is taken for others'.
+  it("the line's day, and what comes from outside", (t) => {
+    const r = rig(t, { line_day: 1, line_external_day: 1, seat_hour: 30 });
+    const day = new Date(r.now() + 24 * 3_600_000).toISOString();
+    wakeN(r.usage, 1, "ops", "source:gh");
+    r.advance(2 * 3_600_000);
+    const held = (sender: string) => r.usage.heldBy("default", "dev", sender);
+    assert.deepEqual(held("source:gh"), { limit: "line_external_day", max: 1, resets_at: day });
+    assert.deepEqual(held("seat:orch"), { limit: "line_day", max: 1, resets_at: day });
+    r.setLimits({ line_day: 9, line_external_day: 1 });
+    assert.equal(held("seat:orch"), null);
+  });
+});
+
 describe("which tier limits (4.10)", () => {
   // Fails if a sender's tier to a seat is not the first checked, limits other senders, or does
   // not lower now and turn to passive (and only those).

@@ -72,7 +72,7 @@ describe("the hub's machine and its own hub (step 1)", () => {
     const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
     const s = openLanStores(dir);
     initNetwork(s.control, {
-      admin: "julian",
+      admin: "joseph",
       device: { id: key.thumbprint, name: "hub-box", confirmKey: confirmJwk() },
     });
     s.relay.close();

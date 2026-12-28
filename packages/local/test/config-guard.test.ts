@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { modeInArgvChecks } from "../src/cli/commands/doctor.ts";
+import { keyInEnvChecks, modeInArgvChecks } from "../src/cli/commands/doctor.ts";
 import { startCommand } from "../src/cli/commands/start.ts";
 import { SetupRecorder } from "../src/cli/setup-run.ts";
 import { RequestError } from "../src/client.ts";
-import { CONFIG_REQUESTS, readOnlyModes } from "../src/local/config-guard.ts";
+import { CONFIG_REQUESTS, modeOf, readOnlyModes } from "../src/local/config-guard.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { parseLstart } from "../src/local/process-start.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -29,6 +29,8 @@ const TABLE = [
   row(300, 100, "node", "node /opt/bin/batolin status"),
   row(410, 1, "node", "node /opt/bin/dsh web"),
   row(400, 410, "zsh", "zsh -c batolin status"),
+  row(610, 1, "codex", "codex exec --json -"),
+  row(600, 610, "zsh", "zsh -c batolin status"),
   row(510, 1, "claude", "claude"),
   row(500, 510, "zsh", "zsh -c batolin status"),
 ].join("\n");
@@ -40,6 +42,7 @@ const REQUESTS: [string, Record<string, unknown>][] = [
   ["setup.record", { command: "hook install", files: ["/x"] }],
   ["local.stop", {}],
   ["seat.add", {}],
+  ["seat.remove", { name: "dev" }],
 ];
 
 async function serve(t: TestContext, read: () => Promise<string>, extra: Partial<Registry> = {}) {
@@ -48,13 +51,13 @@ async function serve(t: TestContext, read: () => Promise<string>, extra: Partial
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),
     snapshots: new ProcessSnapshots({ now: () => (clock += 5_000), read }),
-    // Each of the six is served, and says it was reached: the guard alone decides here.
+    // Each of the seven is served, and says it was reached: the guard alone decides here.
     requests: [...CONFIG_REQUESTS].map((op) => [op, () => ({ reached: true })]),
     ...extra,
   }));
   await local.start(identity(sb.home));
   const store = local.store as Store;
-  /** What each of the six answers this caller: "reached", or the refusal. */
+  /** What each of the seven answers this caller: "reached", or the refusal. */
   const ask = async (hello: Record<string, unknown>) => {
     const out: string[] = [];
     for (const [op, params] of REQUESTS) {
@@ -113,13 +116,13 @@ async function serve(t: TestContext, read: () => Promise<string>, extra: Partial
 }
 
 const all = (answers: string[], what: RegExp) => {
-  assert.equal(answers.length, 6);
+  assert.equal(answers.length, 7);
   for (const a of answers) assert.match(a, what);
 };
 
-describe("the six requests that change batolin's configuration (4.13)", () => {
-  // Fails if one of the six the specification names is left out, or others are caught too.
-  it("are these six, and no other request", async (t) => {
+describe("the seven requests that change batolin's configuration (4.13)", () => {
+  // Fails if one of the seven the specification names is left out, or others are caught too.
+  it("are these seven, and no other request", async (t) => {
     assert.deepEqual([...CONFIG_REQUESTS].sort(), REQUESTS.map(([op]) => op).sort());
     const s = await serve(t, async () => TABLE);
     const conn = await s.sb.raw();
@@ -128,9 +131,9 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     assert.equal((await conn.request("status.get", {}))["ok"], true);
   });
 
-  // Fails if one of the six is served under another name than the guard has, so that it guards
-  // nothing (the other tests answer all six themselves), or a refused seat.add writes a seat.
-  it("the local process's own six are the ones guarded", async (t) => {
+  // Fails if one of the seven is served under another name than the guard has, so that it guards
+  // nothing (the other tests answer all seven themselves), or a refused seat.add writes a seat.
+  it("the local process's own seven are the ones guarded", async (t) => {
     const s = await serve(t, async () => TABLE, { requests: [] });
     const config = join(s.sb.home, "config.json");
     const before = readFileSync(config, "utf8");
@@ -300,6 +303,19 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     all(await s.ask({ pid: 400 }), /^reached$/);
   });
 
+  // Fails if a Codex seat that writes no mode, which runs read-only (4.11), is not held to it; or
+  // one that says otherwise is.
+  it("a Codex seat: read-only also when it writes no mode", async (t) => {
+    const s = await serve(t, async () => TABLE);
+    all(await s.ask({ pid: 600 }), /^reached$/);
+    const free = s.started("free", "codex", "danger-full-access", "c0");
+    all(await s.ask({ pid: 300, credential: free.credential }), /^reached$/);
+    all(await s.ask({ pid: 600 }), /^reached$/);
+    const none = s.started("none", "codex", null, "c1");
+    all(await s.ask({ pid: 300, credential: none.credential }), /^not_allowed: .*read-only/);
+    all(await s.ask({ pid: 600 }), /^not_allowed: .*session of codex.*seat default:none/);
+  });
+
   // Fails if a dsh seat's first batch, which may run before its launch has a result, is not held to
   // the seat's mode without its credential.
   it("a read-only dsh seat being started: refused already", async (t) => {
@@ -339,6 +355,8 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
     assert.deepEqual(readOnlyModes("dsh", false, old), ["read-only"]);
     assert.deepEqual(readOnlyModes("dsh", true, old), []);
     assert.deepEqual(readOnlyModes("claude-code", false, undefined), ["plan"]);
+    assert.deepEqual(readOnlyModes("codex", false, undefined), ["read-only"]);
+    assert.deepEqual(modeOf("claude-code", null), null);
     assert.deepEqual(readOnlyModes("x", false, other), ["look"]);
     assert.deepEqual(readOnlyModes("x", false, undefined), []);
     assert.deepEqual(readOnlyModes("constructor", false, undefined), []);
@@ -394,6 +412,7 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
       }).run(
         {
           env: {},
+          language: async () => "en",
           connect: async () => {
             asked++;
             throw new Error("went on");
@@ -410,10 +429,16 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
   it("doctor: a mode given in start.argv", () => {
     const seat = (argv: string[], permission_mode: string | null, kind = "claude-code") =>
       ({ line: "default", name: "dev", kind, start: { argv, permission_mode } }) as never;
-    assert.equal(modeInArgvChecks([seat(["claude", "--permission-mode", "plan"], null)]).length, 1);
-    assert.equal(modeInArgvChecks([seat(["claude", "--permission-mode=plan"], null)]).length, 1);
+    assert.equal(
+      modeInArgvChecks("en", [seat(["claude", "--permission-mode", "plan"], null)]).length,
+      1,
+    );
+    assert.equal(
+      modeInArgvChecks("en", [seat(["claude", "--permission-mode=plan"], null)]).length,
+      1,
+    );
     assert.deepEqual(
-      modeInArgvChecks([
+      modeInArgvChecks("en", [
         seat(["claude"], null),
         seat(["claude", "--permission-mode", "plan"], "plan"),
         seat(["x", "--permission-mode", "plan"], null, "other"),
@@ -421,4 +446,46 @@ describe("the six requests that change batolin's configuration (4.13)", () => {
       [],
     );
   });
+});
+
+// Fails if a key in a seat's start.env is not told of, or its value is; or if a variable that only
+// counts tokens, or names a file, is taken for one.
+it("doctor: a key written into a seat's start.env, by its name; its value never shown", () => {
+  const start = (env: Record<string, string>) => ({ argv: ["dsh"], cwd: "/w", env });
+  const seat = (env: Record<string, string>) => ({
+    ...{ line: "default", name: "dev", kind: "dsh", start: start(env) },
+  });
+  const found = (env: Record<string, string>) =>
+    keyInEnvChecks("en", { seats: [seat(env)], wildcards: [] });
+  for (const name of [
+    ...["DEEPSEEK_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SECRET", "db_password", "MY_APIKEY"],
+    ...["AWS_SECRET_ACCESS_KEY", "TOKEN_FOR_CI"],
+  ]) {
+    const [one, ...more] = found({ [name]: "value-of-it", HTTPS_PROXY: "http://192.0.2.1" });
+    assert.deepEqual([one?.level, one?.code, one?.host], ["warning", "key_in_env", "dsh"], name);
+    assert.ok(one?.message.includes(`has ${name} written`), one?.message);
+    assert.ok(!one?.message.includes("value-of-it"));
+    assert.deepEqual(more, []);
+  }
+  for (const env of [
+    { MAX_OUTPUT_TOKENS: "8000" },
+    { SSH_KEY_PATH: "/k" },
+    { AWS_ACCESS_KEY_ID: "x" },
+    { API_KEY: "" },
+    { MONKEY: "x", KEYBOARD: "us" },
+    { SSH_PUBLIC_KEY: "x" },
+    {},
+  ])
+    assert.deepEqual(found(env as Record<string, string>), [], JSON.stringify(env));
+
+  // Two in one finding; a wildcard's, by its prefix; a seat that names no start has none.
+  assert.match(
+    found({ A_KEY: "1", B_TOKEN: "2" })[0]?.message ?? "",
+    /has A_KEY(?:,| and) B_TOKEN /,
+  );
+  const wild = { line: "team", prefix: "qa", kind: "dsh", start: start({ A_KEY: "1" }) };
+  const bare = { line: "default", name: "own", kind: "dsh", start: null };
+  const both = keyInEnvChecks("zh", { seats: [bare], wildcards: [wild] });
+  assert.equal(both.length, 1);
+  assert.match(both[0]?.message ?? "", /qa….*A_KEY.*start\.env_pass/);
 });

@@ -3,6 +3,7 @@
 // claim, for starting a seat (4.8) and for what still runs in an account no longer taken in.
 
 import type { AdapterDeclaration, HostEnv } from "../adapters/claude-code/types.ts";
+import { ACCOUNT_ENV as CODEX_ACCOUNT_ENV } from "../adapters/codex/declaration.ts";
 import { ACCOUNT_ENV as DSH_ACCOUNT_ENV } from "../adapters/dsh/declaration.ts";
 import type { Config } from "../protocol/config.ts";
 import { accountDir } from "./accounts.ts";
@@ -30,7 +31,10 @@ export function canonical(env: HostEnv): string {
 type Declared = Pick<AdapterDeclaration, "account_env" | "default_account">;
 
 /** The variables that select an account, for a builtin host known before any hello. */
-const BUILTIN_ACCOUNT_ENV: Readonly<Record<string, readonly string[]>> = { dsh: DSH_ACCOUNT_ENV };
+const BUILTIN_ACCOUNT_ENV: Readonly<Record<string, readonly string[]>> = {
+  dsh: DSH_ACCOUNT_ENV,
+  codex: CODEX_ACCOUNT_ENV,
+};
 
 /** The account variables of an explicit host; null for a host whose default account counts. */
 function explicitVariables(host: string, declared: Declared | undefined): readonly string[] | null {

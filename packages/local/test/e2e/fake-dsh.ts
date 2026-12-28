@@ -26,7 +26,7 @@ export function fakeDsh(d: Device): string {
   writeFileSync(
     exe,
     `#!${process.execPath}
-const { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { spawnSync } = require("node:child_process");
@@ -43,7 +43,10 @@ const batolin = (args, input) => {
 const argv = process.argv.slice(2);
 const profile = () => join(process.env.DSH_HOME, "profiles", argv[argv.indexOf("--profile") + 1]);
 const PLUGIN = "batolin-dsh-plugin";
-rec({ argv, home: process.env.BATOLIN_HOME ?? null });
+rec({
+  ...{ argv, home: process.env.BATOLIN_HOME ?? null },
+  credential: process.env.BATOLIN_CREDENTIAL ?? null,
+});
 if (argv[0] === "--version") {
   console.log("0.3.0");
   process.exit(0);
@@ -80,13 +83,35 @@ if (argv[0] === "web") {
     agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
     sessions: { flush: async () => {} },
   };
-  const reads = (a) => (m) => {
-    a.got.push(m.content.map((c) => c.text).join(""));
+  // What a session is given it takes a turn for, and says when it begins and is over, as dsh does:
+  // one that comes meanwhile waits for the next turn, one that steers goes into the one that runs.
+  // With one that waits, the next turn begins at once: it is not idle in between.
+  const said = (m) => m.content.map((c) => c.text).join("");
+  const status = (a, now) => {
+    a.status = now;
+    emit("agent/status");
+  };
+  const turn = (a) => {
+    a.got.push(a.next.shift());
+    if (a.status === "idle") status(a, "running");
+    emit("session/event", a.session, { type: "turn/start", data: {} });
+    setTimeout(() => {
+      emit("session/event", a.session, { type: "turn/end", data: { reason: { kind: "completed" } } });
+      if (a.next.length > 0) turn(a);
+      else status(a, "idle");
+    }, 300);
   };
   const does = {
     open: ({ session, title }) => {
-      const a = { status: "idle", got: [], session: { id: session, title, cwd: "/", header: {} } };
-      a.steer = a.followup = reads(a);
+      const a = {
+        ...{ status: "idle", got: [], next: [] },
+        session: { id: session, title, header: { cwd: "/" } },
+      };
+      a.followup = (m) => {
+        a.next.push(said(m));
+        if (a.status === "idle") turn(a);
+      };
+      a.steer = (m) => a.got.push(said(m));
       agents.set(session, a);
       // Its record, there from now on: a session closed is told from one deleted by it.
       mkdirSync(join(process.env.DSH_HOME, "sessions", "-w-", session), { recursive: true });
@@ -124,25 +149,52 @@ process.stdin.on("data", (d) => {
     const ok = (result) => send({ id: m.id, result });
     if (m.method === "initialize") ok({ serverInfo: {} });
     else if (m.method === "session/query") ok({ kind: "command" });
-    else if (m.method === "session/resume") ok({});
+    else if (m.method === "session/resume") {
+      // One process at a time has a session (research/dsh-probes.md).
+      const by = holder(m.params.sessionId);
+      if (by === null) ok({});
+      else send({ id: m.id, error: { code: -32000, message: "session already owned by " + by } });
+    }
     else if (m.method === "session/prompt") {
       batch = m.params.contentBlocks.map((b) => b.text).join("");
+      holding = join(${JSON.stringify(d.userHome)}, "dsh-" + m.params.sessionId + ".pid");
+      writeFileSync(holding, String(process.pid));
+      // Its record, there from now on: one without is a session deleted (sessionsOnDisk).
+      mkdirSync(join(process.env.DSH_HOME, "sessions", "-w-", m.params.sessionId), { recursive: true });
       rec({ session: m.params.sessionId, prompt: batch });
       ok({ messageId: "m1" });
       event("turn/start");
-    } else if (m.method === "session/wait") {
+    } else if (m.method === "session/wait") void turn(ok);
+    else if (m.method === "shutdown") {
+      ok({});
+      setTimeout(() => process.exit(0), 5);
+    }
+  }
+});
+/** The turn: what it was asked to wait for ("until <file> is there"), then an answer to each. */
+async function turn(ok) {
+      const until = /until (\\S+) is there/.exec(batch)?.[1];
+      while (until !== undefined && !existsSync(until)) await new Promise((r) => setTimeout(r, 50));
       for (const [, id] of batch.matchAll(/reply: batolin reply ([0-9A-Z]+)/g)) {
         const body = /<<< (\\S+)\\n([\\s\\S]*?)\\n>>> \\1/.exec(batch.slice(batch.indexOf(id)));
         batolin(["reply", id], "done: " + (body ? body[2].trim() : "?"));
       }
       event("turn/end", { turn: 1, reason: { kind: "completed" } });
       ok({});
-    } else if (m.method === "shutdown") {
-      ok({});
-      setTimeout(() => process.exit(0), 5);
-    }
+}
+let holding = null;
+process.on("exit", () => holding !== null && rmSync(holding, { force: true }));
+// Its adapter gone: it goes on with its turn, and ends with that.
+process.stdout.on("error", () => {});
+function holder(session) {
+  try {
+    const pid = Number(readFileSync(join(${JSON.stringify(d.userHome)}, "dsh-" + session + ".pid"), "utf8"));
+    process.kill(pid, 0);
+    return pid;
+  } catch {
+    return null;
   }
-});
+}
 `,
   );
   chmodSync(exe, 0o700);

@@ -157,6 +157,39 @@ class CdpSession {
     );
   }
 
+  /**
+   * Loads a page, `url` or the same one again, and waits until it is there: what is looked at next
+   * is never the page from before, which may well show what is waited for (#1017).
+   */
+  async load(url?: string): Promise<void> {
+    await this.eval("window.__pageBefore = true");
+    await (url === undefined ? this.send("Page.reload") : this.send("Page.navigate", { url }));
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const before = await this.eval<boolean>("window.__pageBefore === true").catch((e: Error) => {
+        // Asked of a page that went away before it answered: the new one is asked next.
+        if (/navigated or closed|context was destroyed/.test(e.message)) return true;
+        throw e;
+      });
+      if (!before) return;
+      await new Promise((r) => setTimeout(r, 70));
+    }
+    throw new Error(`the page was not loaded in time: ${url ?? "the same again"}`);
+  }
+
+  /** Chooses a line, once it is listed: before that the choice is of nothing, and lost (#843). */
+  async chooseLine(line: string): Promise<void> {
+    const name = JSON.stringify(line);
+    await this.waitFor(
+      `[...(document.getElementById("line-select")?.options ?? [])].some((o) => o.value === ${name})`,
+    );
+    await this.eval(`(() => {
+      const sel = document.getElementById("line-select");
+      sel.value = ${name};
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+  }
+
   async click(selector: string): Promise<void> {
     const ok = await this.eval<boolean>(`(() => {
       const n = document.querySelector(${JSON.stringify(selector)});
@@ -171,30 +204,45 @@ class CdpSession {
     assert.equal(ok, true, `click target not found: ${selector}`);
   }
 
+  /**
+   * A press and release of the mouse where `selector` is. It may move between being measured and
+   * pressed: on a slow computer the map is drawn first and fitted to the window a third of a second
+   * later. So what was pressed is looked at, and one that was missed is measured again.
+   */
   async clickReal(selector: string): Promise<void> {
-    const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
-      const n = document.querySelector(${JSON.stringify(selector)});
-      if (!n) return null;
-      const r = n.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return null;
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
+    const q = JSON.stringify(selector);
+    let hit = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
+        const n = document.querySelector(${q});
+        if (!n) return null;
+        const r = n.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return null;
+        window.__pressed = undefined;
+        addEventListener("pointerdown", (e) => {
+          const n = document.querySelector(${q});
+          const t = e.target;
+          // A box inside a seat is covered by the seat's text: the seat was pressed all the same.
+          const whole = n?.closest("[data-seat]") ?? n;
+          const name = t.nodeName + (t.id ? "#" + t.id : "") + "." + (t.getAttribute?.("class") ?? "");
+          window.__pressed = { on: whole?.contains(t) === true, name };
+        }, { capture: true, once: true });
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
+      const at = { x: pt.x, y: pt.y };
+      await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+      const left = { ...at, button: "left", clickCount: 1 };
+      await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
+      await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
+      const pressed = await this.eval<{ on: boolean; name: string } | null>(
+        "window.__pressed ?? null",
+      );
+      if (pressed?.on) return;
+      hit = pressed?.name ?? "nothing";
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.fail(`clickReal pressed ${hit}, not ${selector}`);
   }
 
   async screenshot(name: string): Promise<void> {
@@ -270,9 +318,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       ],
       { stdio: "ignore" },
     );
+    const startupTimeoutMs =
+      Number(process.env["BATOLIN_E2E_STARTUP_TIMEOUT_MS"] ?? 30_000) || 30_000;
     await Promise.all([
-      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 15_000),
-      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 20_000),
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, startupTimeoutMs),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, startupTimeoutMs),
     ]);
   });
 
@@ -290,6 +340,51 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     await Promise.all([killAndWait(chromeProc), killAndWait(demoProc)]);
     if (userDataDir) {
       rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    }
+  });
+
+  // Fails if choosing a thread in the timeline under the board stops the page from being drawn: the
+  // board and the timeline then stay as they were, whatever happens on the line (#810).
+  it("a thread chosen under the board: its seats stand out, until it is chosen again", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("line-select")?.options.length > 0');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const of = (sel: string) => `document.querySelectorAll('${sel}').length`;
+      const [hi, dim] = ["is-hi", "is-dim"].map((c) => of(`#territory-graph [data-seat].${c}`));
+      const chosen = of("#tl-body .tl-row.is-hi");
+      // Timeline dock starts collapsed ("compact") by default; expand it before clicking a row.
+      await cdp.waitFor(
+        `${of("#territory-graph [data-seat]")} >= 5 && document.getElementById("timeline-dock")?.classList.contains("is-compact") === true && document.getElementById("tl-body")?.hidden === true`,
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor(
+        `document.getElementById("tl-body")?.hidden === false && ${of("#tl-body .tl-row")} > 0`,
+      );
+      // The line's messages come in one after another, and its threads with them: until none has for
+      // a while, the row that is pressed may move away.
+      let rows = 0;
+      for (let same = 0; same < 5; ) {
+        const now = await cdp.eval<number>(of("#tl-body .tl-row"));
+        same = now > 0 && now === rows ? same + 1 : 0;
+        rows = now;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.deepEqual(await cdp.eval([hi, dim, chosen].join(" + ")), 0);
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(`${chosen} === 1 && ${hi} > 0 && ${dim} > 0`);
+      const after = await cdp.eval<number>(of("#tl-body .tl-row"));
+      assert.ok(after >= rows, `the timeline is there: ${after} of ${rows}`);
+      await cdp.screenshot("02-thread-chosen");
+      await cdp.clickReal("#tl-body .tl-row.is-hi");
+      await cdp.waitFor(`${chosen} === 0 && ${hi} === 0 && ${dim} === 0`);
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
     }
   });
 
@@ -311,6 +406,28 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('!document.getElementById("territory-viewport").hidden');
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
+
+      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+        const button = document.querySelector(sel).getBoundingClientRect();
+        const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
+        return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
+      })`);
+
+      // The lines between two that have not written to each other for ten minutes are gone, and stay
+      // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
+      const FLOWS = "#territory-graph .t-flow";
+      await cdp.waitFor(
+        `document.querySelector("${FLOWS}.is-quiet") !== null && document.querySelector("${FLOWS}:not(.is-quiet)") !== null`,
+      );
+      const opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
+        const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
+        return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
+      })()`);
+      assert.ok(
+        opacities.quiet.every((o) => o === 0) && opacities.others.every((o) => o > 0),
+        JSON.stringify(opacities),
+      );
 
       // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
       const assertNoVisibleHidden = async (stage: string) => {
@@ -402,35 +519,534 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("A7F2-91C4")',
       );
+      // A line that goes on in a second row goes on further in than any line begins (4 spaces at
+      // most): a long name cannot look like a line of the page's own. Nor does it run out of the sheet.
+      const rows = await cdp.eval<{ left: number[]; begins: number; over: number }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const ul = sheet.querySelector(".prop-lines ul");
+        const li = (text) => { const e = document.createElement("li"); e.textContent = text; ul.append(e); return e; };
+        /** The left edge of each row. */
+        const lefts = (e) => {
+          const r = document.createRange();
+          r.selectNodeContents(e);
+          const rows = new Map();
+          for (const x of r.getClientRects()) {
+            const top = Math.round(x.top);
+            rows.set(top, Math.min(x.left, rows.get(top) ?? Infinity));
+          }
+          return [...rows.values()];
+        };
+        const long = li('  name: "' + "mac ".repeat(40) + "x".repeat(120) + '"');
+        const deepest = li("    begins");
+        const r = document.createRange(); r.setStart(deepest.firstChild, 4); r.setEnd(deepest.firstChild, 5);
+        const out = { left: lefts(long), begins: r.getBoundingClientRect().left, over: sheet.scrollWidth - sheet.clientWidth };
+        long.remove(); deepest.remove();
+        return out;
+      })()`);
+      assert.ok(rows.left.length > 2, JSON.stringify(rows));
+      assert.ok(
+        rows.left.slice(1).every((x) => x > rows.begins + 1),
+        JSON.stringify(rows),
+      );
+      assert.ok(rows.over <= 1, JSON.stringify(rows));
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // Collapse triage dock, open @ui seat drawer, verify disabled composer & read-only transcript
+      // 0055 "For you" cross-line messages list (#715): top entry, first-in-panel when waiting,
+      // disclaimer, folding, exact 0048 host chip, real ages, dismiss, inline reply_to, New message
+      // empty default, and 420px narrow-window reachability.
+      await cdp.waitFor(
+        'document.getElementById("for-you-sec") !== null && !document.getElementById("for-you-sec").hidden && document.querySelectorAll("#for-you-sec .fy-card").length >= 3',
+      );
+      const fySnapshot = await cdp.eval<{
+        topPillText: string;
+        isFirstInStack: boolean;
+        disclaimer: string;
+        cardIds: string[];
+        foldLabel: string;
+        hasWindowCaveat: boolean;
+        safeLinkText: string;
+        agesHaveNaN: boolean;
+      }>(`(() => {
+        const sec = document.getElementById("for-you-sec");
+        const stack = document.querySelector("#triage-dock .triage-stack");
+        const ages = Array.from(sec.querySelectorAll(".tr-card-age")).map((a) => a.textContent ?? "");
+        return {
+          topPillText: (document.getElementById("for-you-pill")?.textContent ?? "").trim(),
+          isFirstInStack: stack?.children[1]?.id === "for-you-sec",
+          disclaimer: sec.querySelector(".fy-disclaimer")?.textContent ?? "",
+          cardIds: Array.from(sec.querySelectorAll(".fy-card")).map((c) => c.getAttribute("data-for-you-id") ?? ""),
+          foldLabel: sec.querySelector(".fy-fold-toggle")?.textContent ?? "",
+          hasWindowCaveat: Boolean(sec.querySelector(".fy-window-caveat")?.textContent?.includes("session window")),
+          safeLinkText: (sec.querySelector(".safe-link-btn")?.textContent ?? "").trim(),
+          agesHaveNaN: ages.length === 0 || ages.some((t) => t.includes("NaN")),
+        };
+      })()`);
+      assert.equal(fySnapshot.topPillText, "For you · 2");
+      assert.equal(fySnapshot.isFirstInStack, true, "For you stands first when questions wait");
+      assert.equal(fySnapshot.disclaimer, "Written by your sessions — not verified by batolin.");
+      assert.deepEqual(
+        fySnapshot.cardIds.slice(0, 3),
+        ["01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000004"],
+        "waiting questions come first (oldest first), followed by newest done message with consecutive same-seat fold",
+      );
+      assert.ok(fySnapshot.foldLabel.includes("+1 more from @orch"));
+      assert.equal(fySnapshot.hasWindowCaveat, true);
+      assert.equal(fySnapshot.safeLinkText, "github.com");
+      assert.equal(fySnapshot.agesHaveNaN, false);
+
+      // "New message" starts on "Choose a seat" with Send disabled and active line's seats first
+      await cdp.click("#fy-new-msg-btn");
+      const newMsgInit = await cdp.eval<{
+        val: string;
+        firstOpt: string;
+        secondOpt: string;
+        sendDisabled: boolean;
+      }>(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const send = document.querySelector("#for-you-sec .fy-new-box button.fy-send-btn");
+        return {
+          val: sel?.value ?? "missing",
+          firstOpt: sel?.options?.[0]?.textContent ?? "",
+          secondOpt: sel?.options?.[1]?.textContent ?? "",
+          sendDisabled: Boolean(send?.disabled),
+        };
+      })()`);
+      assert.equal(newMsgInit.val, "");
+      assert.equal(newMsgInit.firstOpt, "Choose a seat");
+      assert.ok(newMsgInit.secondOpt.startsWith("my-fleet · @"));
+      assert.equal(newMsgInit.sendDisabled, true);
+      await cdp.click("#fy-new-msg-btn");
+
+      // Dismiss cross-line waiting question on solo-desk:lead ("No answer needed")
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"] .fy-dismiss-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"]\')?.textContent ?? "").includes("No answer needed")',
+      );
+
+      // Reply inline to my-fleet:ios waiting question while keeping original message visible above,
+      // and verify at 420px narrow window the panel stays inside with 12px margins and Send reachable
+      await cdp.eval(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
+        btn?.click();
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      try {
+        const narrowRects = await cdp.eval<{
+          stackLeft: number;
+          stackRight: number;
+          sendLeft: number;
+          sendRight: number;
+          radioOverlap: boolean;
+        }>(`(() => {
+          const stack = document.querySelector("#triage-dock .triage-stack");
+          const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+          const send = card.querySelector("button.fy-send-btn");
+          const delivery = card.querySelector(".drawer-compose-delivery");
+          const actions = card.querySelector(".fy-compose-actions");
+          const sr = stack.getBoundingClientRect();
+          const br = send.getBoundingClientRect();
+          const dr = delivery.getBoundingClientRect();
+          const ar = actions.getBoundingClientRect();
+          const horizOverlap = Math.min(dr.right, ar.right) - Math.max(dr.left, ar.left) > 1;
+          const vertOverlap = Math.min(dr.bottom, ar.bottom) - Math.max(dr.top, ar.top) > 1;
+          return {
+            stackLeft: sr.left,
+            stackRight: sr.right,
+            sendLeft: br.left,
+            sendRight: br.right,
+            radioOverlap: horizOverlap && vertOverlap,
+          };
+        })()`);
+        assert.ok(
+          narrowRects.stackLeft >= 11 && narrowRects.stackRight <= 409,
+          `420px panel must leave 12px free on each side: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.ok(
+          narrowRects.sendLeft >= 12 && narrowRects.sendRight <= 409,
+          `420px Send button must stay inside window: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.equal(
+          narrowRects.radioOverlap,
+          false,
+          `420px delivery options must wrap without overlapping Enter session: ${JSON.stringify(narrowRects)}`,
+        );
+      } finally {
+        await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+      }
+      const inlineReplyCheck = await cdp.eval<{
+        bodyVisible: boolean;
+        warnVisible: boolean;
+        windowCaveatCount: number;
+      }>(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        return {
+          bodyVisible: (card?.querySelector(".fy-body-text")?.textContent ?? "").includes("TestFlight"),
+          warnVisible: (card?.querySelector(".drawer-compose-warn")?.textContent ?? "").includes("does not answer that prompt"),
+          windowCaveatCount: card?.querySelectorAll(".fy-window-caveat").length ?? 0,
+        };
+      })()`);
+      assert.equal(inlineReplyCheck.bodyVisible, true);
+      assert.equal(inlineReplyCheck.warnVisible, true);
+      assert.equal(inlineReplyCheck.windowCaveatCount, 0);
+
+      // Focus retention across live dock signature changes: type half a sentence with real keystrokes,
+      // let a `for_you` count update arrive (changing `#triage-dock[data-sig]`), then type words
+      // starting with global shortcut keys (`t`, `h`, `v`) and verify focus never leaves the textarea!
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        ta?.focus();
+      })()`);
+      await cdp.waitFor(
+        "document.activeElement === document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input')",
+      );
+      const typeKeys = async (text: string) => {
+        for (const ch of text) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: ch,
+            text: ch,
+            unmodifiedText: ch,
+          });
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: ch,
+          });
+        }
+      };
+      await typeKeys("Use ");
+      const sigBefore = await cdp.eval<string>(`(() => {
+        const dock = document.getElementById("triage-dock");
+        const sec = document.getElementById("for-you-sec");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        window.__forYouDetached = false;
+        window.__forYouInitialTa = ta;
+        const obs = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const removed of rec.removedNodes) {
+              if (
+                removed === sec ||
+                removed === ta ||
+                (removed instanceof Element && (removed.contains(sec) || removed.contains(ta)))
+              ) {
+                window.__forYouDetached = true;
+              }
+            }
+          }
+        });
+        obs.observe(dock, { childList: true, subtree: true });
+        window.__forYouDetachObs = obs;
+        return dock?.getAttribute("data-sig") ?? "";
+      })()`);
+      // Simulate another window marking an unread message read so `board.follow` pushes a new `for_you` count
+      await cdp.eval(`(async () => {
+        const cred = sessionStorage.getItem("batolin-ui-credential");
+        await fetch("api", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + cred },
+          body: JSON.stringify({ op: "person.mark", params: { message_ids: ["01JF0000000000000000000004"], as: "read" } }),
+        });
+      })()`);
+      await cdp.waitFor(
+        `(document.getElementById("triage-dock")?.getAttribute("data-sig") ?? "") !== ${JSON.stringify(sigBefore)}`,
+      );
+      // Continue typing starting with "the " ("t" is the panel collapse shortcut if focus dropped!)
+      await typeKeys("the com.example.app.beta");
+      const afterLiveType = await cdp.eval<{
+        dockHidden: boolean;
+        stillFocused: boolean;
+        sameTextarea: boolean;
+        everDetached: boolean;
+        val: string;
+      }>(`(() => {
+        window.__forYouDetachObs?.disconnect();
+        const dock = document.getElementById("triage-dock");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        return {
+          dockHidden: Boolean(dock?.hidden) || dock?.querySelector(".triage-stack") === null,
+          stillFocused: document.activeElement === ta,
+          sameTextarea: ta === window.__forYouInitialTa,
+          everDetached: Boolean(window.__forYouDetached),
+          val: ta?.value ?? "",
+        };
+      })()`);
+      assert.equal(afterLiveType.dockHidden, false, "typing 't' must not collapse triage dock");
+      assert.equal(
+        afterLiveType.everDetached,
+        false,
+        "forYouElement and textarea must never be detached from the document (preserves IME composition)",
+      );
+      assert.equal(afterLiveType.sameTextarea, true);
+      assert.equal(
+        afterLiveType.stillFocused,
+        true,
+        "reply textarea must keep focus across dock update",
+      );
+      assert.equal(afterLiveType.val, "Use the com.example.app.beta");
+
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]\')?.textContent ?? "").includes("Question · Answered")',
+      );
+
+      // Collapse triage dock, open @ui seat drawer directly from its in-place card on the board, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
       await cdp.clickReal('#territory-graph [data-seat="ui"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const composerState = await cdp.eval<{
         inputDisabled: boolean;
         sendDisabled: boolean;
-        hint: string;
+        turnChecked: boolean;
+        nowChecked: boolean;
+        nowNoteHidden: boolean;
       }>(`(() => ({
         inputDisabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
         sendDisabled: Boolean(document.getElementById("drawer-compose-send")?.disabled),
-        hint: document.getElementById("drawer-compose-hint")?.textContent ?? "",
+        turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked),
+        nowChecked: Boolean(document.getElementById("drawer-compose-now")?.checked),
+        nowNoteHidden: Boolean(document.getElementById("drawer-compose-now-note")?.hidden),
       }))()`);
       assert.equal(
         composerState.inputDisabled,
-        true,
-        "composer input must be disabled under 0034 API",
+        false,
+        "composer input must be enabled for own seat",
       );
       assert.equal(
         composerState.sendDisabled,
         true,
-        "composer send button must be disabled under 0034 API",
+        "send button stays disabled when draft is empty",
+      );
+      assert.equal(
+        composerState.turnChecked,
+        true,
+        "default delivery must be 'when this turn ends'",
+      );
+      assert.equal(composerState.nowChecked, false, "'now' must never be pre-selected");
+      assert.equal(
+        composerState.nowNoteHidden,
+        true,
+        "'now' caveat stays hidden on default delivery",
+      );
+
+      await cdp.click("#drawer-compose-now");
+      await cdp.waitFor('!document.getElementById("drawer-compose-now-note").hidden');
+      const nowNoteText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-now-note")?.textContent ?? ""',
       );
       assert.ok(
-        composerState.hint.includes("not supported"),
-        `composer hint must explain unavailability: ${composerState.hint}`,
+        nowNoteText.includes("only when the command it is running is done"),
+        `unexpected 'now' caveat: ${nowNoteText}`,
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Ping from E2E";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1 && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Delivered")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Received and looking at it now.")',
+      );
+      const afterSend = await cdp.eval<{ turnChecked: boolean; value: string }>(
+        `({ turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked), value: document.getElementById("drawer-compose-input")?.value ?? "" })`,
+      );
+      assert.equal(
+        afterSend.turnChecked,
+        true,
+        "delivery resets to 'when this turn ends' after send",
+      );
+      assert.equal(afterSend.value, "", "draft clears after successful send");
+
+      // Verify 0059 @ mention completion (adds zero recipients), "Also to…" own-seat picker (@copy disabled, names all recipients, disables Now), and structured file part attachment + retention notice
+      const fanoutAndPasteCheck = await cdp.eval<{
+        mentionPopOpen: boolean;
+        mentionCompletedText: string;
+        fanoutStillHiddenAfterMention: boolean;
+        alsoPopOpen: boolean;
+        hasCopyDisabled: boolean;
+        hasForeignOrSource: boolean;
+        fanoutChipSeat: string;
+        nowDisabledWithSeveral: boolean;
+        attachChipText: string;
+        trayText: string;
+        sendBtnText: string;
+      }>(`(async () => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "@";
+        inp.selectionStart = 1;
+        inp.selectionEnd = 1;
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        const pop = document.getElementById("drawer-ref-popover");
+        const mentionPopOpen = !pop.hidden;
+        const mentionOpt = Array.from(pop.querySelectorAll('[role="option"]')).find(
+          (b) => (b.getAttribute("data-ref-key") || "").startsWith("mention:") && !b.disabled,
+        );
+        if (mentionOpt) mentionOpt.click();
+        const mentionCompletedText = inp.value;
+        const fanoutStillHiddenAfterMention = Boolean(document.getElementById("drawer-fanout-bar")?.hidden);
+
+        document.getElementById("drawer-compose-at").click();
+        const alsoPopOpen = !pop.hidden;
+        const opts = Array.from(pop.querySelectorAll('[role="option"]'));
+        const hasCopyDisabled = opts.some(
+          (b) => b.getAttribute("data-ref-key") === "fanout:copy" && b.disabled,
+        );
+        const hasForeignOrSource = opts.some((b) => {
+          const k = b.getAttribute("data-ref-key") || "";
+          return (
+            k.includes("feishu") ||
+            k.includes("cron") ||
+            k.includes("github") ||
+            k.includes("partner") ||
+            k.includes("bob")
+          );
+        });
+        const validFanout = opts.find(
+          (b) => (b.getAttribute("data-ref-key") || "").startsWith("fanout:") && !b.disabled,
+        );
+        if (validFanout) validFanout.click();
+
+        const fileInp = document.getElementById("drawer-compose-file");
+        const dt = new DataTransfer();
+        dt.items.add(new File(["check item 1\\ncheck item 2"], "checklist.md", { type: "text/markdown" }));
+        fileInp.files = dt.files;
+        fileInp.dispatchEvent(new Event("change", { bubbles: true }));
+        // The page reads the file first, and then shows it: on a slow computer not at once.
+        for (let i = 0; i < 100; i++) {
+          if (document.querySelector("#drawer-attach-tray [data-attach-id]")) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        const fanoutChip = document.querySelector("#drawer-fanout-bar [data-fanout-seat]");
+        const attachChip = document.querySelector("#drawer-attach-tray [data-attach-id]");
+        return {
+          mentionPopOpen,
+          mentionCompletedText,
+          fanoutStillHiddenAfterMention,
+          alsoPopOpen,
+          hasCopyDisabled,
+          hasForeignOrSource,
+          fanoutChipSeat: fanoutChip?.getAttribute("data-fanout-seat") ?? "",
+          nowDisabledWithSeveral: Boolean(document.getElementById("drawer-compose-now")?.disabled),
+          attachChipText: attachChip?.textContent ?? "",
+          trayText: document.getElementById("drawer-attach-tray")?.textContent ?? "",
+          sendBtnText: document.getElementById("drawer-compose-send")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.equal(
+        fanoutAndPasteCheck.mentionPopOpen,
+        true,
+        "@ in composer must open mention completion",
+      );
+      assert.match(fanoutAndPasteCheck.mentionCompletedText, /^@[a-z0-9_-]+ $/);
+      assert.equal(
+        fanoutAndPasteCheck.fanoutStillHiddenAfterMention,
+        true,
+        "@name in prose must complete the name and add zero recipients (0059 §4)",
+      );
+      assert.equal(fanoutAndPasteCheck.alsoPopOpen, true, "Also to… must open own-seat picker");
+      assert.equal(
+        fanoutAndPasteCheck.hasCopyDisabled,
+        true,
+        "@copy (cannot_answer) must be disabled in Also to… options",
+      );
+      assert.equal(
+        fanoutAndPasteCheck.hasForeignOrSource,
+        false,
+        "foreign seats and sources must not appear in Also to… popover",
+      );
+      assert.notEqual(fanoutAndPasteCheck.fanoutChipSeat, "", "must add selected own seat chip");
+      assert.equal(
+        fanoutAndPasteCheck.nowDisabledWithSeveral,
+        true,
+        "Now must be disabled when sending to several seats (0059 §4)",
+      );
+      assert.match(fanoutAndPasteCheck.attachChipText, /checklist\.md/);
+      assert.match(
+        fanoutAndPasteCheck.trayText,
+        /Kept as long as the message, by default up to 14 days\./,
+        "must show retention notice beside attached files (0059 §5, #888)",
+      );
+      assert.equal(
+        fanoutAndPasteCheck.sendBtnText,
+        `Send to @ui, @${fanoutAndPasteCheck.fanoutChipSeat}`,
+        "Send button must name all recipients (0059 §4)",
+      );
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.getElementById("drawer-fanout-bar").hidden && document.getElementById("drawer-attach-tray").hidden',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Also addressed to") && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("checklist.md")',
+      );
+
+      // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("copy")',
+      );
+      await cdp.waitFor('!document.getElementById("drawer-compose-warn").hidden');
+      const warnText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-warn")?.textContent ?? ""',
+      );
+      assert.ok(warnText.includes("cannot reply to you"), `unexpected warning: ${warnText}`);
+
+      // Clicking @api's in-place card on the board opens the seat drawer directly.
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Check remote rejection";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).some((r) => (r.textContent ?? "").includes("Check remote rejection"))',
+      );
+      const rejRows = await cdp.eval<string[]>(
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).map((r) => r.textContent ?? "")',
+      );
+      const plainRej = rejRows.find((t) => t.includes("Check remote rejection")) ?? "";
+      assert.ok(
+        plainRej.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${plainRej}`,
+      );
+      const partsRej = rejRows.find((t) => t.includes("checklist.md")) ?? "";
+      if (partsRej !== "") {
+        assert.ok(
+          partsRej.includes('The batolin on "alice-desktop" is too old for quotes and files'),
+          `expected parts-specific unsupported_target upgrade guidance, got: ${partsRej}`,
+        );
+      }
+
+      // Re-open @ui from its in-place card on the board for transcript assertions below
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("ui")',
       );
       await cdp.click("#drawer-tab-transcript");
       await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
@@ -568,7 +1184,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // Open @api seat drawer and verify #562 safe link guardrails + in-page confirmation dialog
+      // Open @api seat drawer via its in-place card on the board and verify #562 safe link guardrails + confirmation dialog
       await cdp.clickReal('#territory-graph [data-seat="api"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const linkChips = await cdp.eval<{
@@ -674,6 +1290,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await assertNoVisibleHidden("link-confirm-closed");
 
+      // 0051 Declare & remove a seat from the page (#637)
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-name") !== null',
+      );
+      const warnVisible = await cdp.eval<boolean>(
+        'document.getElementById("seat-form-sheet").textContent.includes("has not pre-allowed batolin commands")',
+      );
+      assert.equal(warnVisible, true, "must warn when Claude Code account lacks batolin allowlist");
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "e2e-qa";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      const confirmAddText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmAddText.includes('"my-fleet:e2e-qa"'),
+        "must quote seat name on its own line",
+      );
+      assert.ok(
+        confirmAddText.includes('"permission_mode": "manual"'),
+        "must show exact declaration",
+      );
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Added my-fleet:e2e-qa. It starts when a message arrives.")',
+      );
+      // Newly created seat drawer opens automatically in stopped state with matching account & no fake context
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("e2e-qa")',
+      );
+      const drawerText = await cdp.eval<string>(
+        'document.getElementById("seat-drawer")?.textContent ?? ""',
+      );
+      assert.equal(
+        drawerText.includes("36%"),
+        false,
+        "newly added seat must not show fake context",
+      );
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      const confirmRmText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(confirmRmText.includes('"my-fleet:e2e-qa"'), "removal quotes declared seat");
+      assert.equal(
+        confirmRmText.includes("undelivered message"),
+        false,
+        "empty queue must not claim dropped messages",
+      );
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
       // Cross-user boundary: foreign seat on team-line renders zero clickable links (plain text only)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
@@ -726,6 +1405,104 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
+      // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
+      // with a single roving Tab stop.
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
+          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+        );
+        btn?.click();
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      const draftingCheck = await cdp.eval<{
+        bubbleShadow: string;
+        asksBg: string;
+        pillShadow: string;
+        nonScrollHidden: boolean;
+        scrollVisible: boolean;
+        railDots: number;
+        tabStops: number;
+      }>(`(async () => {
+        const body = document.getElementById("thread-body");
+        const rail = document.getElementById("thread-jump-rail");
+        const b = document.querySelector("#thread-body .bubble");
+        const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
+        const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
+        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const scrollVisible = !rail.hidden;
+        const dots = Array.from(document.querySelectorAll("#thread-jump-rail .tx-rail-dot"));
+        const railDots = dots.length;
+        const tabStops = dots.filter((d) => d.tabIndex === 0).length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return {
+          bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
+          asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
+          pillShadow: p ? getComputedStyle(p).boxShadow : "",
+          nonScrollHidden,
+          scrollVisible,
+          railDots,
+          tabStops,
+        };
+      })()`);
+      assert.equal(
+        draftingCheck.bubbleShadow,
+        "none",
+        "thread messages use borderless drafting rows",
+      );
+      assert.notEqual(
+        draftingCheck.asksBg,
+        "rgba(0, 0, 0, 0)",
+        "message waiting on the person keeps a light ground",
+      );
+      assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
+      assert.equal(
+        draftingCheck.nonScrollHidden,
+        true,
+        "jump rail hides when messages fit without scrolling",
+      );
+      assert.equal(
+        draftingCheck.scrollVisible,
+        true,
+        "jump rail mounts when thread body overflows vertically",
+      );
+      assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
+      assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
+
+      // Issue #753: across the first five threads on my-fleet, #composer-to-label and the
+      // "Open @<seat> details" button always name the same seat (or "—" when no seat applies).
+      const boxMatches = await cdp.eval<Array<{ label: string; btn: string }>>(`(() => {
+        const rows = Array.from(document.querySelectorAll("#tasks button.task")).slice(0, 5);
+        const out = [];
+        for (const row of rows) {
+          row.click();
+          const label = (document.getElementById("composer-to-label")?.textContent ?? "").trim();
+          const btn = (document.querySelector("#composer-note button")?.textContent ?? "").trim();
+          out.push({ label, btn });
+        }
+        return out;
+      })()`);
+      assert.ok(boxMatches.length >= 3, "expected multiple threads on my-fleet");
+      for (const item of boxMatches) {
+        if (item.btn !== "") {
+          assert.equal(
+            item.btn,
+            `Open ${item.label} details`,
+            `#composer-to-label (${item.label}) must match button (${item.btn})`,
+          );
+        } else {
+          assert.equal(item.label, "—");
+        }
+      }
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
@@ -1010,17 +1787,203 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("ui-menu").hidden && document.getElementById("line-select").value === "starter"',
       );
-      // Switch back to my-fleet for remaining Board checks
+      // Switch back to my-fleet for remaining Board checks (#732 in-place seats + Sources heading & tooltips)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
       })()`);
-      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph [data-seat]").length >= 5 && document.querySelectorAll("#tl-body .tl-row").length > 0',
+      );
+
+      const board732 = await cdp.eval<{
+        hasSwimlaneEl: boolean;
+        inPlaceNeedsNodes: number;
+        sourcesHeading: string | null;
+        headingAboveSources: boolean;
+      }>(`(() => {
+        const head = document.querySelector('#territory-graph [data-sources-heading="1"]');
+        const hr = head?.getBoundingClientRect();
+        const srcTops = Array.from(document.querySelectorAll("#territory-graph .t-src")).map(
+          (s) => s.getBoundingClientRect().top,
+        );
+        return {
+          hasSwimlaneEl: document.getElementById("attention-swimlane") !== null,
+          inPlaceNeedsNodes: ["ui", "api", "ios"].filter(
+            (s) => document.querySelector(\`#territory-graph .t-node[data-seat="\${s}"]\`) !== null,
+          ).length,
+          sourcesHeading: head?.textContent ?? null,
+          headingAboveSources: Boolean(hr && srcTops.length > 0 && hr.bottom <= Math.min(...srcTops) + 2),
+        };
+      })()`);
+      assert.equal(board732.hasSwimlaneEl, false, "retired #attention-swimlane slot removed");
+      assert.equal(board732.inPlaceNeedsNodes, 3, "Needs-you seats stay in place on the board");
+      assert.equal(
+        board732.sourcesHeading,
+        "Sources",
+        "board must show 'Sources' heading over sources",
+      );
+      assert.equal(
+        board732.headingAboveSources,
+        true,
+        "'Sources' heading must sit above source wedges",
+      );
+
+      await cdp.waitFor(
+        `(() => {
+          const f = document.querySelector('#territory-graph .t-src[data-source="feishu"]');
+          if (!f) return false;
+          const r = f.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit !== null && (hit === f || f.contains(hit));
+        })()`,
+      );
+      const hoverPts732 = await cdp.eval<{
+        fx: number;
+        fy: number;
+        cx: number;
+        cy: number;
+      }>(`(() => {
+        const mid = (sel) => {
+          const r = document.querySelector(sel).getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        const f = mid('#territory-graph .t-src[data-source="feishu"]');
+        const c = mid('#territory-graph .t-src[data-source="cron"]');
+        return { fx: f.x, fy: f.y, cx: c.x, cy: c.y };
+      })()`);
+
+      // Pointing at feishu (connected) and cron (not connected) explains what a source is and its connection state.
+      // Re-dispatch mouseMoved if a concurrent backfill re-render replaces the SVG before tooltip settles.
+      const hoverSourceForTip = async (pt: { x: number; y: number }, name: string) => {
+        for (let attempt = 0; attempt < 15; attempt++) {
+          await cdp.send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: pt.x + (attempt % 2 === 0 ? 0 : 1),
+            y: pt.y,
+          });
+          const ok = await cdp.eval<boolean>(
+            `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
+          );
+          if (ok) return;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        await cdp.waitFor(
+          `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
+        );
+      };
+      await hoverSourceForTip({ x: hoverPts732.fx, y: hoverPts732.fy }, "feishu");
+      const feishuTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        feishuTip.includes("feishu · connected") &&
+          feishuTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !feishuTip.includes("Connected."),
+        `unexpected feishu source tooltip: ${feishuTip}`,
+      );
+      await hoverSourceForTip({ x: hoverPts732.cx, y: hoverPts732.cy }, "cron");
+      const cronTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        cronTip.includes("cron · not connected") &&
+          cronTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !cronTip.includes("Not connected."),
+        `unexpected cron source tooltip: ${cronTip}`,
+      );
 
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
       await cdp.click("#lens-flow-btn");
+
+      // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
+      await cdp.click("#tool-select-btn");
+      const marqueeCheck = await cdp.eval<{
+        selectModeClass: boolean;
+        dockClearOfRail: boolean;
+        dockClearOfSkydive: boolean;
+        selectedCountText: string;
+        hasGroupBox: boolean;
+        clearedAfterEsc: boolean;
+      }>(`(() => {
+        const vp = document.getElementById("territory-viewport");
+        const selectModeClass = vp.classList.contains("is-select-mode");
+        const dockR = document.getElementById("canvas-left-dock").getBoundingClientRect();
+        const railEl = document.getElementById("account-rail");
+        const railR = railEl.getBoundingClientRect();
+        const skyR = document.getElementById("skydive-pill").getBoundingClientRect();
+        const overlaps = (a, b) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const dockClearOfRail = railEl.hidden || !overlaps(dockR, railR);
+        const dockClearOfSkydive = !overlaps(dockR, skyR);
+
+        const boxes = Array.from(document.querySelectorAll("#territory-graph .t-node:not(.is-hub)"))
+          .map((g) => ({
+            seat: g.getAttribute("data-seat"),
+            rect: (g.querySelector(".t-node-box") || g).getBoundingClientRect(),
+          }))
+          .filter((x) => x.seat && x.rect.width > 20 && x.rect.height > 20)
+          .sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+        const target = boxes[0];
+        const neighbor = boxes.find((b) => b.seat !== target.seat && b.rect.left > target.rect.right - 4);
+        const x1 = Math.floor(target.rect.left - 3);
+        const y1 = Math.floor(target.rect.top - 3);
+        const x2 = Math.ceil(neighbor ? Math.min(neighbor.rect.left + 14, neighbor.rect.right - 20) : target.rect.right + 3);
+        const y2 = Math.ceil(target.rect.bottom + 3);
+        vp.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 41, button: 0, clientX: x1, clientY: y1 }));
+        vp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        vp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          const badge = document.getElementById("sel-count-badge");
+          const selectedCountText = badge.hidden ? "" : badge.textContent;
+          const hasGroupBox = document.querySelector("#territory-graph .t-sel-group-box") !== null;
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          requestAnimationFrame(() => {
+            const clearedAfterEsc =
+              badge.hidden && document.querySelector("#territory-graph .t-sel-group-box") === null;
+            resolve({
+              selectModeClass,
+              dockClearOfRail,
+              dockClearOfSkydive,
+              selectedCountText,
+              hasGroupBox,
+              clearedAfterEsc,
+            });
+          });
+        }));
+      })()`);
+      assert.equal(
+        marqueeCheck.selectModeClass,
+        true,
+        "Box Select tool must apply .is-select-mode",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfRail,
+        true,
+        "canvas-left-dock must not overlap account-rail",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfSkydive,
+        true,
+        "canvas-left-dock must not overlap skydive-pill",
+      );
+      assert.match(marqueeCheck.selectedCountText, /^\d+ selected ×$/);
+      assert.equal(
+        marqueeCheck.hasGroupBox,
+        true,
+        "marquee selection must render .t-sel-group-box",
+      );
+      assert.equal(marqueeCheck.clearedAfterEsc, true, "Escape must clear board multi-selection");
+      await cdp.click("#tool-pan-btn");
+
       await cdp.click("#overview-toggle-btn");
       await cdp.waitFor('!document.getElementById("constellation-view").hidden');
       const cosmosCheck = await cdp.eval<{
@@ -1089,9 +2052,56 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const nameEl = isl.querySelector(".c-isl-name");
           const metaEl = isl.querySelector(".c-isl-meta");
           const badgeEl = isl.querySelector(".c-isl-badge rect");
-          const dotsEl = isl.querySelector(".c-isl-dots");
-          const ovEl = isl.querySelector(".c-seat-overflow");
+          const celestialEl = isl.querySelector(".c-isl-celestial");
           const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // Verify seat-arc interior: 4-point center emblem, zero solid circle seat dots, legible !/× shapes, and busy-count parity
+          if (!celestialEl) {
+            geometryIssues.push(line + ": missing .c-isl-celestial interior");
+          } else {
+            if (celestialEl.querySelectorAll(".c-star-glyph").length < 1) {
+              geometryIssues.push(line + ": missing .c-star-glyph inside celestial interior");
+            }
+            // Verify non-color geometric shape cues appear for failed (cross) and blocked (exclamation) seats
+            if (line === "scale-fleet") {
+              const shapes = new Set(Array.from(celestialEl.querySelectorAll("[data-seat-shape]")).map((el) => el.getAttribute("data-seat-shape")));
+              for (const need of ["cross", "exclamation", "solid-arc", "open-arc"]) {
+                if (!shapes.has(need)) {
+                  geometryIssues.push(line + ": missing non-color shape " + need + " (got " + [...shapes].join(",") + ")");
+                }
+              }
+            }
+            for (const ex of celestialEl.querySelectorAll('[data-seat-shape="exclamation"]')) {
+              const er = ex.getBoundingClientRect();
+              if (er.height < 9 || er.width < 3) {
+                geometryIssues.push(line + ": exclamation glyph too small (" + er.width.toFixed(1) + "x" + er.height.toFixed(1) + "px)");
+              }
+            }
+            for (const c of celestialEl.querySelectorAll("circle")) {
+              if (!c.classList.contains("c-nebula-veil")) {
+                geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
+              }
+            }
+            // Verify working solid-arc count matches "N busy" count on every island (including team-line)
+            const workingArcCount = celestialEl.querySelectorAll('[data-seat-shape="solid-arc"]').length;
+            const metaText = metaEl?.textContent ?? "";
+            const busyMatch = /(\\d+)\\s+busy/.exec(metaText);
+            const busyTextCount = busyMatch ? Number(busyMatch[1]) : 0;
+            if (workingArcCount !== busyTextCount) {
+              geometryIssues.push(line + ": working arcs (" + workingArcCount + ") !== meta busy (" + busyTextCount + " in '" + metaText + "')");
+            }
+          }
+
+          // Verify no premature truncation on starter and my-fleet
+          if (line === "starter" && (nameEl?.textContent ?? "") !== "starter") {
+            geometryIssues.push("starter: name truncated to '" + (nameEl?.textContent ?? "") + "'");
+          }
+          if (line === "my-fleet") {
+            const mt = metaEl?.textContent ?? "";
+            if (!mt.includes("3 busy") || mt.includes("…")) {
+              geometryIssues.push("my-fleet: meta truncated to '" + mt + "'");
+            }
+          }
 
           // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
           for (const res of svg.querySelectorAll(".c-res")) {
@@ -1121,8 +2131,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
               geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
             }
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
-              geometryIssues.push(line + ": seat dots overlap line name");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": celestial interior overlaps line name");
             }
           }
           if (metaEl) {
@@ -1131,11 +2141,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": meta overflows pebble");
             }
           }
-          // 3. Badge must never overlap seat dots, line name, or jump button
+          // 3. Badge must never overlap celestial interior, line name, or jump button
           if (badgeEl) {
             const br = badgeEl.getBoundingClientRect();
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
-              geometryIssues.push(line + ": badge covers seat dots");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers celestial interior");
             }
             if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers line name");
@@ -1144,8 +2154,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": badge covers Jump button");
             }
           }
-          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
-            geometryIssues.push(line + ": +N overflow overlaps seat dots");
+        }
+
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        for (const res of svg.querySelectorAll(".c-res")) {
+          const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
+          if (!box) continue;
+          const rid = res.getAttribute("data-cosmos-res") ?? "";
+          for (const cls of [".c-res-name", ".c-res-sub"]) {
+            const te = res.querySelector(cls);
+            if (!te) continue;
+            const tr = te.getBoundingClientRect();
+            if (tr.right > box.right - 6) {
+              geometryIssues.push(rid + " " + cls + " ('" + (te.textContent ?? "") + "') too close to right border (gap=" + (box.right - tr.right).toFixed(1) + "px)");
+            }
           }
         }
 
@@ -1279,14 +2301,25 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
 
-      // Real pointer drag 270px to the left: must STAY where dropped (not pulled back to center!) and persist
-      const dragBefore = await cdp.eval<{ line: string; x: number; y: number }>(`(() => {
+      // Real pointer drag 270px to the left: must HOLD its exact drop point (neither pushed back nor pushed on) and persist
+      const dragBefore = await cdp.eval<{
+        line: string;
+        x: number;
+        y: number;
+        nx: number;
+        ny: number;
+      }>(`(() => {
         const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const line = isl.getAttribute("data-const-line") ?? "";
         const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
         return {
-          line: isl.getAttribute("data-const-line") ?? "",
+          line,
           x: b.left + b.width / 2,
           y: b.top + b.height / 2,
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
         };
       })()`);
       await cdp.send("Input.dispatchMouseEvent", {
@@ -1306,6 +2339,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           type: "mouseMoved",
           x: dragBefore.x - s * 45,
           y: dragBefore.y - s * 4,
+          // Both, as a real mouse's: without the button Chrome takes it for let go of, and the pebble
+          // loses the pointer as soon as a frame falls between two moves.
+          button: "left",
           buttons: 1,
         });
       }
@@ -1316,22 +2352,49 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         button: "left",
         clickCount: 1,
       });
-      // Wait 550ms to verify physics does NOT pull the dropped island back toward center
-      await new Promise((r) => setTimeout(r, 550));
-      const afterDrag = await cdp.eval<{ cx: number; persisted: boolean }>(`(() => {
-        const isl = document.querySelector('#cosmos-stage [data-const-line="' + ${JSON.stringify(dragBefore.line)} + '"]');
-        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+      const atDrop = await cdp.eval<{ nx: number; ny: number }>(`(() => {
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + ${JSON.stringify(dragBefore.line)} + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        return { nx: m ? Number(m[1]) : 0, ny: m ? Number(m[2]) : 0 };
+      })()`);
+      // Wait 750ms to verify neighbours make way without pushing the dropped pebble off its spot (#658)
+      await new Promise((r) => setTimeout(r, 750));
+      const afterDrag = await cdp.eval<{
+        nx: number;
+        ny: number;
+        persisted: boolean;
+        saved: { x: number; y: number } | null;
+      }>(`(() => {
+        const line = ${JSON.stringify(dragBefore.line)};
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        const raw = sessionStorage.getItem("batolin.ui.cosmos.pos.v1");
+        const parsed = raw ? JSON.parse(raw) : null;
         return {
-          cx: b.left + b.width / 2,
-          persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
+          persisted: Boolean(raw),
+          saved: parsed?.[line] ?? null,
         };
       })()`);
-      const movedLeftPx = dragBefore.x - afterDrag.cx;
+      const movedLeftPx = dragBefore.nx - afterDrag.nx;
+      const driftX = Math.abs(afterDrag.nx - atDrop.nx);
+      const driftY = Math.abs(afterDrag.ny - atDrop.ny);
       assert.ok(
-        movedLeftPx >= 230,
-        `dragged pebble island (${dragBefore.line}) must stay near its drop point instead of springing back (movedLeft=${movedLeftPx.toFixed(1)}px)`,
+        driftX <= 1 && driftY <= 1,
+        `dragged pebble island (${dragBefore.line}) must hold its exact drop point instead of being pushed by neighbours (driftX=${driftX.toFixed(1)}px, driftY=${driftY.toFixed(1)}px)`,
+      );
+      assert.ok(
+        movedLeftPx >= 255 && movedLeftPx <= 285,
+        `dragged pebble island (${dragBefore.line}) must rest near the 270px drop displacement (movedLeft=${movedLeftPx.toFixed(1)}px)`,
       );
       assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+      assert.ok(
+        afterDrag.saved !== null &&
+          Math.abs(afterDrag.saved.x - afterDrag.nx) <= 2 &&
+          Math.abs(afterDrag.saved.y - afterDrag.ny) <= 2,
+        `persisted coordinate must match resting pebble center (${JSON.stringify(afterDrag.saved)} vs ${afterDrag.nx},${afterDrag.ny})`,
+      );
       await cdp.send("Emulation.clearDeviceMetricsOverride");
 
       await cdp.click("#const-exit-btn");
@@ -1351,6 +2414,362 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Console/CSP errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not tell the note that another line is shown: it would come, or stay with
+  // the line before's words, up to a minute late (#702); or if the page's head lies over it.
+  it("a line whose wake-ups are used up says so at its top, another one does not", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const note = 'document.getElementById("wakes-note")';
+      await show("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      await show("solo-desk");
+      await cdp.waitFor(`!${note}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${note}.textContent`),
+        /^No wake-ups left on this line for this computer: all 1000 .* Limit: line_day in/,
+      );
+      const onTop = await cdp.eval<boolean>(`(() => {
+        const r = ${note}.getBoundingClientRect();
+        const at = (x, y) => document.elementFromPoint(x, y)?.closest("#wakes-note") !== null;
+        return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every(
+          (x) => at(x, r.top + 3) && at(x, r.bottom - 3),
+        );
+      })()`);
+      assert.equal(onTop, true, "nothing lies over it");
+      await show("my-fleet");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not tell the drawer that its connection is gone, or is there again: the
+  // conversation would stop without a word, or stay "not live" for good (#701).
+  it("a conversation goes on after the page's connection was lost, nothing in it twice", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.__sockets = [];
+          window.WebSocket = class extends Real {
+            constructor(...args) {
+              super(...args);
+              window.__sockets.push(this);
+            }
+          };
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph .t-node[data-seat=\"ui\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph .t-node[data-seat="ui"]');
+      const count =
+        '(document.getElementById("drawer-tx-scope").textContent.match(/\\((\\d+)\\)/) ?? [])[1]';
+      await cdp.waitFor(count);
+      const before = await cdp.eval<string>(count);
+      const broken = 'document.getElementById("drawer-tx-broken")';
+      const stale = 'document.getElementById("drawer-overview-pane").hasAttribute("data-stale")';
+      assert.equal(await cdp.eval<boolean>(`${broken}.hidden`), true);
+
+      const sockets = await cdp.eval<number>("window.__sockets.length");
+      await cdp.eval("window.__sockets.at(-1).close()");
+      await cdp.waitFor(`!${broken}.hidden && ${stale}`);
+      assert.match(
+        await cdp.eval<string>(`${broken}.textContent`),
+        /^Not live since \d\d:\d\d: the connection to batolin was lost/,
+      );
+      assert.equal(await cdp.eval<string>(count), before, "what is shown stays");
+
+      await cdp.waitFor(`window.__sockets.length > ${sockets} && ${broken}.hidden && !${stale}`);
+      assert.equal(await cdp.eval<string>(count), before, "nothing twice");
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not draw what local.follow pushes of the lines about to be cleared here
+  // (#731), or the page's head or a view lies over it.
+  it("a line about to be cleared here is said at the top, and gone once it is kept", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      const at = Date.now();
+      const line = {
+        line: "old-line",
+        by: "box",
+        at: at / 1000,
+        learned_at: at,
+        clears_at: at + 6e8,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ ending_lines: [line] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+      const text = await cdp.eval<string>(`${note}.textContent`);
+      assert.match(text, /"old-line" was removed on your computer "box"/);
+      assert.match(text, /batolin line keep old-line/);
+      for (const view of ["now", "collab", "dev"]) {
+        await cdp.click(`[data-view="${view}"]`);
+        const onTop = await cdp.eval<boolean>(`(() => {
+          const r = ${note}.getBoundingClientRect();
+          return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every((x) =>
+            [r.top + 3, r.bottom - 3].every(
+              (y) => document.elementFromPoint(x, y)?.closest("#ending-lines") !== null,
+            ),
+          );
+        })()`);
+        assert.equal(onTop, true, `nothing lies over it in ${view}`);
+      }
+      await cdp.eval("window.__push({ ending_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if local.follow's `left_lines` (#996) is not shown across lines, is mislabeled as removed
+  // by its owner or as a warning, fails to copy keep/remove commands, or stays after being cleared.
+  it("another person's line one is no longer on is said at the top, copies keep/remove commands, and goes away once kept (#996)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+          window.__copied = [];
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: (text) => {
+                window.__copied.push(text);
+                return Promise.resolve();
+              },
+            },
+          });
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+
+      const leftItem = {
+        line: "ops",
+        owner: "lan:bob",
+        at: Math.floor(Date.now() / 1000) - 1800,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ left_lines: [leftItem] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+
+      const info = await cdp.eval<{
+        text: string;
+        isWarn: boolean;
+        btnCount: number;
+      }>(`(() => {
+        const row = document.querySelector("#ending-lines > .top-note");
+        return {
+          text: document.getElementById("ending-lines").textContent ?? "",
+          isWarn: Boolean(row?.classList.contains("is-warn")),
+          btnCount: document.querySelectorAll("#ending-lines button").length,
+        };
+      })()`);
+      assert.equal(info.isWarn, false, "left_lines note must not render as a time-limit warning");
+      assert.equal(info.btnCount, 2);
+      assert.match(info.text, /You take part in the line "ops" of "lan:bob" no more, since /);
+      assert.match(info.text, /What is on this computer stays, as a line of its own\./);
+      assert.match(info.text, /batolin line keep ops/);
+      assert.match(info.text, /batolin line remove ops/);
+      assert.doesNotMatch(info.text, /removed by its owner/i);
+      assert.doesNotMatch(info.text, /about to be cleared/i);
+
+      await cdp.eval('document.querySelectorAll("#ending-lines button").forEach((b) => b.click())');
+      const copied = await cdp.eval<string[]>("window.__copied");
+      assert.deepEqual(copied, ["batolin line keep ops", "batolin line remove ops"]);
+
+      // Stays visible across line switches
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        if (sel.options.length > 1) {
+          sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      })()`);
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), false);
+
+      // Hidden when cloud.state is "revoked" (4.13), and shown again otherwise
+      await cdp.eval('window.__push({ cloud: { state: "revoked" } })');
+      await cdp.waitFor(`${note}.hidden`);
+      await cdp.eval('window.__push({ cloud: { state: "connected" } })');
+      await cdp.waitFor(`!${note}.hidden`);
+
+      await cdp.eval("window.__push({ left_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
+  // delivered as a seat's details open, or a seat's card does not show its count (#731).
+  it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const refused = 'document.getElementById("refused-names")';
+      await show("solo-desk");
+      await cdp.waitFor(`!${refused}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${refused}.textContent`),
+        /^@helper is no longer a seat of this line here: your computer "alice-desktop" has that/,
+      );
+      await cdp.waitFor('document.querySelector(".t-lost title") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".t-lost title").textContent'),
+        "2 messages could not be put into this session",
+      );
+      await show("my-fleet");
+      await cdp.waitFor(`${refused}.hidden`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      const card = '#territory-graph .t-node[data-seat="ui"]';
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(card)}) !== null`);
+      await cdp.clickReal(card);
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const lost = 'document.getElementById("drawer-lost")';
+      await cdp.waitFor(`!${lost}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${lost}.textContent`),
+        /To this seat.* · from @orch · "/,
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if a seat that is gone is noticed only as the page is drawn: a tab in the background draws
+  // nothing, and an answer half written would go to whoever has the name next, without a word.
+  it("the name goes to a new session while nothing is drawn: said beside the answer", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      const seatOf = 'document.querySelector(".fy-composer")?.dataset.fyComposeSeat';
+      await cdp.click("#for-you-pill");
+      // The demo's message of @ios: another test may have answered it by now, and that is no matter.
+      const card = '.fy-card[data-for-you-id="01JF0000000000000000000001"]';
+      const reply = `[...document.querySelectorAll('${card} button')].find((b) => b.textContent === "Reply")`;
+      await cdp.waitFor(reply);
+      await cdp.eval(`${reply}.click()`);
+      await cdp.waitFor(seatOf);
+      // The demo's @ios, on alice-desktop: it stays there, so that only the moment without tells.
+      const [line, seat] = (await cdp.eval<string>(seatOf)).split(":");
+      assert.deepEqual([line, seat], ["my-fleet", "ios"]);
+      await cdp.eval(`(() => {
+        const box = document.querySelector(".fy-composer textarea");
+        box.value = "the first one";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        // Both in one go: no draw between them.
+        window.__push(${JSON.stringify({ type: "gone", line, seat })});
+        window.__push(${JSON.stringify({ type: "status", line, status: { seat, state: "idle", user: "alice", session_id: "new", device_name: "alice-desktop" } })});
+      })()`);
+      await cdp.waitFor(
+        '/has this name/.test(document.querySelector(".fy-other-seat")?.textContent ?? "")',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".fy-composer textarea").value'),
+        "the first one",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }
@@ -1378,6 +2797,1543 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if in a window of some width a button of the page's head, or its status, lies under
+  // something or outside, or the head lies over what the views have at their top (#713).
+  it("a narrow window: all of the page's head in reach, nothing under it", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
+      for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const check = (e, name) => {
+            const b = e.getBoundingClientRect();
+            if (b.width === 0) return;
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (b.left < 0 || b.right > innerWidth + 0.5) out.push(name + " outside");
+            else if (at === null || (at !== e && !e.contains(at))) out.push(name + " covered");
+          };
+          for (const e of document.querySelectorAll("header.top button, header.top #status")) {
+            check(e, e.id || e.dataset.view);
+          }
+          const status = document.getElementById("status");
+          if (status.scrollHeight > status.clientHeight + 1) out.push("status on several lines");
+          const head = Math.max(...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom));
+          const under = document.querySelector(".canvas-controls").getBoundingClientRect().top;
+          if (under < head) out.push("the board's controls under the head");
+          // What comes over the page at a place of its own, below the head.
+          for (const id of ["now-receipt", "history-popover", "notify-popover", "bg-popover", "live-nudge-bar"]) {
+            const e = document.getElementById(id);
+            const was = e.hidden;
+            e.hidden = false;
+            // Where it comes to rest: some of them drop in from above.
+            if (parseFloat(getComputedStyle(e).top) < head) out.push(id + " over the head");
+            e.hidden = was;
+          }
+          const was = [status.className, status.textContent];
+          [status.className, status.textContent] = ["conn off", "reconnecting"];
+          check(status, "status, not connected,");
+          if (parseFloat(getComputedStyle(status).fontSize) === 0) out.push("no word for not connected");
+          [status.className, status.textContent] = was;
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if `.triage-dock` lies over `.canvas-float-tr` (lens switch, seat counts, or board
+  // controls) or either cannot be seen and clicked at narrower widths (#770).
+  it("a narrower window: the triage bar and the board's buttons stay clear of each other (#770)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        '!document.getElementById("triage-dock").hidden && document.querySelectorAll("#canvas-meta .cm-pill").length >= 3',
+      );
+
+      for (const width of [1470, 1100, 1020, 900, 850, 800, 640, 480, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const pill = document.querySelector("#triage-dock .triage-pill");
+          const floatTr = document.querySelector(".canvas-float-tr");
+          if (!pill || !floatTr) return ["missing triage-pill or canvas-float-tr"];
+          const pb = pill.getBoundingClientRect();
+          const fb = floatTr.getBoundingClientRect();
+          const overlaps =
+            pb.left < fb.right - 0.5 &&
+            pb.right > fb.left + 0.5 &&
+            pb.top < fb.bottom - 0.5 &&
+            pb.bottom > fb.top + 0.5;
+          if (overlaps) out.push("triage-pill overlaps canvas-float-tr");
+
+          const checkReachable = (e, name) => {
+            if (!e || e.hidden) return;
+            const b = e.getBoundingClientRect();
+            if (b.width === 0 || b.height === 0) return;
+            if (b.left < -0.5 || b.right > innerWidth + 0.5) {
+              out.push(name + " outside viewport");
+              return;
+            }
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (at === null || (at !== e && !e.contains(at))) {
+              out.push(name + " covered");
+            }
+          };
+
+          checkReachable(pill, "triage-pill");
+          for (const e of document.querySelectorAll(
+            ".canvas-float-tr button:not([hidden]), #canvas-meta .cm-pill",
+          )) {
+            checkReachable(e, e.id || e.textContent?.trim() || "float-tr-item");
+          }
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+
+      // Actually click both `.triage-pill` and `#lens-perm-btn` / `#lens-flow-btn` at 850 px and 480 px
+      for (const width of [850, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        await cdp.clickReal("#lens-perm-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-perm-btn").classList.contains("is-on") && !document.getElementById("perm-inspector").hidden',
+        );
+        await cdp.clickReal("#lens-flow-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+        // Board controls remain clickable while `.triage-stack` is expanded and clicking outside dismisses it
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          'document.getElementById("ctrl-active-only").classList.contains("is-on") && !document.getElementById("ctrl-clear-focus").hidden && document.querySelector("#triage-dock .triage-stack") === null',
+        );
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          '!document.getElementById("ctrl-active-only").classList.contains("is-on") && document.getElementById("ctrl-clear-focus").hidden',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      }
+
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows visible hover tooltips on top and bottom icon buttons and dismisses Needs you / For you on outside clicks and Escape", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+
+      // 1. Hover topbar icon button (`#quiet-toggle-btn`) and move onto its child `<svg>`:
+      //    `#ui-tooltip` becomes genuinely opaque (`opacity > 0.9`, `.is-visible`) and stays visible.
+      const quietPts = await cdp.eval<{
+        edge: { x: number; y: number };
+        center: { x: number; y: number };
+      }>(`(() => {
+        const btn = document.getElementById("quiet-toggle-btn");
+        const r = btn.getBoundingClientRect();
+        return {
+          edge: { x: r.left + 2, y: r.top + r.height / 2 },
+          center: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.edge });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.center });
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && document.getElementById("ui-tooltip").classList.contains("is-visible") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const topTip = await cdp.eval<{ text: string; above: boolean }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        return { text: tip.textContent ?? "", above: tip.classList.contains("is-above") };
+      })()`);
+      assert.equal(topTip.text, "Quiet mode (P0 alerts only)");
+      assert.equal(topTip.above, false);
+
+      // 2. Hover canvas zoom button (`#zoom-fit-btn`) and bottom-edge timeline toggle (`#tl-toggle-size`):
+      //    bottom-edge control flips above (`.is-above`) within viewport bounds.
+      const zoomPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const btn = document.getElementById("zoom-fit-btn");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: zoomPt.x, y: zoomPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Fit to viewport (F)" && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+
+      const tlPt = await cdp.eval<{ x: number; y: number; top: number }>(`(() => {
+        const btn = document.getElementById("tl-toggle-size");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tlPt.x, y: tlPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Expand timeline" && document.getElementById("ui-tooltip").classList.contains("is-above") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const bottomTip = await cdp.eval<{ bottom: number; right: number; vw: number }>(`(() => {
+        const r = document.getElementById("ui-tooltip").getBoundingClientRect();
+        return { bottom: r.bottom, right: r.right, vw: window.innerWidth };
+      })()`);
+      assert.ok(
+        bottomTip.bottom <= tlPt.top,
+        `expected bottom-edge tooltip above button (${bottomTip.bottom} <= ${tlPt.top})`,
+      );
+      assert.ok(bottomTip.right <= bottomTip.vw, "tooltip must stay within right viewport edge");
+
+      // Move pointer onto blank canvas: hides tooltip and restores `title` attribute.
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await cdp.waitFor('document.getElementById("ui-tooltip").hidden');
+      assert.equal(
+        await cdp.eval<string>(
+          'document.getElementById("tl-toggle-size")?.getAttribute("title") ?? ""',
+        ),
+        "Expand timeline",
+      );
+
+      // 3. Open For you via `#for-you-pill`, toggle closed cleanly via `#for-you-pill` (no double-toggle)
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 4. Re-open, type a reply draft, click empty canvas -> panel collapses; re-open -> draft preserved!
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor(
+        'document.querySelector("#triage-dock .triage-stack") !== null && document.querySelector("#for-you-sec .fy-card button.fy-reply-btn") !== null',
+      );
+      await cdp.click("#for-you-sec .fy-card button.fy-reply-btn");
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec textarea.fy-compose-input") !== null',
+      );
+      await cdp.eval(`(() => {
+        const ta = document.querySelector("#for-you-sec textarea.fy-compose-input");
+        ta.value = "Draft kept across outside click";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+
+      // Click empty board canvas area on the right side (clear of cards and `#triage-dock`)
+      const blankPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const vp = document.getElementById("territory-viewport").getBoundingClientRect();
+        return { x: Math.round(vp.right - 24), y: Math.round(vp.top + 140) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...blankPt });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        ...blankPt,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        ...blankPt,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec textarea.fy-compose-input") !== null',
+      );
+      assert.equal(
+        await cdp.eval<string>(
+          'document.querySelector("#for-you-sec textarea.fy-compose-input")?.value ?? ""',
+        ),
+        "Draft kept across outside click",
+      );
+
+      // 5. Opening a secondary proposal modal from Needs you and clicking its backdrop keeps `.triage-stack` open underneath
+      const hasProposalBtn = await cdp.eval<boolean>(
+        'document.querySelector("#triage-dock .tr-gov-card button") !== null',
+      );
+      if (hasProposalBtn) {
+        await cdp.click("#triage-dock .tr-gov-card button");
+        await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+        await cdp.clickReal("#proposal-backdrop");
+        await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+        assert.equal(
+          await cdp.eval<boolean>('document.querySelector("#triage-dock .triage-stack") !== null'),
+          true,
+          "dismissing secondary proposal modal must keep For you / Needs you open underneath",
+        );
+      }
+
+      // 6. Pressing Escape collapses `.triage-stack`
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 7. Clicking a topbar popover (`#notify-toggle-btn`) while For you is open closes `.triage-stack` (mutual exclusion)
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#notify-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("notify-popover").hidden && document.querySelector("#triage-dock .triage-stack") === null',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("keeps stacked ending_lines banners clear of YOU/Sources, avoids CJK title and reply_blocked card overlaps, and keeps 9-line overview exclamation glyphs >= 3x9px", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const extraLines = ["ops-east", "ops-west", "qa-bench", "release-lab"];
+          const RealFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (window.__enableNineLines && typeof init?.body === "string") {
+              try {
+                const req = JSON.parse(init.body);
+                if (req.op === "line.list") {
+                  const res = await RealFetch(input, init);
+                  const json = await res.json();
+                  if (json.ok && Array.isArray(json.result)) {
+                    const more = extraLines.map((ln, idx) => ({
+                      line: ln,
+                      current: false,
+                      title: idx % 2 === 0 ? "Cluster " + (idx + 1) : null,
+                      about: null,
+                    }));
+                    return new Response(
+                      JSON.stringify({ ok: true, result: [...json.result, ...more] }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+                if (extraLines.includes(req.line)) {
+                  if (req.op === "status.get") {
+                    const idx = extraLines.indexOf(req.line);
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: [
+                          {
+                            seat: "lead",
+                            state: "working",
+                            host: "claude-code",
+                            account_label: "claude-work",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.0",
+                          },
+                          {
+                            seat: "gate",
+                            state: "blocked",
+                            waiting_for: "Approve migration",
+                            attention: { kind: "permission" },
+                            host: "codex",
+                            account_label: "codex-pro",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.1",
+                          },
+                          {
+                            seat: "worker",
+                            state: "idle",
+                            host: "antigravity",
+                            device_name: "thinkpad-dev",
+                            instance: "1.2",
+                          },
+                        ],
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "rules.show") {
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: { rules: { star: { hub: "lead" } }, role: "owner" },
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "log.query") {
+                    return new Response(
+                      JSON.stringify({ ok: true, result: { events: [], next: null } }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+              } catch {}
+            }
+            return RealFetch(input, init);
+          };
+
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) =>
+            window.__local.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+              }),
+            );
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+        })();`,
+      });
+
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph .t-operator') !== null && document.querySelector('#territory-graph .t-src') !== null && document.querySelector('#territory-graph [data-seat=\"api\"]') !== null",
+      );
+
+      // Collapse triage stack if expanded so we inspect the resting board HUD + stacked top banners
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      // 1. Push 4 stacked ending_lines banners (2 shown + 1 folded <details>, then expand <details>)
+      //    and verify neither #ending-lines nor top HUD bars cover YOU or Sources.
+      const nowMs = Date.now();
+      const fourEnding = ["alpha-old", "beta-old", "gamma-old", "delta-old"].map((ln, idx) => ({
+        line: ln,
+        by: "studio-box",
+        at: nowMs / 1000,
+        learned_at: nowMs,
+        clears_at: nowMs + (idx + 1) * 3_600_000,
+      }));
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ ending_lines: fourEnding })})`);
+      await cdp.waitFor(
+        '!document.getElementById("ending-lines").hidden && document.querySelector("#ending-lines details > summary") !== null',
+      );
+
+      const checkTopClearance = async (label: string) => {
+        await cdp.waitFor(`(() => {
+          const endEl = document.getElementById("ending-lines");
+          const stage = document.getElementById("canvas-stage");
+          const op = document.querySelector("#territory-graph .t-operator");
+          const src = document.querySelector("#territory-graph .t-src");
+          if (!endEl || !stage || !op || !src) return false;
+          const er = endEl.getBoundingClientRect();
+          const sr = stage.getBoundingClientRect();
+          const obr = op.getBoundingClientRect();
+          const sbr = src.getBoundingClientRect();
+          if (er.bottom > sr.top + 1) return false;
+          if (obr.top < er.bottom + 4 || sbr.top < er.bottom + 4) return false;
+          const opHit = document.elementFromPoint((obr.left + obr.right) / 2, (obr.top + obr.bottom) / 2);
+          const srcHit = document.elementFromPoint((sbr.left + sbr.right) / 2, (sbr.top + sbr.bottom) / 2);
+          return opHit !== null && op.contains(opHit) && srcHit !== null && src.contains(srcHit);
+        })()`);
+        const snap = await cdp.eval<{
+          endingBottom: number;
+          stageTop: number;
+          opTop: number;
+          srcTop: number;
+        }>(`(() => {
+          const er = document.getElementById("ending-lines").getBoundingClientRect();
+          const sr = document.getElementById("canvas-stage").getBoundingClientRect();
+          const obr = document.querySelector("#territory-graph .t-operator").getBoundingClientRect();
+          const sbr = document.querySelector("#territory-graph .t-src").getBoundingClientRect();
+          return { endingBottom: er.bottom, stageTop: sr.top, opTop: obr.top, srcTop: sbr.top };
+        })()`);
+        assert.ok(
+          snap.endingBottom <= snap.stageTop + 1 &&
+            snap.opTop >= snap.endingBottom + 4 &&
+            snap.srcTop >= snap.endingBottom + 4,
+          `${label}: ending_lines must stay clear of canvas stage, YOU, and Sources (${JSON.stringify(snap)})`,
+        );
+      };
+
+      await checkTopClearance("folded 4 ending_lines");
+      await cdp.click("#ending-lines details > summary");
+      await checkTopClearance("expanded 4 ending_lines");
+      await cdp.eval("window.__pushLocal({ ending_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 2 & 3. Push wide CJK seat.describe titles + reply_blocked variants (with and without context %)
+      //        onto team-line seats and verify zero bounding-box overlaps inside the rendered cards.
+      await cdp.eval(`(() => {
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "pm",
+            state: "working",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.0",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0\\u603b\\u63a7\\u8c03\\u5ea6\\u4e2d\\u5fc3",
+            title_by: "person",
+            signals: {
+              context: { state: "known", used_percent: 78 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "api",
+            state: "working",
+            host: "codex",
+            user: "alice",
+            device_name: "mac-studio",
+            instance: "2.1",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "collaborators",
+            signals: {
+              context: { state: "known", used_percent: 84 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "spec",
+            state: "idle",
+            host: "codex",
+            user: "alice",
+            instance: "1.2",
+            title: "\\u793e\\u533a\\u8fd0\\u8425\\u4e0e\\u591a\\u8bed\\u8a00\\u8d28\\u68c0\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "declared",
+          },
+        });
+      })()`);
+
+      await cdp.waitFor(
+        '(document.querySelector(\'#territory-graph [data-seat="spec"]\')?.getAttribute("data-reply-blocked") ?? "") === "declared"',
+      );
+
+      const cardIssues = await cdp.eval<string[]>(`(() => {
+        const overlaps = (a, b, pad = 0.5) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - pad && a.right > b.left + pad &&
+          a.top < b.bottom - pad && a.bottom > b.top + pad;
+        const issues = [];
+        for (const seat of ["pm", "api", "spec"]) {
+          const card = document.querySelector('#territory-graph [data-seat="' + seat + '"]');
+          if (!card) {
+            issues.push(seat + ": missing card");
+            continue;
+          }
+          const nameEl = card.querySelector(".t-node-name");
+          const hostIc = card.querySelector(".t-node-ic");
+          const starIc = card.querySelector(".t-primary-star");
+          if (!nameEl || !hostIc) {
+            issues.push(seat + ": missing title or host icon");
+            continue;
+          }
+          const nr = nameEl.getBoundingClientRect();
+          const ir = hostIc.getBoundingClientRect();
+          if (nr.right > ir.left - 2) {
+            issues.push(seat + ": CJK title overlaps/crowds host icon (title.right=" + nr.right.toFixed(1) + ", icon.left=" + ir.left.toFixed(1) + ")");
+          }
+          if (starIc) {
+            const sr = starIc.getBoundingClientRect();
+            if (nr.right > sr.left - 2) {
+              issues.push(seat + ": CJK title overlaps primary star (title.right=" + nr.right.toFixed(1) + ", star.left=" + sr.left.toFixed(1) + ")");
+            }
+          }
+
+          const parts = [];
+          for (const txt of card.querySelectorAll(":scope > text")) {
+            parts.push({ label: "text(" + (txt.textContent ?? "").trim() + ")", r: txt.getBoundingClientRect() });
+          }
+          const pillRect = card.querySelector(".t-reply-pill rect");
+          if (pillRect) {
+            parts.push({ label: "reply-pill", r: pillRect.getBoundingClientRect() });
+          }
+          for (let i = 0; i < parts.length; i++) {
+            for (let j = i + 1; j < parts.length; j++) {
+              if (overlaps(parts[i].r, parts[j].r, 0.5)) {
+                issues.push(seat + ": " + parts[i].label + " overlaps " + parts[j].label);
+              }
+            }
+          }
+        }
+        return issues;
+      })()`);
+      assert.deepEqual(cardIssues, [], `Seat card overlap issues: ${cardIssues.join("; ")}`);
+
+      // 4. Enable 9 lines with blocked seats & shared resources, switch to All-Lines Overview,
+      //    and verify every exclamation glyph renders >= 3.4px wide and >= 9.5px tall.
+      await cdp.eval(`(() => {
+        window.__enableNineLines = true;
+        window.__pushBoard({ type: "lines" });
+      })()`);
+      await cdp.waitFor('(document.getElementById("line-select")?.options.length ?? 0) >= 9');
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 9',
+      );
+
+      const nineLineCheck = await cdp.eval<{
+        islandCount: number;
+        exclamationCount: number;
+        issues: string[];
+      }>(`(() => {
+        const svg = document.querySelector("#cosmos-stage svg");
+        const islands = svg ? svg.querySelectorAll("[data-const-line]") : [];
+        const exEls = svg ? svg.querySelectorAll('[data-seat-shape="exclamation"]') : [];
+        const issues = [];
+        for (const ex of exEls) {
+          const r = ex.getBoundingClientRect();
+          if (r.width < 3.2 || r.height < 9.2) {
+            const ln = ex.closest("[data-const-line]")?.getAttribute("data-const-line") ?? "?";
+            issues.push(ln + ": exclamation too small (" + r.width.toFixed(1) + "x" + r.height.toFixed(1) + "px)");
+          }
+          if (ex.querySelectorAll("circle").length > 0) {
+            issues.push("exclamation contains forbidden <circle>");
+          }
+        }
+        return { islandCount: islands.length, exclamationCount: exEls.length, issues };
+      })()`);
+      assert.ok(
+        nineLineCheck.islandCount >= 9,
+        `expected >= 9 lines, got ${nineLineCheck.islandCount}`,
+      );
+      assert.ok(
+        nineLineCheck.exclamationCount >= 5,
+        `expected >= 5 blocked exclamation badges across 9 lines, got ${nineLineCheck.exclamationCount}`,
+      );
+      assert.deepEqual(
+        nineLineCheck.issues,
+        [],
+        `9-line overview exclamation issues: ${nineLineCheck.issues.join("; ")}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
+  // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
+  // zoomed themselves (#739).
+  it("the board is fitted again when the timeline changes height, unless moved or zoomed (#739)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 813,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-node").length >= 3 && document.getElementById("timeline-dock") !== null',
+      );
+
+      const waitTimelineSettled = async (expanded: boolean) => {
+        await cdp.waitFor(
+          `(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            if (!dock || !btn) return false;
+            if (dock.classList.contains("is-expanded") !== ${expanded}) return false;
+            const b = btn.getBoundingClientRect();
+            if (b.width <= 0 || b.height <= 0) return false;
+            const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            return hit !== null && (hit === btn || btn.contains(hit));
+          })()`,
+        );
+        const snap = () =>
+          cdp.eval<{ top: number; height: number; transform: string }>(`(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            const world = document.getElementById("territory-world");
+            return {
+              top: Math.round((btn?.getBoundingClientRect().top ?? 0) * 10),
+              height: Math.round((dock?.getBoundingClientRect().height ?? 0) * 10),
+              transform: world?.style.transform ?? "",
+            };
+          })()`);
+        let prev = await snap();
+        let stableCount = 0;
+        for (let i = 0; i < 30 && stableCount < 2; i += 1) {
+          await new Promise((r) => setTimeout(r, 80));
+          const cur = await snap();
+          if (
+            cur.top === prev.top &&
+            cur.height === prev.height &&
+            cur.transform === prev.transform
+          ) {
+            stableCount += 1;
+          } else {
+            stableCount = 0;
+          }
+          prev = cur;
+        }
+      };
+
+      await waitTimelineSettled(false);
+
+      // 1. Person has not moved or zoomed the board: clicking "Taller" re-fits so "YOU" stays clear of the top buttons.
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(true);
+      await cdp.waitFor(
+        `(() => {
+          const op = document.querySelector("#territory-graph .t-operator");
+          const bar = document.querySelector(".canvas-float-tr");
+          const head = document.querySelector("header.top");
+          if (!op || !bar || !head) return false;
+          const ob = op.getBoundingClientRect();
+          const topClear = Math.max(bar.getBoundingClientRect().bottom, head.getBoundingClientRect().bottom);
+          if (ob.top < topClear) return false;
+          const hit = document.elementFromPoint((ob.left + ob.right) / 2, (ob.top + ob.bottom) / 2);
+          return hit !== null && (hit === op || op.contains(hit));
+        })()`,
+      );
+      const afterTallerTransform = await cdp.eval<string>(
+        'document.getElementById("territory-world").style.transform',
+      );
+      assert.notEqual(
+        afterTallerTransform,
+        "translate(0px, 0px) scale(1.000)",
+        "board should re-fit when timeline becomes taller",
+      );
+
+      // Clicking "Shorter" back to normal height re-fits automatically as well.
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(false);
+      assert.notEqual(
+        await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
+        afterTallerTransform,
+        "board should re-fit again when timeline returns to normal height",
+      );
+
+      // 2. Person zooms and pans the board themselves: changing timeline height leaves their camera untouched.
+      await cdp.clickReal("#zoom-in-btn");
+      await new Promise((r) => setTimeout(r, 260));
+      const panPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const vp = document.getElementById("territory-viewport").getBoundingClientRect();
+        return { x: Math.round(vp.left + vp.width - 36), y: Math.round(vp.top + vp.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: panPt.x,
+        y: panPt.y,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: panPt.x,
+        y: panPt.y,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: panPt.x - 48,
+        y: panPt.y + 32,
+        buttons: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: panPt.x - 48,
+        y: panPt.y + 32,
+        button: "left",
+        clickCount: 1,
+      });
+      const userTransform = await cdp.eval<string>(
+        'document.getElementById("territory-world").style.transform',
+      );
+
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(true);
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
+        userTransform,
+        "timeline resize must not override a board panned or zoomed by the person",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("caches board SVG across unrelated triage toggles, drags seat cards in place without rebuilding SVG, and uses compositor tooltip transforms", async () => {
+    // Waits until all 24 `my-fleet` `msg.get` envelopes (pumped at MSG_FETCH_CONCURRENCY = 4 -> 16
+    // `.t-flow` paths), `log.query` (57 rows), `primary.list` (2 stars), and `#account-rail` have
+    // finished backfilling and `#territory-graph` has been quiescent across 160ms + 2 rAFs.
+    const settleMyFleetAndObserve = async (session: CdpSession) => {
+      await session.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await session.chooseLine("my-fleet");
+      await session.waitFor(
+        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 16 && document.querySelectorAll("#territory-graph .t-primary-star").length >= 2 && document.querySelectorAll("#log > *").length >= 50 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+      );
+      await session.eval(`new Promise((resolve) => {
+        const host = document.getElementById("territory-graph");
+        let timer = 0;
+        const finish = () => {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        };
+        const reset = () => {
+          clearTimeout(timer);
+          timer = setTimeout(finish, 160);
+        };
+        const obs = new MutationObserver((muts) => {
+          if (muts.some((m) => m.type === "childList" && m.addedNodes.length > 0)) reset();
+        });
+        obs.observe(host, { childList: true });
+        reset();
+      })`);
+      await session.eval(`(() => {
+        const host = document.getElementById("territory-graph");
+        const snapDom = () => [
+          "nodes=" + (host?.querySelectorAll(".t-node").length ?? 0),
+          "flows=" + (host?.querySelectorAll(".t-flow").length ?? 0),
+          "stars=" + (host?.querySelectorAll(".t-primary-star").length ?? 0),
+          "pills=" + (host?.querySelectorAll(".t-reply-pill").length ?? 0),
+        ].join(",");
+        window.__perfSvgReplaces = 0;
+        window.__perfLastSnap = snapDom();
+        window.__perfSigDiffs = [];
+        const obs = new MutationObserver((muts) => {
+          for (const m of muts) {
+            if (m.type === "childList" && m.addedNodes.length > 0) {
+              window.__perfSvgReplaces += 1;
+              const nextSnap = snapDom();
+              window.__perfSigDiffs.push(window.__perfLastSnap + " -> " + nextSnap);
+              window.__perfLastSnap = nextSnap;
+            }
+          }
+        });
+        obs.observe(host, { childList: true });
+      })()`);
+    };
+
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await settleMyFleetAndObserve(cdp);
+
+      // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds) across 3 fresh page loads
+      for (let extraTab = 0; extraTab < 2; extraTab += 1) {
+        const extra = await openPage(`http://127.0.0.1:${demoPort}/`);
+        try {
+          await settleMyFleetAndObserve(extra.cdp);
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+          const extraState = await extra.cdp.eval<{ count: number; diffs: string[] }>(
+            "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+          );
+          assert.equal(
+            extraState.count,
+            0,
+            `fresh tab ${extraTab + 1}: opening and closing #triage-dock must not rebuild #territory-graph SVG (${extraState.diffs.join(" || ")})`,
+          );
+        } finally {
+          await closePage(extra.cdp, extra.targetId);
+        }
+      }
+
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const mainState = await cdp.eval<{ count: number; diffs: string[] }>(
+        "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+      );
+      assert.equal(
+        mainState.count,
+        0,
+        `opening and closing #triage-dock must not rebuild #territory-graph SVG (${mainState.diffs.join(" || ")})`,
+      );
+
+      // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board
+      const cardPt = await cdp.eval<{ seat: string; x: number; y: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
+          document.querySelector("#territory-graph .t-node[data-seat]:not(.is-hub)");
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          seat: n.getAttribute("data-seat") ?? "",
+          x: Math.round(r.left + r.width * 0.45),
+          y: Math.round(r.top + r.height * 0.5),
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPt.x, y: cardPt.y });
+      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      const compositorCheck = await cdp.eval<{
+        tipTransform: string;
+        nodeFilter: string;
+        hdrBackdrop: string;
+      }>(`(() => {
+        const tip = document.getElementById("canvas-tooltip");
+        const box = document.querySelector("#territory-graph .t-node-box");
+        const hdr = document.querySelector(".top-left");
+        return {
+          tipTransform: tip?.style.transform ?? "",
+          nodeFilter: box ? getComputedStyle(box).filter : "",
+          hdrBackdrop: hdr ? (getComputedStyle(hdr).backdropFilter || getComputedStyle(hdr).webkitBackdropFilter || "none") : "none",
+        };
+      })()`);
+      assert.ok(
+        compositorCheck.tipTransform.startsWith("translate3d("),
+        `expected translate3d on #canvas-tooltip, got ${compositorCheck.tipTransform}`,
+      );
+      assert.equal(
+        compositorCheck.nodeFilter,
+        "none",
+        "board seat cards must not apply SVG drop-shadow filter",
+      );
+      assert.equal(
+        compositorCheck.hdrBackdrop,
+        "none",
+        "persistent top bar over board must not apply backdrop-filter blur",
+      );
+
+      // 3. Dragging a seat card across multiple frames mutates <g transform> with 0 SVG replacements during move
+      await cdp.eval("window.__perfSvgReplaces = 0");
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: cardPt.x,
+        y: cardPt.y,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: cardPt.x + i * 7,
+          y: cardPt.y + i * 4,
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await cdp.waitFor(
+        `Boolean(document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]')?.getAttribute("transform")?.startsWith("translate("))`,
+      );
+      assert.equal(
+        await cdp.eval<number>("window.__perfSvgReplaces"),
+        0,
+        "dragging a seat card must update transforms in place with zero SVG replacements during move",
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: cardPt.x + 56,
+        y: cardPt.y + 32,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+      await cdp.waitFor('!document.getElementById("ctrl-reset-pos").hidden');
+      const afterRect = await cdp.eval<{ dx: number; dy: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]');
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          dx: Math.round(r.left + r.width * 0.45) - ${cardPt.x},
+          dy: Math.round(r.top + r.height * 0.5) - ${cardPt.y},
+        };
+      })()`);
+      assert.ok(Math.abs(afterRect.dx - 56) <= 10 && Math.abs(afterRect.dy - 32) <= 10);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("hosts by what they declare, Codex sandbox/quota/transcript, and reply_blocked before sending (#704)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // 1. Switch to my-fleet and inspect Codex seat @build: icon/name, sandbox pill, quota windows,
+      //    read-only transcript, and no Enter button when attach_command is null.
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="build"]\') !== null && !document.getElementById("account-rail").hidden',
+      );
+      const codexRailText = await cdp.eval<string>(
+        'document.getElementById("account-rail")?.textContent ?? ""',
+      );
+      assert.ok(
+        codexRailText.includes("46%"),
+        `expected Codex quota on account rail: ${codexRailText}`,
+      );
+
+      // Open @build via Quick Jump (⌘K) and verify Codex has no Enter button in the palette or drawer,
+      // displays Sandbox: workspace-write, and streams its read-only transcript.
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "build";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("pal-results")?.textContent ?? "").includes("@build")',
+      );
+      const palRowButtons = await cdp.eval<string[]>(`(() => {
+        const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
+          (r.textContent ?? "").includes("@build"),
+        );
+        return row ? Array.from(row.querySelectorAll("button")).map((b) => (b.textContent ?? "").trim()) : [];
+      })()`);
+      assert.equal(
+        palRowButtons.includes("Enter"),
+        false,
+        `Codex without attach_command must not show Enter in palette: ${JSON.stringify(palRowButtons)}`,
+      );
+      await cdp.eval(`(() => {
+        const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
+          (r.textContent ?? "").includes("@build"),
+        );
+        row?.querySelector("button")?.click();
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("build")',
+      );
+      const buildDrawer = await cdp.eval<{
+        sub: string;
+        sandbox: string | null;
+        hasEnter: boolean;
+        txTabHidden: boolean;
+      }>(`(() => ({
+        sub: document.getElementById("drawer-seat-sub")?.textContent ?? "",
+        sandbox: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+        hasEnter: Array.from(document.querySelectorAll("#drawer-actions button")).some((b) =>
+          (b.textContent ?? "").includes("Enter"),
+        ),
+        txTabHidden: Boolean(document.getElementById("drawer-tab-transcript")?.hidden),
+      }))()`);
+      assert.ok(buildDrawer.sub.includes("codex"), `expected codex host label: ${buildDrawer.sub}`);
+      assert.equal(buildDrawer.sandbox, "Sandbox: workspace-write");
+      assert.equal(buildDrawer.hasEnter, false);
+      assert.equal(buildDrawer.txTabHidden, false);
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.getElementById("drawer-tx-list")?.textContent ?? "").includes("Built packages/local cleanly")',
+      );
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 2. Switch to team-line: @api (Codex, reply_blocked: "collaborators") warns directly on its
+      //    board card AND in its seat drawer composer BEFORE writing a message.
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "team-line";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="api"][data-reply-blocked="collaborators"]\') !== null',
+      );
+      const boardCardText = await cdp.eval<string>(
+        'document.querySelector(\'#territory-graph [data-seat="api"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        boardCardText.includes("No reply") || boardCardText.includes("Receives only"),
+        `expected reply_blocked indicator on board card: ${boardCardText}`,
+      );
+
+      await cdp.eval(`(() => {
+        const node = document.querySelector('#territory-graph [data-seat="api"]');
+        const r = node.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: cx, clientY: cy }));
+        window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: cx, clientY: cy }));
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
+      );
+      const apiReplyBlocked = await cdp.eval<{
+        sandbox: string | null;
+        healthWarn: string;
+        composeWarnHidden: boolean;
+        composeWarn: string;
+      }>(`(() => ({
+        sandbox: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+        healthWarn: document.querySelector("#drawer-health-sec .drawer-reply-blocked")?.textContent ?? "",
+        composeWarnHidden: Boolean(document.getElementById("drawer-compose-warn")?.hidden),
+        composeWarn: document.getElementById("drawer-compose-warn")?.textContent ?? "",
+      }))()`);
+      assert.equal(apiReplyBlocked.sandbox, "Sandbox: read-only");
+      assert.equal(apiReplyBlocked.composeWarnHidden, false);
+      assert.ok(apiReplyBlocked.composeWarn.includes("other people take part in its line"));
+      assert.ok(apiReplyBlocked.composeWarn.includes('start.options.batolin_socket to "allow"'));
+      assert.ok(apiReplyBlocked.healthWarn.includes("Receives only"));
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 3. Declaring a Codex seat from the page offers Codex + model and clearly states on both
+      //    form and confirmation that Codex has no per-action confirmation mode.
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "codex";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-model") !== null');
+      const formCheck = await cdp.eval<{ text: string; modelVal: string }>(`(() => ({
+        text: document.getElementById("seat-form-sheet")?.textContent ?? "",
+        modelVal: document.getElementById("sf-model")?.value ?? "",
+      }))()`);
+      assert.ok(formCheck.text.includes("Codex runs only in a git repository."));
+      assert.ok(formCheck.text.includes("no mode that asks you each time"));
+      assert.equal(formCheck.modelVal, "gpt-5-codex");
+
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "codex-audit";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const modeSel = document.getElementById("sf-permission-mode");
+        modeSel.value = "read-only";
+        modeSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes(
+          'This host has no mode that asks you each time; commands allowed in "read-only" run without asking.',
+        ),
+        `expected no-ask warning on Codex confirmation screen: ${confirmText}`,
+      );
+      await cdp.click("#seat-form-sheet .prop-head button.ic-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("collapses no-transcript hosts (OpenCode) to a clean single-column drawer without right-pane void, shows Mode: read-only, and restores split layout on transcript hosts", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // Add an OpenCode seat via the Add Seat dialog on `default`
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "default";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null",
+      );
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "opencode";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-host").value === "opencode"');
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "oc-bench";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("oc-bench")',
+      );
+
+      const ocLayout = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        splitWidth: number;
+        overviewWidth: number;
+        modePill: string | null;
+        noTxNote: string;
+        detailText: string;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const split = drawer.querySelector(".drawer-split");
+        const overview = document.getElementById("drawer-overview-pane");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          splitWidth: Math.round(split.getBoundingClientRect().width),
+          overviewWidth: Math.round(overview.getBoundingClientRect().width),
+          modePill: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+          noTxNote: note && !note.hidden ? (note.textContent ?? "") : "",
+          detailText: document.getElementById("drawer-detail")?.textContent ?? "",
+        };
+      })()`);
+
+      assert.equal(ocLayout.noTxClass, true, "drawer collapses into .is-no-transcript mode");
+      assert.equal(ocLayout.tabsHidden, true, "single-tab bar hidden when transcript unsupported");
+      assert.equal(ocLayout.txPaneHidden, true);
+      assert.ok(
+        ocLayout.drawerWidth <= 580,
+        `expected compact single-column drawer width <= 580px, got ${ocLayout.drawerWidth}`,
+      );
+      assert.ok(
+        Math.abs(ocLayout.overviewWidth - ocLayout.splitWidth) <= 4,
+        `overview pane must fill full inner split width with zero empty right column (overview=${ocLayout.overviewWidth}, split=${ocLayout.splitWidth})`,
+      );
+      assert.equal(
+        ocLayout.modePill,
+        "Mode: read-only",
+        "OpenCode read-only must display 'Mode: read-only', never 'Sandbox: read-only'",
+      );
+      assert.ok(
+        ocLayout.noTxNote.includes("does not provide a live session transcript"),
+        `expected concise no-transcript explanation, got: ${ocLayout.noTxNote}`,
+      );
+      assert.ok(
+        ocLayout.detailText.includes("permission moderead-only") &&
+          !ocLayout.detailText.includes("sandboxread-only"),
+        `expected 'permission mode' in state object fields: ${ocLayout.detailText}`,
+      );
+
+      // Clean up temporary OpenCode seat and verify opening `@alpha` restores full 2-column split drawer
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
+      await cdp.clickReal('#territory-graph [data-seat="alpha"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+      );
+      const restored = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        noteHidden: boolean;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          noteHidden: note === null || note.hidden,
+        };
+      })()`);
+      assert.equal(restored.noTxClass, false);
+      assert.equal(restored.tabsHidden, false);
+      assert.equal(restored.txPaneHidden, false);
+      assert.ok(
+        restored.drawerWidth >= 850,
+        `expected restored 2-column width >= 850, got ${restored.drawerWidth}`,
+      );
+      assert.equal(restored.noteHidden, true);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("renders full-width #cmd-palette search and aligned rows without stale warning/disabled button, and navigates seats and lines with ArrowDown/Up + Enter", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 3',
+      );
+
+      const geom = await cdp.eval<{
+        inputWidth: number;
+        paletteWidth: number;
+        hasDisabledSend: boolean;
+        noteHidden: boolean;
+        noteText: string;
+        rowCount: number;
+        minRowWidth: number;
+        enterRightSpread: number;
+        enterLabels: string[];
+        firstActive: boolean;
+      }>(`(() => {
+        const pal = document.getElementById("cmd-palette");
+        const inp = document.getElementById("now-text");
+        const noteRow = document.getElementById("now-note-row");
+        const note = document.getElementById("now-note");
+        const rows = Array.from(document.querySelectorAll("#pal-results .pal-res-row"));
+        const enters = Array.from(document.querySelectorAll("#pal-results .pal-row-enter"));
+        const enterRights = enters.map((b) => Math.round(b.getBoundingClientRect().right));
+        const enterRightSpread =
+          enterRights.length > 1 ? Math.max(...enterRights) - Math.min(...enterRights) : 0;
+        return {
+          inputWidth: Math.round(inp.getBoundingClientRect().width),
+          paletteWidth: Math.round(pal.getBoundingClientRect().width),
+          hasDisabledSend: document.getElementById("now-send") !== null,
+          noteHidden: Boolean(noteRow?.hidden),
+          noteText: (note?.textContent ?? "").trim(),
+          rowCount: rows.length,
+          minRowWidth: Math.min(...rows.map((r) => Math.round(r.getBoundingClientRect().width))),
+          enterRightSpread,
+          enterLabels: enters.map((b) => (b.textContent ?? "").trim()),
+          firstActive: rows[0]?.classList.contains("is-active") === true,
+        };
+      })()`);
+
+      assert.ok(
+        geom.inputWidth >= geom.paletteWidth - 110,
+        `search input must span full palette width (input=${geom.inputWidth}, palette=${geom.paletteWidth})`,
+      );
+      assert.equal(geom.hasDisabledSend, false, "stale disabled #now-send button must be removed");
+      assert.equal(geom.noteHidden, true, "note row stays hidden without permanent warning text");
+      assert.equal(geom.noteText, "");
+      assert.ok(
+        geom.minRowWidth >= geom.paletteWidth - 40,
+        `every result row must span full width (minRow=${geom.minRowWidth}, palette=${geom.paletteWidth})`,
+      );
+      assert.ok(
+        geom.enterRightSpread <= 2,
+        `Enter session buttons must align cleanly along right edge (spread=${geom.enterRightSpread}px)`,
+      );
+      for (const lbl of geom.enterLabels) {
+        assert.equal(lbl, "Enter session");
+      }
+      assert.equal(geom.firstActive, true, "first palette row starts active for keyboard Enter");
+
+      // ArrowDown / ArrowUp moves active selection cleanly
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.focus();
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'Number(document.querySelector("#pal-results .pal-res-row.is-active")?.getAttribute("data-pal-idx") ?? -1)',
+        ),
+        1,
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'Number(document.querySelector("#pal-results .pal-res-row.is-active")?.getAttribute("data-pal-idx") ?? -1)',
+        ),
+        0,
+      );
+
+      // Search a line name (`solo-desk`), move to the Lines row, press Enter -> switches line!
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "solo-desk";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector("#pal-results .pal-res-row.is-line") !== null');
+      await cdp.eval(`(() => {
+        const lineRow = document.querySelector("#pal-results .pal-res-row.is-line");
+        const targetIdx = Number(lineRow.getAttribute("data-pal-idx"));
+        const inp = document.getElementById("now-text");
+        for (let i = 0; i < targetIdx; i += 1) {
+          inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+        }
+        document.getElementById("now-composer").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && document.getElementById("line-select").value === "solo-desk"',
+      );
+
+      // Search a seat on another line (`orch`) and submit -> switches line and opens Seat Drawer;
+      // also verify when viewing `solo-desk` while default line differs (`my-fleet`), only one line
+      // carries `current`, the viewed line carries `viewing`, and the default-line button names the line.
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      const diffCheck = await cdp.eval<{
+        curBadges: string[];
+        viewBadges: string[];
+        useBtnText: string;
+        useBtnDisabled: boolean;
+        useBtnTitle: string;
+        enterTitles: string[];
+      }>(`(() => {
+        const lineRows = Array.from(document.querySelectorAll("#pal-results .pal-res-row.is-line"));
+        const curBadges = lineRows
+          .filter((r) => r.querySelector(".pal-cur-badge") !== null)
+          .map((r) => (r.querySelector(".pal-row-title")?.textContent ?? "").trim());
+        const viewBadges = lineRows
+          .filter((r) => r.querySelector(".pal-view-badge") !== null)
+          .map((r) => (r.querySelector(".pal-row-title")?.textContent ?? "").trim());
+        const useBtn = document.getElementById("pal-use-line-btn");
+        const enterTitles = Array.from(document.querySelectorAll("#pal-results .pal-row-enter")).map(
+          (b) => b.getAttribute("title") ?? "",
+        );
+        return {
+          curBadges,
+          viewBadges,
+          useBtnText: (useBtn?.textContent ?? "").trim(),
+          useBtnDisabled: Boolean(useBtn?.disabled),
+          useBtnTitle: useBtn?.getAttribute("title") ?? "",
+          enterTitles,
+        };
+      })()`);
+      assert.equal(diffCheck.curBadges.length, 1, "strictly one line is marked current");
+      assert.equal(diffCheck.viewBadges.length, 1, "strictly one line is marked viewing");
+      assert.ok(
+        diffCheck.viewBadges[0]?.includes("solo-desk"),
+        `expected solo-desk marked viewing, got ${JSON.stringify(diffCheck.viewBadges)}`,
+      );
+      assert.equal(
+        diffCheck.curBadges[0]?.includes("solo-desk"),
+        false,
+        "solo-desk must not be marked current while another line is default",
+      );
+      assert.equal(diffCheck.useBtnText, "Make solo-desk the default line");
+      assert.equal(diffCheck.useBtnDisabled, false);
+      assert.equal(
+        diffCheck.useBtnTitle,
+        "Commands without a line in your terminal act on this one",
+      );
+      for (const title of diffCheck.enterTitles) {
+        assert.equal(title, "Open host session in terminal");
+      }
+
+      // Click `Make solo-desk the default line` -> updates receipt & disables button, then restore original default line
+      const origDefaultLine = await cdp.eval<string>(
+        `(() => {
+          const opt = Array.from(document.getElementById("line-select").options).find((o) =>
+            (o.textContent ?? "").includes("(current)"),
+          );
+          return opt?.value ?? "default";
+        })()`,
+      );
+      await cdp.click("#pal-use-line-btn");
+      await cdp.waitFor(
+        'document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === "solo-desk is the default line" && (document.getElementById("now-receipt").textContent ?? "").includes("Made solo-desk the default line")',
+      );
+      if (origDefaultLine !== "solo-desk") {
+        await cdp.chooseLine(origDefaultLine);
+        await cdp.waitFor(
+          `!document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === ${JSON.stringify(`Make ${origDefaultLine} the default line`)}`,
+        );
+        await cdp.click("#pal-use-line-btn");
+        await cdp.waitFor(
+          `document.getElementById("pal-use-line-btn").disabled && (document.getElementById("pal-use-line-btn").textContent ?? "").trim() === ${JSON.stringify(`${origDefaultLine} is the default line`)}`,
+        );
+      }
+
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "orch";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '(document.querySelector("#pal-results .pal-res-row.is-active")?.textContent ?? "").includes("@orch")',
+      );
+      await cdp.eval(
+        'document.getElementById("now-composer").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("orch")',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {
@@ -1400,6 +4356,1161 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Signal lab console errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("0057 seat.describe and Change session (session.list / seat.rebind) work end-to-end (#736)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+
+      // 1. Open @frontend drawer, edit Name & Description via seat.describe, and verify @frontend remains paired on the card & drawer
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-describe-edit-btn") !== null && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-describe-edit-btn");
+      await cdp.waitFor('document.getElementById("drawer-describe-title") !== null');
+      await cdp.eval(`(() => {
+        const t = document.getElementById("drawer-describe-title");
+        const a = document.getElementById("drawer-describe-about");
+        t.value = "Web Console";
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+        a.value = "Owns UI components and E2E checks.";
+        a.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("drawer-describe-form").requestSubmit();
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes(\'"Web Console" (@frontend)\') && (document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? "").includes("Web Console")',
+      );
+      const boardCardText = await cdp.eval<string>(
+        'document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        boardCardText.includes("Web Console") && boardCardText.includes("@frontend"),
+        `board card must pair seat name with @frontend (got: ${boardCardText})`,
+      );
+
+      // 2. Click "Change session", review consequences, confirm seat.rebind, and verify session updates while keeping seat name
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.getElementById("sr-review-rebind-btn") !== null',
+      );
+      const disabledCount = await cdp.eval<number>(
+        'document.querySelectorAll("#seat-rebind-sheet .sr-session-row.is-disabled").length',
+      );
+      assert.ok(disabledCount >= 1, "disabled open sessions must be listed with their reason");
+
+      await cdp.click("#sr-review-rebind-btn");
+      await cdp.waitFor('document.getElementById("sr-confirm-rebind-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-rebind-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes("solo-desk:frontend") &&
+          confirmText.includes("queue, name, description, and rules stay unchanged"),
+        `confirmation must show seat address and consequences (got: ${confirmText})`,
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("drawer-detail")?.textContent ?? "").includes("Refactor auth handler")',
+      );
+      const drawerNameAfterRebind = await cdp.eval<string>(
+        'document.getElementById("drawer-seat-name")?.textContent ?? ""',
+      );
+      assert.equal(drawerNameAfterRebind, '"Web Console" (@frontend)');
+
+      // 3. Hub seat (@lead on solo-desk) refuses page rebind and displays copyable terminal command
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="lead"]');
+      await cdp.waitFor(
+        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes("@lead") && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor('document.getElementById("sr-copy-terminal-cmd-btn") !== null');
+      const hubCmdText = await cdp.eval<string>(
+        'document.querySelector("#seat-rebind-sheet .sf-term-cmd")?.textContent ?? ""',
+      );
+      assert.equal(hubCmdText, "batolin seat rebind lead SESSION_ID --line solo-desk");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("0058 line.describe pairs line title with <line> across switcher, header, and overview islands (#736)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        '(document.getElementById("line-picker-label")?.textContent ?? "").includes("solo-desk")',
+      );
+
+      // 1. Open line menu, click "Name & description (solo-desk)…", and verify explicit participant visibility notice
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && document.querySelector(\'#ui-menu [data-value="__describe__"]\') !== null',
+      );
+      await cdp.click('#ui-menu [data-value="__describe__"]');
+      await cdp.waitFor(
+        '!document.getElementById("line-describe-sheet").hidden && document.getElementById("ld-title-input") !== null',
+      );
+      const visText = await cdp.eval<string>(
+        'document.getElementById("line-describe-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        visText.includes("Everyone who takes part in this line sees its name and description."),
+        `editor must warn about participant visibility (got: ${visText})`,
+      );
+
+      // 2. Save line title and description via line.describe and verify switcher + header bar pair title with (solo-desk)
+      await cdp.eval(`(() => {
+        const t = document.getElementById("ld-title-input");
+        const a = document.getElementById("ld-about-input");
+        t.value = "Core Desk";
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+        a.value = "Backend API and release triage.";
+        a.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("ld-form").requestSubmit();
+      })()`);
+      await cdp.waitFor('document.getElementById("line-describe-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("line-picker-label")?.textContent ?? "") === \'"Core Desk" (solo-desk)\'',
+      );
+      await cdp.waitFor('!document.getElementById("line-about-bar").hidden');
+      const aboutBarText = await cdp.eval<string>(
+        'document.getElementById("line-about-bar")?.textContent ?? ""',
+      );
+      assert.ok(
+        aboutBarText.includes('"Core Desk" (solo-desk)') &&
+          aboutBarText.includes("Backend API and release triage."),
+        `header bar must show line title + id + about (got: ${aboutBarText})`,
+      );
+
+      // 3. Switch to All-Lines overview (G) and verify the solo-desk pebble island shows both "Core Desk" and solo-desk
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="solo-desk"]\') !== null',
+      );
+      const islandText = await cdp.eval<string>(
+        'document.querySelector(\'#cosmos-stage [data-const-line="solo-desk"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        islandText.includes("Core Desk") && islandText.includes("solo-desk"),
+        `pebble island must show both line title and fixed line id (got: ${islandText})`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("0059 a message sent to several seats marks each row with 'also to @…' in the timeline and Threads (#837)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"orch\"] .t-node-box') !== null",
+      );
+
+      // Open @orch's drawer, add @ui via "Also to…", and send a shared message.
+      await cdp.clickReal('#territory-graph [data-seat="orch"] .t-node-box');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("orch")',
+      );
+      await cdp.click("#drawer-compose-at");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-ref-popover").hidden && document.querySelector(\'#drawer-ref-popover [data-ref-key="fanout:ui"]\') !== null',
+      );
+      await cdp.click('#drawer-ref-popover [data-ref-key="fanout:ui"]');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Audit release tag together";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor('document.getElementById("drawer-compose-input")?.value === ""');
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 1. Board bottom timeline starts collapsed by default; expanding shows both rows with the shared title and reciprocal "also to @…" notes.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "timeline body should start collapsed by default",
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tl-body .tl-row")).filter((r) => (r.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const tlRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tl-body .tl-row"))
+          .filter((r) => (r.textContent ?? "").includes("Audit release tag together"))
+          .map((r) => (r.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(tlRows.length, 2);
+      assert.ok(
+        tlRows.some((r) => r.includes("@orch") && r.includes("also to @ui")),
+        `expected @orch row with 'also to @ui' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+      assert.ok(
+        tlRows.some((r) => r.includes("@ui") && r.includes("also to @orch")),
+        `expected @ui row with 'also to @orch' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+
+      // Collapsing hides #tl-body cleanly; restoring normal height shows rows again.
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === true');
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
+
+      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const taskRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tasks button.task"))
+          .filter((b) => (b.textContent ?? "").includes("Audit release tag together"))
+          .map((b) => (b.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(taskRows.length, 2);
+      assert.ok(
+        taskRows.some((r) => r.includes("@orch · also to @ui")),
+        `expected '@orch · also to @ui' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+      assert.ok(
+        taskRows.some((r) => r.includes("@ui · also to @orch")),
+        `expected '@ui · also to @orch' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      const overflowCheck = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      })`);
+      assert.ok(
+        overflowCheck.scrollW <= overflowCheck.innerW + 1,
+        `Threads must not overflow horizontally at 420px: ${JSON.stringify(overflowCheck)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows 'Its turn ended, with no answer here.' under an unanswered person message, opens Conversation on click, and hides on late reply_to (#780)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__logs780 = [];
+          const RealWs = window.WebSocket;
+          window.WebSocket = class extends RealWs {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "log.follow") window.__logs780.push({ ws: this, id: m.id });
+                if (typeof m.unfollow === "number") {
+                  window.__logs780 = window.__logs780.filter((x) => x.id !== m.unfollow);
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          const realFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            try {
+              if (typeof init?.body === "string" && window.__lateMsg780) {
+                const req = JSON.parse(init.body);
+                if (req.op === "msg.get" && req.params?.message_id === window.__lateMsg780.id) {
+                  return new Response(
+                    JSON.stringify({ ok: true, result: window.__lateMsg780 }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+              }
+            } catch {}
+            return realFetch(input, init);
+          };
+          window.__pushLateReply780 = (msg) => {
+            window.__lateMsg780 = msg;
+            for (const sub of window.__logs780) {
+              sub.ws.dispatchEvent(new MessageEvent("message", {
+                data: JSON.stringify({
+                  type: "event",
+                  id: sub.id,
+                  event: {
+                    event: "log",
+                    record: {
+                      ts: msg.ts,
+                      type: "accepted",
+                      line: msg.line,
+                      subject: msg.subject,
+                      message_id: msg.id,
+                    },
+                  },
+                }),
+              }));
+            }
+          };
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__logs780.length > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+      const needsBefore = await cdp.eval<string>(
+        'document.getElementById("needs-pill")?.textContent?.trim() ?? ""',
+      );
+
+      // 1. Open @frontend drawer, switch to 480px narrow viewport so Overview and Transcript tabs are exclusive, and send a message.
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("frontend")',
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 480,
+        height: 820,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 480");
+      await cdp.click("#drawer-tab-overview");
+      await cdp.waitFor('document.getElementById("drawer-transcript-pane").hidden === true');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Run checkJs in your window";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+
+      // Wait for demo's live `turn_ended` event to surface the quiet action line under the message.
+      await cdp.waitFor('document.querySelector("#drawer-sent-list .msg-turn-ended") !== null');
+      const sentInfo = await cdp.eval<{ msgId: string; text: string; needsNow: string }>(`(() => {
+        const btn = document.querySelector("#drawer-sent-list .msg-turn-ended");
+        return {
+          msgId: btn?.getAttribute("data-turn-ended-for") ?? "",
+          text: (btn?.textContent ?? "").trim(),
+          needsNow: document.getElementById("needs-pill")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.ok(sentInfo.msgId !== "", "expected sent message id on .msg-turn-ended");
+      assert.equal(sentInfo.text, "Its turn ended, with no answer here.");
+      assert.equal(sentInfo.needsNow, needsBefore, "turn_ended must not count toward Needs you");
+
+      // 2. Clicking the quiet line switches the drawer to the Conversation (`Transcript`) tab.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-transcript-pane").hidden'),
+        true,
+      );
+      await cdp.click("#drawer-sent-list .msg-turn-ended");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-transcript-pane").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 3. Close drawer, open Threads view, select the thread, verify the quiet line under the bubble opens Conversation too.
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 840,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+      );
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
+          (b.textContent ?? "").includes("Run checkJs in your window"),
+        );
+        btn?.click();
+      })()`);
+      const threadTurnSel = `#thread-body .msg-turn-ended[data-turn-ended-for=${JSON.stringify(sentInfo.msgId)}]`;
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(threadTurnSel)}) !== null`);
+      assert.equal(
+        await cdp.eval<string>(
+          `document.querySelector(${JSON.stringify(threadTurnSel)})?.textContent?.trim() ?? ""`,
+        ),
+        "Its turn ended, with no answer here.",
+      );
+      await cdp.click(threadTurnSel);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 4. When a late reply with `reply_to` arrives, the quiet line disappears in place from both Threads and Seat Drawer.
+      await cdp.eval(
+        `window.__pushLateReply780(${JSON.stringify({
+          id: "01JFLATE780REPLY0000000001",
+          line: "solo-desk",
+          ts: new Date().toISOString(),
+          from: { kind: "seat", name: "frontend" },
+          origin: "session",
+          subject: "person.local",
+          reply_to: sentInfo.msgId,
+          refs: [],
+          mark: "done",
+          body: "All checkJs diagnostics are clean.",
+        })})`,
+      );
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("renders Not delivered (last 24h) inside For you, folds >3 rows, and refreshes local.status when a stopped seat with queued mail is removed (#996)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      await cdp.click("#for-you-pill");
+      await cdp.waitFor('document.getElementById("fy-not-delivered") !== null');
+
+      const initial = await cdp.eval<{
+        title: string;
+        rowCount: number;
+        targets: string[];
+        whys: string[];
+        firstSnippet: string;
+        toggleLabel: string;
+        buttonInsideRows: number;
+      }>(`(() => {
+        const box = document.getElementById("fy-not-delivered");
+        const rows = Array.from(box.querySelectorAll(".fy-nd-row"));
+        return {
+          title: box.querySelector(".fy-nd-title")?.textContent ?? "",
+          rowCount: rows.length,
+          targets: rows.map((r) => r.querySelector(".fy-nd-target")?.textContent ?? ""),
+          whys: rows.map((r) => r.querySelector(".fy-nd-why")?.textContent ?? ""),
+          firstSnippet: rows[0]?.querySelector(".fy-nd-text")?.textContent ?? "",
+          toggleLabel: document.getElementById("fy-nd-toggle-btn")?.textContent ?? "",
+          buttonInsideRows: box.querySelectorAll(".fy-nd-row button").length,
+        };
+      })()`);
+
+      assert.equal(initial.title, "In the last 24 hours, 4 messages you wrote did not get there:");
+      assert.equal(initial.rowCount, 3, "default fold shows newest 3 items");
+      assert.deepEqual(initial.targets, [
+        "my-fleet:canary-runner",
+        "team-line:deploy-bot",
+        "my-fleet:bench-2",
+      ]);
+      assert.deepEqual(initial.whys, [
+        "the seat is no more",
+        "the line's rules do not allow it any more",
+        "it waited too long",
+      ]);
+      assert.equal(
+        initial.firstSnippet,
+        '"Verify canary rollout metrics before promoting build 42"',
+        "multiline body renders strictly as quoted single-line snippet",
+      );
+      assert.equal(initial.toggleLabel, "Show 1 more");
+      assert.equal(initial.buttonInsideRows, 0, "no clickable dead links on undelivered targets");
+
+      await cdp.click("#fy-nd-toggle-btn");
+      await cdp.waitFor('document.querySelectorAll("#fy-not-delivered .fy-nd-row").length === 4');
+      const expanded = await cdp.eval<{
+        fourthTarget: string;
+        fourthWhy: string;
+        toggleLabel: string;
+      }>(`(() => {
+        const rows = Array.from(document.querySelectorAll("#fy-not-delivered .fy-nd-row"));
+        return {
+          fourthTarget: rows[3]?.querySelector(".fy-nd-target")?.textContent ?? "",
+          fourthWhy: rows[3]?.querySelector(".fy-nd-why")?.textContent ?? "",
+          toggleLabel: document.getElementById("fy-nd-toggle-btn")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(expanded.fourthTarget, "solo-desk:sync-worker");
+      assert.equal(expanded.fourthWhy, "the hub, or the other computer, did not take it");
+      assert.equal(expanded.toggleLabel, "Show fewer");
+
+      // Write a message to stopped seat `gamma` on `default` via "New message", then remove `gamma`:
+      // `local.follow` does NOT push `not_delivered`, so `board.follow`'s `gone` event must trigger
+      // an explicit `local.status` refresh that surfaces `default:gamma` immediately!
+      await cdp.click("#fy-new-msg-btn");
+      await cdp.waitFor('document.getElementById("fy-new-seat-select") !== null');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const opt = Array.from(sel.options).find((o) => o.value === "default\\0gamma");
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec .fy-new-box textarea.fy-compose-input") !== null',
+      );
+      await cdp.eval(`(() => {
+        const ta = document.querySelector("#for-you-sec .fy-new-box textarea.fy-compose-input");
+        ta.value = "Archive architecture ADR before removing gamma seat";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#for-you-sec .fy-new-box button.fy-send-btn");
+      await cdp.waitFor(
+        '(document.querySelector("#for-you-sec .fy-new-box .fy-sent-note")?.textContent ?? "") !== ""',
+      );
+
+      // Remove `default:gamma` via the remove-seat sheet flow (check -> confirm)
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"gamma\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="gamma"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
+      // Ensure For you is visible and verify `default:gamma` now appears at the top of Not delivered!
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") === null) {
+          document.getElementById("for-you-pill").click();
+        }
+      })()`);
+      await cdp.waitFor(
+        '(document.querySelector("#fy-not-delivered .fy-nd-title")?.textContent ?? "").includes("5 messages")',
+      );
+      const afterRemove = await cdp.eval<{
+        topTarget: string;
+        topWhy: string;
+        topSnippet: string;
+      }>(`(() => {
+        const first = document.querySelector("#fy-not-delivered .fy-nd-row");
+        return {
+          topTarget: first?.querySelector(".fy-nd-target")?.textContent ?? "",
+          topWhy: first?.querySelector(".fy-nd-why")?.textContent ?? "",
+          topSnippet: first?.querySelector(".fy-nd-text")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(afterRemove.topTarget, "default:gamma");
+      assert.equal(afterRemove.topWhy, "the seat is no more");
+      assert.equal(afterRemove.topSnippet, '"Archive architecture ADR before removing gamma seat"');
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows was_seat reasons, copies 'join <line>:<seat>' for removed seats, and gives free left seats back with confirmation (#878)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.querySelectorAll("#seat-rebind-sheet .sr-was-seat").length === 3',
+      );
+
+      // Verify quoted session names, all 3 was_seat action states, and zero horizontal overflow
+      const wasSnapshot = await cdp.eval<{
+        plainExists: boolean;
+        plainHasWas: boolean;
+        docsQuoted: string;
+        docsSummary: string;
+        hasGiveDocs: boolean;
+        scratchQuoted: string;
+        scratchCode: string;
+        backendQuoted: string;
+        backendHeld: string;
+        overflowPx: number;
+      }>(`(() => {
+        const sheet = document.getElementById("seat-rebind-sheet");
+        const row = (id) => sheet.querySelector(\`.sr-session-row[data-session-id="\${id}"]\`);
+        const plain = row("sess-open-cc-plain");
+        const docs = row("sess-left-docs");
+        const scratch = row("sess-open-agy-2");
+        const backend = row("sess-rebound-backend");
+        return {
+          plainExists: plain !== null,
+          plainHasWas: Boolean(plain?.querySelector(".sr-was-seat")),
+          docsQuoted: docs?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          docsSummary: docs?.querySelector(".sr-was-summary")?.textContent ?? "",
+          hasGiveDocs: Boolean(docs?.querySelector('[data-give-was-seat="solo-desk:docs"]')),
+          scratchQuoted: scratch?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          scratchCode: scratch?.querySelector(".sr-was-join-code")?.textContent ?? "",
+          backendQuoted: backend?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          backendHeld: backend?.querySelector(".sr-was-held")?.textContent ?? "",
+          overflowPx: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.equal(wasSnapshot.plainExists, true);
+      assert.equal(wasSnapshot.plainHasWas, false);
+      assert.equal(wasSnapshot.docsQuoted, '"solo-desk:docs"');
+      assert.match(
+        wasSnapshot.docsSummary,
+        /Was solo-desk:docs.*it left.*no session holds solo-desk:docs now/,
+      );
+      assert.equal(wasSnapshot.hasGiveDocs, true);
+      assert.equal(wasSnapshot.scratchQuoted, '"solo-desk:scratch"');
+      assert.equal(wasSnapshot.scratchCode, "join solo-desk:scratch");
+      assert.equal(wasSnapshot.backendQuoted, '"solo-desk:backend"');
+      assert.equal(wasSnapshot.backendHeld, "Another session holds solo-desk:backend now.");
+      assert.ok(
+        wasSnapshot.overflowPx <= 1,
+        `unexpected sheet horizontal overflow: ${wasSnapshot.overflowPx}px`,
+      );
+
+      // 1. Copy "join solo-desk:scratch" for the removed seat
+      await cdp.click('#seat-rebind-sheet [data-copy-was-join="join solo-desk:scratch"]');
+      await cdp.waitFor(
+        '(document.querySelector(\'#seat-rebind-sheet [data-copy-was-join="join solo-desk:scratch"]\')?.textContent ?? "").includes("Copied") && !document.getElementById("now-receipt").hidden',
+      );
+      const receiptText = await cdp.eval<string>(
+        'document.getElementById("now-receipt")?.textContent ?? ""',
+      );
+      assert.equal(receiptText, 'Copied "join solo-desk:scratch".');
+
+      // 2. Give free seat solo-desk:docs back to sess-left-docs with the confirmation step
+      await cdp.click('#seat-rebind-sheet [data-give-was-seat="solo-desk:docs"]');
+      await cdp.waitFor('document.getElementById("sr-confirm-rebind-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-rebind-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes("solo-desk:docs") &&
+          confirmText.includes('"solo-desk:docs"') &&
+          confirmText.includes("currently has no active session"),
+        `expected solo-desk:docs confirmation details, got: ${confirmText}`,
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+
+      // Re-opening Change session now shows sess-left-docs holding solo-desk:docs with no was_seat warning
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.querySelector(\'#seat-rebind-sheet [data-disabled-session-id="sess-left-docs"]\') !== null',
+      );
+      const reboundRowText = await cdp.eval<string>(
+        'document.querySelector(\'#seat-rebind-sheet [data-disabled-session-id="sess-left-docs"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        reboundRowText.includes("Already seat solo-desk:docs") &&
+          !reboundRowText.includes("is no longer a seat"),
+        `expected sess-left-docs to hold solo-desk:docs after rebind, got: ${reboundRowText}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("overview island keyboard focus & 'need you' label, timeline size persistence across reloads, and narrow Threads scroll (#643, #730, #499)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // 1. Timeline starts collapsed by default (#917), remembers "expanded" across reload (#730),
+      //    and remembers "compact" again when collapsed and reloaded.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "timeline starts collapsed when no preference is stored",
+      );
+      await cdp.click("#tl-toggle-tall");
+      await cdp.waitFor(
+        '!document.getElementById("tl-body").hidden && document.getElementById("timeline-dock").classList.contains("is-expanded")',
+      );
+      await cdp.load();
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("tl-body").hidden',
+      );
+      assert.equal(
+        await cdp.eval<boolean>(
+          'document.getElementById("timeline-dock").classList.contains("is-expanded")',
+        ),
+        true,
+        "expanded timeline preference persists across page reload",
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === true');
+      await cdp.load();
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "collapsed timeline preference persists across page reload",
+      );
+
+      // 2. Overview islands are keyboard-focusable, reveal Jump/Edit on focus-within, say "needs you" / "need you",
+      //    and activate Jump and line entry via Enter.
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
+      );
+      // What needs you is counted from the messages, which are read after the island is there.
+      await cdp.waitFor(
+        '/needs? you/.test(document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\')?.getAttribute("aria-label") ?? "")',
+      );
+      const islCheck = await cdp.eval<{
+        tabIndex: string | null;
+        ariaLabel: string;
+        metaText: string;
+        actionsOpacityOnFocus: string;
+      }>(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="my-fleet"]');
+        isl.focus();
+        const actions = isl.querySelector(".c-isl-actions");
+        return {
+          tabIndex: isl.getAttribute("tabindex"),
+          ariaLabel: isl.getAttribute("aria-label") ?? "",
+          metaText: isl.querySelector(".c-isl-meta")?.textContent ?? "",
+          actionsOpacityOnFocus: actions ? getComputedStyle(actions).opacity : "0",
+        };
+      })()`);
+      assert.equal(islCheck.tabIndex, "0");
+      assert.ok(
+        islCheck.ariaLabel.includes("need you") || islCheck.ariaLabel.includes("needs you"),
+        `expected 'need(s) you' in aria-label: ${islCheck.ariaLabel}`,
+      );
+      assert.ok(
+        islCheck.ariaLabel.includes("press Enter to open"),
+        `expected Enter hint in aria-label: ${islCheck.ariaLabel}`,
+      );
+      assert.equal(
+        /\b\d+\s+wait\b/.test(islCheck.metaText),
+        false,
+        `island meta must not use ambiguous 'wait': ${islCheck.metaText}`,
+      );
+      assert.equal(
+        islCheck.actionsOpacityOnFocus,
+        "1",
+        "focusing an island reveals its quick action buttons",
+      );
+
+      // Pressing Enter on the island's Jump button opens Quick Jump; pressing Enter on the island opens the line.
+      await cdp.eval(`(() => {
+        const q = document.querySelector('#cosmos-stage [data-const-line="my-fleet"] .cc-quick-btn');
+        q.focus();
+        q.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
+
+      await cdp.eval(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="my-fleet"]');
+        isl.focus();
+        isl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("constellation-view").hidden && document.getElementById("line-select").value === "my-fleet"',
+      );
+
+      // 3. Narrow 420×800 Threads view: clicking a thread scrolls its message section into view (#499).
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-collab").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+      );
+      await cdp.eval('document.getElementById("view-collab").scrollTop = 0');
+      const beforeTop = await cdp.eval<number>(
+        'document.querySelector("#view-collab > section.thread").getBoundingClientRect().top',
+      );
+      assert.ok(
+        beforeTop > 300,
+        `expected stacked thread pane below rail at 420px (got ${beforeTop})`,
+      );
+
+      await cdp.eval('document.querySelectorAll("#tasks button.task")[1].click()');
+      await cdp.waitFor(
+        'document.getElementById("view-collab").scrollTop > 0 && document.querySelector("#view-collab > section.thread").getBoundingClientRect().top < 160',
+      );
+      const afterScroll = await cdp.eval<{ scrollTop: number; threadTop: number }>(`({
+        scrollTop: document.getElementById("view-collab").scrollTop,
+        threadTop: document.querySelector("#view-collab > section.thread").getBoundingClientRect().top,
+      })`);
+      assert.ok(afterScroll.scrollTop > 0);
+      assert.ok(
+        afterScroll.threadTop < 160,
+        `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("takes a single waiting message out of a seat's queue with 'No' focused by default, distinguishes remote vs local sender notices, and reports kept messages (#966)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 1. Open @ui on my-fleet: handed row has NO "Take out" button; queued row (from remote @orch) has "Take out"
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelectorAll("#drawer-queue li.q-row").length >= 2',
+      );
+      const initialQueue = await cdp.eval<{
+        handedAskBtns: number;
+        queuedAskId: string | null;
+      }>(`(() => {
+        const handedBtns = document.querySelectorAll('#drawer-queue li.q-row[data-q-stage="handed"] [data-q-drop-ask]').length;
+        const queuedBtn = document.querySelector('#drawer-queue li.q-row[data-q-stage="queued"] [data-q-drop-ask]');
+        return {
+          handedAskBtns: handedBtns,
+          queuedAskId: queuedBtn ? queuedBtn.getAttribute("data-q-drop-ask") : null,
+        };
+      })()`);
+      assert.equal(initialQueue.handedAskBtns, 0, "handed message must not offer Take out");
+      assert.ok(initialQueue.queuedAskId, "queued message must offer Take out");
+
+      // 2. Click "Take out": shows from whom, when, how it begins, and focuses "No, keep" first
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      const promptState = await cdp.eval<{
+        text: string;
+        activeIsNo: boolean;
+      }>(`(() => {
+        const box = document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]');
+        const noBtn = document.querySelector('#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]');
+        return {
+          text: box?.textContent ?? "",
+          activeIsNo: document.activeElement === noBtn,
+        };
+      })()`);
+      assert.equal(promptState.activeIsNo, true, '"No, keep" must be focused at first');
+      assert.ok(
+        promptState.text.includes("From @orch") &&
+          promptState.text.includes("ago") &&
+          promptState.text.includes('Begins: "发布说明页对齐新样式"'),
+        `unexpected confirmation summary: ${promptState.text}`,
+      );
+
+      // Clicking "No, keep" cancels without removing the queued message
+      await cdp.click(`#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor('document.querySelector("#drawer-queue [data-q-drop-confirm]") === null');
+      assert.equal(
+        await cdp.eval<boolean>(
+          `document.querySelector('#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]') !== null`,
+        ),
+        true,
+        "message remains in queue after choosing No",
+      );
+
+      // 3. Re-open and confirm "Yes, take out": says "Taken out by you. @orch is on another computer and is not told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const remoteSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        remoteSenderOutcome.includes(
+          "Taken out by you. @orch is on another computer and is not told.",
+        ) && !/not delivered/i.test(remoteSenderOutcome),
+        `expected remote-sender notice, got: ${remoteSenderOutcome}`,
+      );
+
+      // Wait for #drawer-lost to refresh and verify dropped record appears under "Taken out by you, last 24 hours"
+      await cdp.waitFor(
+        '(document.getElementById("drawer-lost")?.textContent ?? "").includes("Taken out by you, last 24 hours")',
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 4. Switch to solo-desk and open @review (queued message from local @lead -> "@lead is told.")
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"review\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="review"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector("#drawer-queue [data-q-drop-ask]") !== null',
+      );
+      const localAskId = await cdp.eval<string>(
+        'document.querySelector("#drawer-queue [data-q-drop-ask]")?.getAttribute("data-q-drop-ask") ?? ""',
+      );
+      assert.ok(localAskId.length === 26);
+
+      // First simulate a `kept` (`stage: "handed"`) race via one-shot fetch wrapper to verify the UI shows what the reply says
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch;
+        let intercepted = false;
+        window.fetch = async function (input, init) {
+          if (!intercepted && typeof init?.body === "string" && init.body.includes('"op":"queue.drop"')) {
+            intercepted = true;
+            window.fetch = origFetch;
+            return new Response(
+              JSON.stringify({ ok: true, result: { dropped: [], kept: [{ id: ${JSON.stringify(localAskId)}, stage: "handed" }] } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return origFetch.apply(this, arguments);
+        };
+      })()`);
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"kept\"]') !== null",
+      );
+      const keptOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="kept"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        keptOutcome.includes("Not taken out: this message is in the session already."),
+        `expected kept handed outcome, got: ${keptOutcome}`,
+      );
+
+      // Now actually drop it against the backend and verify "@lead is told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const localSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        localSenderOutcome.includes("Taken out by you. @lead is told.") &&
+          !/not delivered/i.test(localSenderOutcome),
+        `expected local-sender told outcome, got: ${localSenderOutcome}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows local-seat 24h summary in Seat Drawer, separates while free vs waited for a turn in Ops Stats, notes clamped 7d log horizon, and keeps collaborators unnamed (#897)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"orch\"]') !== null && document.querySelector('#territory-graph [data-seat=\"bench\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 1. Remote seat (`@bench` on `linux-box`) keeps `#drawer-stats-sec` hidden
+      await cdp.clickReal('#territory-graph [data-seat="bench"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await new Promise((r) => setTimeout(r, 120));
+      const remoteHidden = await cdp.eval<boolean>(
+        'document.getElementById("drawer-stats-sec")?.hidden ?? true',
+      );
+      assert.equal(remoteHidden, true, "remote seat must not show local-computer stats summary");
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 2. Local seat (`@copy` on `alice-laptop`) shows 1-row Last 24h summary and jumps to Ops -> Stats
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && !document.getElementById("drawer-stats-sec").hidden',
+      );
+      const drawerSummary = await cdp.eval<string>(
+        'document.getElementById("drawer-stats-sec")?.textContent ?? ""',
+      );
+      assert.ok(
+        drawerSummary.includes("Last 24h") &&
+          drawerSummary.includes("while free") &&
+          drawerSummary.includes("answered in"),
+        `expected 24h local-seat summary in drawer, got: ${drawerSummary}`,
+      );
+
+      await cdp.click("#drawer-open-stats-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-drawer").hidden && !document.getElementById("view-dev").hidden && document.querySelector("#stats-body .stats-table") !== null',
+      );
+      const fleetStats = await cdp.eval<{ scope: string; body: string }>(`(() => ({
+        scope: document.getElementById("stats-scope")?.textContent ?? "",
+        body: document.getElementById("stats-body")?.textContent ?? "",
+      }))()`);
+      assert.match(
+        fleetStats.scope,
+        /line my-fleet, the last 24 hours, seats on this computer · from /,
+      );
+      assert.ok(fleetStats.body.includes("While free"), fleetStats.body);
+      assert.ok(fleetStats.body.includes("Waited for a turn"), fleetStats.body);
+      assert.ok(fleetStats.body.includes("Answered in"), fleetStats.body);
+      assert.ok(
+        fleetStats.body.includes(
+          "while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along.",
+        ),
+        fleetStats.body,
+      );
+
+      // 3. Selecting 7d surfaces the clamped log retention horizon banner
+      await cdp.click('#stats-windows button[data-stats-win="7d"]');
+      await cdp.waitFor('document.querySelector("#stats-body .stats-kept-banner") !== null');
+      const keptBanner = await cdp.eval<string>(
+        'document.querySelector("#stats-body .stats-kept-banner")?.textContent ?? ""',
+      );
+      assert.match(keptBanner, /^The log goes back to .+ only: no more is counted\.$/);
+
+      // 4. Switching to shared `team-line` keeps collaborators' seats collapsed under `other people's seats`
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        '(document.getElementById("stats-scope")?.textContent ?? "").includes("line team-line") && document.querySelector(\'#stats-body [data-has-others="1"]\') !== null',
+      );
+      const teamBody = await cdp.eval<string>(
+        'document.getElementById("stats-body")?.textContent ?? ""',
+      );
+      assert.ok(teamBody.includes("other people's seats"), teamBody);
+      for (const foreignName of ["sam-core", "sam-review", "mia-web", "mia-qa", "mia-docs"]) {
+        assert.equal(
+          teamBody.includes(foreignName),
+          false,
+          `shared line Stats must never name foreign seat ${foreignName}`,
+        );
+      }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }

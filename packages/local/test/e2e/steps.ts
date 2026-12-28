@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { type Device, type Devices, PASS } from "./devices.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CloudFile } from "../../src/cloud/cloud-file.ts";
+import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
 // started on box, laptop joined to it, the line team on both, a seat.
 
-const PASSPHRASE = /Passphrase of this device's confirm key, to confirm it: $/;
+// Up to 0.2.3 it is said to be this device's confirm key's: a released batolin may be asking.
+export const PASSPHRASE =
+  /(Your batolin passphrase on this computer|Passphrase of this device's confirm key), to confirm it( \(Enter alone: not now\))?: $/;
+// Up to 0.2.3 a proposal of one's own is asked about first; since then the passphrase alone confirms
+// it.
 const CONFIRM_NOW = /Confirm it now with this device's confirm key\?.*\[y\/r\/N\] $/;
 
 /** The line's status as `batolin status` gives it: the seats, by name. */
@@ -21,15 +28,17 @@ export const cloud = async (d: Device) =>
   (await d.json<{ cloud: Cloud }>(["local", "status"])).cloud;
 
 /** A proposal confirmed on the spot: "y", then the passphrase. */
-export const CONFIRMED = [
-  { when: CONFIRM_NOW, type: "y" },
+export const CONFIRMED: Answer[] = [
+  { when: CONFIRM_NOW, type: "y", optional: true },
   { when: PASSPHRASE, type: PASS },
 ];
 
 /** Waits until `d`'s local process is connected to the hub. */
-export const connected = (all: Devices, d: Device) =>
-  all.wait(`${d.name} connected`, async () =>
-    (await cloud(d)).state === "connected" ? true : null,
+export const connected = (all: Devices, d: Device, ms?: number) =>
+  all.wait(
+    `${d.name} connected`,
+    async () => ((await cloud(d)).state === "connected" ? true : null),
+    ms,
   );
 
 /** Each device's local process started, as batolin start leaves it. */
@@ -58,9 +67,15 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
       ],
       {
         answers: [
-          { when: /The administrator's account name: $/, type: "julian" },
-          { when: /Passphrase for this device's confirm key: $/, type: PASS },
-          { when: /Passphrase for this device's confirm key, again: $/, type: PASS },
+          { when: /The administrator's account name: $/, type: "joseph" },
+          {
+            when: /(New batolin passphrase for this computer|Passphrase for this device's confirm key): $/,
+            type: PASS,
+          },
+          {
+            when: /(New batolin passphrase for this computer|Passphrase for this device's confirm key), again: $/,
+            type: PASS,
+          },
         ],
       },
     );
@@ -79,48 +94,87 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
-/** `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared. */
+/** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
+const approved = (on: Device, name: string, userCode: string, shown: string) =>
+  on.ok(["device", "approve", userCode], {
+    answers: [
+      {
+        // Up to 0.2.4 the question has the name in it; since then it is on the page above.
+        when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n((?: {2}│ .+\n)+)[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
+        type: (m) => {
+          // A long one is on several lines, each begun with a bar; in quotes.
+          const said = m[1] ?? (m[2] ?? "").replaceAll(/ {2}│ |\n/g, "").slice(1, -1);
+          assert.deepEqual([said, m[3]], [name, shown], `as ${name} shows it`);
+          return "y";
+        },
+      },
+      { when: PASSPHRASE, type: PASS },
+    ],
+  });
+
+const onceShown = (on: Device, name: string) => (text: string) => {
+  const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
+  return user === undefined || check === undefined ? null : approved(on, name, user, check);
+};
+
+/**
+ * `d`, in the network already and marked to join again, brought to the hub at `address` by hand,
+ * approved on `on`.
+ */
+export function rejoined(all: Devices, on: Device, d: Device, address: string): Promise<void> {
+  return all.step(`${d.name} rejoins at ${address}, ${on.name} approves`, async () => {
+    // As the hub has it: a hub's own computer is in it by the computer's name.
+    const name = (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile)
+      .device_name;
+    await d.ok(["device", "join", "--lan", address, "--rejoin"], {
+      answers: [{ when: /Your batolin passphrase on this computer: $/, type: PASS }],
+      onOutput: onceShown(on, name),
+    });
+    await connected(all, d);
+  });
+}
+
+/**
+ * `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared.
+ * `again`: marked before to join again (device rejoin), it keeps its name and its passphrase.
+ */
 export function joined(
   all: Devices,
   box: Device,
   laptop: Device,
   port: number,
   lan = "127.0.0.1",
+  again = false,
 ): Promise<void> {
-  return all.step(`${laptop.name} joins, box approves, the check codes the same`, async () => {
-    const approve = (userCode: string, shown: string) =>
-      box.ok(["device", "approve", userCode], {
-        answers: [
-          {
-            when: /Is "(.+)" at hand, and does it show the check code (\S+)\? \[y\/N\] $/,
-            type: (m) => {
-              assert.deepEqual([m[1], m[2]], [laptop.name, shown], `as ${laptop.name} shows it`);
-              return "y";
-            },
+  const joins = again ? "joins again" : "joins";
+  const as = again ? ["--rejoin"] : ["--name", laptop.name];
+  const typed = (when: RegExp): Answer => ({ when, type: PASS });
+  const answers: Answer[] = again
+    ? [
+        typed(
+          /(Your batolin passphrase on this computer|Passphrase of this device's confirm key): $/,
+        ),
+      ]
+    : [
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
+        ),
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
+        ),
+        {
+          when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
+          type: (m) => {
+            assert.equal(m[1], "lan:joseph");
+            return "y";
           },
-          { when: PASSPHRASE, type: PASS },
-        ],
-      });
-    const ran = await laptop.ok(
-      ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
-      {
-        answers: [
-          { when: /A passphrase for this device's confirm key \(.*\): $/, type: PASS },
-          { when: /A passphrase for this device's confirm key \(.*\), again: $/, type: PASS },
-          {
-            when: /This device was approved into the account (\S+)\. Is it yours\? \[y\/N\] $/,
-            type: (m) => {
-              assert.equal(m[1], "lan:julian");
-              return "y";
-            },
-          },
-        ],
-        onOutput: (text) => {
-          const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
-          return user === undefined || check === undefined ? null : approve(user, check);
         },
-      },
-    );
+      ];
+  return all.step(`${laptop.name} ${joins}, box approves, the check codes the same`, async () => {
+    const ran = await laptop.ok(["device", "join", ...as, "--lan", `${lan}:${port}`], {
+      answers,
+      onOutput: onceShown(box, laptop.name),
+    });
     assert.match(ran.stdout, /joined the LAN hub .* connected/);
     const listed = async (d: Device) =>
       (await d.json<{ name: string; check_code: string }[]>(["device", "list"]))

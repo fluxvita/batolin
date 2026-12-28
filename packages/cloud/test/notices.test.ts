@@ -10,7 +10,12 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { ControlError } from "@fluxvita/batolin/src/hub/control/errors.ts";
-import { addNotice, NOTICE_KEEP_MS, Notices } from "@fluxvita/batolin/src/hub/device/notices.ts";
+import {
+  addNotice,
+  NOTICE_KEEP_MS,
+  Notices,
+  renumberNotices,
+} from "@fluxvita/batolin/src/hub/device/notices.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { CONTROL_MIGRATIONS } from "../src/storage.ts";
 
@@ -52,6 +57,18 @@ function rig(t: T) {
     clock,
   };
 }
+
+// Fails if a numbering that has gone on from the first is given a name, or one begun anew has not
+// another than before.
+test("the numbering's name: none until numbered anew, then another each time", (t) => {
+  const r = rig(t);
+  assert.equal(r.notices.numbering(), null);
+  renumberNotices(r.db);
+  const first = r.notices.numbering();
+  assert.match(String(first), /^[A-Za-z0-9_-]{22}$/);
+  renumberNotices(r.db);
+  assert.notEqual(r.notices.numbering(), first);
+});
 
 // Fails if seq is not counted per user from 1, a device is not given what it has not
 // acknowledged with its fields, or the cursor moves backwards, past the latest notice, or on
