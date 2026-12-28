@@ -256,17 +256,17 @@ describe("the hub's accounts", () => {
     );
     const key = confirmJwk();
     const { user } = initNetwork(db, {
-      admin: "julian",
+      admin: "joseph",
       device: { id: "dev-1", name: "box", confirmKey: key },
     });
     assert.equal(lanAdmin(db), user);
     assert.deepEqual(currentConfirmKey(db, "dev-1")?.jwk, key);
-    assert.equal(lanUser(db, "julian"), user);
+    assert.equal(lanUser(db, "joseph"), user);
     assert.deepEqual(
       {
         ...(db.prepare("SELECT stable, name FROM user_ids WHERE user_id = ?").get(user) as object),
       },
-      { stable: "lan:julian", name: "julian" },
+      { stable: "lan:joseph", name: "joseph" },
     );
     assert.equal(
       (db.prepare("SELECT user FROM devices WHERE id = 'dev-1'").get() as { user: string }).user,
@@ -292,12 +292,12 @@ describe("the hub's accounts", () => {
     assert.throws(
       () =>
         initNetwork(fresh, {
-          admin: "julian",
+          admin: "joseph",
           device: { id: "d", name: "n", confirmKey: confirmJwk() },
         }),
       LanAccountError,
     );
-    assert.equal(lanUser(fresh, "julian"), null);
+    assert.equal(lanUser(fresh, "joseph"), null);
     assert.equal(lanAdmin(fresh), null);
     assert.equal(fresh.prepare("SELECT 1 FROM user_ids").get(), undefined);
     // Failing at the key (its private part given), nothing stays either: no account, no device.
@@ -305,7 +305,7 @@ describe("the hub's accounts", () => {
     assert.throws(
       () =>
         initNetwork(fresh, {
-          admin: "julian",
+          admin: "joseph",
           device: { id: "d2", name: "n", confirmKey: privateKey.export({ format: "jwk" }) },
         }),
       ConfirmKeyRefused,
@@ -313,7 +313,7 @@ describe("the hub's accounts", () => {
     assert.equal(lanAdmin(fresh), null);
     assert.equal(fresh.prepare("SELECT 1 FROM devices WHERE id = 'd2'").get(), undefined);
     assert.equal(fresh.prepare("SELECT 1 FROM confirm_keys").get(), undefined);
-    for (const name of ["", "Julian", "-a", "a b", "x".repeat(33), "lan:julian"]) {
+    for (const name of ["", "Joseph", "-a", "a b", "x".repeat(33), "lan:joseph"]) {
       assert.throws(
         () =>
           initNetwork(fresh, {
@@ -333,7 +333,7 @@ async function lanHub(t: TestContext, device: FakeDevice) {
   const hub = initHub(dir, { networkId: "IiIiIiIiIiIiIiIiIiIiIg", port: 0, listen: LOOPBACK_ONLY });
   const stores = openLanStores(dir);
   initNetwork(stores.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: device.id, name: "box", confirmKey: confirmJwk() },
   });
   stores.relay.close();

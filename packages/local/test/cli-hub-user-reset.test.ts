@@ -43,20 +43,20 @@ describe("batolin hub user reset (4.13, 5.11)", () => {
     const bad = join(dir, "bad.json");
     writeFileSync(bad, "{}\n", { mode: 0o600 });
     for (const args of [
-      ["hub", "user", "reset", "julian", "--key", good],
-      ["hub", "user", "reset", "julian", "--local"],
+      ["hub", "user", "reset", "joseph", "--key", good],
+      ["hub", "user", "reset", "joseph", "--local"],
       ["hub", "user", "reset", "--local", "--key", good],
     ]) {
       assert.equal((await cli(args, env)).code, EXIT.usage, args.join(" "));
     }
-    const session = await cli(["hub", "user", "reset", "julian", "--local", "--key", good], {
+    const session = await cli(["hub", "user", "reset", "joseph", "--local", "--key", good], {
       ...env,
       CLAUDE_CODE_SESSION_ID: "s",
     });
     assert.match(session.stderr, /not_allowed/);
-    const badFile = await cli(["hub", "user", "reset", "julian", "--local", "--key", bad], env);
+    const badFile = await cli(["hub", "user", "reset", "joseph", "--local", "--key", bad], env);
     assert.match(badFile.stderr, /bad_request: .*bad\.json/);
-    const noHub = await cli(["hub", "user", "reset", "julian", "--local", "--key", good], env);
+    const noHub = await cli(["hub", "user", "reset", "joseph", "--local", "--key", good], env);
     assert.equal(noHub.code, EXIT.error);
     assert.match(noHub.stderr, /no hub runs on this machine/);
   });

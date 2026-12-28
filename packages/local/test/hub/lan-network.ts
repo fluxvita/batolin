@@ -10,11 +10,11 @@
 // - A computer: `const box = await computer(t, "box")`. Everything it makes goes with the test:
 //   its data directory, its passphrase file (`box.passFile`, holding PASS), its connections.
 // - The command line: `await box.cli(["hub", "start", "--listen", "127.0.0.1:0", "--admin",
-//   "julian", "--passphrase-file", box.passFile, "--same-user"])` gives `{code, stdout, stderr}`.
+//   "joseph", "--passphrase-file", box.passFile, "--same-user"])` gives `{code, stdout, stderr}`.
 //   `onLine` gets standard output line by line as it comes (device join's pending line, to
 //   approve on another computer); `env` adds to its environment (a HOME of the test's own, for
 //   commands that look there: never the real one).
-// - Joining: `device join --lan 127.0.0.1:<port> --account lan:julian --passphrase-file …`, its
+// - Joining: `device join --lan 127.0.0.1:<port> --account lan:joseph --passphrase-file …`, its
 //   pending line answered with `other.approve(userCode)` (device approve, said yes, PASS typed).
 // - The local protocol: `request(op, params)` as an operator; `operator()` for a connection of
 //   its own; `seat(line, name)` registers a seat and connects it by its credential (`send(to,
@@ -424,7 +424,7 @@ export async function stopByPid(pid: number, dir: string): Promise<void> {
   if (processAlive(pid)) process.kill(pid, "SIGKILL");
 }
 
-/** `b` joins the hub at `port` as `name` of lan:julian, approved on `a` (device approve). */
+/** `b` joins the hub at `port` as `name` of lan:joseph, approved on `a` (device approve). */
 export async function joinTo(a: Computer, b: Computer, port: number, name: string): Promise<void> {
   const approvals: Promise<Record<string, unknown>>[] = [];
   const joined = await b.cli(
@@ -434,7 +434,7 @@ export async function joinTo(a: Computer, b: Computer, port: number, name: strin
       "--lan",
       `127.0.0.1:${port}`,
       "--account",
-      "lan:julian",
+      "lan:joseph",
       "--name",
       name,
       "--passphrase-file",

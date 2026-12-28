@@ -56,7 +56,7 @@ async function moving(r: Rig, target: "other" | "spare" = "other") {
   const id = result(submitted)["proposal_id"] as string;
   assert.equal(result(await r.decide(admin, r.members.admin, id))["state"], "pending");
   // Second, on the target device itself with its own confirm key (5.11): maria's `other`, or
-  // julian's `spare`.
+  // joseph's `spare`.
   assert.deepEqual(result(await r.decide(by, r.members[target], id)), { state: "confirmed" });
   return { admin, target: by, id };
 }

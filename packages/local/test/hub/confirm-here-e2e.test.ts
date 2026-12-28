@@ -26,7 +26,7 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--passphrase-file",
       a.passFile,
       "--same-user",
@@ -38,7 +38,7 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
       kind: "line.create",
       params: { name: "team", rules: '{"version": 1}' },
     })) as Record<string, unknown>;
-    assert.deepEqual(made["confirm_by"], { account: "lan:julian", device_name: null });
+    assert.deepEqual(made["confirm_by"], { account: "lan:joseph", device_name: null });
     const id = made["proposal_id"] as string;
     const confirmed = await a.cli(["confirm", id, "--passphrase-file", a.passFile]);
     assert.equal(confirmed.code, EXIT.ok, confirmed.stderr);
@@ -65,12 +65,12 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
     assert.equal(left.code, EXIT.ok, left.stderr);
     assert.match(
       left.stderr,
-      /To be confirmed by lan:julian on one of its devices, who runs: batolin confirm [A-Za-z0-9_-]{22}/,
+      /To be confirmed by lan:joseph on one of its devices, who runs: batolin confirm [A-Za-z0-9_-]{22}/,
     );
     assert.deepEqual(JSON.parse(left.stdout.trim().split("\n").at(-1) as string), {
       state: "pending",
       proposal_id: (/batolin confirm ([A-Za-z0-9_-]{22})/.exec(left.stderr) as RegExpExecArray)[1],
-      confirm_by: { account: "lan:julian", device_name: null },
+      confirm_by: { account: "lan:joseph", device_name: null },
     });
   });
 
@@ -85,7 +85,7 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--passphrase-file",
       a.passFile,
       "--same-user",
@@ -103,7 +103,7 @@ describe("confirmed on the spot on a real LAN hub (4.13)", () => {
         "--lan",
         `127.0.0.1:${status.port}`,
         "--account",
-        "lan:julian",
+        "lan:joseph",
         "--name",
         "laptop",
         "--passphrase-file",

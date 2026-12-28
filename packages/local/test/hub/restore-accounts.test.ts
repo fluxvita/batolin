@@ -1,6 +1,6 @@
-// A LAN hub restored from a backup, and the people on it (5.11, decisions 0052 and 0053): julian, the
+// A LAN hub restored from a backup, and the people on it (5.11, decisions 0052 and 0053): joseph, the
 // administrator, says that alice was removed since. She owns docs, where maria takes part; she takes
-// part in julian's team and maria's ops.
+// part in joseph's team and maria's ops.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync } from "node:fs";
@@ -53,7 +53,7 @@ async function backedUp(t: TestContext) {
   await invited(h.admin, "team", "maria");
   await h.added("carol");
   const backup = openBackup(makeBackup(h.r.dir, PASS, null), PASS);
-  const user = { alice: h.user("alice"), maria: h.user("maria"), julian: h.user("julian") };
+  const user = { alice: h.user("alice"), maria: h.user("maria"), joseph: h.user("joseph") };
   const restored = (o: Partial<Parameters<typeof restoreHub>[2]> = {}) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-accounts-")));
     t.after(() => removeTree(home));
@@ -104,11 +104,11 @@ it("an account removed since the backup is removed again, before the hub starts"
   // Past what a computer has of it since the backup: else it takes the notice for an older one.
   assert.ok(Number(gone?.["version"]) >= before, String(gone?.["version"]));
   assert.deepEqual(
-    told(user.julian, "user.removed").map((n) => [n["account"], n["by"]]),
+    told(user.joseph, "user.removed").map((n) => [n["account"], n["by"]]),
     [["lan:alice", "spare"]],
   );
   // Let into others' rules, or an owner: a computer that is off may still have her for the old one.
-  assert.throws(() => checkUserAdd(db, { user: user.julian }, { name: "alice" }), /belonged to an/);
+  assert.throws(() => checkUserAdd(db, { user: user.joseph }, { name: "alice" }), /belonged to an/);
 });
 
 // Fails if of two who were on each other's lines, one is refused, or left in part, for the other
@@ -125,7 +125,7 @@ for (const names of [
     assert.equal(count("lines", "name != 'team'"), 0);
     assert.equal(count("lines", "1"), 1, "the administrator's stays");
     assert.equal(count("collaborators", "1"), 0);
-    assert.equal(count("devices", `revoked_at IS NULL AND user != '${user.julian}'`), 0);
+    assert.equal(count("devices", `revoked_at IS NULL AND user != '${user.joseph}'`), 0);
   });
 }
 
@@ -136,14 +136,14 @@ it("one that nothing is said of is there as it was; the administrator is never r
   assert.deepEqual(made.removed, []);
   assert.equal(lanUser(db, "alice"), user.alice);
   assert.equal(count("lines", "name = 'docs'"), 1);
-  assert.throws(() => shown("julian"), /administrator/);
+  assert.throws(() => shown("joseph"), /administrator/);
 });
 
 // Fails if an account made and removed since the backup can be made again by its name.
 it("a name the backup does not know is not given again either", async (t) => {
   const { restored, user } = await backedUp(t);
   const { db } = restored({ unknownRemoved: ["zoe"] });
-  const add = (name: string) => checkUserAdd(db, { user: user.julian }, { name });
+  const add = (name: string) => checkUserAdd(db, { user: user.joseph }, { name });
   assert.throws(() => add("zoe"), /belonged to an account/);
   assert.doesNotThrow(() => add("dora"));
 });

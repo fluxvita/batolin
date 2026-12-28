@@ -65,7 +65,7 @@ describe("a hub's backup", () => {
     const before = readdirSync(dir).sort();
     const text = makeBackup(dir, PASS, null, new Date("2026-01-02T03:04:05Z"));
     assert.deepEqual(readdirSync(dir).sort(), before, "no file made on the way");
-    for (const word of ["julian", "maria", NETWORK, "PRIVATE KEY"]) {
+    for (const word of ["joseph", "maria", NETWORK, "PRIVATE KEY"]) {
       assert.ok(!text.includes(word), word);
     }
     const b = openBackup(text, PASS);
@@ -77,7 +77,7 @@ describe("a hub's backup", () => {
       rowsOf(b, "lan_accounts")
         .map((r) => r["name"])
         .sort(),
-      ["julian", "maria"],
+      ["joseph", "maria"],
     );
     for (const table of ["devices", "confirm_keys"]) {
       const there = onControl(dir, (db) => db.prepare(`SELECT * FROM ${table}`).all());

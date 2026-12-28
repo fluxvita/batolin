@@ -261,7 +261,7 @@ describe("batolin hub restore, before anything is changed", () => {
     );
     const said = async (name: string) =>
       (await p.run(["--old-hub-gone", "--removed-user", name])).err;
-    assert.match(await said("julian"), /lan:julian is the administrator, who is not removed/);
+    assert.match(await said("joseph"), /lan:joseph is the administrator, who is not removed/);
     assert.match(await said("No Name"), /No Name is not an account's name: nothing changed/);
     assert.match(await said("lan:bob"), /Removed again, before the hub starts:\n.*lan:bob/);
   });

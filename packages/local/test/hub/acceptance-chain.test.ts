@@ -63,7 +63,7 @@ async function network(t: TestContext, o: { inProcess: boolean }) {
     "--listen",
     `127.0.0.1:${port}`,
     "--admin",
-    "julian",
+    "joseph",
     "--passphrase-file",
     box.passFile,
     "--same-user",

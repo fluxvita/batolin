@@ -17,7 +17,7 @@ import { NETWORK } from "./lan-rig.ts";
 
 const RULES = '{"version": 1}';
 
-/** A LAN hub's store with julian's two devices; Proposals and the control plane over it. */
+/** A LAN hub's store with joseph's two devices; Proposals and the control plane over it. */
 function store(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-lines-base-")));
   chmodSync(dir, 0o700);
@@ -29,7 +29,7 @@ function store(t: TestContext) {
   });
   const db = s.control;
   const { user } = initNetwork(db, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: "D".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   addLanDevice(db, { id: "E".repeat(43), user, name: "spare" });
@@ -157,7 +157,7 @@ describe("device.lines's confirm page (0029)", () => {
       {
         proposal_id: "p",
         kind: "device.lines",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        initiator: { user: "lan:joseph", device: "d", device_name: "box" },
         created: 1_800_000_000,
         exp: 1_800_000_900,
         params: { device: "D".repeat(43), device_name: "box", lines: ["a", "c"], base: ["a", "b"] },

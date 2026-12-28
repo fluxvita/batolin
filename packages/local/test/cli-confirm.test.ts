@@ -80,7 +80,7 @@ async function rig(t: TestContext) {
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const stores = openLanStores(dir);
   const { user } = initNetwork(stores.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: key.thumbprint, name: "box", confirmKey: confirmJwk },
   });
   addLanDevice(stores.control, { id: spare.id, user, name: "spare" });
@@ -401,7 +401,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
       r.env,
       Object.assign(Readable.from(["y\n"]), { isTTY: true }),
     );
-    assert.match(bad.stderr, /mark a device of lan:julian to join again/);
+    assert.match(bad.stderr, /mark a device of lan:joseph to join again/);
     assert.match(bad.stderr, /batolin passphrase of this computer/);
     for (const x of [usage, bad]) assert.doesNotMatch(x.stdout + x.stderr, HAN);
   });
@@ -450,7 +450,7 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
       {
         proposal_id: "p",
         kind: "device.revoke",
-        initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
+        initiator: { user: "lan:joseph", device: "d", device_name: "evil\u001b[2Jbox" },
         created: 1_768_464_000,
         exp: 1_768_464_900,
         params: { device: "x", device_name: "lap\ntop" },
@@ -465,7 +465,7 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
       {
         proposal_id: "p",
         kind: "line.rules",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        initiator: { user: "lan:joseph", device: "d", device_name: "box" },
         created: 1_768_464_000,
         exp: 1_768_464_900,
         params: {
@@ -491,7 +491,7 @@ function contentOf(id: string): Record<string, unknown> {
     proposal_id: id,
     kind: "device.revoke",
     params: { device_name: "ноутбук 笔记本", device: "D".repeat(43) },
-    initiator: { user: "lan:julian", device_name: "box", device: "E".repeat(43) },
+    initiator: { user: "lan:joseph", device_name: "box", device: "E".repeat(43) },
     exp: 1_800_000_900,
     created: 1_800_000_000,
   };
@@ -607,7 +607,7 @@ describe("the confirm page of a rejoin (5.11 移交中枢)", () => {
       {
         proposal_id: "p",
         kind: "device.approve",
-        initiator: { user: "lan:julian", device: null, device_name: null },
+        initiator: { user: "lan:joseph", device: null, device_name: null },
         created: 1_800_000_000,
         exp: 1_800_000_900,
         params: {
@@ -786,7 +786,7 @@ describe("the confirm page's devices and users (5.10)", () => {
       {
         proposal_id: "p",
         kind: "line.rules",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        initiator: { user: "lan:joseph", device: "d", device_name: "box" },
         created: 1_800_000_000,
         exp: 1_800_000_900,
         params: {
@@ -808,7 +808,7 @@ describe("the confirm page's devices and users (5.10)", () => {
       {
         proposal_id: "p",
         kind: "line.create",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        initiator: { user: "lan:joseph", device: "d", device_name: "box" },
         created: 1_800_000_000,
         exp: 1_800_000_900,
         params: {
@@ -844,7 +844,7 @@ describe("the confirm page's devices and users (5.10)", () => {
         {
           proposal_id: "p",
           kind: "line.create",
-          initiator: { user: "lan:julian", device: "d", device_name: "box" },
+          initiator: { user: "lan:joseph", device: "d", device_name: "box" },
           created: 1_800_000_000,
           exp: 1_800_000_900,
           params: { name: "team", rules: text },

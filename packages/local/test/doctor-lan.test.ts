@@ -144,7 +144,7 @@ describe("the hub's machine (5.11)", () => {
       fingerprint: "f",
       network_id: NET,
       epoch: 1,
-      admin: "lan:julian",
+      admin: "lan:joseph",
       online_devices: 0,
       allow_idle_sleep: false,
       idle_sleep: { state: "requested" },

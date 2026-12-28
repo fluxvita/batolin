@@ -33,7 +33,7 @@ function hub(t: TestContext) {
   // The first start registers the hub machine's device with its key; dev-1, recorded after it
   // for the same account, has none yet.
   const { user } = initNetwork(db, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: "hub-box", name: "hub", confirmKey: confirmJwk() },
   });
   addLanDevice(db, { id: "dev-1", user, name: "box" });

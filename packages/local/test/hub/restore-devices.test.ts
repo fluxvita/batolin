@@ -27,7 +27,7 @@ async function network(t: TestContext) {
   const box = await computer(t, "box");
   const laptop = await computer(t, "laptop");
   const port = await freePort();
-  const start = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "julian"];
+  const start = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "joseph"];
   await run(box, [...start, "--passphrase-file", box.passFile, "--same-user"]);
   assert.ok(await box.connected(30_000), `box: ${box.cloudState()}`);
   await joinTo(box, laptop, port, "laptop");
