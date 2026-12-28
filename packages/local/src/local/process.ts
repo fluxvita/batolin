@@ -28,7 +28,7 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { type RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, type StatusReporter } from "../cloud/status-link.ts";
-import { type CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
+import { keepSubscriptions } from "../cloud/subscriptions.ts";
 import type { WaitingInvites } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
@@ -107,6 +107,7 @@ import {
   type ExistingSeatsPort,
   Hubs,
   type NamesPort,
+  type SubsPort,
 } from "./hubs.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -336,6 +337,9 @@ export class LocalProcess {
     this.adapters?.useSnapshots(snapshots);
     this.envReader = extra.envReader ?? platformEnvReader();
     const cloud = this.cloud;
+    const { hubs } = extra;
+    const upstreamOn = (line: string) =>
+      hubs?.upstreamOn(line) ?? this.cloud?.upstream() ?? upstreamIn(this.paths.home);
     const cloudNames =
       extra.cloudNames ??
       (cloud === null || store === null
@@ -475,7 +479,7 @@ export class LocalProcess {
     const undeclared = this.undeclared;
     if (undeclared !== null && config !== undefined) {
       config.onDeclared = () => undeclared.lookSoon();
-      extra.hubs?.each((h) => {
+      hubs?.each((h) => {
         h.declaredSeats.endingHere = (line, name) => undeclared.pending(line, name);
       });
       // Its instance ended, or a session came to it or left it.
@@ -535,7 +539,7 @@ export class LocalProcess {
             windows,
             windowListens: store.windowListens,
           }),
-      upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+      upstream: upstreamOn,
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
       starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
       hintless: hintlessWith(this.declarations),
@@ -636,7 +640,7 @@ export class LocalProcess {
         ? null
         : new Messages({
             wasSeat: (conn: Conn) => this.wasSeatOf(conn),
-            upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
+            upstream: upstreamOn,
             store,
             leftLine: (line) => this.endingLines?.leftOwner(line) ?? null,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
@@ -672,12 +676,12 @@ export class LocalProcess {
             ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
             ...(wildcards === null ? {} : { wildcards }),
             withdrawn: (line, seat) => this.undeclared?.withdrawn(line, seat) === true,
-            ...(extra.outbox === undefined || cloudNames === undefined || cloud === null
+            ...(hubs === undefined || cloudNames === undefined || cloud === null
               ? {}
               : {
                   relay: {
                     isJoined: (line: string) => cloudNames.isJoined(line),
-                    connected: () => cloud.status().state === "connected",
+                    connected: (line: string) => hubs.connected(line),
                     named: (line: string, seat: string) => cloudNames.named(line, "seat", seat),
                     holds: (line: string, seat: string) => cloudNames.holds(line, "seat", seat),
                     held: (line: string, seat: string) =>
@@ -685,7 +689,7 @@ export class LocalProcess {
                         (h) => seat.length > h.prefix.length && seat.startsWith(h.prefix),
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
-                    sent: () => void extra.outbox?.send(),
+                    sent: (line: string) => hubs.sent(line),
                     user: (line: string) => store.cloudLines.selfUserOn(line),
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
@@ -693,8 +697,8 @@ export class LocalProcess {
                       (extra.waitingInvites?.openings() ?? []).some(
                         (o) => o.role === "owner" && o.line === line && o.user === user,
                       ),
-                    takesPeople: () => cloud.takesPeople(),
-                    takesParts: () => cloud.takesParts(),
+                    takesPeople: (line: string) => hubs.takes(line, "people"),
+                    takesParts: (line: string) => hubs.takes(line, "parts"),
                   },
                 }),
           });
@@ -715,8 +719,10 @@ export class LocalProcess {
       this.callers.claimedNotice = (line, seat, how) => messages.claimedNotice(line, seat, how);
     }
     // What became of a message out for the relay: told to its sender (5.10 msg.send).
-    if (extra.outbox !== undefined && messages !== null && store !== null) {
-      extra.outbox.onOutcome = (o) => messages.relayOutcome(o);
+    if (messages !== null && store !== null) {
+      hubs?.each(({ outbox }) => {
+        outbox.onOutcome = (o) => messages.relayOutcome(o);
+      });
       // Taken out unsent when the cloud's cache is forgotten (left that cloud) or a line is left:
       // told likewise, with which.
       store.cloudLines.onOutboxDropped((ids, why) => {
@@ -727,10 +733,14 @@ export class LocalProcess {
       });
     }
     // What the relay sends down is delivered by Messages.
-    if (extra.inbox !== undefined && messages !== null) extra.inbox.messages = messages;
+    if (messages !== null) {
+      hubs?.each(({ inbox }) => {
+        inbox.messages = messages;
+      });
+    }
     // A seat here before its line was joined, its name refused there (5.0): let go here.
     if (messages !== null && store !== null && cloudNames !== undefined) {
-      extra.hubs?.each(({ existingSeats: existing, declaredSeats }) => {
+      hubs?.each(({ existingSeats: existing, declaredSeats }) => {
         // Its holder there may be another: its instance is renewed now, not at the next pull.
         existing.registered = (line) => this.endStaleHolders(line, cloudNames);
         const retrying = (line: string, seat: string, code: string) => {
@@ -757,10 +767,12 @@ export class LocalProcess {
     }
     // A subscription change queued while offline and refused at the next connection (step 4).
     if (extra.cloudSubs !== undefined && messages !== null) {
-      extra.cloudSubs.onRefused = (line, change, code) =>
-        messages.subscriptionRefused(line, change, code);
-      // The control plane's table changed here (answered, queued, dropped) or by a pull.
-      extra.cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
+      hubs?.each(({ cloudSubs }) => {
+        cloudSubs.onRefused = (line, change, code) =>
+          messages.subscriptionRefused(line, change, code);
+        // The control plane's table changed here (answered, queued, dropped) or by a pull.
+        cloudSubs.onChanged = (line) => messages.subscriptionsChanged(line);
+      });
       store?.cloudLines.onLineChanged((line) => messages.subscriptionsChanged(line));
       if (store !== null) {
         const subs = extra.cloudSubs;
@@ -1052,7 +1064,7 @@ export class LocalProcess {
       const wildcards = this.wildcards;
       const cloud = this.cloud;
       store.cloudLines.onLineChanged((line) => {
-        const me = extra.hubs === undefined ? cloud.deviceId() : extra.hubs.deviceIdOn(line);
+        const me = hubs === undefined ? cloud.deviceId() : hubs.deviceIdOn(line);
         if (me === null) return;
         const cached = store.cloudLines.get(line);
         const mine = (cached?.names ?? [])
@@ -2464,7 +2476,7 @@ export interface Registry {
   /** The seats lines had here before they were joined, registered there too (5.0). */
   existingSeats: ExistingSeatsPort;
   /** Subscriptions on lines on the cloud, through the control plane (5.0, step 4). */
-  cloudSubs: CloudSubs;
+  cloudSubs: SubsPort;
   /** Reports this device's seat states to the cloud (5.10 status.report); with the cloud link. */
   statusReporter: StatusReporter;
   /** The accounts' quotas across this user's devices (account.report, account.list). */
@@ -2879,7 +2891,7 @@ export function localParts(
     ...(findHub === undefined ? {} : { findHub }),
   });
   const hubs = new Hubs([{ hub: "", ...hub }], store.cloudLines);
-  const { cloudNames, declaredSeats, existingSeats, declaredHolds } = hubs;
+  const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
     notRegistered: (line, seat) => declaredSeats.notRegistered(line, seat),
@@ -2892,7 +2904,7 @@ export function localParts(
     adapters,
     ...hub,
     // Asked by line, of the registration it is of.
-    ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds },
+    ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
     lineRemovedSink,
     localChanges,
     ...(addressCheck === undefined ? {} : { addressCheck }),

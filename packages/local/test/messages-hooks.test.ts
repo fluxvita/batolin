@@ -4,6 +4,7 @@ import { CloudSubs } from "../src/cloud/subscriptions.ts";
 import { launcherView } from "../src/launcher/view.ts";
 import type { SeatStateNotice } from "../src/local/messages.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { oneHub } from "./by-line.ts";
 import { ok, world } from "./world.ts";
 
 // What Messages offers the parts that follow seats on other devices (4.7, 5.10): a subscriber
@@ -97,7 +98,11 @@ describe("onSubscriptionsChanged", () => {
       },
       log: () => {},
     });
-    const w = await world(t, { version: 1 }, { cloudSubs: subs });
+    const hubs = oneHub(
+      { cloudSubs: subs },
+      { hubOf: (l) => (store as Store).cloudLines.hubOf(l) },
+    );
+    const w = await world(t, { version: 1 }, { hubs, cloudSubs: hubs.cloudSubs });
     store = w.store;
     const pull = (version: number) =>
       w.store.cloudLines.put({

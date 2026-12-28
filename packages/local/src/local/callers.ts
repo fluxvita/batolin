@@ -2,9 +2,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   DEFAULT_LINE,
   isName,
-  isReservedName,
   isReservedSeatName,
-  RESERVED_REASON,
   RESERVED_SEAT_REASON,
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
@@ -199,7 +197,7 @@ export interface CallersOptions {
   /** What a session that is no seat is told of its line removed (LineGone.take). */
   lineGone?: (session: RecordedSession) => LineGoneTold | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
-  upstream?: () => Upstream;
+  upstream?: (line: string) => Upstream;
   /**
    * The prefix of the local wildcard seat a name falls under (4.8), or null: sessions cannot
    * take such a name (4.2). Absent: none.
@@ -815,7 +813,7 @@ export class Callers {
     if (this.o.identities?.holderOf(line, name) === null) {
       throw new ProtocolError(
         "not_registered",
-        `${name} is not registered on line ${line}, which is on ${this.o.upstream?.() ?? "the cloud"}; it has no instance`,
+        `${name} is not registered on line ${line}, which is on ${this.o.upstream?.(line) ?? "the cloud"}; it has no instance`,
       );
     }
   }
@@ -2406,7 +2404,7 @@ export class Callers {
     if (this.o.cloudNames?.isJoined(caller.line)) {
       throw new ProtocolError(
         "not_allowed",
-        `line ${caller.line} is on ${this.o.upstream?.() ?? "the cloud"}, whose rules list no sources yet`,
+        `line ${caller.line} is on ${this.o.upstream?.(caller.line) ?? "the cloud"}, whose rules list no sources yet`,
       );
     }
     const closed = this.o.policy.closed?.(caller.line) ?? null;
