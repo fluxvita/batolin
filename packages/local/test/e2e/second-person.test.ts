@@ -160,7 +160,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const said = led.all.replace(/\s*\n[│└ ]*/g, " ");
     assert.match(
       said,
-      /Once joseph has checked this computer, open a new session of Claude Code and tell it: join batolin's line team as alice-<name>/,
+      /Once joseph has checked this computer, open a new session of Claude Code and tell it: join batolin's line team as alice-desk/,
     );
     assert.doesNotMatch(said, /line default as|If an agent gave you this command/);
     assert.match(said, /Read it to joseph now/);
