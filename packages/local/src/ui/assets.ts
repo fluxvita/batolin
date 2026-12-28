@@ -22,6 +22,7 @@ const SCRIPTS = [
   "ending-lines.js",
   "for-you.js",
   "graph.js",
+  "hub-notices.js",
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
@@ -95,6 +96,7 @@ const SHELL = `<!doctype html>
 
 <main>
 <div class="top-notes">
+<div id="hub-notices" class="hub-notices" role="region" aria-label="Hub notices" hidden></div>
 <div id="line-about-bar" class="top-note line-about-bar" role="region" aria-label="Line description" hidden></div>
 <div id="ending-lines" class="top-note-list" role="status" hidden></div>
 <div id="refused-names" class="top-note is-warn" role="status" hidden></div>
@@ -262,6 +264,7 @@ const SHELL = `<!doctype html>
 <section class="screen rules-panel"><div class="screen-head"><h2>Rules</h2><div class="rules-actions"><span id="rules-verdict" class="rules-verdict" hidden></span><button type="button" id="rules-check-btn" class="ic-btn sm" title="Check rules (rules.check)"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="rules-edit-btn" class="ic-btn sm" title="Read and edit rules (rules.read / rules.write)"><span class="btn-ic" data-icon="edit"></span></button><button type="button" id="rules-save-btn" class="btn-gold sm" title="Write rules (rules.write)" hidden><span class="btn-ic" data-icon="save"></span></button><button type="button" id="rules-cancel-btn" class="ic-btn sm" title="Cancel edit" hidden><span class="btn-ic" data-icon="close"></span></button></div></div><div id="rules"></div></section>
 <section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="codex">codex</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
 <section class="panel side-sec"><div class="card-head"><h3>Doctor</h3><button id="doctor-again" type="button" class="ic-btn sm" title="Re-run doctor"><span class="btn-ic" data-icon="refresh"></span></button></div><div id="doctor"></div></section>
+<section id="hub-notices-panel" class="panel side-sec hub-notices-ops" aria-label="Hub notices history" hidden></section>
 </div>
 </main>
 

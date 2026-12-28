@@ -5515,4 +5515,215 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  // Fails if hub notices (#1004) are not shown across views, auto-dismiss on reload, allow
+  // putting away an account-safety notice before opening it with not_you beside it, expose a
+  // "Put all away" bulk action, dismiss by anything other than id, fail to show 90-day history,
+  // or overflow at 1470px / 420px alongside left_lines and For you.
+  it("shows hub notices across views, gates account-safety notices behind open-to-read with not-you beside them, puts away one by id, shows 90d history, and stays overflow-free at 1470px and 420px (#1004)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__noticeDismissCalls = [];
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (typeof init?.body === "string") {
+              try {
+                const parsed = JSON.parse(init.body);
+                if (parsed?.op === "notice.dismiss") {
+                  window.__noticeDismissCalls.push(parsed.params);
+                }
+              } catch {}
+            }
+            return origFetch(input, init);
+          };
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__localWs = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) => window.__localWs.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__localWs.id, event: { status } }),
+          }));
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+
+      // 1. Visible across Board, Threads, and Ops; zero "Put all away" button; zero auto-dismiss
+      for (const view of ["now", "collab", "dev"]) {
+        await cdp.click(`button[data-view="${view}"]`);
+        await cdp.waitFor(`!document.getElementById("view-${view}").hidden`);
+        const vis = await cdp.eval<boolean>(
+          '!document.getElementById("hub-notices").hidden && document.getElementById("hub-notices").getBoundingClientRect().height > 20',
+        );
+        assert.equal(vis, true, `hub notices must stay visible in ${view}`);
+      }
+      await cdp.click('button[data-view="now"]');
+      await cdp.waitFor('!document.getElementById("view-now").hidden');
+
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+
+      const initialAudit = await cdp.eval<{
+        dismissCalls: unknown[];
+        hasBulkBtn: boolean;
+        secDisabled: boolean;
+        secHasFullTextBeforeOpen: boolean;
+        infoDisabled: boolean;
+      }>(`(() => {
+        const box = document.getElementById("hub-notices");
+        const sec = box.querySelector('[data-notice-id="hn-demo-1"]');
+        const info = box.querySelector('[data-notice-id="hn-demo-2"]');
+        return {
+          dismissCalls: window.__noticeDismissCalls,
+          hasBulkBtn: Array.from(box.querySelectorAll("button")).some((b) =>
+            /put all away|dismiss all|clear all/i.test(b.textContent ?? ""),
+          ),
+          secDisabled: Boolean(sec?.querySelector(".hn-dismiss-btn")?.disabled),
+          secHasFullTextBeforeOpen: (sec?.textContent ?? "").includes("alice-studio"),
+          infoDisabled: Boolean(info?.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.deepEqual(initialAudit.dismissCalls, [], "showing notices must never auto-dismiss");
+      assert.equal(initialAudit.hasBulkBtn, false, "must never expose a Put all away button");
+      assert.equal(initialAudit.secDisabled, true, "account-safety notice disabled before opening");
+      assert.equal(initialAudit.secHasFullTextBeforeOpen, false);
+      assert.equal(initialAudit.infoDisabled, false);
+
+      // 2. Reloading the page must NEVER auto-dismiss waiting notices
+      await cdp.send("Page.reload", {});
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+      assert.deepEqual(
+        await cdp.eval<unknown[]>("window.__noticeDismissCalls"),
+        [],
+        "reload must never auto-dismiss notices",
+      );
+
+      // 3. Opening account-safety notice reveals full CLI text + not_you beside it and enables Put away
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-open-btn');
+      await cdp.waitFor(
+        "document.querySelector('#hub-notices [data-notice-id=\"hn-demo-1\"] .hn-not-you') !== null",
+      );
+      const openedCheck = await cdp.eval<{
+        fullText: string;
+        notYouText: string;
+        dismissDisabled: boolean;
+      }>(`(() => {
+        const sec = document.querySelector('#hub-notices [data-notice-id="hn-demo-1"]');
+        return {
+          fullText: sec.querySelector(".hn-text")?.textContent ?? "",
+          notYouText: sec.querySelector(".hn-not-you")?.textContent ?? "",
+          dismissDisabled: Boolean(sec.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.match(openedCheck.fullText, /device “alice-studio” was registered on your account/);
+      assert.match(openedCheck.notYouText, /batolin device list/);
+      assert.match(openedCheck.notYouText, /batolin device revoke <name>/);
+      assert.equal(openedCheck.dismissDisabled, false);
+
+      // 4. Layout check at BOTH 1470px and 420px alongside left_lines (#1054) and For you (#1056)
+      const leftItem = {
+        line: "ops-shared",
+        owner: "lan:bob",
+        at: Math.floor(Date.now() / 1000) - 900,
+      };
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ left_lines: [leftItem] })})`);
+      await cdp.waitFor('!document.getElementById("ending-lines").hidden');
+
+      for (const width of [1470, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 860,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const layoutIssues = await cdp.eval<string[]>(`(() => {
+          const issues = [];
+          if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+            issues.push("horizontal overflow " + document.documentElement.scrollWidth + " > " + window.innerWidth);
+          }
+          const hn = document.getElementById("hub-notices").getBoundingClientRect();
+          const el = document.getElementById("ending-lines").getBoundingClientRect();
+          if (hn.right > window.innerWidth + 1) issues.push("hub-notices right overflow");
+          if (hn.bottom > el.top + 1) issues.push("hub-notices overlaps ending-lines");
+          for (const node of document.querySelectorAll("#hub-notices .hn-item, #hub-notices .hn-not-you, #hub-notices button")) {
+            const r = node.getBoundingClientRect();
+            if (r.width > 0 && (r.left < -1 || r.right > window.innerWidth + 1)) {
+              issues.push("child overflows viewport: " + node.className);
+            }
+          }
+          return issues;
+        })()`);
+        assert.deepEqual(layoutIssues, [], `layout issues at ${width}px`);
+      }
+
+      // Restore width & clear injected left_lines before dismiss assertions
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval("window.__pushLocal({ left_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 5. Put away one at a time by id (never seq)
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-dismiss-btn');
+      await cdp.waitFor(
+        'document.querySelector(\'#hub-notices [data-notice-id="hn-demo-1"]\') === null && document.querySelectorAll("#hub-notices .hn-item").length === 1',
+      );
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+      ]);
+
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-2"] .hn-dismiss-btn');
+      await cdp.waitFor('document.getElementById("hub-notices").hidden');
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+        { ids: ["hn-demo-2"] },
+      ]);
+
+      // 6. Past 90 days history remains accessible in Ops view even when 0 notices are waiting
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-dev").hidden && !document.getElementById("hub-notices-panel").hidden',
+      );
+      await cdp.click("#hub-notices-panel .hn-hist-toggle");
+      await cdp.waitFor(
+        'document.querySelectorAll("#hub-notices-panel .hn-hist-item").length >= 4',
+      );
+      const historyText = await cdp.eval<string>(
+        'document.getElementById("hub-notices-panel")?.textContent ?? ""',
+      );
+      assert.match(historyText, /alice-studio/);
+      assert.match(historyText, /Put away /);
+      assert.match(historyText, /Shown /);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

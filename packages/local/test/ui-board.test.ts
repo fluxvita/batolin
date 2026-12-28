@@ -58,6 +58,8 @@ function source() {
   const revListeners = new Set<() => void>();
   let forYou = { unread: 1, questions: 1 };
   const forYouListeners = new Set<(now: typeof forYou) => void>();
+  let notices: { waiting: number; rev: number } | null = { waiting: 1, rev: 1 };
+  const noticesListeners = new Set<(now: { waiting: number; rev: number }) => void>();
   const s: BoardSource = {
     follow: async (line, onEvent) => {
       opens.push(line);
@@ -85,6 +87,11 @@ function source() {
       forYouListeners.add(l);
       return () => forYouListeners.delete(l);
     },
+    notices: async () => notices,
+    onNotices: (l) => {
+      noticesListeners.add(l);
+      return () => noticesListeners.delete(l);
+    },
   };
   return {
     s,
@@ -102,6 +109,11 @@ function source() {
       for (const l of forYouListeners) l(now);
     },
     followsForYou: () => forYouListeners.size,
+    setNotices: (now: { waiting: number; rev: number }) => {
+      notices = now;
+      for (const l of noticesListeners) l(now);
+    },
+    followsNotices: () => noticesListeners.size,
   };
 }
 
@@ -158,6 +170,51 @@ describe("board.follow (4.13)", () => {
     }
   });
 
+  // Fails if a board is not given how many hub/cloud notices wait (#1004), first and at each
+  // change; or it is still followed with no board left.
+  it("notices: in the result, and pushed as it changes", async () => {
+    const src = source();
+    const boards = new Boards(src.s, clock().timers);
+    const [one, two]: [Event[], Event[]] = [[], []];
+    const first = await boards.open({ lines: "all" }, (e) => one.push(e));
+    assert.deepEqual((first.result as Event)["notices"], { waiting: 1, rev: 1 });
+    src.setNotices({ waiting: 0, rev: 2 });
+    const second = await boards.open({ lines: ["a"] }, (e) => two.push(e));
+    assert.deepEqual((second.result as Event)["notices"], { waiting: 0, rev: 2 });
+    src.setNotices({ waiting: 3, rev: 3 });
+    const told = (events: Event[]) => events.filter((e) => e["type"] === "notices");
+    assert.deepEqual(told(one), [
+      { type: "notices", waiting: 0, rev: 2 },
+      { type: "notices", waiting: 3, rev: 3 },
+    ]);
+    assert.deepEqual(told(two), [{ type: "notices", waiting: 3, rev: 3 }]);
+    first.board.close();
+    second.board.close();
+    assert.equal(src.followsNotices(), 0);
+  });
+
+  // Fails if a board that opens while the first asks gets stale notices after a push arrived.
+  it("notices: two boards opening at once; a value pushed before the answer", async () => {
+    for (const pushed of [false, true]) {
+      const src = source();
+      let answer: () => void = () => {};
+      src.s.notices = () =>
+        new Promise((r) => {
+          answer = () => r({ waiting: 1, rev: 1 });
+        });
+      const boards = new Boards(src.s, clock().timers);
+      const both = [1, 2].map(() => boards.open({ lines: ["a"] }, () => {}));
+      await settle();
+      if (pushed) src.setNotices({ waiting: 4, rev: 2 });
+      answer();
+      const now = pushed ? { waiting: 4, rev: 2 } : { waiting: 1, rev: 1 };
+      for (const o of await Promise.all(both)) {
+        assert.deepEqual((o.result as Event)["notices"], now);
+        o.board.close();
+      }
+    }
+  });
+
   // Fails if the result is not the lines followed and the inbox, a name's values within
   // BOARD_MERGE_MS are not merged into the last, synced does not send what waits first, or a gone
   // name's waiting value is sent after it.
@@ -167,7 +224,7 @@ describe("board.follow (4.13)", () => {
     const boards = new Boards(src.s, c.timers);
     const events: Event[] = [];
     const { result } = await boards.open({ lines: ["a"] }, (e) => events.push(e));
-    const { for_you: _, ...rest } = result as Event;
+    const { for_you: _, notices: _n, ...rest } = result as Event;
     assert.deepEqual(rest, { lines: ["a"], inbox: { rev: 0, proposals: [], joins: [] } });
     const a = src.followed.get("a");
     a?.onEvent(state("dev", "working"));

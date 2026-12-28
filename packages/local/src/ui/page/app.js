@@ -37,6 +37,7 @@ import {
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
+import { createHubNoticesController } from "./hub-notices.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
@@ -1421,6 +1422,14 @@ function startBrowserApp() {
     draw,
   });
 
+  const hubNoticesCtrl = createHubNoticesController({
+    page,
+    ask,
+    topEl: () => document.getElementById("hub-notices"),
+    opsEl: () => document.getElementById("hub-notices-panel"),
+    showReceipt,
+  });
+
   const seatFormCtrl = createSeatFormController(
     createAppSeatFormOptions({
       page,
@@ -1892,9 +1901,10 @@ function startBrowserApp() {
     const id = m["id"];
 
     if (type === "following" && id === page.boardId) {
-      const res = /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown } | null} */ (
-        m["result"] ?? null
-      );
+      const res =
+        /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown, notices?: unknown } | null} */ (
+          m["result"] ?? null
+        );
       if (res?.inbox !== undefined) {
         applyDecisionInbox(normalizeDecisionInbox(res.inbox));
       }
@@ -1908,6 +1918,7 @@ function startBrowserApp() {
         page.forYouCounts = null;
         forYouCtrl.render();
       }
+      hubNoticesCtrl.applySummary(res?.notices ?? null, { initial: true });
       void seatRebindCtrl.probeSupport();
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -1985,6 +1996,8 @@ function startBrowserApp() {
           void forYouCtrl.refreshInbox();
           draw();
         }
+      } else if (kind === "notices") {
+        hubNoticesCtrl.applySummary(ev);
       } else if (kind === "lines") {
         void loadLines();
       } else if (kind === "synced") {
@@ -2040,6 +2053,7 @@ function startBrowserApp() {
     }
     opsCtrl.syncAccountHostSelect();
     if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+    hubNoticesCtrl.applySummary(raw["notices"]);
     drawEndingLines();
     draw();
   }
