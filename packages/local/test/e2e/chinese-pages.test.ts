@@ -121,10 +121,10 @@ describe("the main path in Chinese, every part a process of its own", {
         const [user, check] = [USER_CODE.exec(text)?.[1], codeIn(text)];
         if (user === undefined || check === undefined) return null;
         const same: Answer = {
-          when: /显示的核对码也是 (\S+)，对吗？\n[^◇]*$/,
+          when: /显示的核对码也是 (\S+) 吗？它是谁的？\n[^◇]*$/,
           type: (m) => {
             assert.equal(m[1], check, "as laptop shows it");
-            return "y";
+            return "m";
           },
         };
         return page(box, ["device", "approve", user], [same, ...CONFIRM]);

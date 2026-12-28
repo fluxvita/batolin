@@ -146,7 +146,8 @@ describe("the confirmation page's names", () => {
       assert.ok(!rest.includes("compared x"), rest);
     }
     // And no name in the question after it, in either language.
-    for (const question of [approve.en.at_hand, approve.zh.at_hand[1]]) {
+    const { en, zh } = approve;
+    for (const question of [en.at_hand, zh.at_hand[1], en.whose, zh.whose[1]]) {
       assert.deepEqual(question.match(/\{\w+\}/g), ["{code}"], question);
     }
   });

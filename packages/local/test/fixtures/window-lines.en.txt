@@ -3,7 +3,11 @@ Make the computer "mini" one of yours                       |
   a new device asks to join lan:alice; compare the check    |
       code (asked for at 2026-01-15 08:00, open until       |
       2026-01-15 08:15)                                     |
-  approve it into your account                              |
+  Once approved, it is a computer of yours: it can take     |
+      part in every line of yours, give your sessions work  |
+      and, with a passphrase of its own, change rules,      |
+      invite people, and approve or revoke computers of     |
+      yours. Approve only computers of your own.            |
   the name it gives itself:                                 |
   │ "mini"                                                  |
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
@@ -252,7 +256,10 @@ What it costs                                               |
 Make the computer "mini" one of yours                                           |
   a new device asks to join lan:alice; compare the check code (asked for at     |
       2026-01-15 08:00, open until 2026-01-15 08:15)                            |
-  approve it into your account                                                  |
+  Once approved, it is a computer of yours: it can take part in every line      |
+      of yours, give your sessions work and, with a passphrase of its own,      |
+      change rules, invite people, and approve or revoke computers of yours.    |
+      Approve only computers of your own.                                       |
   the name it gives itself:                                                     |
   │ "mini"                                                                      |
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |

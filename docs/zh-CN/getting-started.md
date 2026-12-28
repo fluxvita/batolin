@@ -435,7 +435,7 @@ btl device approve
 ```
 Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
@@ -443,15 +443,16 @@ Make the computer "laptop" one of yours
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
   Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
-◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
-│  ○ Yes
-│  ● No
+◆  Does that computer show V6PEC-1MKA2 too, and whose is it?
+│  ○ The same, and it is mine
+│  ○ It is somebody else's
+│  ● It is not the same, or I am not adding a computer
 │
-│  ↑↓ or y/n move · enter choose
+│  ↑↓ or m/t/n move · enter choose
 └
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
+只有 laptop 就在你面前、显示的是同一个核对码、而且是你自己的电脑时，才选第一项（按 `m` 再回车）。别人的电脑不要这样批：批准以后它就和你自己的电脑一样；请别人加入用 `btl hub user add <name>`。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected

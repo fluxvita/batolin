@@ -1,7 +1,7 @@
-# yes
+# mine
 Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: <key>
@@ -9,15 +9,31 @@ Make the computer "laptop" one of yours
   check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
   Id <proposal> (device.approve)
 
-A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.
-Is that device at hand, and does it show the check code 7KQ2M-9XTRB?
+A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.
+Does that computer show 7KQ2M-9XTRB too, and whose is it?
 To confirm: Make the computer "laptop" one of yours
 approved, it joins your account: "laptop"
+
+# theirs
+Make the computer "laptop" one of yours
+  a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
+  the name it gives itself:
+  │ "laptop"
+  its key: <key>
+  its confirm key: <key>
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
+  Id <proposal> (device.approve)
+
+A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.
+Does that computer show 7KQ2M-9XTRB too, and whose is it?
+To drop: Make the computer "laptop" one of yours
+Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code
 
 # no
 Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: <key>
@@ -25,7 +41,7 @@ Make the computer "laptop" one of yours
   check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
   Id <proposal> (device.approve)
 
-A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.
-Is that device at hand, and does it show the check code 7KQ2M-9XTRB?
+A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.
+Does that computer show 7KQ2M-9XTRB too, and whose is it?
 To drop: Make the computer "laptop" one of yours
 refused: the device was not approved; it can join again
