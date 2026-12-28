@@ -65,8 +65,14 @@ describe("a hub's backup", () => {
     const before = readdirSync(dir).sort();
     const text = makeBackup(dir, PASS, null, new Date("2026-01-02T03:04:05Z"));
     assert.deepEqual(readdirSync(dir).sort(), before, "no file made on the way");
+    // In the bytes, not in the file's text: that is base64url, in which a name left in clear would not
+    // be seen, and the five letters of one turn up by chance.
+    const { ciphertext, ...outside } = JSON.parse(text) as Record<string, string>;
+    assert.deepEqual(Object.keys(outside).sort(), ["kdf", "nonce", "version"]);
+    const bytes = Buffer.from(ciphertext ?? "", "base64url");
     for (const word of ["joseph", "maria", NETWORK, "PRIVATE KEY"]) {
-      assert.ok(!text.includes(word), word);
+      assert.ok(!JSON.stringify(outside).includes(word), word);
+      assert.ok(!bytes.includes(word), word);
     }
     const b = openBackup(text, PASS);
     assert.equal(b.at.toISOString(), "2026-01-02T03:04:05.000Z");
