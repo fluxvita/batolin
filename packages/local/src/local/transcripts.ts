@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import { clip } from "../adapters/transcript.ts";
+import { clip, clipEntry } from "../adapters/transcript.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext, RequestHandler, Stream, StreamHandler } from "./connections.ts";
 import type { Identities, InstanceRecord } from "./store/identities.ts";
@@ -44,6 +44,8 @@ interface Follow {
   /** The instance it follows: its ending (a new one taking the seat too) ends it (instance_changed). */
   seq: number;
   stream: Stream;
+  /** Asked for with line breaks, and longer replies (4.14 `line_breaks`). */
+  lineBreaks: boolean;
 }
 
 export class Transcripts {
@@ -89,6 +91,10 @@ export class Transcripts {
     if (typeof tail !== "number" || !Number.isInteger(tail) || tail < 1 || tail > TAIL_MAX) {
       throw new ProtocolError("bad_request", `tail must be an integer from 1 to ${TAIL_MAX}`);
     }
+    const lineBreaks = p["line_breaks"] ?? false;
+    if (typeof lineBreaks !== "boolean") {
+      throw new ProtocolError("bad_request", "line_breaks must be true or false");
+    }
     const line = lineOf(ctx.caller);
     if (this.o.isRemote?.(line, seat) === true) {
       throw new ProtocolError(
@@ -114,12 +120,13 @@ export class Transcripts {
       );
     }
     const tid = randomBytes(12).toString("base64url");
-    const f: Follow = { tid, host, line, seat, seq: instance.seq, stream };
+    const f: Follow = { tid, host, line, seat, seq: instance.seq, stream, lineBreaks };
     const sent = this.o.toAdapter(host, "transcript.open", {
       tid,
       instance: instance.instance,
       session_id: instance.sessionId,
       tail,
+      ...(lineBreaks ? { line_breaks: true } : {}),
     });
     if (!sent) {
       throw new ProtocolError("not_available", `the ${host} adapter is not online`);
@@ -130,7 +137,8 @@ export class Transcripts {
       this.follows.delete(tid);
       this.o.toAdapter(host, "transcript.close", { tid });
     });
-    return null;
+    // Said, as a caller cannot tell otherwise: a local process before this one ignores it.
+    return lineBreaks ? { line_breaks: true } : null;
   }
 
   /** Ends a follow: the stream with `reason`, and the adapter told to stop when it is there. */
@@ -157,7 +165,7 @@ export class Transcripts {
     }
     let given: { checked: Record<string, unknown>[]; synced: boolean; reason: string | null };
     try {
-      given = handedBack(p);
+      given = handedBack(p, f.lineBreaks);
     } catch (err) {
       // Refused for an open record (too many entries at once, one not valid): the follower would
       // otherwise wait on with nothing coming and no word why. Its stream ends as unreadable and
@@ -175,7 +183,10 @@ export class Transcripts {
 }
 
 /** What an adapter.transcript hands back, checked (4.14); throws bad_request. */
-function handedBack(p: Record<string, unknown>): {
+function handedBack(
+  p: Record<string, unknown>,
+  lineBreaks: boolean,
+): {
   checked: Record<string, unknown>[];
   synced: boolean;
   reason: string | null;
@@ -184,7 +195,7 @@ function handedBack(p: Record<string, unknown>): {
   if (!Array.isArray(entries) || entries.length > ENTRIES_MAX) {
     throw new ProtocolError("bad_request", `entries must be an array of at most ${ENTRIES_MAX}`);
   }
-  const checked = entries.map((e, i) => entryOf(e, i));
+  const checked = entries.map((e, i) => entryOf(e, i, lineBreaks));
   const synced = p["synced"];
   if (synced !== undefined && typeof synced !== "boolean") {
     throw new ProtocolError("bad_request", "synced must be true or false");
@@ -212,10 +223,10 @@ function lineOf(caller: Caller): string {
 
 /**
  * One entry checked again (4.14: the adapter cuts, the local process checks): a known kind or
- * `unknown`, `at` an RFC 3339 time or null, `text` made visible and cut to 2 KiB, `tool` only on
- * tool_call and tool_result.
+ * `unknown`, `at` an RFC 3339 time or null, `text` made visible and cut as this stream has it
+ * (clipEntry), `tool` only on tool_call and tool_result.
  */
-function entryOf(e: unknown, i: number): Record<string, unknown> {
+function entryOf(e: unknown, i: number, lineBreaks: boolean): Record<string, unknown> {
   if (e === null || typeof e !== "object" || Array.isArray(e)) {
     throw new ProtocolError("bad_request", `entries[${i}] must be an object`);
   }
@@ -228,7 +239,7 @@ function entryOf(e: unknown, i: number): Record<string, unknown> {
     throw new ProtocolError("bad_request", `entries[${i}].at must be a time or null`);
   }
   const kind = typeof o["kind"] === "string" && KINDS.has(o["kind"]) ? o["kind"] : "unknown";
-  const { text, truncated } = clip(o["text"]);
+  const { text, truncated } = clipEntry(kind, o["text"], lineBreaks);
   const tool =
     (kind === "tool_call" || kind === "tool_result") && typeof o["tool"] === "string"
       ? clip(o["tool"]).text
