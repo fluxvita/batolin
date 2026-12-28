@@ -32,6 +32,9 @@ export interface Followed {
   numbering: string | null;
   /** Whether a person was told. */
   seen: boolean;
+  /** When (Unix ms): on the command line, or as they put it away on the page (4.14). */
+  said_at?: number;
+  put_away_at?: number;
 }
 
 interface Kept {
@@ -86,14 +89,21 @@ export class HubFollows {
     return this.read(link).unwanted.includes(fingerprint);
   }
 
-  /** A person was told of the step that led to `pinned`. */
-  markSeen(link: string, pinned: string): void {
+  /**
+   * A person was told of the step that led to `pinned`; `putAway`: they put it away on the page.
+   * False: they were told already, or there is none.
+   */
+  markSeen(link: string, pinned: string, putAway = false): boolean {
     const kept = this.read(link);
     const steps = this.steps(kept, pinned);
     const last = steps.at(-1);
-    if (last === undefined || last.seen) return;
+    if (last === undefined || last.seen) return false;
     last.seen = true;
+    last.said_at = this.now();
+    if (putAway) last.put_away_at = last.said_at;
     this.write({ ...kept, steps });
+    this.notices.onChange();
+    return true;
   }
 
   /**
