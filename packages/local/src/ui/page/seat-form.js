@@ -13,6 +13,20 @@ function t(tag, text, o) {
 }
 
 /**
+ * Splits a directory path into a short display basename and cleaned full path for dropdown rows.
+ * @param {string} rawPath
+ * @returns {{ name: string, path: string }}
+ */
+export function splitDirectoryLabel(rawPath) {
+  const clean = visible(rawPath);
+  const trimmed = clean.replace(/[\\/]+$/, "");
+  if (trimmed === "") return { name: clean || "/", path: clean };
+  const parts = trimmed.split(/[\\/]/).filter((p) => p !== "");
+  const name = parts[parts.length - 1] ?? trimmed;
+  return { name, path: clean };
+}
+
+/**
  * Quotes a single POSIX shell argument cleanly for copyable terminal commands.
  * @param {string} word
  * @returns {string}
@@ -407,9 +421,291 @@ export function createSeatFormController(deps) {
     return writing;
   }
 
+  /**
+   * @typedef {{
+   *   value: string,
+   *   label: string,
+   *   sub?: string | undefined,
+   *   badge?: string | undefined,
+   *   title?: string | undefined,
+   * }} DropdownOption
+   */
+
+  /**
+   * @type {{
+   *   id: string,
+   *   panel: HTMLElement,
+   *   anchor: HTMLElement,
+   *   trigger: HTMLElement,
+   *   allItems: DropdownOption[],
+   *   filtered: DropdownOption[],
+   *   selectedValue: string,
+   *   combobox: boolean,
+   *   hiIndex: number,
+   *   emptyMessage: string,
+   *   filterInput: HTMLInputElement | null,
+   *   onSelect: (value: string) => void,
+   *   cleanup: () => void,
+   * } | null}
+   */
+  let activeDropdown = null;
+
+  /** @param {boolean} [restoreFocus] */
+  function closeActiveDropdown(restoreFocus = false) {
+    const dd = activeDropdown;
+    if (dd === null) return;
+    activeDropdown = null;
+    dd.cleanup();
+    dd.panel.classList?.remove("is-visible", "is-above");
+    dd.panel.remove();
+    dd.trigger.classList?.remove("is-open");
+    dd.trigger.setAttribute("aria-expanded", "false");
+    dd.anchor.classList?.remove("is-open");
+    if (restoreFocus && typeof dd.trigger.focus === "function") {
+      dd.trigger.focus();
+    }
+  }
+
+  /** @param {HTMLElement} panel @param {HTMLElement} anchor */
+  function positionDropdown(panel, anchor) {
+    const r =
+      typeof anchor.getBoundingClientRect === "function" ? anchor.getBoundingClientRect() : null;
+    if (r === null || (r.width === 0 && r.height === 0)) return;
+    const winW =
+      typeof window !== "undefined" && typeof window.innerWidth === "number"
+        ? window.innerWidth
+        : 1280;
+    const winH =
+      typeof window !== "undefined" && typeof window.innerHeight === "number"
+        ? window.innerHeight
+        : 800;
+    const pad = 10;
+    const gap = 5;
+    const width = Math.max(180, Math.min(Math.round(r.width), winW - pad * 2));
+    panel.style.width = `${width}px`;
+    const left = Math.max(pad, Math.min(Math.round(r.left), winW - width - pad));
+    panel.style.left = `${left}px`;
+    const pr =
+      typeof panel.getBoundingClientRect === "function" ? panel.getBoundingClientRect() : null;
+    const panelH =
+      panel.offsetHeight > 0 ? panel.offsetHeight : pr !== null && pr.height > 0 ? pr.height : 220;
+    const spaceBelow = winH - r.bottom - gap - pad;
+    const spaceAbove = r.top - gap - pad;
+    const above = spaceBelow < Math.min(panelH, 240) && spaceAbove > spaceBelow;
+    panel.classList?.toggle("is-above", above);
+    const top = above
+      ? Math.max(pad, Math.round(r.top - gap - Math.min(panelH, spaceAbove)))
+      : Math.min(winH - pad - 48, Math.round(r.bottom + gap));
+    panel.style.top = `${top}px`;
+  }
+
+  /** Renders filtered option buttons inside the active dropdown panel. */
+  function renderDropdownItems() {
+    const dd = activeDropdown;
+    if (dd === null) return;
+    const q = dd.filterInput !== null ? dd.filterInput.value.trim().toLowerCase() : "";
+    dd.filtered =
+      q === ""
+        ? dd.allItems
+        : dd.allItems.filter(
+            (it) =>
+              it.label.toLowerCase().includes(q) ||
+              it.value.toLowerCase().includes(q) ||
+              (it.sub?.toLowerCase().includes(q) ?? false),
+          );
+    if (dd.filtered.length === 0) {
+      dd.hiIndex = -1;
+      dd.panel.replaceChildren(t("p", dd.emptyMessage, { className: "sf-dd-empty" }));
+      positionDropdown(dd.panel, dd.anchor);
+      return;
+    }
+    if (dd.combobox) {
+      if (dd.hiIndex >= dd.filtered.length) dd.hiIndex = -1;
+    } else if (dd.hiIndex < 0 || dd.hiIndex >= dd.filtered.length) {
+      const selIdx = dd.filtered.findIndex((it) => it.value === dd.selectedValue);
+      dd.hiIndex = Math.max(selIdx, 0);
+    }
+    /** @type {HTMLElement[]} */
+    const rows = [];
+    dd.filtered.forEach((it, idx) => {
+      const isSelected = it.value === dd.selectedValue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "option";
+      btn.className = `sf-dd-item${isSelected ? " is-selected" : ""}${idx === dd.hiIndex ? " is-hi" : ""}`;
+      btn.dataset["value"] = it.value;
+      btn.setAttribute("aria-selected", String(isSelected));
+      if (it.title) btn.title = it.title;
+      const main = h("span", "sf-dd-main");
+      main.append(t("span", it.label, { className: "sf-dd-lbl" }));
+      if (it.sub) main.append(t("span", it.sub, { className: "sf-dd-sub mono" }));
+      btn.append(main);
+      const right = h("span", "sf-dd-right");
+      if (it.badge) right.append(t("span", it.badge, { className: "sf-dd-badge mono" }));
+      if (isSelected) right.append(iconEl(document, "check", { size: 12, className: "sf-dd-chk" }));
+      if (right.childNodes.length > 0) btn.append(right);
+      btn.addEventListener("pointerenter", () => {
+        if (activeDropdown !== dd || dd.hiIndex === idx) return;
+        dd.hiIndex = idx;
+        syncDropdownHighlight();
+      });
+      btn.addEventListener("mousedown", (e) => {
+        // Keep focus on combobox text input while clicking a suggestion.
+        if (dd.filterInput !== null) e.preventDefault();
+      });
+      btn.addEventListener("click", () => {
+        const val = it.value;
+        const selectCb = dd.onSelect;
+        closeActiveDropdown(false);
+        selectCb(val);
+      });
+      rows.push(btn);
+    });
+    dd.panel.replaceChildren(...rows);
+    positionDropdown(dd.panel, dd.anchor);
+  }
+
+  function syncDropdownHighlight() {
+    const dd = activeDropdown;
+    if (dd === null) return;
+    let i = 0;
+    for (const ch of [...dd.panel.children]) {
+      const isHi = i === dd.hiIndex;
+      ch.classList?.toggle("is-hi", isHi);
+      if (isHi && typeof (/** @type {HTMLElement} */ (ch).scrollIntoView) === "function") {
+        /** @type {HTMLElement} */ (ch).scrollIntoView({ block: "nearest" });
+      }
+      i++;
+    }
+  }
+
+  /**
+   * Opens a Drafting-Line Porcelain dropdown menu anchored to `anchor`.
+   * @param {{
+   *   id: string,
+   *   anchor: HTMLElement,
+   *   trigger: HTMLElement,
+   *   items: DropdownOption[],
+   *   selectedValue: string,
+   *   combobox?: boolean,
+   *   filterInput?: HTMLInputElement | null,
+   *   emptyMessage?: string,
+   *   onSelect: (value: string) => void,
+   * }} opts
+   */
+  function openDropdown(opts) {
+    if (activeDropdown?.id === opts.id) {
+      closeActiveDropdown(false);
+      return;
+    }
+    closeActiveDropdown(false);
+    const sheet = sheetEl();
+    const mount = document.body ?? sheet;
+    if (mount === null) return;
+    const panel = document.createElement("div");
+    panel.className = "sf-dropdown";
+    panel.role = "listbox";
+    panel.setAttribute("data-sf-dropdown", opts.id);
+    mount.append(panel);
+
+    /** @param {Event} e */
+    const onDocPointerDown = (e) => {
+      const target = /** @type {Node | null} */ (e.target ?? null);
+      if (target === null) return;
+      if (
+        (typeof panel.contains === "function" && panel.contains(target)) ||
+        (typeof opts.anchor.contains === "function" && opts.anchor.contains(target)) ||
+        (typeof opts.trigger.contains === "function" && opts.trigger.contains(target))
+      ) {
+        return;
+      }
+      closeActiveDropdown(false);
+    };
+    /** @param {KeyboardEvent} e */
+    const onDocKeyDown = (e) => {
+      const dd = activeDropdown;
+      if (dd === null) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+        closeActiveDropdown(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        closeActiveDropdown(false);
+        return;
+      }
+      if (dd.filtered.length === 0) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        dd.hiIndex = dd.hiIndex < 0 ? 0 : (dd.hiIndex + 1) % dd.filtered.length;
+        syncDropdownHighlight();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        dd.hiIndex =
+          dd.hiIndex < 0
+            ? dd.filtered.length - 1
+            : (dd.hiIndex - 1 + dd.filtered.length) % dd.filtered.length;
+        syncDropdownHighlight();
+      } else if (e.key === "Enter") {
+        if (dd.hiIndex >= 0 && dd.hiIndex < dd.filtered.length) {
+          const picked = dd.filtered[dd.hiIndex];
+          if (picked !== undefined) {
+            e.preventDefault();
+            e.stopPropagation?.();
+            const selectCb = dd.onSelect;
+            closeActiveDropdown(false);
+            selectCb(picked.value);
+          }
+        } else if (dd.combobox) {
+          closeActiveDropdown(false);
+        }
+      }
+    };
+    const onSheetScroll = () => {
+      if (activeDropdown !== null) positionDropdown(activeDropdown.panel, activeDropdown.anchor);
+    };
+    const onWinResize = () => {
+      if (activeDropdown !== null) positionDropdown(activeDropdown.panel, activeDropdown.anchor);
+    };
+
+    document.addEventListener?.("pointerdown", onDocPointerDown, true);
+    document.addEventListener?.("keydown", onDocKeyDown, true);
+    sheet?.addEventListener?.("scroll", onSheetScroll, { passive: true });
+    if (typeof window !== "undefined") window.addEventListener?.("resize", onWinResize);
+
+    activeDropdown = {
+      id: opts.id,
+      panel,
+      anchor: opts.anchor,
+      trigger: opts.trigger,
+      allItems: opts.items,
+      filtered: opts.items,
+      selectedValue: opts.selectedValue,
+      combobox: opts.combobox === true,
+      hiIndex: -1,
+      emptyMessage: opts.emptyMessage ?? "No matching option.",
+      filterInput: opts.filterInput ?? null,
+      onSelect: opts.onSelect,
+      cleanup: () => {
+        document.removeEventListener?.("pointerdown", onDocPointerDown, true);
+        document.removeEventListener?.("keydown", onDocKeyDown, true);
+        sheet?.removeEventListener?.("scroll", onSheetScroll);
+        if (typeof window !== "undefined") window.removeEventListener?.("resize", onWinResize);
+      },
+    };
+    opts.trigger.classList?.add("is-open");
+    opts.trigger.setAttribute("aria-expanded", "true");
+    opts.anchor.classList?.add("is-open");
+    renderDropdownItems();
+    void panel.offsetWidth;
+    panel.classList?.add("is-visible");
+  }
+
   /** @param {boolean} [restoreFocus] @param {{ clearDraft?: boolean, force?: boolean }} [opts] */
   function closeSeatFormSheet(restoreFocus = true, opts = {}) {
     if (writing && opts.force !== true) return;
+    closeActiveDropdown(false);
     const sheet = sheetEl();
     const backdrop = backdropEl();
     const wasOpen = open;
@@ -486,13 +782,14 @@ export function createSeatFormController(deps) {
   /** @type {Set<string>} */
   let renderedFields = new Set();
 
-  /** @param {string} field @param {HTMLElement} control @param {string} labelText @param {HTMLElement} [extra] */
-  function makeField(field, labelText, control, extra) {
+  /** @param {string} field @param {HTMLElement} control @param {string} labelText @param {HTMLElement} [extra] @param {string} [labelFor] */
+  function makeField(field, labelText, control, extra, labelFor) {
     renderedFields.add(field);
     const wrap = h("div", "sf-field");
     wrap.setAttribute("data-field", field);
     const lbl = t("label", labelText, { className: "sf-label" });
-    if (control.id) lbl.setAttribute("for", control.id);
+    const forId = labelFor ?? control.id;
+    if (forId) lbl.setAttribute("for", forId);
     wrap.append(lbl, control);
     if (extra !== undefined) wrap.append(extra);
     const err = fieldErrors[field];
@@ -504,8 +801,215 @@ export function createSeatFormController(deps) {
     return wrap;
   }
 
+  /**
+   * Creates a Drafting-Line numbered section header + body (`01 · IDENTITY`, etc.).
+   * @param {string} index
+   * @param {string} title
+   * @param {HTMLElement[]} children
+   */
+  function makeSection(index, title, children) {
+    const sec = h("div", "sf-section");
+    const head = h("div", "sf-sec-head");
+    head.append(
+      t("span", index, { className: "sf-sec-idx mono" }),
+      t("span", title, { className: "sf-sec-title mono" }),
+      h("span", "sf-sec-rule"),
+    );
+    sec.append(head, ...children);
+    return sec;
+  }
+
+  /**
+   * Builds a custom Drafting-Line Porcelain picker backed by a synced `.sr-only-sel` `<select>`
+   * so visual styling avoids OS native select widgets while keeping exact `<select>` IDs and
+   * programmatic `change` events compatible with keyboard/test automation.
+   * @param {{
+   *   id: string,
+   *   options: DropdownOption[],
+   *   value: string,
+   *   onChange: (value: string) => void,
+   * }} cfg
+   */
+  function buildDraftingSelect(cfg) {
+    const wrap = h("div", "sf-select-wrap");
+    const sel = document.createElement("select");
+    sel.id = cfg.id;
+    sel.className = "sr-only-sel";
+    sel.tabIndex = -1;
+    sel.setAttribute("aria-hidden", "true");
+    for (const optItem of cfg.options) {
+      const opt = document.createElement("option");
+      opt.value = optItem.value;
+      opt.textContent = optItem.badge ? `${optItem.label} (${optItem.badge})` : optItem.label;
+      opt.selected = optItem.value === cfg.value;
+      sel.append(opt);
+    }
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.id = `${cfg.id}-btn`;
+    trigger.className = "sf-select-btn";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+
+    const valWrap = h("span", "sf-select-val-wrap");
+    const valLbl = t("span", "", { className: "sf-select-val" });
+    const valBadge = t("span", "", { className: "sf-select-tag mono" });
+    valWrap.append(valLbl, valBadge);
+    const chev = h("span", "sf-chev");
+    chev.append(iconEl(document, "chevron-down", { size: 12 }));
+    trigger.append(valWrap, chev);
+
+    /** @param {string} v */
+    const syncTrigger = (v) => {
+      const matched = cfg.options.find((o) => o.value === v) ?? cfg.options[0];
+      valLbl.textContent = matched?.label ?? v;
+      const badge = matched?.badge ?? "";
+      valBadge.textContent = badge;
+      valBadge.hidden = badge === "";
+      trigger.title = matched?.title ?? matched?.sub ?? matched?.label ?? "";
+    };
+    syncTrigger(cfg.value);
+
+    sel.addEventListener("change", () => {
+      syncTrigger(sel.value);
+      cfg.onChange(sel.value);
+    });
+
+    const openMenu = () => {
+      openDropdown({
+        id: cfg.id,
+        anchor: trigger,
+        trigger,
+        items: cfg.options,
+        selectedValue: sel.value,
+        onSelect: (nextVal) => {
+          sel.value = nextVal;
+          syncTrigger(nextVal);
+          cfg.onChange(nextVal);
+        },
+      });
+    };
+
+    trigger.addEventListener("click", openMenu);
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (activeDropdown?.id !== cfg.id) openMenu();
+      }
+    });
+
+    wrap.append(sel, trigger);
+    return { wrap, select: sel, trigger };
+  }
+
+  /**
+   * Builds a Drafting-Line combobox (recessed text input + inline Porcelain dropdown trigger).
+   * @param {{
+   *   id: string,
+   *   value: string,
+   *   placeholder?: string,
+   *   required?: boolean,
+   *   mono?: boolean,
+   *   leadingIcon?: string,
+   *   options: DropdownOption[],
+   *   buttonLabel?: string | undefined,
+   *   buttonTitle?: string | undefined,
+   *   emptyMessage?: string | undefined,
+   *   onInput: (value: string) => void,
+   * }} cfg
+   */
+  function buildDraftingCombobox(cfg) {
+    const shell = h("div", "sf-combo");
+    if (cfg.leadingIcon) {
+      const lead = h("span", "sf-input-lead");
+      lead.append(iconEl(document, cfg.leadingIcon, { size: 13 }));
+      shell.append(lead);
+    }
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.id = cfg.id;
+    inp.value = cfg.value;
+    if (cfg.mono) inp.className = "mono";
+    if (cfg.required) inp.required = true;
+    if (cfg.placeholder) inp.placeholder = cfg.placeholder;
+    if (cfg.options.length > 0) {
+      inp.setAttribute("role", "combobox");
+      inp.setAttribute("aria-autocomplete", "list");
+      inp.setAttribute("aria-expanded", "false");
+    }
+    shell.append(inp);
+
+    /** @type {HTMLButtonElement | null} */
+    let btn = null;
+    const openCombo = (/** @type {boolean} */ filterWithInput) => {
+      if (cfg.options.length === 0) return;
+      openDropdown({
+        id: cfg.id,
+        anchor: shell,
+        trigger: btn ?? inp,
+        items: cfg.options,
+        selectedValue: inp.value.trim(),
+        combobox: true,
+        filterInput: filterWithInput ? inp : null,
+        emptyMessage: cfg.emptyMessage ?? "No saved match — keep typing to use your own value.",
+        onSelect: (nextVal) => {
+          inp.value = nextVal;
+          cfg.onInput(nextVal);
+          if (typeof inp.focus === "function") inp.focus();
+        },
+      });
+    };
+
+    if (cfg.options.length > 0) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = `${cfg.id}-btn`;
+      btn.className = "sf-combo-btn";
+      btn.setAttribute("aria-haspopup", "listbox");
+      btn.setAttribute("aria-expanded", "false");
+      btn.title = cfg.buttonTitle ?? "Choose from saved options";
+      btn.setAttribute("aria-label", cfg.buttonTitle ?? "Choose from saved options");
+      if (cfg.buttonLabel) {
+        btn.append(t("span", cfg.buttonLabel, { className: "sf-combo-cnt mono" }));
+      }
+      const chev = h("span", "sf-chev");
+      chev.append(iconEl(document, "chevron-down", { size: 11 }));
+      btn.append(chev);
+      btn.addEventListener("click", () => openCombo(false));
+      shell.append(btn);
+    }
+
+    inp.addEventListener("input", () => {
+      cfg.onInput(inp.value);
+      if (activeDropdown?.id === cfg.id) {
+        activeDropdown.selectedValue = inp.value.trim();
+        activeDropdown.filterInput = inp;
+        activeDropdown.hiIndex = -1;
+        renderDropdownItems();
+      }
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (
+        (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+        cfg.options.length > 0 &&
+        activeDropdown?.id !== cfg.id
+      ) {
+        e.preventDefault();
+        openCombo(false);
+        if (activeDropdown !== null && activeDropdown.filtered.length > 0) {
+          activeDropdown.hiIndex = e.key === "ArrowUp" ? activeDropdown.filtered.length - 1 : 0;
+          syncDropdownHighlight();
+        }
+      }
+    });
+
+    return { shell, input: inp, button: btn };
+  }
+
   /** @param {string} eyebrow @param {string} title @param {string} msg */
   function renderSheetMessage(eyebrow, title, msg) {
+    closeActiveDropdown(false);
     const sheet = sheetEl();
     if (sheet === null) return;
     const foot = h("div", "prop-foot");
@@ -524,6 +1028,7 @@ export function createSeatFormController(deps) {
   }
 
   function renderForm() {
+    closeActiveDropdown(false);
     const sheet = sheetEl();
     if (sheet === null || choices === null) return;
     renderedFields = new Set();
@@ -540,76 +1045,93 @@ export function createSeatFormController(deps) {
     form.className = "sf-form";
     form.id = "seat-form";
 
-    const lineInp = document.createElement("input");
-    lineInp.type = "text";
-    lineInp.id = "sf-line";
-    lineInp.value = draft.line;
-    lineInp.setAttribute("list", "sf-line-list");
-    lineInp.addEventListener("input", () => {
-      draft.line = lineInp.value;
-      updateTermCmd();
+    const lineOptions = (page.lineOrder ?? []).map((/** @type {string} */ ln) => ({
+      value: ln,
+      label: ln,
+    }));
+    const lineCombo = buildDraftingCombobox({
+      id: "sf-line",
+      value: draft.line,
+      placeholder: "default",
+      mono: true,
+      options: lineOptions,
+      buttonTitle: "Choose an existing line",
+      emptyMessage: "New line name — will be created if needed.",
+      onInput: (val) => {
+        draft.line = val;
+        updateTermCmd();
+      },
     });
-    const lineList = document.createElement("datalist");
-    lineList.id = "sf-line-list";
-    for (const ln of page.lineOrder ?? []) {
-      const opt = document.createElement("option");
-      opt.value = ln;
-      lineList.append(opt);
-    }
 
+    const nameShell = h("div", "sf-input-wrap");
+    nameShell.append(t("span", "@", { className: "sf-input-prefix mono" }));
     const nameInp = document.createElement("input");
     nameInp.type = "text";
     nameInp.id = "sf-name";
+    nameInp.className = "mono";
     nameInp.required = true;
-    nameInp.placeholder = "e.g. dev, qa, review";
+    nameInp.placeholder = "dev, qa, review";
     nameInp.value = draft.name;
     nameInp.addEventListener("input", () => {
       draft.name = nameInp.value;
       delete fieldErrors["name"];
       updateTermCmd();
     });
+    nameShell.append(nameInp);
 
-    const hostSel = document.createElement("select");
-    hostSel.id = "sf-host";
-    for (const hItem of choices.hosts) {
-      const opt = document.createElement("option");
-      opt.value = hItem.host;
-      opt.textContent = hItem.host;
-      opt.selected = hItem.host === hc.host;
-      hostSel.append(opt);
-    }
-    hostSel.addEventListener("change", () => {
-      const next = choices?.hosts.find((x) => x.host === hostSel.value);
-      if (next !== undefined) {
-        applyHostDefaults(next);
-        fieldErrors = {};
-        renderForm();
-      }
+    const hostPicker = buildDraftingSelect({
+      id: "sf-host",
+      value: hc.host,
+      options: choices.hosts.map((hItem) => ({
+        value: hItem.host,
+        label: hItem.host,
+        badge: hItem.accounts.length > 1 ? `${hItem.accounts.length} accts` : undefined,
+      })),
+      onChange: (nextHost) => {
+        const next = choices?.hosts.find((x) => x.host === nextHost);
+        if (next !== undefined) {
+          applyHostDefaults(next);
+          fieldErrors = {};
+          renderForm();
+        }
+      },
     });
 
-    const acctSel = document.createElement("select");
-    acctSel.id = "sf-account";
-    for (const aItem of hc.accounts) {
-      const opt = document.createElement("option");
-      opt.value = aItem.config_dir ?? "";
-      opt.textContent =
-        aItem.config_dir === null
-          ? aItem.label
-            ? `${quoted(aItem.label)} (single login)`
-            : "Default login"
-          : aItem.label
-            ? `${quoted(aItem.label)} — ${aItem.config_dir}`
-            : aItem.config_dir;
-      opt.selected = (aItem.config_dir ?? "") === draft.account;
-      acctSel.append(opt);
-    }
-    acctSel.addEventListener("change", () => {
-      draft.account = acctSel.value;
-      const nextAcct = selectedAccountChoice(hc);
-      if (hostSupportsProfile(hc, hc.host)) {
-        draft.profile = nextAcct?.profiles?.[0] ?? "batolin";
+    const acctOptions = hc.accounts.map((aItem) => {
+      const val = aItem.config_dir ?? "";
+      if (aItem.config_dir === null) {
+        return {
+          value: val,
+          label: aItem.label ? `${quoted(aItem.label)} (single login)` : "Default login",
+        };
       }
-      renderForm();
+      const fullPath = visible(aItem.config_dir);
+      if (aItem.label) {
+        return {
+          value: val,
+          label: quoted(aItem.label),
+          sub: fullPath,
+          title: fullPath,
+        };
+      }
+      return {
+        value: val,
+        label: fullPath,
+        title: fullPath,
+      };
+    });
+    const acctPicker = buildDraftingSelect({
+      id: "sf-account",
+      value: draft.account,
+      options: acctOptions,
+      onChange: (nextAcctVal) => {
+        draft.account = nextAcctVal;
+        const nextAcct = selectedAccountChoice(hc);
+        if (hostSupportsProfile(hc, hc.host)) {
+          draft.profile = nextAcct?.profiles?.[0] ?? "batolin";
+        }
+        renderForm();
+      },
     });
     const acctNote =
       acct?.allows_batolin === false
@@ -622,89 +1144,69 @@ export function createSeatFormController(deps) {
           )
         : undefined;
 
-    const cwdInp = document.createElement("input");
-    cwdInp.type = "text";
-    cwdInp.id = "sf-cwd";
-    cwdInp.required = true;
-    cwdInp.placeholder = "/absolute/path/to/repo";
-    cwdInp.value = draft.cwd;
-    cwdInp.setAttribute("list", "sf-dir-list");
-    cwdInp.addEventListener("input", () => {
-      draft.cwd = cwdInp.value;
-      delete fieldErrors["cwd"];
-      updateTermCmd();
+    const dirOptions = choices.directories.map((d) => {
+      const split = splitDirectoryLabel(d);
+      return {
+        value: d,
+        label: split.name,
+        sub: split.path,
+        title: split.path,
+      };
     });
-    const dirList = document.createElement("datalist");
-    dirList.id = "sf-dir-list";
-    for (const d of choices.directories) {
-      const opt = document.createElement("option");
-      opt.value = d;
-      dirList.append(opt);
-    }
-    const dirHelp =
-      choices.directories.length > 0
-        ? h("div", "sf-dir-chips")
-        : t("p", "Type an absolute path (the page cannot browse your disk).", {
-            className: "sf-hint",
-          });
-    if (choices.directories.length > 0) {
-      dirHelp.append(t("span", "Used by declared seats:", { className: "sf-hint" }));
-      for (const d of choices.directories.slice(0, 6)) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "sf-chip mono";
-        chip.textContent = visible(d);
-        chip.addEventListener("click", () => {
-          draft.cwd = d;
-          cwdInp.value = d;
-          delete fieldErrors["cwd"];
-          updateTermCmd();
-        });
-        dirHelp.append(chip);
-      }
-    }
+    const cwdCombo = buildDraftingCombobox({
+      id: "sf-cwd",
+      value: draft.cwd,
+      placeholder: "/absolute/path/to/repo",
+      required: true,
+      mono: true,
+      leadingIcon: "folder",
+      options: dirOptions,
+      buttonLabel: dirOptions.length > 0 ? String(dirOptions.length) : undefined,
+      buttonTitle: `Choose from ${dirOptions.length} saved directories`,
+      emptyMessage: "No saved directory matches — keep typing to use a custom path.",
+      onInput: (val) => {
+        draft.cwd = val;
+        delete fieldErrors["cwd"];
+        updateTermCmd();
+      },
+    });
 
-    const runSel = document.createElement("select");
-    runSel.id = "sf-run";
-    /** @type {[string, string][]} */
-    const runs = [
-      ["on_message", "When a message arrives (on_message)"],
-      ["manual", "Only when you press Start (manual)"],
-    ];
-    for (const [val, lbl] of runs) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = lbl;
-      opt.selected = val === draft.run;
-      runSel.append(opt);
-    }
-    runSel.addEventListener("change", () => {
-      draft.run = runSel.value === "manual" ? "manual" : "on_message";
-      updateTermCmd();
+    const runPicker = buildDraftingSelect({
+      id: "sf-run",
+      value: draft.run,
+      options: [
+        { value: "on_message", label: "When a message arrives", badge: "on_message" },
+        { value: "manual", label: "Only when you press Start", badge: "manual" },
+      ],
+      onChange: (nextRun) => {
+        draft.run = nextRun === "manual" ? "manual" : "on_message";
+        updateTermCmd();
+      },
     });
     const runHint = t("p", "always cannot be set from the page; use the terminal command below.", {
       className: "sf-hint",
     });
 
-    const modeSel = document.createElement("select");
-    modeSel.id = "sf-permission-mode";
+    /** @type {DropdownOption[]} */
+    const modeOptions = [];
     if (!hc.mode_required) {
-      const defOpt = document.createElement("option");
-      defOpt.value = "";
-      defOpt.textContent = "Account / profile default (no mode written)";
-      defOpt.selected = draft.permission_mode === "";
-      modeSel.append(defOpt);
+      modeOptions.push({
+        value: "",
+        label: "Account / profile default",
+        badge: "default",
+      });
     }
     for (const m of hc.permission_modes) {
-      const opt = document.createElement("option");
-      opt.value = m;
-      opt.textContent = m;
-      opt.selected = draft.permission_mode === m;
-      modeSel.append(opt);
+      modeOptions.push({ value: m, label: m });
     }
-    modeSel.addEventListener("change", () => {
-      draft.permission_mode = modeSel.value;
-      updateTermCmd();
+    const modePicker = buildDraftingSelect({
+      id: "sf-permission-mode",
+      value: draft.permission_mode,
+      options: modeOptions,
+      onChange: (nextMode) => {
+        draft.permission_mode = nextMode;
+        updateTermCmd();
+      },
     });
     const modeNote = t(
       "p",
@@ -714,119 +1216,122 @@ export function createSeatFormController(deps) {
       { className: hc.mode_required ? "sf-hint" : "sf-warn" },
     );
 
-    const cwdExtra = h("div", "sf-cwd-extra");
-    cwdExtra.append(dirList, dirHelp);
-    if (hc.host === "codex") {
-      cwdExtra.append(t("p", "Codex runs only in a git repository.", { className: "sf-hint" }));
+    /** @type {HTMLElement[]} */
+    const cwdHints = [];
+    if (choices.directories.length === 0) {
+      cwdHints.push(
+        t("p", "Type an absolute path (the page cannot browse your disk).", {
+          className: "sf-hint",
+        }),
+      );
     }
-    const grid = h("div", "sf-grid");
-    grid.append(
-      makeField("line", "Line", lineInp, lineList),
-      makeField("name", "Seat name", nameInp),
-      makeField("host", "Host", hostSel),
-      makeField("account", "Account", acctSel, acctNote),
+    if (hc.host === "codex") {
+      cwdHints.push(t("p", "Codex runs only in a git repository.", { className: "sf-hint" }));
+    }
+    const cwdExtra = cwdHints.length > 0 ? h("div", "sf-cwd-extra") : undefined;
+    if (cwdExtra !== undefined) cwdExtra.append(...cwdHints);
+
+    const idGrid = h("div", "sf-grid");
+    idGrid.append(
+      makeField("line", "Line", lineCombo.shell, undefined, "sf-line"),
+      makeField("name", "Seat name", nameShell, undefined, "sf-name"),
     );
-    form.append(
-      grid,
-      makeField("cwd", "Working directory", cwdInp, cwdExtra),
-      makeField("run", "When it runs", runSel, runHint),
-      makeField("permission_mode", "Permission mode", modeSel, modeNote),
+
+    const runtimeGrid = h("div", "sf-grid");
+    runtimeGrid.append(
+      makeField("host", "Host", hostPicker.wrap, undefined, "sf-host-btn"),
+      makeField("account", "Account", acctPicker.wrap, undefined, "sf-account-btn"),
     );
+
+    /** @type {HTMLElement[]} */
+    const runtimeRows = [runtimeGrid];
+    if (acctNote !== undefined) runtimeRows.push(acctNote);
+    runtimeRows.push(makeField("cwd", "Working directory", cwdCombo.shell, cwdExtra, "sf-cwd"));
 
     const hasProfile = hostSupportsProfile(hc, hc.host);
     const hasProvider = hostSupportsOption(hc, "provider", hc.host);
     const hasModel = hostSupportsOption(hc, "model", hc.host);
     if (hasProfile) {
       const profList = acct?.profiles ?? [];
-      const profControl = document.createElement("input");
-      profControl.type = "text";
-      profControl.id = "sf-profile";
-      profControl.value = draft.profile;
-      profControl.placeholder = "batolin";
-      profControl.setAttribute("list", "sf-profile-list");
-      profControl.addEventListener("input", () => {
-        draft.profile = profControl.value;
-        updateTermCmd();
+      const profCombo = buildDraftingCombobox({
+        id: "sf-profile",
+        value: draft.profile,
+        placeholder: "batolin",
+        mono: true,
+        options: profList.map((p) => ({ value: p, label: p })),
+        buttonTitle: "Choose a dsh profile",
+        onInput: (val) => {
+          draft.profile = val;
+          updateTermCmd();
+        },
       });
-      const profDl = document.createElement("datalist");
-      profDl.id = "sf-profile-list";
-      for (const p of profList) {
-        const opt = document.createElement("option");
-        opt.value = p;
-        profDl.append(opt);
-      }
-      const profExtra = h("div", "");
-      profExtra.append(profDl);
-      if (profList.length === 0 && hc.host === "dsh") {
-        profExtra.append(
-          t(
-            "p",
-            "No dsh profile found on this account yet. Create one in a terminal with: batolin start --dsh-seat-profile",
-            { className: "sf-warn" },
-          ),
-        );
-      }
-      form.append(
-        makeField("profile", hc.host === "dsh" ? "dsh profile" : "Profile", profControl, profExtra),
+      const profExtra =
+        profList.length === 0 && hc.host === "dsh"
+          ? t(
+              "p",
+              "No dsh profile found on this account yet. Create one in a terminal with: batolin start --dsh-seat-profile",
+              { className: "sf-warn" },
+            )
+          : undefined;
+      runtimeRows.push(
+        makeField(
+          "profile",
+          hc.host === "dsh" ? "dsh profile" : "Profile",
+          profCombo.shell,
+          profExtra,
+          "sf-profile",
+        ),
       );
     }
     if (hasProvider || hasModel) {
       const optWrap = hasProvider && hasModel ? h("div", "sf-grid") : null;
       if (hasProvider) {
-        const provInp = document.createElement("input");
-        provInp.type = "text";
-        provInp.id = "sf-provider";
-        provInp.value = draft.provider;
-        provInp.placeholder = hc.host === "dsh" ? "dsh provider name" : "Optional provider name";
-        provInp.setAttribute("list", "sf-provider-list");
-        provInp.addEventListener("input", () => {
-          draft.provider = provInp.value;
-          updateTermCmd();
+        const provCombo = buildDraftingCombobox({
+          id: "sf-provider",
+          value: draft.provider,
+          placeholder: hc.host === "dsh" ? "dsh provider name" : "Optional provider name",
+          mono: true,
+          options: (hc.options["provider"] ?? []).map((p) => ({ value: p, label: p })),
+          buttonTitle: "Choose a provider",
+          onInput: (val) => {
+            draft.provider = val;
+            updateTermCmd();
+          },
         });
-        const provDl = document.createElement("datalist");
-        provDl.id = "sf-provider-list";
-        for (const p of hc.options["provider"] ?? []) {
-          const opt = document.createElement("option");
-          opt.value = p;
-          provDl.append(opt);
-        }
         const provField = makeField(
           "provider",
           hc.host === "dsh" ? "dsh provider" : "Provider (optional)",
-          provInp,
-          provDl,
+          provCombo.shell,
+          undefined,
+          "sf-provider",
         );
         if (optWrap !== null) optWrap.append(provField);
-        else form.append(provField);
+        else runtimeRows.push(provField);
       }
       if (hasModel) {
-        const modelInp = document.createElement("input");
-        modelInp.type = "text";
-        modelInp.id = "sf-model";
-        modelInp.value = draft.model;
-        modelInp.placeholder = hc.host === "dsh" ? "dsh model name" : "Optional model name";
-        modelInp.setAttribute("list", "sf-model-list");
-        modelInp.addEventListener("input", () => {
-          draft.model = modelInp.value;
-          updateTermCmd();
+        const modelCombo = buildDraftingCombobox({
+          id: "sf-model",
+          value: draft.model,
+          placeholder: hc.host === "dsh" ? "dsh model name" : "Optional model name",
+          mono: true,
+          options: (hc.options["model"] ?? []).map((m) => ({ value: m, label: m })),
+          buttonTitle: "Choose a model",
+          onInput: (val) => {
+            draft.model = val;
+            updateTermCmd();
+          },
         });
-        const modelDl = document.createElement("datalist");
-        modelDl.id = "sf-model-list";
-        for (const m of hc.options["model"] ?? []) {
-          const opt = document.createElement("option");
-          opt.value = m;
-          modelDl.append(opt);
-        }
         const modelField = makeField(
           "model",
           hc.host === "dsh" ? "dsh model" : "Model (optional)",
-          modelInp,
-          modelDl,
+          modelCombo.shell,
+          undefined,
+          "sf-model",
         );
         if (optWrap !== null) optWrap.append(modelField);
-        else form.append(modelField);
+        else runtimeRows.push(modelField);
       }
-      if (optWrap !== null) form.append(optWrap);
+      if (optWrap !== null) runtimeRows.push(optWrap);
     }
 
     const promptInp = document.createElement("textarea");
@@ -838,7 +1343,22 @@ export function createSeatFormController(deps) {
       draft.prompt = promptInp.value;
       updateTermCmd();
     });
-    form.append(makeField("prompt", "Initial prompt (optional)", promptInp));
+
+    form.append(
+      makeSection("01", "IDENTITY", [idGrid]),
+      makeSection("02", "RUNTIME", runtimeRows),
+      makeSection("03", "POLICY", [
+        makeField("run", "When it runs", runPicker.wrap, runHint, "sf-run-btn"),
+        makeField(
+          "permission_mode",
+          "Permission mode",
+          modePicker.wrap,
+          modeNote,
+          "sf-permission-mode-btn",
+        ),
+        makeField("prompt", "Initial prompt (optional)", promptInp),
+      ]),
+    );
 
     // Surface every error whose target field is unknown or not rendered for the active host.
     for (const [k, msg] of Object.entries(fieldErrors)) {
@@ -851,8 +1371,16 @@ export function createSeatFormController(deps) {
     // Terminal command helper for anything outside page guardrails (opt-in checkboxes only)
     const termBox = document.createElement("details");
     termBox.className = "sf-term-box";
-    termBox.append(t("summary", "Need always, custom start command, or skip-prompts mode?"));
-    termBox.append(
+    const termSummary = document.createElement("summary");
+    termSummary.className = "sf-term-summary";
+    termSummary.append(
+      iconEl(document, "terminal", { size: 12 }),
+      t("span", "Need always, custom start command, or skip-prompts mode?"),
+      h("span", "sf-term-chev"),
+    );
+    termSummary.lastElementChild?.append(iconEl(document, "chevron-down", { size: 11 }));
+    const termInner = h("div", "sf-term-inner");
+    termInner.append(
       t("p", "Check only what you want to change in the terminal:", { className: "sf-hint" }),
     );
     const optGrid = h("div", "sf-term-opts");
@@ -893,7 +1421,8 @@ export function createSeatFormController(deps) {
     copyCmdBtn.addEventListener("click", () => {
       deps.copyText(termCmd.textContent ?? "", copyCmdBtn);
     });
-    termBox.append(optGrid, termCmd, termPlaceholderNote, termPromptNote, copyCmdBtn);
+    termInner.append(optGrid, termCmd, termPlaceholderNote, termPromptNote, copyCmdBtn);
+    termBox.append(termSummary, termInner);
     form.append(termBox);
 
     function updateTermCmd() {
@@ -981,6 +1510,7 @@ export function createSeatFormController(deps) {
    * @param {boolean} reloadedAfterChange
    */
   function renderAddConfirm(params, declaration, sha256, hc, reloadedAfterChange) {
+    closeActiveDropdown(false);
     const sheet = sheetEl();
     if (sheet === null) return;
     const acct = selectedAccountChoice(hc);
@@ -1177,6 +1707,7 @@ export function createSeatFormController(deps) {
    * @param {boolean} [isStarHub]
    */
   function renderRemoveConfirm(line, name, now, reloadedAfterChange, isStarHub = false) {
+    closeActiveDropdown(false);
     const sheet = sheetEl();
     if (sheet === null) return;
     const body = h("div", "sf-confirm");

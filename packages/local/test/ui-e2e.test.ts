@@ -3014,6 +3014,165 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders New seat in Drafting-Line style with full-width directory combobox and custom porcelain selects", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null',
+      );
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cwd-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+
+      const layout = await cdp.eval<{
+        sectionTitles: string[];
+        chipCount: number;
+        visibleNativeSelects: number;
+        pickerBtnCount: number;
+      }>(`(() => {
+        const sheet = document.getElementById("seat-form-sheet");
+        return {
+          sectionTitles: Array.from(sheet.querySelectorAll(".sf-sec-title")).map((e) => (e.textContent ?? "").trim()),
+          chipCount: sheet.querySelectorAll(".sf-chip, .sf-dir-chips").length,
+          visibleNativeSelects: Array.from(sheet.querySelectorAll("select")).filter((s) => !s.classList.contains("sr-only-sel")).length,
+          pickerBtnCount: sheet.querySelectorAll(".sf-select-btn").length,
+        };
+      })()`);
+      assert.deepEqual(layout.sectionTitles, ["IDENTITY", "RUNTIME", "POLICY"]);
+      assert.equal(layout.chipCount, 0, "must not render sprawling inline directory chips");
+      assert.equal(
+        layout.visibleNativeSelects,
+        0,
+        "must not render visible OS native <select> elements",
+      );
+      assert.equal(
+        layout.pickerBtnCount,
+        4,
+        "Host, Account, When it runs, and Permission mode use custom pickers",
+      );
+      await cdp.screenshot("seat-form-drafting");
+
+      // Open Working directory combobox dropdown: matches full combo width and stays unclipped on document.body.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const ddCheck = await cdp.eval<{
+        inBody: boolean;
+        optionCount: number;
+        widthDiff: number;
+        inViewport: boolean;
+      }>(`(() => {
+        const dd = document.querySelector('.sf-dropdown[data-sf-dropdown="sf-cwd"]');
+        const combo = document.getElementById("sf-cwd").closest(".sf-combo");
+        const dr = dd.getBoundingClientRect();
+        const cr = combo.getBoundingClientRect();
+        return {
+          inBody: dd.parentElement === document.body,
+          optionCount: dd.querySelectorAll(".sf-dd-item").length,
+          widthDiff: Math.abs(dr.width - cr.width),
+          inViewport: dr.left >= 0 && dr.right <= window.innerWidth && dr.bottom <= window.innerHeight,
+        };
+      })()`);
+      assert.equal(ddCheck.inBody, true);
+      assert.ok(
+        ddCheck.optionCount >= 1,
+        `expected saved directories in dropdown: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.ok(
+        ddCheck.widthDiff <= 4,
+        `dropdown width should match combobox width: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.equal(ddCheck.inViewport, true);
+      await cdp.screenshot("seat-form-cwd-dropdown");
+
+      // Escape closes ONLY the open dropdown and keeps New seat open underneath.
+      await cdp.eval(
+        'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))',
+      );
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<boolean>('!document.getElementById("seat-form-sheet").hidden'),
+        true,
+        "first Escape must close only the dropdown, keeping New seat open",
+      );
+
+      // Reopen directory dropdown: typing a prefix while open highlights nothing and Enter keeps the typed text.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const fullSavedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      const typedPrefix = fullSavedDir.length > 2 ? fullSavedDir.slice(0, -2) : fullSavedDir;
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.focus();
+        inp.value = ${JSON.stringify(typedPrefix)};
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".sf-dropdown .sf-dd-item.is-hi").length',
+        ),
+        0,
+        "typing in combobox while open must highlight no row",
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("sf-cwd").value'),
+        typedPrefix,
+        "Enter without arrow/pointer highlight must keep typed text",
+      );
+
+      // Reopen directory dropdown and pick the first item.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const pickedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      await cdp.click(".sf-dropdown .sf-dd-item");
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(await cdp.eval<string>('document.getElementById("sf-cwd").value'), pickedDir);
+
+      // Open When it runs custom picker and choose manual.
+      await cdp.clickReal("#sf-run-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      await cdp.screenshot("seat-form-run-dropdown");
+      await cdp.click('.sf-dropdown[data-sf-dropdown="sf-run"] .sf-dd-item[data-value="manual"]');
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      const runState = await cdp.eval<{ selectVal: string; btnText: string }>(`({
+        selectVal: document.getElementById("sf-run").value,
+        btnText: (document.getElementById("sf-run-btn").textContent ?? "").trim(),
+      })`);
+      assert.equal(runState.selectVal, "manual");
+      assert.ok(
+        runState.btnText.includes("manual"),
+        `expected manual label in ${runState.btnText}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows visible hover tooltips on top and bottom icon buttons and dismisses Needs you / For you on outside clicks and Escape", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
