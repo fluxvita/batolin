@@ -263,6 +263,20 @@ class CdpSession {
   }
 }
 
+/**
+ * In a page's WebSocket as it asks for local.follow (`m`): kept in `window.__local`, `given` once
+ * that is answered. The answer (`following`) has the whole local.status, the demo's own: what a
+ * test puts in before it is gone again. Heard after the page, whose listener is there already.
+ */
+const LOCAL_FOLLOWED = `{
+  const local = { ws: this, id: m.id, given: false };
+  window.__local = local;
+  this.addEventListener("message", (e) => {
+    const got = JSON.parse(e.data);
+    if (got.type === "following" && got.id === m.id) local.given = true;
+  });
+}`;
+
 describe("batolin ui: opt-in headless Chromium E2E suite", {
   skip: CHROME_BIN === null && "NOT RUN: BATOLIN_E2E_CHROME names no Chrome",
 }, () => {
@@ -2559,7 +2573,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
               } catch {}
               super.send(frame);
             }
@@ -2571,7 +2585,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       });
       await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true',
       );
       const note = 'document.getElementById("ending-lines")';
       assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
@@ -2620,7 +2634,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
               } catch {}
               super.send(frame);
             }
@@ -2642,7 +2656,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       });
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true',
       );
       const note = 'document.getElementById("ending-lines")';
       assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
@@ -3241,7 +3255,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
                 if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
               } catch {}
               super.send(frame);
@@ -3264,7 +3278,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("team-line");
       await cdp.waitFor(
