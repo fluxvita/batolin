@@ -3008,60 +3008,82 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
   });
 
   it("caches board SVG across unrelated triage toggles, drags seat cards in place without rebuilding SVG, and uses compositor tooltip transforms", async () => {
-    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
-    try {
-      await cdp.waitFor(
+    // Waits until all 24 `my-fleet` `msg.get` envelopes (pumped at MSG_FETCH_CONCURRENCY = 4 -> 16
+    // `.t-flow` paths), `log.query` (57 rows), `primary.list` (2 stars), and `#account-rail` have
+    // finished backfilling and `#territory-graph` has been quiescent across 160ms + 2 rAFs.
+    const settleMyFleetAndObserve = async (session: CdpSession) => {
+      await session.waitFor(
         'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
-      await cdp.chooseLine("my-fleet");
-      await cdp.waitFor(
-        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 1 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+      await session.chooseLine("my-fleet");
+      await session.waitFor(
+        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 16 && document.querySelectorAll("#territory-graph .t-primary-star").length >= 2 && document.querySelectorAll("#log > *").length >= 50 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
       );
-      await cdp.eval(
-        "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-      );
-
-      await cdp.eval(`(() => {
+      await session.eval(`new Promise((resolve) => {
+        const host = document.getElementById("territory-graph");
+        let timer = 0;
+        const finish = () => {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        };
+        const reset = () => {
+          clearTimeout(timer);
+          timer = setTimeout(finish, 160);
+        };
+        const obs = new MutationObserver((muts) => {
+          if (muts.some((m) => m.type === "childList" && m.addedNodes.length > 0)) reset();
+        });
+        obs.observe(host, { childList: true });
+        reset();
+      })`);
+      await session.eval(`(() => {
+        const host = document.getElementById("territory-graph");
         window.__perfSvgReplaces = 0;
+        window.__perfLastSig = host?.dataset?.canvasSig ?? "";
+        window.__perfSigDiffs = [];
         const obs = new MutationObserver((muts) => {
           for (const m of muts) {
-            if (m.type === "childList" && m.addedNodes.length > 0) window.__perfSvgReplaces += 1;
+            if (m.type === "childList" && m.addedNodes.length > 0) {
+              window.__perfSvgReplaces += 1;
+              const prev = (window.__perfLastSig ?? "").split("|");
+              const nextStr = host?.dataset?.canvasSig ?? "";
+              const next = nextStr.split("|");
+              const diffs = [];
+              const len = Math.max(prev.length, next.length);
+              for (let i = 0; i < len; i++) {
+                if (prev[i] !== next[i]) {
+                  diffs.push("#" + i + ": " + String(prev[i] ?? "").slice(0, 48) + " -> " + String(next[i] ?? "").slice(0, 48));
+                }
+              }
+              window.__perfSigDiffs.push(diffs.join("; "));
+              window.__perfLastSig = nextStr;
+            }
           }
         });
-        obs.observe(document.getElementById("territory-graph"), { childList: true });
+        obs.observe(host, { childList: true });
       })()`);
+    };
+
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await settleMyFleetAndObserve(cdp);
 
       // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds) across 3 fresh page loads
       for (let extraTab = 0; extraTab < 2; extraTab += 1) {
         const extra = await openPage(`http://127.0.0.1:${demoPort}/`);
         try {
-          await extra.cdp.waitFor(
-            'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
-          );
-          await extra.cdp.chooseLine("my-fleet");
-          await extra.cdp.waitFor(
-            'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 1 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
-          );
-          await extra.cdp.eval(
-            "new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-          );
-          await extra.cdp.eval(`(() => {
-            window.__perfSvgReplaces = 0;
-            const obs = new MutationObserver((muts) => {
-              for (const m of muts) {
-                if (m.type === "childList" && m.addedNodes.length > 0) window.__perfSvgReplaces += 1;
-              }
-            });
-            obs.observe(document.getElementById("territory-graph"), { childList: true });
-          })()`);
+          await settleMyFleetAndObserve(extra.cdp);
           await extra.cdp.clickReal("#triage-dock .triage-pill");
           await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
           await extra.cdp.clickReal("#triage-dock .triage-pill");
           await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+          const extraState = await extra.cdp.eval<{ count: number; diffs: string[] }>(
+            "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+          );
           assert.equal(
-            await extra.cdp.eval<number>("window.__perfSvgReplaces"),
+            extraState.count,
             0,
-            `fresh tab ${extraTab + 1}: opening and closing #triage-dock must not rebuild #territory-graph SVG`,
+            `fresh tab ${extraTab + 1}: opening and closing #triage-dock must not rebuild #territory-graph SVG (${extraState.diffs.join(" || ")})`,
           );
         } finally {
           await closePage(extra.cdp, extra.targetId);
@@ -3072,10 +3094,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
       await cdp.clickReal("#triage-dock .triage-pill");
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const mainState = await cdp.eval<{ count: number; diffs: string[] }>(
+        "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+      );
       assert.equal(
-        await cdp.eval<number>("window.__perfSvgReplaces"),
+        mainState.count,
         0,
-        "opening and closing #triage-dock must not rebuild #territory-graph SVG",
+        `opening and closing #triage-dock must not rebuild #territory-graph SVG (${mainState.diffs.join(" || ")})`,
       );
 
       // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board

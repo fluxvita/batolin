@@ -1034,8 +1034,10 @@ export function renderTerritoryCanvas(ctx) {
           if (dragged) {
             live().onInteractionChange(false);
             const finalLay = mountLiveSvg([]);
+            const finalSig = buildCanvasSig(live());
+            if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = finalSig;
             TERRITORY_RENDER_CACHE.set(graphHost, {
-              sig: buildCanvasSig(live()),
+              sig: finalSig,
               lay: finalLay,
               ctxRef,
             });
@@ -2820,6 +2822,7 @@ export function renderTerritoryCanvas(ctx) {
   const lay = mountLiveSvg([]);
   syncAttentionSwimlane(lay);
   syncHudChrome(lay, ctxRef);
+  if (graphHost.dataset !== undefined) graphHost.dataset["canvasSig"] = sig;
   TERRITORY_RENDER_CACHE.set(graphHost, { sig, lay, ctxRef });
   return lay;
 }
