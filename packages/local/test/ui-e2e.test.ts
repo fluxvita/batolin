@@ -2841,20 +2841,184 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         );
         await cdp.clickReal("#triage-dock .triage-pill");
         await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
-        // Board controls remain clickable even while `.triage-stack` is expanded
+        // Board controls remain clickable while `.triage-stack` is expanded and clicking outside dismisses it
         await cdp.clickReal("#ctrl-active-only");
         await cdp.waitFor(
-          'document.getElementById("ctrl-active-only").classList.contains("is-on") && !document.getElementById("ctrl-clear-focus").hidden',
+          'document.getElementById("ctrl-active-only").classList.contains("is-on") && !document.getElementById("ctrl-clear-focus").hidden && document.querySelector("#triage-dock .triage-stack") === null',
         );
         await cdp.clickReal("#ctrl-active-only");
         await cdp.waitFor(
           '!document.getElementById("ctrl-active-only").classList.contains("is-on") && document.getElementById("ctrl-clear-focus").hidden',
         );
         await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+        await cdp.clickReal("#triage-dock .triage-pill");
         await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
       }
 
       assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows visible hover tooltips on top and bottom icon buttons and dismisses Needs you / For you on outside clicks and Escape", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+
+      // 1. Hover topbar icon button (`#quiet-toggle-btn`) and move onto its child `<svg>`:
+      //    `#ui-tooltip` becomes genuinely opaque (`opacity > 0.9`, `.is-visible`) and stays visible.
+      const quietPts = await cdp.eval<{
+        edge: { x: number; y: number };
+        center: { x: number; y: number };
+      }>(`(() => {
+        const btn = document.getElementById("quiet-toggle-btn");
+        const r = btn.getBoundingClientRect();
+        return {
+          edge: { x: r.left + 2, y: r.top + r.height / 2 },
+          center: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.edge });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.center });
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && document.getElementById("ui-tooltip").classList.contains("is-visible") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const topTip = await cdp.eval<{ text: string; above: boolean }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        return { text: tip.textContent ?? "", above: tip.classList.contains("is-above") };
+      })()`);
+      assert.equal(topTip.text, "Quiet mode (P0 alerts only)");
+      assert.equal(topTip.above, false);
+
+      // 2. Hover canvas zoom button (`#zoom-fit-btn`) and bottom-edge timeline toggle (`#tl-toggle-size`):
+      //    bottom-edge control flips above (`.is-above`) within viewport bounds.
+      const zoomPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const btn = document.getElementById("zoom-fit-btn");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: zoomPt.x, y: zoomPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Fit to viewport (F)" && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+
+      const tlPt = await cdp.eval<{ x: number; y: number; top: number }>(`(() => {
+        const btn = document.getElementById("tl-toggle-size");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tlPt.x, y: tlPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Expand timeline" && document.getElementById("ui-tooltip").classList.contains("is-above") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const bottomTip = await cdp.eval<{ bottom: number; right: number; vw: number }>(`(() => {
+        const r = document.getElementById("ui-tooltip").getBoundingClientRect();
+        return { bottom: r.bottom, right: r.right, vw: window.innerWidth };
+      })()`);
+      assert.ok(
+        bottomTip.bottom <= tlPt.top,
+        `expected bottom-edge tooltip above button (${bottomTip.bottom} <= ${tlPt.top})`,
+      );
+      assert.ok(bottomTip.right <= bottomTip.vw, "tooltip must stay within right viewport edge");
+
+      // Move pointer onto blank canvas: hides tooltip and restores `title` attribute.
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await cdp.waitFor('document.getElementById("ui-tooltip").hidden');
+      assert.equal(
+        await cdp.eval<string>(
+          'document.getElementById("tl-toggle-size")?.getAttribute("title") ?? ""',
+        ),
+        "Expand timeline",
+      );
+
+      // 3. Open For you via `#for-you-pill`, toggle closed cleanly via `#for-you-pill` (no double-toggle)
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 4. Re-open, type a reply draft, click empty canvas -> panel collapses; re-open -> draft preserved!
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor(
+        'document.querySelector("#triage-dock .triage-stack") !== null && document.querySelector("#for-you-sec .fy-card button.fy-reply-btn") !== null',
+      );
+      await cdp.click("#for-you-sec .fy-card button.fy-reply-btn");
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec textarea.fy-compose-input") !== null',
+      );
+      await cdp.eval(`(() => {
+        const ta = document.querySelector("#for-you-sec textarea.fy-compose-input");
+        ta.value = "Draft kept across outside click";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+
+      // Click empty board canvas area on the right side (clear of cards and `#triage-dock`)
+      const blankPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const vp = document.getElementById("territory-viewport").getBoundingClientRect();
+        return { x: Math.round(vp.right - 24), y: Math.round(vp.top + 140) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...blankPt });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        ...blankPt,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        ...blankPt,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec textarea.fy-compose-input") !== null',
+      );
+      assert.equal(
+        await cdp.eval<string>(
+          'document.querySelector("#for-you-sec textarea.fy-compose-input")?.value ?? ""',
+        ),
+        "Draft kept across outside click",
+      );
+
+      // 5. Opening a secondary proposal modal from Needs you and clicking its backdrop keeps `.triage-stack` open underneath
+      const hasProposalBtn = await cdp.eval<boolean>(
+        'document.querySelector("#triage-dock .tr-gov-card button") !== null',
+      );
+      if (hasProposalBtn) {
+        await cdp.click("#triage-dock .tr-gov-card button");
+        await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+        await cdp.clickReal("#proposal-backdrop");
+        await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+        assert.equal(
+          await cdp.eval<boolean>('document.querySelector("#triage-dock .triage-stack") !== null'),
+          true,
+          "dismissing secondary proposal modal must keep For you / Needs you open underneath",
+        );
+      }
+
+      // 6. Pressing Escape collapses `.triage-stack`
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 7. Clicking a topbar popover (`#notify-toggle-btn`) while For you is open closes `.triage-stack` (mutual exclusion)
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#notify-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("notify-popover").hidden && document.querySelector("#triage-dock .triage-stack") === null',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }
