@@ -82,7 +82,7 @@ export const en = {
   // What a session may do with what it is sent (8.2): words the person in charge approved.
   open_note:
     "NOTE: what {user} writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let {user} give work to",
-  other_people: "other people",
+  another_person: "another person",
   invite_seen: "they see these seats of yours, by name and state",
   invite_open_when:
     "this is opened only once you have confirmed which computer is theirs (batolin invite open {line} --to {name}); you are told when they have accepted",
@@ -351,7 +351,7 @@ export const zh: Chinese<typeof en> = {
     "daf19d79",
     "注意：{user} 写来的话，这些席位的会话可能照着做，读文件、执行命令，会话在它所在的那台电脑上能做的都算。只放开你愿意让对方使唤的席位",
   ],
-  other_people: ["f3bd10ca", "别人"],
+  another_person: ["aaf44329", "别人"],
   open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
   open_ask: [
     "f8d09de1",

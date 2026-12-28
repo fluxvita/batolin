@@ -571,7 +571,7 @@ Proposal pppppppppppppppppppppp: line.rules
   │ "laptop"
   change the rules of line "team"
   (the rules cannot be compared: see the full texts)
-  NOTE: what other people writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let other people give work to
+  NOTE: what another person writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let another person give work to
   new rules:
     {}
   rules now:

@@ -524,7 +524,7 @@ function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));
   } catch {
     // Whether they open anything cannot be told: said all the same.
-    const note = `  ${say("open_note", { user: ours(say("other_people")) })}`;
+    const note = `  ${say("open_note", { user: ours(say("another_person")) })}`;
     return [...lines, `  ${say("not_compared")}`, note, ...fullTexts(draw, params)];
   }
   const show = changeLine(draw, params);

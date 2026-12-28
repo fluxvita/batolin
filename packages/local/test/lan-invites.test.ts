@@ -120,7 +120,7 @@ describe("the pages of an invitation", () => {
     assert.deepEqual(notes([], [asked]), [], "taken back");
     assert.deepEqual(notes([asked], [asked]), [], "there already");
     const torn = page("line.rules", { line: "ops", previous: "{", rules: "{}" });
-    assert.match(torn, /NOTE: what other people writes there/, "it cannot be told");
+    assert.match(torn, /NOTE: what another person writes there/, "it cannot be told");
   });
 
   // Fails if whoever accepts is not told what they agree to for good.
