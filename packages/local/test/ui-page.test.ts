@@ -213,6 +213,8 @@ import {
   isStatsLogClamped,
   normalizeLogStats,
   renderOpsStatsView,
+  STATS_LIVE_PAUSE_MS,
+  STATS_MAX_AGE_MS,
   STATS_UNSUPPORTED_NOTE,
 } from "../src/ui/page/stats-view.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
@@ -17384,6 +17386,180 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .join(" ")
           .trim();
         assert.equal(unsupportedText, STATS_UNSUPPORTED_NOTE);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("refetches stale figures when returning to Ops (clock + hidden records), clears old 24h figures while 7d is in flight, and uses longer live pauses for 24h/7d (#897)", async (t) => {
+      t.mock.timers.enable({
+        apis: ["Date", "setTimeout"],
+        now: Date.parse("2026-12-27T12:00:00.000Z"),
+      });
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-windows", "stats-body"]);
+      try {
+        let clockMs = Date.parse("2026-12-27T12:00:00.000Z");
+        const pageState = {
+          line: "my-fleet" as string | null,
+          view: "dev",
+          connected: true,
+        };
+        const askedCalls: Array<{ line: string | null; from: string }> = [];
+        let holdNextResponse = false;
+        let resolveHeld: ((res: unknown) => void) | null = null;
+
+        const makeStats = (fromIso: string, recvCount: number): Stats => ({
+          line: "my-fleet",
+          from: fromIso,
+          to: new Date(clockMs).toISOString(),
+          gather_ms: 1_500,
+          seats: [
+            {
+              seat: "ui",
+              received: recvCount,
+              sent: 4,
+              free: { n: 6, half: 1_200, most: null },
+              turn: { n: 0, half: null, most: null },
+              otherwise: { not_open: 0, failed: 0, limited: 0 },
+              urgent: 0,
+              along: 0,
+              unclear: 0,
+              answered: { n: 4, half: 90_000, most: null },
+            },
+          ],
+          pairs: [],
+          pairs_more: 0,
+          not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+        });
+
+        const ask = async (
+          _op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          const from = String(params["from"] ?? "");
+          askedCalls.push({ line: line ?? null, from });
+          if (holdNextResponse) {
+            return await new Promise((resolve) => {
+              resolveHeld = resolve;
+            });
+          }
+          return { ok: true, result: makeStats(from, askedCalls.length * 10) };
+        };
+
+        const opsStats = createOpsStatsController({
+          doc: dom.doc as never,
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: ask as never,
+          now: () => clockMs,
+        });
+
+        // 1. Initial load in Ops (`24h`)
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+        assert.match(dom.el("stats-scope").textContent, /the last 24 hours/);
+
+        // Leaving Ops and coming back within 20s (< STATS_MAX_AGE_MS) with no events reuses fresh cache
+        pageState.view = "now";
+        clockMs += 20_000;
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+
+        // Leaving Ops and coming back 6 hours later (>= STATS_MAX_AGE_MS) refetches log.stats with new horizon
+        pageState.view = "now";
+        clockMs += 6 * 3_600_000;
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(
+          askedCalls.length,
+          2,
+          "returning to Ops after figures go stale must refetch log.stats",
+        );
+        assert.equal(
+          clockMs - Date.parse(askedCalls[1]?.from ?? ""),
+          86_400_000,
+          "refetched 24h window uses current clock",
+        );
+
+        // Receiving a live event while Ops is hidden does NOT poll in background, and refetches immediately on return
+        pageState.view = "now";
+        clockMs += 5_000;
+        opsStats.onRecord("my-fleet", { type: "handed" });
+        assert.equal(askedCalls.length, 2, "no background fetch while Ops is hidden");
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(
+          askedCalls.length,
+          3,
+          "dirty hidden event triggers immediate refresh when Ops is shown",
+        );
+
+        // 2. Choosing `7d` while `24h` figures were shown: never paints `"the last 7 days"` or a false
+        //    `"The log goes back to … only"` clamping banner over the old `24h` figures while waiting
+        holdNextResponse = true;
+        opsStats.setWindow("7d");
+        const scopeWhilePending = dom.el("stats-scope").textContent;
+        const bodyWhilePending = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.doesNotMatch(
+          scopeWhilePending,
+          /the last 7 days/,
+          "must not name 7 days over unloaded/old 24h figures",
+        );
+        assert.doesNotMatch(
+          bodyWhilePending,
+          /The log goes back to/,
+          "must not show false log-clamped banner from old 24h horizon",
+        );
+        assert.match(bodyWhilePending, /Loading statistics/);
+        assert.equal(
+          dom.findAll(dom.el("stats-body"), (n) => n.className === "stats-seat-row").length,
+          0,
+          "old 24h seat figures are cleared while 7d is loading",
+        );
+
+        holdNextResponse = false;
+        const sevenDaysFrom = askedCalls[3]?.from ?? "";
+        const finish7d: (res: unknown) => void = resolveHeld ?? (() => {});
+        finish7d({ ok: true, result: makeStats(sevenDaysFrom, 77) });
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.match(dom.el("stats-scope").textContent, /the last 7 days/);
+        const bodyAfter7d = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.doesNotMatch(bodyAfter7d, /The log goes back to/);
+        assert.ok(bodyAfter7d.includes("77"));
+
+        // 3. Busy-line live refresh pause scales by window (`1h` < `24h` < `7d`)
+        assert.ok(STATS_MAX_AGE_MS >= 30_000 && STATS_MAX_AGE_MS <= 120_000);
+        assert.ok(
+          STATS_LIVE_PAUSE_MS["1h"] < STATS_LIVE_PAUSE_MS["24h"] &&
+            STATS_LIVE_PAUSE_MS["24h"] < STATS_LIVE_PAUSE_MS["7d"],
+        );
+        const beforeLiveBurst = askedCalls.length;
+        opsStats.onRecord("my-fleet", { type: "accepted" });
+        opsStats.onRecord("my-fleet", { type: "handed" });
+        t.mock.timers.tick(STATS_LIVE_PAUSE_MS["7d"] - 100);
+        assert.equal(
+          askedCalls.length,
+          beforeLiveBurst,
+          "7d window waits full cooldown on busy line",
+        );
+        clockMs += STATS_LIVE_PAUSE_MS["7d"];
+        t.mock.timers.tick(200);
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(
+          askedCalls.length,
+          beforeLiveBurst + 1,
+          "coalesced 7d refresh fires once after pause",
+        );
       } finally {
         dom.restore();
       }

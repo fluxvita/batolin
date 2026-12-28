@@ -18,7 +18,19 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const FEW = 10;
-const STATS_SOON_MS = 900;
+
+/** Maximum age (ms) before cached Ops statistics are refetched when Ops is shown again. */
+export const STATS_MAX_AGE_MS = 60_000;
+
+/** Coalescing pauses (ms) for live `log.follow` refreshes, scaled by window span for busy lines. */
+export const STATS_LIVE_PAUSE_MS = /** @type {const} */ ({
+  "1h": 1_500,
+  "24h": 8_000,
+  "7d": 20_000,
+});
+
+/** Coalescing pause (ms) for the open Seat Drawer's 24h statistics strip on busy lines. */
+export const DRAWER_STATS_LIVE_PAUSE_MS = 8_000;
 
 /** @type {readonly { id: "1h" | "24h" | "7d", label: string, spanLabel: string, ms: number }[]} */
 export const STATS_WINDOWS = [
@@ -773,8 +785,17 @@ export function createOpsStatsController(deps) {
   let loadedLine = null;
   /** @type {"1h" | "24h" | "7d" | null} */
   let loadedWindow = null;
+  let loadedAt = 0;
+  let dirtyWhileHidden = false;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let soonTimer = null;
+
+  function cancelSoonTimer() {
+    if (soonTimer !== null) {
+      clearTimeout(soonTimer);
+      soonTimer = null;
+    }
+  }
 
   function syncWindowButtons() {
     const host = deps.el("stats-windows");
@@ -790,11 +811,12 @@ export function createOpsStatsController(deps) {
     const bodyEl = deps.el("stats-body");
     if (bodyEl === null) return;
     syncWindowButtons();
+    const paintedWindow = currentStats !== null && loadedWindow !== null ? loadedWindow : windowId;
     renderOpsStatsView(
       doc,
       { bodyEl, scopeEl: deps.el("stats-scope") },
       {
-        windowId,
+        windowId: paintedWindow,
         line: deps.page.line,
         loading,
         unsupported,
@@ -812,27 +834,36 @@ export function createOpsStatsController(deps) {
     if (opts.force !== true && deps.page.view !== undefined && deps.page.view !== "dev") {
       return;
     }
+    const ageMs = currentStats !== null ? Math.max(0, now() - loadedAt) : Number.POSITIVE_INFINITY;
     if (
       opts.force !== true &&
       !loading &&
       currentStats !== null &&
       loadedLine === line &&
-      loadedWindow === windowId
+      loadedWindow === windowId &&
+      !dirtyWhileHidden &&
+      ageMs < STATS_MAX_AGE_MS
     ) {
       paint();
       return;
     }
-    const win = STATS_WINDOWS.find((w) => w.id === windowId) ?? STATS_WINDOWS[1];
+    cancelSoonTimer();
+    const requestedWindow = windowId;
+    const win = STATS_WINDOWS.find((w) => w.id === requestedWindow) ?? STATS_WINDOWS[1];
     const spanMs = win?.ms ?? DAY_MS;
     const from = new Date(now() - spanMs).toISOString();
     const mySeq = ++reqSeq;
-    if (loadedLine !== line) currentStats = null;
+    dirtyWhileHidden = false;
+    if (loadedLine !== line || loadedWindow !== requestedWindow) {
+      currentStats = null;
+      loadedWindow = null;
+    }
     loading = true;
     errorText = null;
     paint();
 
     const r = await deps.ask("log.stats", { from }, line);
-    if (mySeq !== reqSeq || deps.page.line !== line) return;
+    if (mySeq !== reqSeq || deps.page.line !== line || windowId !== requestedWindow) return;
     loading = false;
 
     if (!r?.ok) {
@@ -858,7 +889,8 @@ export function createOpsStatsController(deps) {
     } else {
       currentStats = parsed;
       loadedLine = line;
-      loadedWindow = windowId;
+      loadedWindow = requestedWindow;
+      loadedAt = now();
       errorText = null;
     }
     paint();
@@ -869,6 +901,7 @@ export function createOpsStatsController(deps) {
     if (!STATS_WINDOWS.some((w) => w.id === nextWin)) return;
     if (windowId === nextWin && currentStats !== null && loadedLine === deps.page.line) return;
     windowId = nextWin;
+    currentStats = null;
     loadedWindow = null;
     void refresh({ force: true });
   }
@@ -883,14 +916,19 @@ export function createOpsStatsController(deps) {
 
   /** @param {string} line @param {Record<string, unknown>} record */
   function onRecord(line, record) {
-    if (unsupported || line !== deps.page.line || deps.page.view !== "dev") return;
+    if (unsupported || line !== deps.page.line) return;
     const type = typeof record["type"] === "string" ? record["type"] : "";
     if (!STATS_REFRESH_EVENTS.has(type)) return;
+    if (deps.page.view !== "dev") {
+      dirtyWhileHidden = true;
+      return;
+    }
     if (soonTimer !== null) return;
+    const pauseMs = STATS_LIVE_PAUSE_MS[windowId] ?? STATS_LIVE_PAUSE_MS["24h"];
     soonTimer = setTimeout(() => {
       soonTimer = null;
       void refresh({ force: true });
-    }, STATS_SOON_MS);
+    }, pauseMs);
     const maybeHandle = /** @type {{ unref?: () => void } | null} */ (
       /** @type {unknown} */ (soonTimer)
     );
@@ -1061,7 +1099,7 @@ export function createDrawerStatsBlock(deps) {
       soonTimer = setTimeout(() => {
         soonTimer = null;
         void refresh();
-      }, STATS_SOON_MS);
+      }, DRAWER_STATS_LIVE_PAUSE_MS);
       const maybeHandle = /** @type {{ unref?: () => void } | null} */ (
         /** @type {unknown} */ (soonTimer)
       );
