@@ -168,7 +168,7 @@ describe("a line of this computer's own, on the hub's list", () => {
               line: "own",
               ts: at,
               subject: "seat.gone",
-              from: { kind: "operator" },
+              from: { kind: "seat", name: "x", instance: "1" },
             },
             ...{
               origin: "session",
