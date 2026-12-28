@@ -1,6 +1,7 @@
 // `batolin start`'s last step (4.13 "几台电脑", decision 0041): several computers used together. It
 // only runs the commands there are, in order: here, hub start, line share, line use, device
-// approve; on another computer, device join --lan, device lines add, line use. Every question,
+// approve; on another computer, device join --lan, device lines add, line use; on another person's
+// hub, device join --lan --pair, which goes on to their invitations. Every question,
 // confirmation page, passphrase and check code of theirs stays, and no passphrase is kept for the
 // next. What is done already is seen in the files and the local process, never remembered, so
 // start --several goes on wherever it was left.
@@ -23,11 +24,12 @@ import { LANGUAGE_FILE } from "../language.ts";
 import type { Choice, Question, Steps } from "../look.ts";
 import { enterWithin, visible } from "../picker.ts";
 import { waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { type SeveralWords, severalWords } from "../words/several.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs, whichHub } from "./device-join.ts";
-import { deviceLinesAdd } from "./device-lines.ts";
+import { deviceLinesAdd, whoseLines } from "./device-lines.ts";
 import { hubStart, joinCommand } from "./hub.ts";
 import { lineUse } from "./line.ts";
 import { lineShare } from "./line-share.ts";
@@ -348,7 +350,8 @@ class Step {
         [
           { label: this.say("not_now"), hint: this.say("by_default") },
           { label: this.say("start_hub") },
-          { label: this.say("join_hub") },
+          { label: this.say("join_hub"), hint: this.say("your_own") },
+          { label: this.say("pair_hub"), hint: this.say("join_theirs") },
         ],
       );
       if (picked === null) throw new GaveUp();
@@ -356,6 +359,7 @@ class Step {
         keepAnswer(this.o.home, { several: "later" });
         return;
       }
+      if (picked === 3) return this.asGuest();
       part = picked === 1 ? "hub" : "member";
     }
     return part === "hub" ? this.asHub() : this.asMember();
@@ -618,11 +622,17 @@ class Step {
     }
     this.did(this.say("joined"), !joined);
 
+    // Gone on with: an invitation not answered is what there is to do, not a line to choose.
+    const invites = joined ? await this.invites() : [];
+    if (invites.length > 0) {
+      const lines = invites.map((i) => waitingInviteLine(i, this.o.language));
+      this.o.steps.step(this.say("lines"), lines);
+      return;
+    }
     this.single = "batolin device lines add <line>";
-    const { wanted, here, all } = await this.wantedLines();
+    const { wanted, here, said } = await this.wantedLines();
     if (wanted.length === 0) {
-      // In all of them: said already.
-      if (all) return;
+      if (said) return;
       const lines = inARow(here, this.o.language);
       this.o.steps.step(
         here.length === 0 ? this.say("none_added") : this.say("none_added_more", { lines }),
@@ -641,17 +651,74 @@ class Step {
     if (r["state"] !== "confirmed") throw new GaveUp(this.say("no_line"));
     this.did(takesPart);
     this.line = wanted[0] as string;
-    if (wanted.length === 1) await this.useLine(wanted[0] as string);
+    if (wanted.length !== 1) return;
+    // Another person's is never made the default one: what names no line would go to them. Whose it
+    // is, as the hub has it now: one typed may not have been there before.
+    const line = wanted[0] as string;
+    const whose = await whoseLines(this.ctx, await this.ctx.connect(), this.o.language);
+    if (whose(line) === "own") await this.useLine(line);
   }
 
-  /** The hub's address: one found nearby, or typed. */
-  private async hubAddress(): Promise<string> {
+  private async invites() {
+    const client = await this.ctx.connect();
+    return waitingInvites(
+      (await client.request("local.status", {}, { signal: this.ctx.signal })) as object,
+    );
+  }
+
+  /** The lines the account may take part in, as its hub lists them; null: an older hub, which cannot. */
+  private async available(): Promise<string[] | null> {
+    try {
+      const r = await this.control("line.available");
+      return (Array.isArray(r) ? r : []).flatMap((l: { line?: unknown }) =>
+        typeof l.line === "string" && isName(l.line) ? [l.line] : [],
+      );
+    } catch (err) {
+      if (err instanceof RequestError && err.code === "unknown_op") return null;
+      throw err;
+    }
+  }
+
+  /**
+   * On another person's hub, with the pairing code they gave. What the owner can read and do, the
+   * code, the passphrase and each invitation are device join's to say and ask: nothing of them comes
+   * here. Which lines it is in, the invitations say; and none of theirs is made the default one.
+   */
+  private async asGuest(): Promise<void> {
+    this.left = [this.say("to_join_code")];
+    const alone = "batolin device join --lan --pair -";
+    this.single = alone;
+    const address = await this.hubAddress(this.say("code_tells"));
+    this.single = `batolin device join --lan ${visible(address)} --pair -`;
+    this.doing = {
+      what: this.say("joined"),
+      done: async () => theRegistration(this.o.home).cloud.kind === "present",
+      next: "batolin invite ls",
+    };
+    try {
+      await this.run(deviceJoin, { lan: true, pair: "-" }, [address]);
+    } catch (err) {
+      // Not the hub the code is for, it may be: that address again would be refused again.
+      if (err instanceof RequestError && err.code === "bad_credential") this.single = alone;
+      throw err;
+    }
+    if ((await this.part()) === null) throw new GaveUp(this.say("not_joined"));
+    this.did(this.say("joined"));
+    const { lines } = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);
+    if (lines.length > 0) return;
+    const some = ((await this.available()) ?? []).length > 0;
+    this.o.steps.step(this.say("lines"), [this.say(some ? "any_time" : "nothing_yet")]);
+  }
+
+  /** The hub's address: one found nearby, or typed; `how`: what there is to know of choosing. */
+  private async hubAddress(how?: string): Promise<string> {
     this.o.steps.begin(this.say("looking"));
     const hubs = await this.d.nearby(this.ctx, this.o.language, {}, this.o.steps.bar);
     if (hubs.length === 0) this.o.steps.say(this.say("none_answered"));
     this.o.steps.pause();
     if (hubs.length > 0) {
-      const picked = await this.d.choose(whichHub(this.o.language), [
+      const which = whichHub(this.o.language);
+      const picked = await this.d.choose(how === undefined ? which : { ...which, before: [how] }, [
         ...hubs.map(({ label }) => ({ label })),
         { label: this.say("type_address") },
       ]);
@@ -661,33 +728,25 @@ class Step {
     }
     const typed = await this.typed({
       title: this.say("address"),
-      before: [this.say("address_how")],
+      before: [how ?? this.say("address_how")],
     });
     if (typed === "") throw new GaveUp(this.say("no_address"));
     return typed;
   }
 
   /**
-   * The lines to take part in: chosen among the account's (line.available), none at first; typed
-   * when the hub does not know the request (an older one) or lists none. With those it takes part in
-   * already, named in the question (#898); `all`: there is no other.
+   * The lines to take part in: chosen among the account's, none at first; typed where the hub is an
+   * older one, which does not list them. With those it takes part in already, named in the question
+   * (#898); `said`: there is no other to choose, and that is said.
    */
-  private async wantedLines(): Promise<{ wanted: string[]; here: string[]; all: boolean }> {
+  private async wantedLines(): Promise<{ wanted: string[]; here: string[]; said: boolean }> {
     const joined = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);
     const here = joined.lines.map(visible);
     const lines = inARow(here, this.o.language);
     const more = here.length > 0;
-    let listed: string[] = [];
-    try {
-      const r = await this.control("line.available");
-      listed = (Array.isArray(r) ? r : []).flatMap((l: { line?: unknown }) =>
-        typeof l.line === "string" && isName(l.line) ? [l.line] : [],
-      );
-    } catch (err) {
-      if (!(err instanceof RequestError && err.code === "unknown_op")) throw err;
-    }
+    const listed = await this.available();
     const after = [this.say("lines_later")];
-    if (listed.length === 0) {
+    if (listed === null) {
       const name = await this.lineName(
         {
           title: more ? this.say("which_more", { lines }) : this.say("which_line"),
@@ -696,12 +755,19 @@ class Step {
         },
         "",
       );
-      return { wanted: name === "" || here.includes(name) ? [] : [name], here, all: false };
+      return { wanted: name === "" || here.includes(name) ? [] : [name], here, said: false };
+    }
+    if (listed.length === 0) {
+      this.o.steps.step(
+        more ? this.say("none_added_more", { lines }) : this.say("none_added"),
+        more ? [this.say("any_time")] : [this.say("nothing_yet"), this.say("any_time")],
+      );
+      return { wanted: [], here, said: true };
     }
     const rest = listed.filter((l) => !here.includes(l));
     if (rest.length === 0) {
       this.o.steps.step(this.say("lines"), [this.say("part_in_all", { lines })]);
-      return { wanted: [], here, all: true };
+      return { wanted: [], here, said: true };
     }
     const picked = await this.d.chooseSome(
       {
@@ -713,6 +779,6 @@ class Step {
       this.say(more ? "none_more" : "none_now"),
     );
     if (picked === null) throw new GaveUp();
-    return { wanted: picked.map((i) => rest[i] as string), here, all: false };
+    return { wanted: picked.map((i) => rest[i] as string), here, said: false };
   }
 }

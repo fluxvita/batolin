@@ -790,6 +790,8 @@ With batolin installed and `btl start` done:
 btl device join --lan 192.168.1.20 --pair -
 ```
 
+Or they run `btl start --several` and choose "Somebody gave me a pairing code": it finds the hub, or takes the address you gave them, and does the same.
+
 It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
 
 A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.

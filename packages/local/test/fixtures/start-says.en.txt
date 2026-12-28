@@ -124,12 +124,15 @@ several: Several computers used together: batolin start --several
 
 # start --several
 ask: Several computers used together?
-ask_why: A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+ask_why: A hub connects computers, so that sessions on them can message each other: one computer runs it, the others join.
 ask_later: Later: batolin start --several
 not_now: Not now
 by_default: default
 start_hub: Start a hub on this computer
 join_hub: Join a hub that is there already
+your_own: your own
+pair_hub: Somebody gave me a pairing code
+join_theirs: join theirs
 which_shared: Which line do your computers share?
 shared_why: A line is a group of sessions that message each other, for example one per project. Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.
 on_hub: on the hub already
@@ -144,6 +147,7 @@ no_keep: No, keep team
 type_address: Type an address…
 address: The hub's address
 address_how: As its computer shows it: <address>[:<port>]. A check code is compared next.
+code_tells: The pairing code tells which hub it is for: another one is refused, before the code is sent.
 which_line: Which line does this computer take part in?
 which_lines: Which lines does this computer take part in?
 a_line: A line is a group of sessions that message each other, for example one per project.
@@ -176,6 +180,7 @@ joined: this computer has joined the hub
 part_in: this computer takes part in team
 none_added: No line added
 none_added_more: No line added: this computer takes part in team
+nothing_yet: Nothing to take part in yet. When you are invited: batolin invite accept <line>
 any_time: batolin device lines add <line> any time
 looking: Looking for hubs on the local network…
 none_answered: none answered
@@ -191,6 +196,7 @@ to_hub: the hub on this computer
 to_share: a line to share
 to_approve: the other computer approved
 to_join: this computer joined to the hub
+to_join_code: this computer joined with the pairing code
 to_take_part: a line to take part in
 no_hub: no hub is set up
 default_own: default is each computer's own: not shared

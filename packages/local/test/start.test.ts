@@ -2108,7 +2108,7 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     await first.type("Several computers used together?", KEY.enter);
     const r = await within(run, `not ended: ${first.out()}`, 20_000);
     assert.equal(r.code, EXIT.ok, first.out());
-    assert.match(flat(first.out()), /A hub connects your computers.*● Not now \(default\)/s);
+    assert.match(flat(first.out()), /A hub connects computers.*● Not now \(default\)/s);
     assert.match(first.out(), /◇ {2}Several computers used together\? {2}Not now/);
     const again = terminal();
     const second = startIn(s, again, [], undefined, false);
