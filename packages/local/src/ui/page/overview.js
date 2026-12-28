@@ -201,6 +201,34 @@ export function renderTerritoryCanvas(ctx) {
   );
   const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
 
+  /**
+   * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
+   * focused in the flow lens.
+   * @param {typeof ctx} c
+   * @param {import("./threads.js").AccountPool[]} pools
+   * @returns {Set<string> | null}
+   */
+  const computeHiSeats = (c, pools) => {
+    if (c.lens === "perm") return null;
+    if (c.highlightedThread !== null && c.threads.has(c.highlightedThread)) {
+      const rId = rootOf(c.threads, c.highlightedThread);
+      const tree = [c.threads.get(rId), ...descendants(c.threads, rId).map((d) => d.thread)];
+      /** @type {Set<string>} */
+      const set = new Set();
+      for (const th of tree) {
+        if (th === undefined) continue;
+        for (const p of th.participants) set.add(p);
+      }
+      return set;
+    }
+    if (c.highlightAccount !== null) {
+      const pool = pools.find((p) => p.id === c.highlightAccount);
+      return pool !== undefined ? new Set(pool.seats) : null;
+    }
+    return null;
+  };
+  const hiSeats = computeHiSeats(ctx, acctPools);
+
   /** @param {typeof ctx} c */
   const buildCanvasSig = (c) => {
     const wcSig =
@@ -254,10 +282,8 @@ export function renderTerritoryCanvas(ctx) {
       .join(";");
     const curPools =
       c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
-    const hiAcctSig =
-      c.lens !== "perm" && c.highlightAccount !== null
-        ? (curPools.find((p) => p.id === c.highlightAccount)?.seats.join("+") ?? "")
-        : "";
+    const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
+    const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
     return [
       c.renderRev ?? "",
       getAvatarRevision(),
@@ -297,7 +323,7 @@ export function renderTerritoryCanvas(ctx) {
       typeof c.onCustomizeAvatar === "function" ? 1 : 0,
       objsSig,
       flowSig,
-      hiAcctSig,
+      hiSeatsSig,
     ].join("|");
   };
 
@@ -502,21 +528,6 @@ export function renderTerritoryCanvas(ctx) {
   const permMatrix = isPerm
     ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
     : null;
-
-  /** @type {Set<string> | null} */
-  let hiSeats = null;
-  if (!isPerm && ctx.highlightedThread !== null && ctx.threads.has(ctx.highlightedThread)) {
-    const rId = rootOf(ctx.threads, ctx.highlightedThread);
-    const tree = [ctx.threads.get(rId), ...descendants(ctx.threads, rId).map((d) => d.thread)];
-    hiSeats = new Set();
-    for (const th of tree) {
-      if (th === undefined) continue;
-      for (const p of th.participants) hiSeats.add(p);
-    }
-  } else if (!isPerm && ctx.highlightAccount !== null) {
-    const pool = acctPools.find((p) => p.id === ctx.highlightAccount);
-    if (pool !== undefined) hiSeats = new Set(pool.seats);
-  }
 
   ctx.clearFocusBtn.hidden =
     ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;

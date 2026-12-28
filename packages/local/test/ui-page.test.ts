@@ -13080,6 +13080,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const renderWith = (
         onSelect: (seat: string) => void,
         localAccounts: readonly Record<string, unknown>[] = [],
+        extra: {
+          messages?: Map<string, Record<string, unknown>>;
+          threads?: Map<string, unknown>;
+          highlightedThread?: string | null;
+        } = {},
       ) =>
         renderTerritoryCanvas({
           doc: dom.doc as never,
@@ -13097,8 +13102,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           objects: objs,
           line: "my-fleet",
           rules: { version: 2, star: { hub: "hub" } },
-          messages: new Map(),
-          threads: new Map(),
+          messages: (extra.messages ?? new Map()) as never,
+          threads: (extra.threads ?? new Map()) as never,
           seenPairs: new Set(),
           localDevice: "desktop",
           me: "alice",
@@ -13110,7 +13115,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           activeOnly: false,
           selectedSeat: null,
           selectedNodes: new Set(),
-          highlightedThread: null,
+          highlightedThread: extra.highlightedThread ?? null,
           highlightAccount: null,
           expandedPools: new Set(),
           collabVisibility: new Map(),
@@ -13269,6 +13274,72 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       const uiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "ui")[0];
       assert.ok((uiNode?.attrs["class"] ?? "").includes("st-blocked"));
+
+      // 5. Highlighted thread: a new participant joining via a non-seat topic subject (0 new flow edges)
+      //    invalidates the render cache and undims that seat immediately.
+      const topicMsgs = new Map<string, Record<string, unknown>>([
+        [
+          "m-topic-1",
+          {
+            id: "m-topic-1",
+            subject: "t.notes",
+            from: { kind: "seat", name: "hub" },
+            reply_to: null,
+            refs: [],
+            ts: "2026-12-28T01:00:00Z",
+            body: "Start topic discussion",
+          },
+        ],
+      ]);
+      renderWith((s) => clickedBySecond.push(s), [], {
+        messages: topicMsgs,
+        threads: buildThreads(topicMsgs.values() as never, objs),
+        highlightedThread: "m-topic-1",
+      });
+      const replacesWithHighlightedRoot = graphReplaces;
+      const apiBeforeJoin = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(
+        (apiBeforeJoin?.attrs["class"] ?? "").includes("is-dim"),
+        "non-participant @api starts dimmed when thread m-topic-1 is highlighted",
+      );
+
+      topicMsgs.set("m-topic-2", {
+        id: "m-topic-2",
+        subject: "t.notes",
+        from: { kind: "seat", name: "api" },
+        reply_to: "m-topic-1",
+        refs: [],
+        ts: "2026-12-28T01:00:05Z",
+        body: "Joining topic without adding a seat-to-seat flow edge",
+      });
+      const updatedThreads = buildThreads(topicMsgs.values() as never, objs);
+      assert.deepEqual(updatedThreads.get("m-topic-1")?.participants, ["hub", "api"]);
+
+      renderWith((s) => clickedBySecond.push(s), [], {
+        messages: topicMsgs,
+        threads: updatedThreads,
+        highlightedThread: "m-topic-1",
+      });
+      assert.equal(
+        graphReplaces,
+        replacesWithHighlightedRoot + 1,
+        "new participant in highlighted thread must invalidate cache even without a new flow edge",
+      );
+      const apiAfterJoin = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      const uiStillOut = dom.findAll(graph, (n) => n.attrs["data-seat"] === "ui")[0];
+      assert.equal(
+        (apiAfterJoin?.attrs["class"] ?? "").includes("is-dim"),
+        false,
+        "new participant @api must no longer be dimmed",
+      );
+      assert.ok(
+        (apiAfterJoin?.attrs["class"] ?? "").includes("is-hi"),
+        "new participant @api must be highlighted",
+      );
+      assert.ok(
+        (uiStillOut?.attrs["class"] ?? "").includes("is-dim"),
+        "non-participant @ui stays dimmed",
+      );
     } finally {
       if (prevRaf !== undefined) {
         (globalThis as Record<string, unknown>)["requestAnimationFrame"] = prevRaf;
