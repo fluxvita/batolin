@@ -50,9 +50,11 @@ import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canDropQueueStage,
   canShowSeatConversation,
   collectAccountHostOptions,
   DELIVER_NOW_NOTE,
+  describeQueueDropReply,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
@@ -61,11 +63,16 @@ import {
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
+  formatQueueAge,
+  formatQueueBeginning,
+  formatQueueSender,
   formatRejectedReason,
   getTurnEndedForSeat,
   handleBoardEnded,
   hasArrivedReplyToMessage,
   hasVersionChanged,
+  isCanonicalMessageUlid,
+  isDroppedByPersonRecord,
   isSendingUnavailableError,
   isSingleAccountHost,
   PERMISSION_WAIT_NOTE,
@@ -73,6 +80,7 @@ import {
   parseMsgSentResult,
   parseSeatEnterResult,
   parseUiInfo,
+  QUEUE_DROP_UNSUPPORTED_NOTE,
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
@@ -18956,6 +18964,616 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(noTxNote.hidden, false);
         drawer.closeDrawer();
         await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("taking a waiting message out of a seat's queue from Seat Details (#966)", () => {
+    const ID_QUEUED = "01JF0000000000000000000011";
+    const ID_HOLD = "01JF0000000000000000000012";
+    const ID_FAILED = "01JF0000000000000000000013";
+    const ID_HANDED = "01JF0000000000000000000014";
+    const ID_UNCONF = "01JF0000000000000000000015";
+
+    it("formats queue confirmation fields and every dropped / kept reply without claiming 'not delivered' or that a remote sender was told", () => {
+      assert.equal(canDropQueueStage("queued"), true);
+      assert.equal(canDropQueueStage("hold"), true);
+      assert.equal(canDropQueueStage("failed"), true);
+      assert.equal(canDropQueueStage("handed"), false);
+      assert.equal(canDropQueueStage("unconfirmed"), false);
+      assert.equal(isCanonicalMessageUlid(ID_QUEUED), true);
+      assert.equal(isCanonicalMessageUlid("01JF"), false);
+
+      assert.equal(
+        formatQueueSender({ kind: "seat", name: "orch", instance: "1.2" }, "alice"),
+        "@orch (1.2)",
+      );
+      assert.equal(formatQueueSender({ kind: "person", user: null }, "alice"), "you");
+      assert.equal(formatQueueSender({ kind: "person", name: "alice" }, "alice"), "you");
+      assert.equal(formatQueueSender({ kind: "person", user: "sam" }, "alice"), 'person "sam"');
+      assert.equal(
+        formatQueueSender({ kind: "source", name: "feishu" }, "alice"),
+        'source "feishu"',
+      );
+      assert.equal(
+        formatQueueAge("2026-12-27T10:00:00.000Z", Date.parse("2026-12-27T10:04:00.000Z")),
+        "4 min ago",
+      );
+      assert.equal(formatQueueBeginning("First line of task\nSecond line"), '"First line of task"');
+      assert.equal(formatQueueBeginning("   "), null);
+
+      // 3 `dropped` combinations: local seat told, remote seat NOT told, no seat to tell
+      const localTold = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: "lead", told: true }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(localTold.kind, "dropped");
+      assert.equal(localTold.text, "Taken out by you. @lead is told.");
+      assert.equal(/not delivered/i.test(localTold.text), false);
+
+      const remoteNotTold = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: "orch", told: false }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(remoteNotTold.kind, "dropped");
+      assert.equal(
+        remoteNotTold.text,
+        "Taken out by you. @orch is on another computer and is not told.",
+      );
+      assert.equal(/not delivered/i.test(remoteNotTold.text), false);
+
+      const personSent = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: null, told: false }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(personSent.kind, "dropped");
+      assert.equal(personSent.text, "Taken out by you.");
+
+      // 3 `kept` stages: handed, unconfirmed, gone
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_HANDED, stage: "handed" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message is in the session already.",
+      );
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_UNCONF, stage: "unconfirmed" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message was given to the session, and whether it got there is not known.",
+      );
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_QUEUED, stage: "gone" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message is no longer in the queue of @dev.",
+      );
+
+      // `isDroppedByPersonRecord` ensures Threads bubbles omit `"Not delivered: "` prefix
+      assert.equal(isDroppedByPersonRecord({ type: "expired", reason: "dropped" }), true);
+      assert.equal(isDroppedByPersonRecord({ type: "expired", reason: "expired" }), false);
+      const tDom = installFakeDom(["thread-head", "thread-body"]);
+      try {
+        const msg = {
+          id: ID_QUEUED,
+          line: "my-fleet",
+          ts: "2026-12-27T10:00:00.000Z",
+          from: { kind: "person", name: "alice" },
+          subject: "seat.dev",
+          body: "Queued message later taken out",
+          reply_to: null,
+          refs: [],
+        };
+        const threads = buildThreads(
+          [msg as never],
+          new Map([["dev", { seat: "dev", state: "working", instance: "1.1" }]]),
+        );
+        assert.ok(threads.has(ID_QUEUED));
+        renderThread(
+          {
+            head: tDom.el("thread-head") as never,
+            body: tDom.el("thread-body") as never,
+          },
+          {
+            line: "my-fleet",
+            me: "alice",
+            localDevice: "alice-laptop",
+            states: new Map([["dev", { seat: "dev", state: "working", instance: "1.1" }]]),
+            threads,
+            deliveries: new Map(),
+            rules: null,
+            selected: ID_QUEUED,
+            now: Date.now(),
+            rejectedMessages: new Map([
+              [ID_QUEUED, { reason: "dropped", type: "expired", seat: "dev" }],
+            ]),
+            onSelect: () => {},
+            onClear: () => {},
+            onToggleClose: () => {},
+            onFocusReply: () => {},
+          } as never,
+        );
+        const rejNote = tDom.findAll(
+          tDom.el("thread-body"),
+          (n) => n.className === "msg-rejected",
+        )[0];
+        assert.equal(rejNote?.textContent, "Taken out by you.");
+      } finally {
+        tDom.restore();
+      }
+    });
+
+    it("focuses 'No, keep' by default in Seat Drawer, cancels on No or Escape without asking queue.drop, shows real dropped/kept replies, and degrades on older process", async () => {
+      const dom = installFakeDom([
+        "triage-dock",
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-close",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-transcript-pane",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+        "link-confirm-sheet",
+        "link-confirm-backdrop",
+      ]);
+      try {
+        const rejectedMessages = new Map<string, Record<string, unknown>>();
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet"],
+          localDevice: "alice-laptop",
+          me: "alice",
+          triageOpen: false,
+          capabilities: { supportsApiV1: true },
+          status: {
+            objects: new Map([
+              [
+                "dev",
+                {
+                  seat: "dev",
+                  user: "alice",
+                  device_name: "alice-laptop",
+                  host: "claude-code",
+                  state: "working",
+                  instance: "1.1",
+                },
+              ],
+              [
+                "ops",
+                {
+                  seat: "ops",
+                  user: "alice",
+                  device_name: "alice-laptop",
+                  host: "claude-code",
+                  state: "working",
+                  instance: "1.2",
+                },
+              ],
+            ]),
+          },
+          messages: new Map(),
+          allLines: new Map(),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+          rejectedMessages,
+          handedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+        };
+
+        let queueItems = [
+          {
+            message: {
+              id: ID_QUEUED,
+              ts: new Date(Date.now() - 180_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Deploy staging preview\nWith smoke checks",
+            },
+            stage: "queued",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_HOLD,
+              ts: new Date(Date.now() - 120_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "copy" },
+              body: "Update copy strings",
+            },
+            stage: "hold",
+            mode: "hold",
+          },
+          {
+            message: {
+              id: ID_FAILED,
+              ts: new Date(Date.now() - 90_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "person", user: null },
+              body: "Retry broken pipe",
+            },
+            stage: "failed",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_HANDED,
+              ts: new Date(Date.now() - 60_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Already running inside session",
+            },
+            stage: "handed",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_UNCONF,
+              ts: new Date(Date.now() - 30_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Handed without ack yet",
+            },
+            stage: "unconfirmed",
+            mode: "turn",
+          },
+        ];
+
+        const ID_OPS_QUEUED = "01JQ0000000000000000000009";
+        const opsQueueItems = [
+          {
+            message: {
+              id: ID_OPS_QUEUED,
+              ts: new Date(Date.now() - 45_000).toISOString(),
+              subject: "seat.ops",
+              from: { kind: "seat", name: "orch" },
+              body: "Rotate staging token",
+            },
+            stage: "queued",
+            mode: "turn",
+          },
+        ];
+
+        const dropCalls: Array<{ params: Record<string, unknown>; line: string | null }> = [];
+        let dropBehavior: "remote_not_told" | "kept_handed" | "not_listed" | "deferred_dev_failed" =
+          "remote_not_told";
+        let resolveDeferredDrop: (() => void) | null = null;
+
+        const ctrl = createSeatDrawerController({
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: (async (op: string, params: Record<string, unknown> = {}, line?: string | null) => {
+            if (op === "queue.list") {
+              return {
+                ok: true,
+                result: params["seat"] === "ops" ? [...opsQueueItems] : [...queueItems],
+              };
+            }
+            if (op === "queue.drop") {
+              dropCalls.push({ params, line: line ?? null });
+              if (dropBehavior === "deferred_dev_failed") {
+                await new Promise<void>((resolve) => {
+                  resolveDeferredDrop = resolve;
+                });
+                queueItems = queueItems.filter((x) => x.message.id !== ID_FAILED);
+                return {
+                  ok: true,
+                  result: {
+                    dropped: [{ id: ID_FAILED, sender: null, told: false }],
+                    kept: [],
+                  },
+                };
+              }
+              if (dropBehavior === "not_listed") {
+                return { ok: false, status: 403, error: { code: "not_listed" } };
+              }
+              if (dropBehavior === "kept_handed") {
+                return {
+                  ok: true,
+                  result: { dropped: [], kept: [{ id: ID_HOLD, stage: "handed" }] },
+                };
+              }
+              queueItems = queueItems.filter((x) => x.message.id !== ID_QUEUED);
+              return {
+                ok: true,
+                result: {
+                  dropped: [{ id: ID_QUEUED, sender: "orch", told: false }],
+                  kept: [],
+                },
+              };
+            }
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: {
+                  id: ID_QUEUED,
+                  relayed: false,
+                  deliveries: [{ seat: "dev", outcome: "queued" }],
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          openRemoveSeatSheet: () => {},
+          openRebindSeatSheet: () => {},
+          draw: () => {},
+        });
+
+        // Also seed a sent message matching ID_QUEUED to verify `.drawer-sent-row` says `"Taken out by you."` (never `"Not delivered:"`)
+        await ctrl.publishToSeat({ line: "my-fleet", seat: "dev", body: "Deploy staging preview" });
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+
+        // 1. Only `queued`, `hold`, and `failed` rows offer `Take out`; `handed` and `unconfirmed` do not
+        const askButtons = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => typeof n.attrs["data-q-drop-ask"] === "string",
+        );
+        assert.deepEqual(
+          askButtons.map((b) => b.attrs["data-q-drop-ask"]),
+          [ID_QUEUED, ID_HOLD, ID_FAILED],
+        );
+
+        // 2. Clicking `Take out` shows from whom, when, and how it begins, and focuses `"No, keep"` by default
+        askButtons[0]?.dispatch("click");
+        const confirmBox = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-confirm"] === ID_QUEUED,
+        )[0];
+        assert.ok(confirmBox, "confirmation box rendered");
+        const confirmText = dom
+          .findAll(confirmBox, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(confirmText, /From @orch/);
+        assert.match(confirmText, /ago/);
+        assert.match(confirmText, /Begins: "Deploy staging preview"/);
+
+        const noBtn = dom.findAll(confirmBox, (n) => n.attrs["data-q-drop-no"] === ID_QUEUED)[0];
+        assert.ok(noBtn);
+        assert.equal(
+          dom.doc.activeElement,
+          noBtn,
+          '"No, keep" must be focused initially when confirmation opens',
+        );
+
+        // Clicking `"No, keep"` closes confirmation without calling `queue.drop`
+        noBtn.dispatch("click");
+        assert.equal(
+          dom.findAll(dom.el("drawer-queue"), (n) => Boolean(n.attrs["data-q-drop-confirm"]))
+            .length,
+          0,
+        );
+        assert.equal(dropCalls.length, 0, "clicking No must not send queue.drop");
+
+        // Pressing `Escape` inside confirmation also cancels without calling `queue.drop`
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        const confirmAgain = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-confirm"] === ID_QUEUED,
+        )[0];
+        assert.ok(confirmAgain);
+        let escStopped = false;
+        confirmAgain.listeners["keydown"]?.[0]?.({
+          key: "Escape",
+          preventDefault: () => {},
+          stopPropagation: () => {
+            escStopped = true;
+          },
+        } as never);
+        assert.equal(escStopped, true);
+        assert.equal(dropCalls.length, 0, "Escape must not send queue.drop");
+
+        // 3. Confirming `"Yes, take out"` sends single-id `queue.drop` and displays remote sender not-told notice
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+
+        assert.deepEqual(dropCalls, [
+          {
+            params: { seat: "dev", message_ids: [ID_QUEUED] },
+            line: "my-fleet",
+          },
+        ]);
+        const outcomeEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
+        )[0];
+        assert.ok(outcomeEl);
+        const outcomeText = dom
+          .findAll(outcomeEl, () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.ok(
+          outcomeText.includes("Taken out by you. @orch is on another computer and is not told."),
+          outcomeText,
+        );
+        assert.equal(/not delivered/i.test(outcomeText), false);
+
+        // Sent message row in drawer composer and `getSentOutcome()` say `"Taken out by you."`, never `"Not delivered"`
+        assert.equal(
+          ctrl.getSentOutcome(ID_QUEUED, "my-fleet", "dev", false).text,
+          "Taken out by you.",
+        );
+        const sentRowText = dom
+          .findAll(dom.el("drawer-sent-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(sentRowText.includes("Taken out by you."), sentRowText);
+        assert.equal(/Not delivered/i.test(sentRowText), false, sentRowText);
+
+        // 4. When `queue.drop` replies `kept` (`stage: "handed"`), shows what the reply says, NOT what was asked
+        dropBehavior = "kept_handed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_HOLD)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_HOLD)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        const keptEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "kept",
+        )[0];
+        assert.ok(keptEl);
+        const keptText = dom
+          .findAll(keptEl, () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.ok(
+          keptText.includes("Not taken out: this message is in the session already."),
+          keptText,
+        );
+
+        // 5. Older local process (`not_listed`) degrades cleanly
+        dropBehavior = "not_listed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        const errEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "error",
+        )[0];
+        assert.ok(errEl);
+        assert.ok(
+          dom
+            .findAll(errEl, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .includes(QUEUE_DROP_UNSUPPORTED_NOTE),
+        );
+
+        // 6. In-flight `queue.drop` on `@dev` survives close/reopen of `@dev` and never clears an
+        //    open confirmation prompt on `@ops` when `@dev`'s delayed answer arrives
+        dropBehavior = "deferred_dev_failed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 5));
+        assert.ok(resolveDeferredDrop !== null, "dev queue.drop is in flight");
+
+        // Closing and reopening `@dev` while in flight keeps its Taking out… state intact
+        ctrl.closeDrawer();
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const inFlightYes = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-yes"] === ID_FAILED,
+        )[0];
+        assert.equal(inFlightYes?.textContent, "Taking out…");
+        assert.equal(inFlightYes?.disabled, true);
+
+        // Switch to `@ops` and open a confirmation prompt on `ID_OPS_QUEUED`
+        ctrl.openSeatDrawer("ops", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_OPS_QUEUED)[0]
+          ?.dispatch("click");
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "confirmation prompt is open on @ops",
+        );
+
+        // Resolve `@dev`'s in-flight `queue.drop` while `@ops` is open: `@ops`'s confirmation stays open!
+        const finishDevDrop: () => void = resolveDeferredDrop ?? (() => {});
+        finishDevDrop();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "late queue.drop completion from @dev must never wipe @ops's open confirmation",
+        );
+
+        // Reopening `@dev` shows `@dev`'s completed `"Taken out by you."` banner
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const devDroppedBanner = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
+        )[0];
+        assert.ok(devDroppedBanner !== undefined);
+        ctrl.closeDrawer();
+        await new Promise((r) => setTimeout(r, 10));
       } finally {
         dom.restore();
       }

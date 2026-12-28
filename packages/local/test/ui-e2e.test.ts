@@ -4645,4 +4645,170 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("takes a single waiting message out of a seat's queue with 'No' focused by default, distinguishes remote vs local sender notices, and reports kept messages (#966)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 1. Open @ui on my-fleet: handed row has NO "Take out" button; queued row (from remote @orch) has "Take out"
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelectorAll("#drawer-queue li.q-row").length >= 2',
+      );
+      const initialQueue = await cdp.eval<{
+        handedAskBtns: number;
+        queuedAskId: string | null;
+      }>(`(() => {
+        const handedBtns = document.querySelectorAll('#drawer-queue li.q-row[data-q-stage="handed"] [data-q-drop-ask]').length;
+        const queuedBtn = document.querySelector('#drawer-queue li.q-row[data-q-stage="queued"] [data-q-drop-ask]');
+        return {
+          handedAskBtns: handedBtns,
+          queuedAskId: queuedBtn ? queuedBtn.getAttribute("data-q-drop-ask") : null,
+        };
+      })()`);
+      assert.equal(initialQueue.handedAskBtns, 0, "handed message must not offer Take out");
+      assert.ok(initialQueue.queuedAskId, "queued message must offer Take out");
+
+      // 2. Click "Take out": shows from whom, when, how it begins, and focuses "No, keep" first
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      const promptState = await cdp.eval<{
+        text: string;
+        activeIsNo: boolean;
+      }>(`(() => {
+        const box = document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]');
+        const noBtn = document.querySelector('#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]');
+        return {
+          text: box?.textContent ?? "",
+          activeIsNo: document.activeElement === noBtn,
+        };
+      })()`);
+      assert.equal(promptState.activeIsNo, true, '"No, keep" must be focused at first');
+      assert.ok(
+        promptState.text.includes("From @orch") &&
+          promptState.text.includes("ago") &&
+          promptState.text.includes('Begins: "发布说明页对齐新样式"'),
+        `unexpected confirmation summary: ${promptState.text}`,
+      );
+
+      // Clicking "No, keep" cancels without removing the queued message
+      await cdp.click(`#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor('document.querySelector("#drawer-queue [data-q-drop-confirm]") === null');
+      assert.equal(
+        await cdp.eval<boolean>(
+          `document.querySelector('#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]') !== null`,
+        ),
+        true,
+        "message remains in queue after choosing No",
+      );
+
+      // 3. Re-open and confirm "Yes, take out": says "Taken out by you. @orch is on another computer and is not told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const remoteSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        remoteSenderOutcome.includes(
+          "Taken out by you. @orch is on another computer and is not told.",
+        ) && !/not delivered/i.test(remoteSenderOutcome),
+        `expected remote-sender notice, got: ${remoteSenderOutcome}`,
+      );
+
+      // Wait for #drawer-lost to refresh and verify dropped record appears under "Taken out by you, last 24 hours"
+      await cdp.waitFor(
+        '(document.getElementById("drawer-lost")?.textContent ?? "").includes("Taken out by you, last 24 hours")',
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 4. Switch to solo-desk and open @review (queued message from local @lead -> "@lead is told.")
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"review\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="review"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector("#drawer-queue [data-q-drop-ask]") !== null',
+      );
+      const localAskId = await cdp.eval<string>(
+        'document.querySelector("#drawer-queue [data-q-drop-ask]")?.getAttribute("data-q-drop-ask") ?? ""',
+      );
+      assert.ok(localAskId.length === 26);
+
+      // First simulate a `kept` (`stage: "handed"`) race via one-shot fetch wrapper to verify the UI shows what the reply says
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch;
+        let intercepted = false;
+        window.fetch = async function (input, init) {
+          if (!intercepted && typeof init?.body === "string" && init.body.includes('"op":"queue.drop"')) {
+            intercepted = true;
+            window.fetch = origFetch;
+            return new Response(
+              JSON.stringify({ ok: true, result: { dropped: [], kept: [{ id: ${JSON.stringify(localAskId)}, stage: "handed" }] } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return origFetch.apply(this, arguments);
+        };
+      })()`);
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"kept\"]') !== null",
+      );
+      const keptOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="kept"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        keptOutcome.includes("Not taken out: this message is in the session already."),
+        `expected kept handed outcome, got: ${keptOutcome}`,
+      );
+
+      // Now actually drop it against the backend and verify "@lead is told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const localSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        localSenderOutcome.includes("Taken out by you. @lead is told.") &&
+          !/not delivered/i.test(localSenderOutcome),
+        `expected local-sender told outcome, got: ${localSenderOutcome}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
