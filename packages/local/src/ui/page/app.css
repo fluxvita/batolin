@@ -5834,7 +5834,7 @@ button.skydive-pill:not(:disabled):active {
   min-width: 0;
 }
 .drawer-head-info {
-  min-width: 140px;
+  min-width: 0;
   flex: 1 1 180px;
 }
 .drawer-head-right {
@@ -5855,11 +5855,18 @@ button.skydive-pill:not(:disabled):active {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .drawer-title-row h2 {
   font: 700 17px var(--sans);
   color: var(--ink);
   letter-spacing: -0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#drawer-seat-sub {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .drawer-host-ic {
   display: inline-flex;
@@ -5872,7 +5879,7 @@ button.skydive-pill:not(:disabled):active {
   gap: 5px;
   align-items: center;
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
 .drawer-split {
   display: grid;
