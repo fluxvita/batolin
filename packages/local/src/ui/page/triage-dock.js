@@ -3,6 +3,7 @@
 import { prefersReducedMotion, te } from "./canvas-shared.js";
 import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
+import { isElsewhereUnnamed } from "./not-delivered.js";
 import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
 
@@ -557,7 +558,7 @@ export function renderTriageDock(ctx) {
         });
         acts.append(viewTx);
       }
-      if (item.kind === "failed" && seatName) {
+      if (item.kind === "failed" && seatName && !isElsewhereUnnamed(seatObj)) {
         const clearBtn = doc.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "btn-subtle sm";
