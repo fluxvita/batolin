@@ -299,6 +299,8 @@ cloud.json or the device key cannot be used: permission denied
 cloud.json or the device key cannot be used: unknown
 # leaving
 permission denied; no line on https://192.0.2.7:7443 is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)
+# not_asked
+https://192.0.2.7:7443 lists line team for this computer, which has a line team of its own: nobody asked here to take part, so it does not, and yours is as it was. To have it take part: batolin device lines add team. Not wanted: batolin device lines remove team, and the hub lists it no more
 # name_not_registered
 seat laptop on line team is not registered on https://192.0.2.7:7443: offline; it gets no Thread messages there until it is, tried again at the next connection
 source gh on line team is not registered on https://192.0.2.7:7443: not_allowed; it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push team)

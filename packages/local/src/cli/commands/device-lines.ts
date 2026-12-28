@@ -18,6 +18,7 @@ import {
 } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
+import { isTheirs, notAsked, takeOwn } from "../own-lines.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { shownUpstream } from "../proposal-wait.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
@@ -100,8 +101,20 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
           message: say("takes_part", { line: had }),
         });
       }
+      // On the hub's list already, and not taken part in, for this computer has one of its own (5.0):
+      // the person says so here, and nothing is asked of the hub, which would find it there.
+      const listed = await notAsked(ctx, client);
+      const mine = positionals.filter((l) => listed.includes(l));
+      if (mine.length > 0) {
+        const file = values["passphrase-file"];
+        return await addOwn(ctx, client, positionals, mine, {
+          ...deps,
+          file: typeof file === "string" ? file : undefined,
+        });
+      }
       // The whole list, with this line added (5.10 device.lines).
-      const wanted = [...new Set([...lines, ...positionals])].sort();
+      const has = [...new Set([...lines, ...listed])].sort();
+      const wanted = [...new Set([...has, ...positionals])].sort();
       const upstream = upstreamForEnv(ctx.env);
       const at = shownUpstream(upstream, language);
       const of = (l: string, text: string, words: LinesWords) =>
@@ -125,7 +138,7 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
             kind: "device.lines",
             // base: the lines as they are now (cloud.lines, 0029): changed before it is confirmed,
             // it fails (lines_changed) and is run again.
-            params: { device, lines: wanted, base: lines },
+            params: { device, lines: wanted, base: has },
             toConfirm: result("part_at", { lines: inARow(positionals, out) }),
             language,
             what: say("taking_part", { lines: line }),
@@ -175,6 +188,47 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       return EXIT.ok;
     },
   };
+}
+
+/** Those of `given` the hub lists already: taken part in now. Given with others: by themselves. */
+async function addOwn(
+  ctx: CommandContext,
+  client: Client,
+  given: readonly string[],
+  mine: readonly string[],
+  deps: WaitDeps & { file: string | undefined },
+): Promise<number> {
+  const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+  const rest = given.filter((l) => !mine.includes(l));
+  if (rest.length > 0) {
+    throw new RequestError({
+      code: "bad_request",
+      message: linesWords(language)("own_apart", {
+        mine: inARow(mine, language),
+        rest: inARow(rest, language),
+        first: mine.join(" "),
+        next: rest.join(" "),
+      }),
+    });
+  }
+  const whose = await whoseLines(ctx, client, language);
+  const at = shownUpstream(upstreamForEnv(ctx.env), language);
+  const said: string[] = [];
+  const alongs = new Map<string, ComingAlong | null>();
+  for (const line of mine) {
+    const along = await comingAlong(ctx, line);
+    alongs.set(line, along);
+    for (const text of willComeAlong(along, line, at, language, null, null, whose(line)))
+      ctx.stderr.write(`${text}\n`);
+  }
+  if (!(await isTheirs(ctx, language, deps.file))) return EXIT.error;
+  for (const line of mine) {
+    const along = alongs.get(line) ?? null;
+    said.push(linesWords(out)("own_takes_part", { line }));
+    said.push(...(await takeOwn(ctx, client, line, along, whose(line), { language, out }, deps)));
+  }
+  ctx.emit({ state: "taken", lines: mine }, () => said.join("\n"));
+  return EXIT.ok;
 }
 
 export const deviceLinesAdd: Command = deviceLinesChangeCommand("add");

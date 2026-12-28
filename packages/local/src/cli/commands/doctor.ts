@@ -143,6 +143,8 @@ interface CloudStatus {
   remote_follow_dropped?: { line: string; seat: string }[];
   /** Why leaving.json cannot be read (0035); absent from an older local process. */
   leaving_problem?: string | null;
+  /** On the hub's list, and this computer has one of its own (5.0); absent from an older one. */
+  not_asked?: string[];
   /** The names being registered on a line joined (5.0); absent from an older local process. */
   registering?: Registering[];
 }
@@ -373,6 +375,15 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
       code: "cloud_leaving_unreadable",
       host,
       message: say("leaving", { why: shown(c.leaving_problem), hub }),
+    });
+  }
+  // 5.0: this computer's own lines the hub names, which it takes no part in unasked.
+  for (const line of c.not_asked ?? []) {
+    out.push({
+      level: "warning",
+      code: "cloud_line_not_asked",
+      host,
+      message: say("not_asked", { line: shown(line), hub }),
     });
   }
   // 5.0: names from before a line was joined that could not be registered there yet.
