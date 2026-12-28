@@ -1732,31 +1732,48 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // Top-left line picker menu must stay open after async line.list returns, switch lines, and toggle closed
       await cdp.click("#line-picker-btn");
-      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && Number.parseFloat(getComputedStyle(document.getElementById("ui-menu")).opacity) >= 0.99',
+      );
       await new Promise((r) => setTimeout(r, 200));
       const menuState = await cdp.eval<{
         hidden: boolean;
         display: string;
+        opacity: number;
+        isVisible: boolean;
+        triggerOpen: boolean;
         expanded: string | null;
         options: string[];
       }>(`(() => {
         const m = document.getElementById("ui-menu");
+        const btn = document.getElementById("line-picker-btn");
         return {
           hidden: m.hidden,
           display: getComputedStyle(m).display,
-          expanded: document.getElementById("line-picker-btn").getAttribute("aria-expanded"),
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          isVisible: m.classList.contains("is-visible"),
+          triggerOpen: btn.classList.contains("is-open"),
+          expanded: btn.getAttribute("aria-expanded"),
           options: Array.from(m.querySelectorAll('[role="option"] .ui-menu-lbl')).map((n) => n.textContent ?? ""),
         };
       })()`);
       assert.equal(menuState.hidden, false, "line menu must stay open after async line.list");
       assert.notEqual(menuState.display, "none", "line menu must remain visible");
+      assert.equal(menuState.isVisible, true, "line menu must have .is-visible when open");
+      assert.ok(
+        menuState.opacity >= 0.99,
+        `line menu must be opaque when open: ${JSON.stringify(menuState)}`,
+      );
+      assert.equal(menuState.triggerOpen, true, "line picker trigger must have .is-open when open");
       assert.equal(menuState.expanded, "true");
       assert.ok(menuState.options.includes("my-fleet"), JSON.stringify(menuState));
       assert.ok(menuState.options.includes("starter"), JSON.stringify(menuState));
 
       // Second click on trigger toggles menu closed
       await cdp.click("#line-picker-btn");
-      await cdp.waitFor('document.getElementById("ui-menu").hidden');
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("ui-menu").classList.contains("is-visible") && !document.getElementById("line-picker-btn").classList.contains("is-open")',
+      );
 
       // Re-open, focus `starter` immediately (before async line.list returns), and assert exact node keeps focus
       const focusPreserved = await cdp.eval<boolean>(`(async () => {
@@ -3200,6 +3217,177 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         nineLineCheck.issues,
         [],
         `9-line overview exclamation issues: ${nineLineCheck.issues.join("; ")}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("line menu and avatar customizer open visibly, close first on Escape, and clear with palette", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-avatar-slot") !== null',
+      );
+
+      // 1. Header line picker menu opens opaque (opacity === 1) and closes cleanly on Escape
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && m.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      const headerMenu = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        selectedCount: number;
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        const btn = document.getElementById("line-picker-btn");
+        return {
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          triggerOpen: btn.classList.contains("is-open"),
+          selectedCount: m.querySelectorAll(".ui-menu-item.is-selected").length,
+        };
+      })()`);
+      assert.ok(headerMenu.opacity >= 0.99, JSON.stringify(headerMenu));
+      assert.equal(headerMenu.triggerOpen, true);
+      assert.equal(headerMenu.selectedCount, 1);
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("ui-menu").classList.contains("is-visible") && !document.getElementById("line-picker-btn").classList.contains("is-open")',
+      );
+
+      // 2. Palette line picker opens opaque above #cmd-palette; first Escape closes menu only; closing palette closes menu
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+      );
+      await cdp.click("#pal-line-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && m.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      const palMenu = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        menuZ: number;
+        palZ: number;
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        const p = document.getElementById("cmd-palette");
+        return {
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          triggerOpen: document.getElementById("pal-line-btn").classList.contains("is-open"),
+          menuZ: Number.parseInt(getComputedStyle(m).zIndex || "0", 10),
+          palZ: Number.parseInt(getComputedStyle(p).zIndex || "0", 10),
+        };
+      })()`);
+      assert.ok(palMenu.opacity >= 0.99, JSON.stringify(palMenu));
+      assert.equal(palMenu.triggerOpen, true);
+      assert.ok(palMenu.menuZ > palMenu.palZ, JSON.stringify(palMenu));
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("pal-line-btn").classList.contains("is-open")',
+      );
+      assert.equal(
+        await cdp.eval<boolean>(
+          '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+        ),
+        true,
+        "first Escape must close #ui-menu without closing #cmd-palette",
+      );
+
+      // Reopen menu inside palette, then close palette via close button -> menu closes too
+      await cdp.click("#pal-line-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && document.getElementById("ui-menu").hidden && !document.getElementById("pal-line-btn").classList.contains("is-open")',
+      );
+
+      // 3. Seat avatar popover opens opaque with styled swatches/chips and closes cleanly on Escape
+      await cdp.click("#territory-graph .t-avatar-slot");
+      await cdp.waitFor(
+        '(() => { const p = document.getElementById("avatar-popover"); return p !== null && !p.hidden && p.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(p).opacity) >= 0.99; })()',
+      );
+      const avatarState = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        skinCount: number;
+        skinWidth: number;
+        chipCount: number;
+      }>(`(() => {
+        const p = document.getElementById("avatar-popover");
+        const firstSkin = p.querySelector(".avp-skin");
+        const sr = firstSkin ? firstSkin.getBoundingClientRect() : { width: 0 };
+        return {
+          opacity: Number.parseFloat(getComputedStyle(p).opacity),
+          triggerOpen: document.querySelector("#territory-graph .t-avatar-slot")?.classList.contains("is-open") === true,
+          skinCount: p.querySelectorAll(".avp-skin").length,
+          skinWidth: Math.round(sr.width),
+          chipCount: p.querySelectorAll(".avp-chip").length,
+        };
+      })()`);
+      assert.ok(avatarState.opacity >= 0.99, JSON.stringify(avatarState));
+      assert.equal(avatarState.triggerOpen, true);
+      assert.ok(avatarState.skinCount >= 10, JSON.stringify(avatarState));
+      assert.ok(
+        avatarState.skinWidth >= 16,
+        `avatar skin swatches must have visible size: ${JSON.stringify(avatarState)}`,
+      );
+      assert.ok(avatarState.chipCount >= 10, JSON.stringify(avatarState));
+
+      // Picking a color updates active swatch; Reset restores defaults
+      await cdp.click("#avatar-popover .avp-skin:not(.is-on)");
+      await cdp.click("#avatar-popover .avp-reset");
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("avatar-popover").hidden && !document.getElementById("avatar-popover").classList.contains("is-visible") && document.querySelector("#territory-graph .t-avatar-slot.is-open") === null',
       );
 
       assert.deepEqual(cdp.pageErrors, []);
