@@ -108,9 +108,12 @@ import {
   syncMessageJumpRail,
 } from "../src/ui/page/collab.js";
 import {
+  clampBoardThreadsWidth,
   createCollabViewController,
+  parseBoardThreadsWidthPref,
   resolveThreadTargetSeat,
   revealSelectedThreadOnNarrow,
+  syncBoardThreadsDrawerLayout,
 } from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
@@ -15022,10 +15025,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "tasks-status-pills",
       "tasks-coverage",
       "tasks",
-      "roster",
+      "board-threads-drawer",
+      "board-threads-count",
+      "board-threads-expand",
       "thread-head",
       "thread-body",
       "thread-jump-rail",
+      "btd-context-strip",
+      "btd-people-row",
+      "btd-refs-details",
+      "btd-refs-badge",
       "rel-map",
       "rel-list",
       "participants",
@@ -15137,10 +15146,91 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(dom.el("composer-to-label").textContent, '@copy "Copywriter"');
       assert.equal(noteButtonText(), 'Open @copy "Copywriter" details');
 
-      // 3. Selecting source-only thread `01JTH3` (`disk-watch` -> `person.local`) names no seat (`—`) instead of `@api`
+      // 3. Selecting source-only thread `01JTH3` (`disk-watch` -> `person.local`) names no seat (`—`) instead of `@api`,
+      //    and hides empty `#btd-refs-details` when there are zero parent/child refs and zero shared-seat overlaps.
       ctrl.selectThread("01JTH3", true);
       assert.equal(dom.el("composer-to-label").textContent, "—");
       assert.equal(noteButtonText(), "");
+      assert.equal(dom.el("btd-refs-details").hidden, true);
+
+      // Adding a child ref thread (`refs: ["01JTH3"]`) un-hides `#btd-refs-details` and updates `#btd-refs-badge`.
+      messages.set("01JTH4", {
+        id: "01JTH4",
+        ts: "2026-12-25T10:13:00Z",
+        subject: "seat.api",
+        from: { kind: "seat", name: "orch" },
+        origin: "session",
+        reply_to: null,
+        refs: ["01JTH3"],
+        body: "Clean up old build artifacts after disk alert",
+      });
+      ctrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z"));
+      assert.equal(dom.el("btd-refs-details").hidden, false);
+      assert.equal(dom.el("btd-refs-badge").hidden, false);
+      assert.equal(dom.el("btd-refs-badge").textContent, "1");
+
+      // 4. Board-docked Threads drawer syncs highlightedThread, mobile detail pane, clickable participant seat pills,
+      //    and width / expand helpers.
+      const openedSeats: string[] = [];
+      pageState["boardThreadsOpen"] = true;
+      pageState["boardThreadsMobilePane"] = "list";
+      const boardCtrl = createCollabViewController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        effectiveHiddenAlertKeys: () => new Set(),
+        enterSeatAction: async () => {},
+        clearSeat: async () => {},
+        openSeatDrawer: (s) => openedSeats.push(s),
+        closeThreadLocally: () => {},
+        draw: () => boardCtrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z")),
+      });
+      boardCtrl.selectThread("01JTH1", true);
+      assert.equal(pageState["highlightedThread"], "01JTH1");
+      assert.equal(dom.el("board-threads-drawer").getAttribute("data-mobile-pane"), "detail");
+      assert.equal(dom.el("board-threads-count").textContent, "3");
+      const partBtns = dom.findAll(
+        dom.el("participants"),
+        (n) => n.tag === "button" && n.getAttribute("data-participant-seat") !== null,
+      );
+      assert.ok(partBtns.length >= 2, "expected clickable seat participant pills");
+      partBtns[0]?.dispatch("click");
+      assert.equal(openedSeats.length, 1);
+
+      assert.equal(parseBoardThreadsWidthPref(null, 1440), null);
+      assert.equal(parseBoardThreadsWidthPref("", 1440), null);
+      assert.equal(parseBoardThreadsWidthPref("not-a-number", 1440), null);
+      assert.equal(clampBoardThreadsWidth(300, 1440), 480);
+      assert.equal(clampBoardThreadsWidth(740, 1440), 740);
+      assert.equal(clampBoardThreadsWidth(1600, 1440), 1220);
+      syncBoardThreadsDrawerLayout(
+        dom.el("board-threads-drawer") as never,
+        dom.el("board-threads-expand") as never,
+        740,
+        true,
+      );
+      assert.equal(dom.el("board-threads-drawer").classList.contains("is-expanded"), true);
+      assert.equal(dom.el("board-threads-expand").getAttribute("aria-pressed"), "true");
+      assert.equal(dom.el("board-threads-expand").textContent, "Restore");
+      syncBoardThreadsDrawerLayout(
+        dom.el("board-threads-drawer") as never,
+        dom.el("board-threads-expand") as never,
+        740,
+        false,
+      );
+      assert.equal(dom.el("board-threads-drawer").classList.contains("is-expanded"), false);
+      assert.equal(dom.el("board-threads-expand").getAttribute("aria-pressed"), "false");
+      assert.equal(dom.el("board-threads-expand").textContent, "Expand");
+
+      // Top nav in assets.ts keeps only Board and Ops (no view-collab or roster), with resizer, expand, and Back to board
+      const shellHtml = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.equal(shellHtml.includes('data-view="collab"'), false);
+      assert.equal(shellHtml.includes('id="view-collab"'), false);
+      assert.equal(shellHtml.includes('id="roster"'), false);
+      assert.equal(shellHtml.includes('id="board-threads-drawer"'), true);
+      assert.equal(shellHtml.includes('id="board-threads-btn"'), true);
+      assert.equal(shellHtml.includes('id="board-threads-resizer"'), true);
+      assert.equal(shellHtml.includes('id="board-threads-expand"'), true);
+      assert.equal(shellHtml.includes("Back to board"), true);
     } finally {
       dom.restore();
     }
@@ -15557,7 +15647,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "drawer-compose-send",
       "tasks-coverage",
       "tasks",
-      "roster",
       "thread-head",
       "thread-body",
       "thread-jump-rail",
@@ -15865,7 +15954,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       collabCtrl.renderCollabView(Date.parse("2026-12-25T10:05:00Z"));
       assert.equal(dom.el("composer-guard").hidden, false);
       assert.ok(subtreeText(dom.el("composer-guard")).includes("EACCES: bind /tmp/cx.sock"));
-      assert.ok(subtreeText(dom.el("roster")).includes("Receives only"));
     } finally {
       dom.restore();
     }
@@ -18645,6 +18733,92 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(lineMatch.lines[0]?.line, "other-line");
       assert.equal(lineMatch.lines[0]?.isCurrent, true);
       assert.equal(lineMatch.lines[0]?.isViewing, false);
+
+      // Empty query lists EVERY seat of a large active line (15 seats) without truncation,
+      // puts seats needing attention (`start_failed` / `signals.question` / `blocked`) first,
+      // caps other-line seats with `moreSeatsCount`, and includes active-line threads first.
+      const bigActive = new Map<string, Record<string, unknown>>();
+      for (let i = 1; i <= 13; i += 1) {
+        const name = `worker-${String(i).padStart(2, "0")}`;
+        bigActive.set(name, { seat: name, instance: `w${i}`, state: "idle", host: "codex" });
+      }
+      bigActive.set("ask-seat", {
+        seat: "ask-seat",
+        instance: "wq",
+        state: "idle",
+        host: "claude-code",
+        signals: { question: "Ship release now?" },
+      });
+      bigActive.set("crash-seat", {
+        seat: "crash-seat",
+        instance: null,
+        state: "stopped",
+        launcher: "start_failed",
+        host: "claude-code",
+      });
+      const bigOther = new Map<string, Record<string, unknown>>();
+      for (let i = 1; i <= 6; i += 1) {
+        const name = `remote-${i}`;
+        bigOther.set(name, { seat: name, instance: `r${i}`, state: "idle", host: "codex" });
+      }
+      const bigThreads = buildThreads(
+        [
+          {
+            id: "01JPAL1",
+            ts: "2026-12-28T09:00:00Z",
+            subject: "seat.worker-01",
+            from: { kind: "seat", name: "ask-seat" },
+            origin: "session",
+            reply_to: null,
+            refs: [],
+            body: "Run smoke suite",
+          },
+          {
+            id: "01JPAL2",
+            ts: "2026-12-28T09:05:00Z",
+            subject: "person.alice",
+            from: { kind: "seat", name: "ask-seat" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Approve cutover?",
+          },
+        ] as never,
+        bigActive,
+      );
+      const allActivePalette = buildPaletteEntries({
+        snaps: [
+          { line: "scale-fleet", objects: bigActive, threads: bigThreads },
+          { line: "other-line", objects: bigOther },
+        ],
+        lineOrder: ["scale-fleet", "other-line"],
+        activeLine: "scale-fleet",
+        currentLine: "scale-fleet",
+        lineMeta: new Map(),
+        localDevice: "mac",
+        adapters: [],
+        query: "",
+      });
+      assert.equal(
+        allActivePalette.seats.filter((s) => s.line === "scale-fleet").length,
+        15,
+        "all 15 seats of the active line must be reachable on empty input",
+      );
+      assert.deepEqual(
+        allActivePalette.seats.slice(0, 2).map((s) => s.seat),
+        ["crash-seat", "ask-seat"],
+        "start_failed and signals.question seats sort ahead of idle active-line seats",
+      );
+      assert.equal(allActivePalette.seats[0]?.needsYou, true);
+      assert.equal(allActivePalette.seats[1]?.needsYou, true);
+      assert.equal(allActivePalette.moreSeatsCount, 2);
+      assert.equal(allActivePalette.moreSeatsOtherLinesOnly, true);
+      assert.deepEqual(
+        allActivePalette.threads.map((th) => th.threadId),
+        ["01JPAL2", "01JPAL1"],
+        "needs_you threads rank ahead of active threads in #cmd-palette",
+      );
     });
 
     it("skips buildThreads on untouched lines across repeated draws and invalidates only affected lines", () => {

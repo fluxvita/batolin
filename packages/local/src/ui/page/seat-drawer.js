@@ -102,7 +102,7 @@ import { isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { quoted, renderPlainText, textElement, visible } from "./text.js";
-import { parseLinks, parseSafeLinkUrl } from "./threads.js";
+import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -153,6 +153,7 @@ function hourMinute(ms) {
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
  *   openRebindSeatSheet?: (seat: string, line: string) => void,
+ *   openSeatThreads?: (seat: string, line: string, threadId: string) => void,
  *   whyGone?: (seat: string) => string | null,
  *   onSubject?: () => void,
  *   draw: () => void,
@@ -3865,6 +3866,50 @@ export function createSeatDrawerController(deps) {
 
     const actions = el("drawer-actions");
     actions.replaceChildren();
+    if (deps.openSeatThreads !== undefined) {
+      const lineThreads =
+        line === page.line
+          ? page.threads
+          : page.allLines instanceof Map
+            ? (page.allLines.get(line ?? "")?.threads ?? null)
+            : null;
+      if (lineThreads instanceof Map && lineThreads.size > 0) {
+        /** @type {Map<string, import("./threads.js").Thread>} */
+        const matchedRoots = new Map();
+        for (const th of lineThreads.values()) {
+          const involves =
+            th.participants.includes(seat) ||
+            th.assignees.includes(seat) ||
+            (th.openerKind === "seat" && th.opener === seat);
+          if (!involves) continue;
+          const rId = rootOf(lineThreads, th.id);
+          const root = lineThreads.get(rId);
+          if (root !== undefined && !isSystemNoticeThread(root)) {
+            matchedRoots.set(root.id, root);
+          }
+        }
+        const sortedRoots = [...matchedRoots.values()].sort((a, b) =>
+          b.updated < a.updated ? -1 : b.updated > a.updated ? 1 : 0,
+        );
+        if (sortedRoots.length > 0) {
+          const thBtn = document.createElement("button");
+          thBtn.type = "button";
+          thBtn.id = "drawer-threads-btn";
+          thBtn.className = "btn-subtle sm";
+          thBtn.title = visible(`Open threads involving @${seat} on the board`);
+          thBtn.append(
+            iconEl(document, "threads", { size: 11 }),
+            t("span", `Threads (${sortedRoots.length})`),
+          );
+          thBtn.addEventListener("click", () => {
+            const latestId = sortedRoots[0]?.id ?? "";
+            closeDrawer();
+            if (latestId !== "") deps.openSeatThreads?.(seat, line ?? "", latestId);
+          });
+          actions.append(thBtn);
+        }
+      }
+    }
     if (caps.canAttach && o?.["instance"] !== null && !isForeign && !gone) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
