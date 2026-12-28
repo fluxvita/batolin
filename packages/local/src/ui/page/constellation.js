@@ -19,6 +19,7 @@ import {
   PEBBLE_LIGHT_VARIANTS,
   polygonChordAtY,
   polygonToFilletedPath,
+  resolveCosmosTetherEndpoints,
   SOFT_COSMOS_CONFIG,
   stateClass,
   stepSoftCosmosPhysics,
@@ -160,7 +161,7 @@ function rectOverlapArea(a, b) {
 }
 
 /**
- * Evaluates a point on the cosmos cubic tether `M sx sy C sx midY tx midY tx ty`.
+ * Evaluates a point on the cosmos cubic tether (horizontal or vertical S-curve).
  * @param {number} sx
  * @param {number} sy
  * @param {number} tx
@@ -169,12 +170,19 @@ function rectOverlapArea(a, b) {
  * @param {number} t
  */
 function sampleTetherPoint(sx, sy, tx, ty, kind, t) {
-  const midY = Math.round((sy + ty) / 2 + (kind === "quota" ? 12 : -4));
   const inv = 1 - t;
   const b0 = inv * inv * inv;
   const b1 = 3 * inv * inv * t;
   const b2 = 3 * inv * t * t;
   const b3 = t * t * t;
+  if (Math.abs(tx - sx) >= Math.abs(ty - sy)) {
+    const midX = Math.round((sx + tx) / 2 + (kind === "quota" ? 8 : -8));
+    return {
+      x: b0 * sx + b1 * midX + b2 * midX + b3 * tx,
+      y: b0 * sy + b1 * sy + b2 * ty + b3 * ty,
+    };
+  }
+  const midY = Math.round((sy + ty) / 2 + (kind === "quota" ? 12 : -4));
   return {
     x: b0 * sx + b1 * sx + b2 * tx + b3 * tx,
     y: b0 * sy + b1 * midY + b2 * midY + b3 * ty,
@@ -509,10 +517,16 @@ export function renderConstellationCosmos(ctx) {
 
     /** @type {{ x: number, y: number }[]} */
     const candidates = [
+      { x: clampX(targetVp.left), y: clampY(targetVp.top - th - 14) },
+      { x: clampX(targetVp.left), y: clampY(targetVp.bottom + 14) },
+      { x: clampX(targetVp.right - tw), y: clampY(targetVp.top - th - 14) },
+      { x: clampX(targetVp.right - tw), y: clampY(targetVp.bottom + 14) },
       { x: pad, y: pad },
       { x: maxX, y: pad },
       { x: pad, y: maxY },
       { x: maxX, y: maxY },
+      { x: clampX(vw / 2 - tw / 2), y: pad },
+      { x: clampX(vw / 2 - tw / 2), y: maxY },
       { x: clampX(targetVp.right + 14), y: clampY(targetVp.top) },
       { x: clampX(targetVp.left - tw - 14), y: clampY(targetVp.top) },
     ];
@@ -767,11 +781,15 @@ export function renderConstellationCosmos(ctx) {
       const nd = byLine.get(t.line);
       const re = resMap.get(t.resourceId);
       if (nd === undefined || re === undefined) continue;
-      const tx = re.x + re.w / 2;
-      const cardBelow = re.y + re.h / 2 >= nd.y;
-      const ty = cardBelow ? re.y : re.y + re.h;
-      const sx = nd.x + Math.max(-20, Math.min(20, (tx - nd.x) * 0.1));
-      const sy = cardBelow ? nd.y + nd.r : nd.y - nd.r;
+      const { sx, sy, tx, ty } = resolveCosmosTetherEndpoints(
+        nd.x,
+        nd.y,
+        nd.r,
+        re.x,
+        re.y,
+        re.w,
+        re.h,
+      );
       t.sx = sx;
       t.sy = sy;
       t.tx = tx;
@@ -922,14 +940,12 @@ export function renderConstellationCosmos(ctx) {
   /** @type {{ nm: SVGElement, fullName: string, sub: SVGElement, fullSub: string, maxW: number }[]} */
   const resTextJobs = [];
   if (lay.devices.length > 0) {
-    const d0 = /** @type {import("./graph.js").CosmosResource} */ (lay.devices[0]);
-    const dLast = /** @type {import("./graph.js").CosmosResource} */ (
-      lay.devices[lay.devices.length - 1]
-    );
-    const midX = (d0.x + dLast.x + dLast.w) / 2;
+    const minX = Math.min(...lay.devices.map((d) => d.x));
+    const maxR = Math.max(...lay.devices.map((d) => d.x + d.w));
+    const maxB = Math.max(...lay.devices.map((d) => d.y + d.h));
     const dl = svgEl(doc, "text", {
-      x: midX,
-      y: d0.y + d0.h + 18,
+      x: (minX + maxR) / 2,
+      y: maxB + 18,
       "text-anchor": "middle",
       class: "c-spine-lbl",
     });
@@ -938,14 +954,12 @@ export function renderConstellationCosmos(ctx) {
     devSpineLbl = dl;
   }
   if (lay.quotas.length > 0) {
-    const q0 = /** @type {import("./graph.js").CosmosResource} */ (lay.quotas[0]);
-    const qLast = /** @type {import("./graph.js").CosmosResource} */ (
-      lay.quotas[lay.quotas.length - 1]
-    );
-    const midX = (q0.x + qLast.x + qLast.w) / 2;
+    const minX = Math.min(...lay.quotas.map((q) => q.x));
+    const maxR = Math.max(...lay.quotas.map((q) => q.x + q.w));
+    const maxB = Math.max(...lay.quotas.map((q) => q.y + q.h));
     const ql = svgEl(doc, "text", {
-      x: midX,
-      y: q0.y + q0.h + 18,
+      x: (minX + maxR) / 2,
+      y: maxB + 18,
       "text-anchor": "middle",
       class: "c-spine-lbl",
     });
