@@ -265,15 +265,15 @@ class CdpSession {
 
 /**
  * In a page's WebSocket as it asks for local.follow (`m`): kept in `window.__local`, `given` once
- * its first event has come. That one is the whole local.status, the demo's own: what a test puts in
- * before it is gone again, as the page's listener, there already, has taken the whole.
+ * that is answered. The answer (`following`) has the whole local.status, the demo's own: what a
+ * test puts in before it is gone again. Heard after the page, whose listener is there already.
  */
 const LOCAL_FOLLOWED = `{
   const local = { ws: this, id: m.id, given: false };
   window.__local = local;
   this.addEventListener("message", (e) => {
     const got = JSON.parse(e.data);
-    if (got.type === "event" && got.id === m.id) local.given = true;
+    if (got.type === "following" && got.id === m.id) local.given = true;
   });
 }`;
 
