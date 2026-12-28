@@ -51,7 +51,7 @@ function hubHome(t: TestContext) {
   initHub(dir, { networkId: `${"N".repeat(21)}A`, port: 0, listen });
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: "d".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
@@ -298,6 +298,6 @@ describe("the hub's storage locked", () => {
     assert.match(shown.text, /administrator: not known\nits storage could not be read/);
     db.exec("ROLLBACK");
     const free = await status(h.dir);
-    assert.deepEqual([free.storage_unread, free.admin], [false, "lan:julian"]);
+    assert.deepEqual([free.storage_unread, free.admin], [false, "lan:joseph"]);
   });
 });

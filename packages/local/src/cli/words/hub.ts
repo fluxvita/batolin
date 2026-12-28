@@ -286,7 +286,7 @@ export const zh: Chinese<typeof en> = {
   not_running_stopped: ["4aebdd3d", "没有在运行（执行过 hub stop，不会自己再起来）"],
   listening: ["e10906c2", "监听：{addresses}"],
   code: ["7b35a8a3", "证书核对码：{code}"],
-  network: ["1e3b9e70", "网络：{id}，epoch {epoch}"],
+  network: ["1e3b9e70", "网络：{id}，纪元号 {epoch}"],
   administrator: ["583579b6", "管理员：{account}"],
   administrator_unknown: ["104e6012", "管理员：不清楚"],
   administrator_none: ["8ea6f069", "管理员：还没有"],
@@ -304,8 +304,8 @@ export const zh: Chinese<typeof en> = {
   device_id: ["12991de9", "电脑（{id}）"],
   device_both: ["2a050c77", "电脑 {name}（{id}）"],
   at_address: ["c22c5497", "{device}，地址 {address}"],
-  handing: ["4445e280", "正在移交给{to}，epoch {epoch}：这期间这个中枢是冻结的（不收改动）"],
-  handed: ["93d03ce6", "已经移交给{to}，epoch {epoch}：这个中枢冻结了（不收改动）"],
+  handing: ["4445e280", "正在移交给{to}，纪元号 {epoch}：这期间这个中枢是冻结的（不收改动）"],
+  handed: ["93d03ce6", "已经移交给{to}，纪元号 {epoch}：这个中枢冻结了（不收改动）"],
   tells_until: [
     "ec023ef3",
     "它只负责告诉还没跟过去的电脑网络搬到了哪里（hub.moved），到 {time} 为止",
@@ -316,7 +316,7 @@ export const zh: Chinese<typeof en> = {
   ],
   retired: [
     "bc6ec982",
-    "这台电脑上没有中枢：它在 {time} 移交给了{to}（epoch {epoch}），已在 {end} 停用",
+    "这台电脑上没有中枢：它在 {time} 移交给了{to}（纪元号 {epoch}），已在 {end} 停用",
   ],
   member_now: [
     "4ed53694",

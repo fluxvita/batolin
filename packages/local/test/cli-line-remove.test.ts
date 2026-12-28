@@ -552,7 +552,7 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
   it("the confirmation page", () => {
     const content = {
       ...{ proposal_id: ID, kind: "line.remove", created: 1, exp: 2 },
-      initiator: { user: "lan:julian", device_name: "box" },
+      initiator: { user: "lan:joseph", device_name: "box" },
       params: {
         line: "team",
         devices_shown: [{ device: "K".repeat(43), name: "laptop" }],

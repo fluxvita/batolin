@@ -125,7 +125,7 @@ export const code = (f: Record<string, unknown>) =>
   (f["error"] as { code?: string } | undefined)?.code;
 
 /**
- * A LAN hub with `julian`'s devices (`admin`, the hub's own, and `spare`) and `maria`'s `other`;
+ * A LAN hub with `joseph`'s devices (`admin`, the hub's own, and `spare`) and `maria`'s `other`;
  * each with a confirm key unless told otherwise.
  */
 export async function rig(
@@ -170,7 +170,7 @@ export async function rig(
   const adminKey = newKey();
   members.admin.key = adminKey.privateKey;
   const { user } = initNetwork(db, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: members.admin.device.id, name: "box", confirmKey: adminKey.jwk },
   });
   addLanDevice(db, { id: members.spare.device.id, user, name: "spare" });

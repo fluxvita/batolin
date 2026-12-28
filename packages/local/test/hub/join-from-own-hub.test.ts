@@ -23,7 +23,7 @@ async function ownHub(c: Computer, admin: string): Promise<number> {
 async function joinTo(c: Computer, by: Computer, address: string) {
   const approvals: Promise<Record<string, unknown>>[] = [];
   const pass = ["--passphrase-file", c.passFile, "--timeout", "30", "--json"];
-  const argv = ["device", "join", "--lan", address, "--account", "lan:julian", ...pass];
+  const argv = ["device", "join", "--lan", address, "--account", "lan:joseph", ...pass];
   const r = await c.cli([...argv, "--name", c.name], {
     onLine: (line) => {
       const f = JSON.parse(line) as Record<string, unknown>;
@@ -48,7 +48,7 @@ describe("a computer with a hub of its own, joining another's", () => {
   it("told the way that works, and what it means", { timeout: 120_000 }, async (t) => {
     const a = await computer(t, "a");
     const b = await computer(t, "b");
-    const portA = await ownHub(a, "julian");
+    const portA = await ownHub(a, "joseph");
     await ownHub(b, "maria");
     for (const c of [a, b]) {
       await c.request("line.init", { line: "team" });
@@ -69,7 +69,7 @@ describe("a computer with a hub of its own, joining another's", () => {
     const steps = commandsIn(advice);
     assert.deepEqual(steps.at(-1), [
       ...["device", "join", "--lan", address],
-      ...["--account", "lan:julian"],
+      ...["--account", "lan:joseph"],
     ]);
     const alone = await b.cli(["device", "reset-key", "--passphrase-file", b.passFile]);
     assert.match(alone.stderr, /administrator's last device/, "why not reset-key alone");
@@ -103,14 +103,14 @@ describe("a computer with a hub of its own, joining another's", () => {
     const port = await freePort("127.0.0.1", "::1").catch(() => null);
     if (port === null) return t.skip("no ::1 here");
     const c = await computer(t, "box");
-    const listen = ["--listen", `[::1]:${port}`, "--admin", "julian", "--same-user"];
+    const listen = ["--listen", `[::1]:${port}`, "--admin", "joseph", "--same-user"];
     const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
     assert.equal(r.code, EXIT.ok, r.stderr);
     const was = cloudOf(c);
     const own = async () => {
       const hosts = ["[::1]", "127.0.0.1", "127.0.0.2", "127.1.2.3", "localhost"];
       for (const address of hosts.map((h) => `${h}:${port}`)) {
-        const j = await c.cli(["device", "join", "--lan", address, "--account", "lan:julian"]);
+        const j = await c.cli(["device", "join", "--lan", address, "--account", "lan:joseph"]);
         assert.equal(j.code, EXIT.ok, j.stderr);
         assert.match(j.stdout, /this computer is that hub.*nothing changed/);
       }

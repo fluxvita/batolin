@@ -17,7 +17,7 @@ import { type Computer, computer, freePort, until } from "./lan-network.ts";
 async function box(t: TestContext): Promise<{ c: Computer; port: number }> {
   const c = await computer(t, "box");
   const port = await freePort();
-  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "julian", "--same-user"];
+  const listen = ["--listen", `127.0.0.1:${port}`, "--admin", "joseph", "--same-user"];
   const r = await c.cli(["hub", "start", ...listen, "--passphrase-file", c.passFile]);
   assert.equal(r.code, EXIT.ok, r.stderr);
   assert.ok(await c.connected(30_000), c.cloudState());
@@ -89,7 +89,7 @@ async function share(c: Computer): Promise<{ stdout: string; stderr: string }> {
 /** `b` joins the hub at `port`, approved on `a`. */
 async function joinTo(b: Computer, a: Computer, port: number): Promise<void> {
   const approvals: Promise<unknown>[] = [];
-  const argv = ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:julian"];
+  const argv = ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:joseph"];
   const r = await b.cli(
     [...argv, "--name", b.name, "--passphrase-file", b.passFile, "--timeout", "30", "--json"],
     {

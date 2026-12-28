@@ -19,6 +19,8 @@ import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { certificateCode } from "../src/hub/lan/join-check-code.ts";
 import { signMoved } from "../src/hub/lan/moved.ts";
+import type { RequestContext } from "../src/local/connections.ts";
+import { type ListedNotice, PersonNotices } from "../src/local/person-notices.ts";
 import { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
@@ -220,6 +222,37 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     await tick();
     assert.deepEqual(r.at(), [THERE, 2]);
     assert.equal(r.link.status().hub_followed?.seen, true, "the person knows");
+  });
+
+  // Fails if that it went over, put away on the page (4.14 notice.dismiss), is said again; if when it
+  // was is not kept; or if it is put away though the run log could not take that: all of it in the
+  // store as it is, not a stand-in's.
+  it("put away on the page: with its trace, or not at all", async (t) => {
+    const r = rig(t);
+    await r.offline(3);
+    await r.pass(11 * MIN);
+    assert.deepEqual(r.at(), [THERE, 2]);
+    const page = new PersonNotices({ store: r.store, link: () => r.link, budget: () => 1e6 });
+    const ask = (op: string, frame: Record<string, unknown> = {}) =>
+      new Map(page.handlers()).get(op)?.({
+        caller: { kind: "operator" },
+        request: { frame },
+      } as unknown as RequestContext) as { notices: ListedNotice[] };
+    const [one] = ask("notice.list").notices;
+    assert.equal(one?.action, "hub.followed");
+    const append = r.store.appendEvent;
+    r.store.appendEvent = () => {
+      throw new Error("no room");
+    };
+    assert.throws(() => ask("notice.dismiss", { ids: [one?.id] }), /no room/);
+    r.store.appendEvent = append;
+    assert.deepEqual(ask("notice.list").notices, [one], "as it was");
+    ask("notice.dismiss", { ids: [one?.id] });
+    assert.deepEqual(ask("notice.list").notices, []);
+    assert.equal(withHubFollowed(null, r.link), null, "nor in the terminal");
+    const at = Math.floor(r.now() / 1000);
+    const kept = ask("notice.list", { said: true }).notices;
+    assert.deepEqual(kept, [{ ...one, said_at: at, put_away_at: at }]);
   });
 
   // Fails if going back does not pin what was pinned before, or the hub left is followed again: by

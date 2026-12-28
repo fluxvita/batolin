@@ -8,7 +8,7 @@ import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { validateConfig } from "../src/protocol/config.ts";
 import { CliBackend, connectorFor } from "../src/ui/backend.ts";
-import { rebindParams, type SeatChoices, seatChoices } from "../src/ui/seats.ts";
+import { queueDropParams, rebindParams, type SeatChoices, seatChoices } from "../src/ui/seats.ts";
 import {
   assertNotRoot,
   identity,
@@ -288,6 +288,80 @@ describe("a seat's session changed from the page (0057)", () => {
     assert.deepEqual(await s.ask("seat.describe", { seat: "dev", title: "API" }), {
       title: "API",
       about: null,
+    });
+  });
+});
+
+describe("taking one waiting message out of a seat's queue from the page (#966)", () => {
+  const idA = "01JF0000000000000000000001";
+  const idB = "01JF0000000000000000000002";
+
+  // Fails if the page can drop more than one message at a time, give a prefix or an empty list, pass
+  // extra keys, or fail to drop one real waiting message through CliBackend.
+  it("one full message id only, no batch or extra keys, forwarded to queue.drop", async (t) => {
+    assert.deepEqual(queueDropParams({ seat: "dev", message_ids: [idA] }), {
+      seat: "dev",
+      message_ids: [idA],
+    });
+    for (const bad of [
+      {},
+      { seat: "dev" },
+      { message_ids: [idA] },
+      { seat: "", message_ids: [idA] },
+      { seat: "Dev", message_ids: [idA] },
+      { seat: "dev", message_ids: [] },
+      { seat: "dev", message_ids: [idA, idB] },
+      { seat: "dev", message_ids: ["01JF"] },
+      { seat: "dev", message_ids: ["01jf0000000000000000000001"] },
+      { seat: "dev", message_ids: idA },
+      { seat: "dev", message_ids: [idA], all: true },
+      { seat: "dev", message_ids: [idA], yes: true },
+      { seat: "dev", message_ids: [idA], line: "default" },
+    ] as Record<string, unknown>[]) {
+      assert.throws(() => queueDropParams(bad), { code: "bad_request" }, JSON.stringify(bad));
+    }
+
+    const s = await serve(t);
+    const p1 = (await s.ask("msg.publish", {
+      subject: "seat.dev",
+      body: "First queued task",
+      deliver: "turn",
+    })) as { id: string };
+    const p2 = (await s.ask("msg.publish", {
+      subject: "seat.dev",
+      body: "Second queued task",
+      deliver: "turn",
+    })) as { id: string };
+
+    // Even with two real waiting ULIDs, CliBackend refuses >1 message_ids from the page.
+    assert.equal(
+      await s.refused("queue.drop", { seat: "dev", message_ids: [p1.id, p2.id] }),
+      "bad_request",
+    );
+    assert.equal(
+      await s.refused("queue.drop", { seat: "dev", message_ids: [p1.id], all: true }),
+      "bad_request",
+    );
+
+    const r1 = await s.ask("queue.drop", { seat: "dev", message_ids: [p1.id] });
+    assert.deepEqual(r1, {
+      dropped: [{ id: p1.id, sender: null, told: false }],
+      kept: [],
+    });
+
+    const left = (await s.ask("queue.list", { seat: "dev" })) as unknown as {
+      message: { id: string };
+    }[];
+    assert.deepEqual(
+      left.map((x) => x.message.id),
+      [p2.id],
+    );
+
+    // Asking again for the message already taken out returns `kept` (`stage: "gone"`).
+    const rAgain = await s.ask("queue.drop", { seat: "dev", message_ids: [p1.id] });
+    assert.deepEqual(rAgain, {
+      dropped: [],
+      kept: [{ id: p1.id, stage: "gone" }],
     });
   });
 });

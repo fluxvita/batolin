@@ -7,6 +7,7 @@
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { allowsBatolin } from "../cli/commands/hook-setup.ts";
 import { RequestError } from "../client.ts";
 import { DEFAULT_DSH_PROFILE, defaultArgv, isProfileName } from "../local/seat-defaults.ts";
@@ -194,4 +195,31 @@ export function rebindParams(given: Record<string, unknown>): {
     });
   }
   return { line, seat, session_id, expect_instance, limited: true };
+}
+
+const QUEUE_DROP = ["seat", "message_ids"] as const;
+
+/**
+ * queue.drop as the page may ask it (4.13, #966): `seat` and `message_ids` only, with one full
+ * canonical message id at a time (never `--all`, never a prefix, never a multi-message batch), so a
+ * page left open can only take out the single waiting message confirmed by the person.
+ */
+export function queueDropParams(given: Record<string, unknown>): {
+  seat: string;
+  message_ids: [string];
+} {
+  const { seat, message_ids } = given;
+  if (
+    Object.keys(given).some((k) => !(QUEUE_DROP as readonly string[]).includes(k)) ||
+    !isName(seat) ||
+    !Array.isArray(message_ids) ||
+    message_ids.length !== 1 ||
+    !isCanonicalUlid(message_ids[0])
+  ) {
+    throw new RequestError({
+      code: "bad_request",
+      message: "queue.drop from the page takes seat and one full message id in message_ids",
+    });
+  }
+  return { seat, message_ids: [message_ids[0]] };
 }

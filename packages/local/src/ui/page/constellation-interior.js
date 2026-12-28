@@ -121,8 +121,9 @@ function appendCrossPaths(doc, parent, x, y, halfSpan, stroke) {
 }
 
 /**
- * Appends a legible geometric `!` exclamation glyph (for blocked seats — bold vertical stem +
- * diamond tick, zero `<circle>`) sized to remain clearly readable at 1x scale in greyscale.
+ * Appends a legible geometric `!` exclamation glyph (for blocked seats — tapered filled wedge
+ * stem + diamond tick, zero `<circle>`) sized to remain clearly readable across 1..12+ line
+ * overview densities in both color and greyscale.
  * @param {Document} doc
  * @param {SVGElement} parent
  * @param {number} x
@@ -133,26 +134,27 @@ function appendCrossPaths(doc, parent, x, y, halfSpan, stroke) {
 function appendExclamationPaths(doc, parent, x, y, halfH, stroke) {
   const f = (/** @type {number} */ v) => v.toFixed(2);
   const stemTop = y - halfH;
-  const stemBot = y + halfH * 0.14;
-  const stemD = `M ${f(x)} ${f(stemTop)} L ${f(x)} ${f(stemBot)}`;
-  const tickY = y + halfH * 0.8;
-  const tw = Math.max(1.55, halfH * 0.33);
+  const stemBot = y + halfH * 0.16;
+  const wTop = Math.max(2.35, halfH * 0.43);
+  const wBot = Math.max(1.25, halfH * 0.23);
+  const stemD = [
+    `M ${f(x - wTop)} ${f(stemTop + 0.85)}`,
+    `Q ${f(x)} ${f(stemTop - 0.55)} ${f(x + wTop)} ${f(stemTop + 0.85)}`,
+    `L ${f(x + wBot)} ${f(stemBot)}`,
+    `Q ${f(x)} ${f(stemBot + 0.45)} ${f(x - wBot)} ${f(stemBot)}`,
+    "Z",
+  ].join(" ");
+  const tickY = y + halfH * 0.78;
+  const tw = Math.max(2.1, halfH * 0.39);
   const tickD = `M ${f(x)} ${f(tickY - tw)} L ${f(x + tw)} ${f(tickY)} L ${f(x)} ${f(tickY + tw)} L ${f(x - tw)} ${f(tickY)} Z`;
   parent.append(
     svgEl(doc, "path", {
       d: stemD,
-      fill: "none",
+      fill: stroke,
       stroke: "#FFFFFF",
-      "stroke-width": "4.7",
-      "stroke-opacity": "0.94",
-      "stroke-linecap": "round",
-    }),
-    svgEl(doc, "path", {
-      d: stemD,
-      fill: "none",
-      stroke,
-      "stroke-width": "2.55",
-      "stroke-linecap": "round",
+      "stroke-width": "1.25",
+      "stroke-opacity": "0.95",
+      "stroke-linejoin": "round",
     }),
     svgEl(doc, "path", {
       d: tickD,
@@ -182,7 +184,7 @@ function appendExclamationPaths(doc, parent, x, y, halfH, stroke) {
  * @param {number} endRad
  * @param {"failed" | "blocked" | "working" | "waiting" | "idle"} st
  * @param {{ hi: string, orbit: string }} hue
- * @param {{ idleWidth: number, busyWidth: number }} widths
+ * @param {{ idleWidth: number, busyWidth: number, exHalfH?: number, crossHalf?: number }} widths
  * @param {string} seatLabel
  */
 function appendSeatArc(doc, parent, cx, cy, r, startRad, endRad, st, hue, widths, seatLabel) {
@@ -199,9 +201,9 @@ function appendSeatArc(doc, parent, cx, cy, r, startRad, endRad, st, hue, widths
       "data-seat-shape": isFail ? "cross" : "exclamation",
     });
     if (isFail) {
-      appendCrossPaths(doc, grp, mx, my, 4.1, FAILED_RED);
+      appendCrossPaths(doc, grp, mx, my, widths.crossHalf ?? 4.1, FAILED_RED);
     } else {
-      appendExclamationPaths(doc, grp, mx, my, 4.9, BLOCKED_AMBER);
+      appendExclamationPaths(doc, grp, mx, my, widths.exHalfH ?? 5.6, BLOCKED_AMBER);
     }
     parent.append(grp);
     return;
@@ -271,7 +273,7 @@ function appendSeatArc(doc, parent, cx, cy, r, startRad, endRad, st, hue, widths
  * @param {number} r
  * @param {Record<string, unknown>[]} seats
  * @param {{ hi: string, orbit: string }} hue
- * @param {{ idleWidth: number, busyWidth: number, gapDeg: number, startOffsetRad?: number }} opts
+ * @param {{ idleWidth: number, busyWidth: number, gapDeg: number, startOffsetRad?: number, exHalfH?: number, crossHalf?: number }} opts
  */
 function appendSeatArcRing(doc, parent, cx, cy, r, seats, hue, opts) {
   const n = seats.length;
@@ -292,7 +294,12 @@ function appendSeatArcRing(doc, parent, cx, cy, r, seats, hue, opts) {
       baseStart + i * slotRad + arcSpan,
       seatVisualState(s),
       hue,
-      { idleWidth: opts.idleWidth, busyWidth: opts.busyWidth },
+      {
+        idleWidth: opts.idleWidth,
+        busyWidth: opts.busyWidth,
+        ...(opts.exHalfH === undefined ? {} : { exHalfH: opts.exHalfH }),
+        ...(opts.crossHalf === undefined ? {} : { crossHalf: opts.crossHalf }),
+      },
       String(s["seat"] ?? ""),
     );
   }
@@ -360,6 +367,7 @@ function appendCenterSparkle(doc, defs, parent, safeId, cy, starR, poolR, hue) {
  *   hasBadge: boolean,
  *   failedCount: number,
  *   blockedOnlyCount: number,
+ *   glyphScale?: number,
  *   canEditProj: boolean,
  *   onQuickDispatchLine: (line: string, triggerEl?: Element | null) => void,
  *   onEditProject?: (line: string) => void,
@@ -384,6 +392,10 @@ export function renderStarIslandInterior(opts) {
   const R = isl.r;
   const isSmall = R <= 62;
   const labelFontPx = isSmall ? 10.5 : 12;
+  const gScale = Math.max(1, Math.min(1.85, opts.glyphScale ?? 1));
+  const exHalfH = Math.min(9.2, 5.6 * gScale);
+  const crossHalf = Math.min(6.6, 4.1 * gScale);
+  const alertPad = Math.round(exHalfH * 1.18 * 10) / 10;
   const { tier, seats: orderedSeats } = classifyInteriorTier(isl.seats);
   const hasAlertGlyph = orderedSeats.some((s) => {
     const st = seatVisualState(s);
@@ -450,7 +462,7 @@ export function renderStarIslandInterior(opts) {
         halfSpanRad,
         seatVisualState(s0),
         hue,
-        { idleWidth: 2, busyWidth: 2.75 },
+        { idleWidth: 2, busyWidth: 2.75, exHalfH, crossHalf },
         String(s0["seat"] ?? ""),
       );
     } else if (orderedSeats.length === 2) {
@@ -466,7 +478,7 @@ export function renderStarIslandInterior(opts) {
         Math.PI + halfSpanRad,
         seatVisualState(s0),
         hue,
-        { idleWidth: 2, busyWidth: 2.75 },
+        { idleWidth: 2, busyWidth: 2.75, exHalfH, crossHalf },
         String(s0["seat"] ?? ""),
       );
       appendSeatArc(
@@ -479,16 +491,16 @@ export function renderStarIslandInterior(opts) {
         halfSpanRad,
         seatVisualState(s1),
         hue,
-        { idleWidth: 2, busyWidth: 2.75 },
+        { idleWidth: 2, busyWidth: 2.75, exHalfH, crossHalf },
         String(s1["seat"] ?? ""),
       );
     }
-    visualExtentR = hasAlertGlyph ? 8.5 : 7.5;
+    visualExtentR = hasAlertGlyph ? Math.max(9.4, alertPad) : 7.5;
     relayR = 16;
   } else if (tier === 2) {
-    const glyphPad = hasAlertGlyph ? 5.8 : 2.5;
+    const glyphPad = hasAlertGlyph ? alertPad : 2.5;
     const ringR = Math.min(
-      Math.max(12, maxUpperR - glyphPad),
+      Math.max(10.5, maxUpperR - glyphPad),
       Math.max(13, Math.round(R * (hasBadge ? 0.21 : 0.25))),
     );
     appendCenterSparkle(doc, defs, celGroup, safeId, coreY, 5.5, 9.5, hue);
@@ -496,28 +508,37 @@ export function renderStarIslandInterior(opts) {
       idleWidth: 2,
       busyWidth: 2.85,
       gapDeg: 15,
+      exHalfH,
+      crossHalf,
     });
     visualExtentR = ringR + glyphPad;
     relayR = Math.min(maxUpperR, ringR + 4);
   } else {
-    const glyphPad = hasAlertGlyph ? 5.8 : 2.5;
+    const glyphPad = hasAlertGlyph ? alertPad : 2.5;
     const outerCount = Math.ceil(orderedSeats.length / 2);
     const rOuter = Math.max(
-      twoLineMeta ? 21 : 22,
-      Math.min(maxUpperR - (hasAlertGlyph ? 3 : 0), Math.round(R * (twoLineMeta ? 0.28 : 0.31))),
+      twoLineMeta ? 19.5 : 20.5,
+      Math.min(
+        maxUpperR - (hasAlertGlyph ? Math.ceil(glyphPad * 0.52) : 0),
+        Math.round(R * (twoLineMeta ? 0.28 : 0.31)),
+      ),
     );
-    const rInner = Math.max(13, rOuter - 9);
+    const rInner = Math.max(11.5, rOuter - 8.5);
     appendCenterSparkle(doc, defs, celGroup, safeId, coreY, 5.4, 9.5, hue);
     // Urgency-sorted seats (failed ×, blocked !, working) render on the wider outer ring first
     appendSeatArcRing(doc, celGroup, 0, coreY, rOuter, orderedSeats.slice(0, outerCount), hue, {
       idleWidth: 1.9,
       busyWidth: 2.75,
       gapDeg: 16,
+      exHalfH,
+      crossHalf,
     });
     appendSeatArcRing(doc, celGroup, 0, coreY, rInner, orderedSeats.slice(outerCount), hue, {
       idleWidth: 1.85,
       busyWidth: 2.6,
       gapDeg: 16,
+      exHalfH,
+      crossHalf,
       startOffsetRad: -Math.PI / 2 + Math.PI / Math.max(1, orderedSeats.length - outerCount),
     });
     visualExtentR = rOuter + glyphPad;

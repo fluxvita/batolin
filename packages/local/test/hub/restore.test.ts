@@ -64,14 +64,14 @@ async function backedUp(t: TestContext) {
   const r = await rig(t);
   const { spare, other } = r.members;
   on(r.dir, (db) => {
-    const julian = (
+    const joseph = (
       db.prepare("SELECT user FROM devices WHERE id = ?").get(spare.device.id) as {
         user: string;
       }
     ).user;
     const at = "2026-01-01T00:00:00.000Z";
     db.prepare("INSERT INTO lines (name, owner, version, created) VALUES ('team', ?, 7, ?)").run(
-      julian,
+      joseph,
       at,
     );
     for (const [m, name] of [

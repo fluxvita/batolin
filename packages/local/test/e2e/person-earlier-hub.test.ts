@@ -13,7 +13,7 @@ import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, teamShared }
 
 const OLD = "v0.4.0";
 /** What people have now. */
-const EARLIER = "v0.4.1";
+const EARLIER = "v0.4.2";
 
 describe("a second person, with an earlier batolin on the hub's computer", {
   skip: NOT_AMONG_FEW,
@@ -55,7 +55,7 @@ describe("a second person, with an earlier batolin on the hub's computer", {
     const users = await laptop.json<{ name: string }[]>(["hub", "user", "ls"]);
     assert.deepEqual(
       users.map((u) => u.name),
-      ["julian"],
+      ["joseph"],
     );
     all.done();
   });
@@ -129,7 +129,7 @@ describe("a person off a line, one of the owner's computers with an earlier bato
     });
     const id = /batolin confirm (?:-- )?([A-Za-z0-9_-]{22})/.exec(left.all)?.[1] ?? "none";
     const done = await desk.ok(["confirm", "--", id], { answers: MINE });
-    assert.match(done.all, /owner: "lan:julian"/, "what it does not know, as it came");
+    assert.match(done.all, /owner: "lan:joseph"/, "what it does not know, as it came");
     await all.wait("alice is off it", async () =>
       (await laptop.json<{ lines: string[] }>(["device", "lines"])).lines.length === 0
         ? true

@@ -16,6 +16,7 @@ import {
   formatRejectedReason,
   getTurnEndedForSeat,
   hasArrivedReplyToMessage,
+  isDroppedByPersonRecord,
   rememberSeatDeviceName,
   TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
@@ -1081,15 +1082,19 @@ function message(m, v, allLineIds = []) {
     const rejSeat =
       rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
     const hasParts = normalizePartsCount(m) > 0;
-    const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
+    const reasonText = formatRejectedReason(rej.reason, {
+      deviceName,
+      type: rej.type,
+      seat: rejSeat,
+      hasParts,
+    });
+    const fullText = isDroppedByPersonRecord(rej)
+      ? reasonText
+      : `${/hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered"}: ${reasonText}`;
     bubble.append(
-      t(
-        "p",
-        `${prefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat, hasParts })}`,
-        {
-          className: "msg-rejected",
-        },
-      ),
+      t("p", fullText, {
+        className: "msg-rejected",
+      }),
     );
   }
   syncBubbleTurnEnded(bubble, m, v);

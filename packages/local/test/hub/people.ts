@@ -1,4 +1,4 @@
-// A LAN hub with several people on it: julian, the administrator, who owns the line team, and
+// A LAN hub with several people on it: joseph, the administrator, who owns the line team, and
 // whoever a test adds, their computers played by the test.
 
 import { generateKeyPairSync, type KeyObject } from "node:crypto";

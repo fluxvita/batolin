@@ -64,7 +64,7 @@ function fake(
     proposal_id: o.contentId ?? ID,
     kind: o.kind ?? "line.rules",
     params: { line: "team" },
-    initiator: { user: "lan:julian", device: "D".repeat(43), device_name: "box" },
+    initiator: { user: "lan:joseph", device: "D".repeat(43), device_name: "box" },
     created: 1_800_000_000,
     exp: 1_800_000_900,
     origin: `lan:${NETWORK}`,

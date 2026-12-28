@@ -12,8 +12,10 @@
 import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canDropQueueStage,
   canShowSeatConversation,
   DELIVER_NOW_NOTE,
+  describeQueueDropReply,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
@@ -21,14 +23,20 @@ import {
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
+  formatQueueAge,
+  formatQueueBeginning,
+  formatQueueSender,
   formatRejectedReason,
   getTurnEndedForSeat,
   hasArrivedReplyToMessage,
+  isCanonicalMessageUlid,
+  isDroppedByPersonRecord,
   isSendingUnavailableError,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseMsgSentResult,
   parseSeatEnterResult,
+  QUEUE_DROP_UNSUPPORTED_NOTE,
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
@@ -105,6 +113,11 @@ const LINK_CONFIRM_ARM_MS = 400;
 
 /** The entries of a conversation kept on the page; as many as one stream gives first (4.14). */
 const TX_KEPT = 200;
+/** Coalescing window (ms) for rapid `seat.transcript.follow` `entry` bursts. */
+export const TX_STREAM_THROTTLE_MS = 85;
+/** Concise notice shown in the single-column drawer when a host adapter provides no transcript. */
+export const NO_TRANSCRIPT_HOST_NOTE =
+  "This host's adapter does not provide a live session transcript.";
 /** The first and the longest wait before a conversation is followed again (ms). */
 const TX_RETRY_MIN_MS = 1_000;
 const TX_RETRY_MAX_MS = 30_000;
@@ -170,6 +183,17 @@ export function createSeatDrawerController(deps) {
   let lastRenderWasLive = false;
   let transcriptReplaySynced = false;
   let txRenderGen = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let txRenderTimer = null;
+  /** @type {number | null} */
+  let txLastEntryRenderAt = null;
+  let txPendingRender = false;
+  /**
+   * Hosts discovered via `seat.transcript.follow` `not_available` to have no session transcript
+   * reader on the connected local process (complementing `adapter.transcript === false`).
+   * @type {Set<string>}
+   */
+  const nonTranscriptHosts = new Set();
   /** Why the conversation shown is not live now (null: it is, or none is followed). */
   /** @type {string | null} */
   let txBroken = null;
@@ -460,7 +484,10 @@ export function createSeatDrawerController(deps) {
       sentCheckState.set(item.id, resolved);
       if (resolved.state === "waiting") stillWaiting = true;
     }
-    if (changed) syncComposer();
+    if (changed) {
+      syncComposer();
+      deps.draw();
+    }
     if (stillWaiting && mySeq === sentPollSeq && page.queueSeat === seat && drawerLine() === line) {
       const delay = sentPollDelayMs;
       sentPollDelayMs = Math.min(SENT_POLL_MAX_MS, delay * 2);
@@ -469,6 +496,54 @@ export function createSeatDrawerController(deps) {
         void checkRelayedStatuses(line, seat, true);
       }, delay);
     }
+  }
+
+  /**
+   * Refreshes delivery / refusal outcome for a single sent `messageId` on `(line, seat)` even
+   * when the Seat Drawer is closed (e.g., `"New message"` or a cross-line reply in `"For you"`,
+   * #742): queries `log.query` when `line !== page.line`, and queries `msg.sent` when relayed or
+   * addressed to a seat on another computer while still unsettled.
+   * @param {string} messageId
+   * @param {string | null} line
+   * @param {string} seat
+   * @param {boolean} relayed
+   * @param {{ skipLineEvents?: boolean }} [opts]
+   * @returns {Promise<{ state: "handed" | "taken" | "waiting" | "refused" | "sent", text: string }>}
+   */
+  async function refreshSentOutcome(messageId, line, seat, relayed, opts = {}) {
+    if (!page.connected || messageId === "" || line === null || line === "" || seat === "") {
+      return getSentOutcome(messageId, line, seat, relayed);
+    }
+    if (opts.skipLineEvents !== true && line !== page.line) {
+      await refreshLineSentEvents(line);
+    }
+    const o = drawerObject(line, seat);
+    const dev = rememberSeatDeviceName(page, line, seat, o);
+    const isRemoteSeat = dev !== null && dev !== "" && dev !== page.localDevice;
+    const prev = sentCheckState.get(messageId);
+    if (
+      (relayed || isRemoteSeat) &&
+      !page.rejectedMessages?.has(messageId) &&
+      prev?.state !== "taken" &&
+      prev?.state !== "refused"
+    ) {
+      const r = await deps.ask("msg.sent", { message_id: messageId }, line);
+      const next = r?.ok ? parseMsgSentResult(r.result) : null;
+      const resolved = next ?? { state: /** @type {const} */ ("unknown") };
+      const changed =
+        prev?.state !== resolved.state ||
+        (prev?.state === "waiting" &&
+          resolved.state === "waiting" &&
+          prev.connected !== resolved.connected);
+      sentCheckState.set(messageId, resolved);
+      if (changed) {
+        if (page.queueSeat !== null && drawerLine() === line) {
+          syncComposer();
+        }
+        deps.draw();
+      }
+    }
+    return getSentOutcome(messageId, line, seat, relayed);
   }
 
   /** @param {string | null} line @param {string} seat */
@@ -1367,10 +1442,21 @@ export function createSeatDrawerController(deps) {
           )
             ? "Not sent"
             : "Not delivered";
+          const rejReasonText =
+            rej !== null
+              ? formatRejectedReason(rej.reason, {
+                  deviceName,
+                  type: rej.type,
+                  seat: rej.seat && rej.seat !== item.seat ? rej.seat : null,
+                  hasParts,
+                })
+              : "";
           const metaText = hasReply
             ? "Answered"
             : rej !== null
-              ? `${rejPrefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null, hasParts })}`
+              ? isDroppedByPersonRecord(rej)
+                ? rejReasonText
+                : `${rejPrefix}: ${rejReasonText}`
               : sentStatus?.state === "refused"
                 ? `${sentPrefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`
                 : isHanded
@@ -1512,15 +1598,19 @@ export function createSeatDrawerController(deps) {
     const hasParts = Boolean(sentEntry?.hasParts) || normalizePartsCount(storedMsg) > 0;
     const rej = page.rejectedMessages?.get(messageId) ?? null;
     if (rej !== null) {
+      const reasonText = formatRejectedReason(rej.reason, {
+        deviceName,
+        type: rej.type,
+        seat: rej.seat && rej.seat !== seat ? rej.seat : null,
+        hasParts,
+      });
+      if (isDroppedByPersonRecord(rej)) {
+        return { state: "refused", text: reasonText };
+      }
       const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
       return {
         state: "refused",
-        text: `${prefix}: ${formatRejectedReason(rej.reason, {
-          deviceName,
-          type: rej.type,
-          seat: rej.seat && rej.seat !== seat ? rej.seat : null,
-          hasParts,
-        })}`,
+        text: `${prefix}: ${reasonText}`,
       };
     }
     const sentStatus = sentCheckState.get(messageId) ?? null;
@@ -2175,7 +2265,137 @@ export function createSeatDrawerController(deps) {
     return linkConfirmOpen;
   }
 
+  function cancelTranscriptRender() {
+    if (txRenderTimer !== null) {
+      clearTimeout(txRenderTimer);
+      txRenderTimer = null;
+    }
+    txPendingRender = false;
+  }
+
+  /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
+  function flushTranscriptRender(renderOpts) {
+    cancelTranscriptRender();
+    renderSeatTranscript(renderOpts);
+  }
+
+  function scheduleTranscriptEntryRender() {
+    const now = Date.now();
+    // Hold per-entry DOM rebuilds during initial tail replay before `synced` (so `synced` renders
+    // the whole tail in one pass); once live, render the leading entry immediately and coalesce
+    // rapid bursts within `TX_STREAM_THROTTLE_MS` into a single trailing render.
+    if (
+      transcriptReplaySynced &&
+      (txLastEntryRenderAt === null || now - txLastEntryRenderAt >= TX_STREAM_THROTTLE_MS)
+    ) {
+      cancelTranscriptRender();
+      txLastEntryRenderAt = now;
+      renderSeatTranscript();
+      return;
+    }
+    txPendingRender = true;
+    if (txRenderTimer !== null) return;
+    const elapsed =
+      transcriptReplaySynced && txLastEntryRenderAt !== null
+        ? Math.max(0, now - txLastEntryRenderAt)
+        : 0;
+    const waitMs = Math.max(1, TX_STREAM_THROTTLE_MS - elapsed);
+    txRenderTimer = setTimeout(() => {
+      txRenderTimer = null;
+      if (!txPendingRender) return;
+      txPendingRender = false;
+      txLastEntryRenderAt = Date.now();
+      renderSeatTranscript();
+    }, waitMs);
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (txRenderTimer))?.unref?.();
+  }
+
+  /**
+   * Returns true when `o`'s host supports a session transcript (strictly data-driven via
+   * `adapter.transcript` and runtime `seat.transcript.follow` `not_available` discovery, or when
+   * fallback `signals.transcript` entries are already present).
+   * @param {Record<string, unknown> | undefined} o
+   * @returns {boolean}
+   */
+  function seatSupportsTranscript(o) {
+    const adapters = adaptersList();
+    const caps = hostCapabilities(o, adapters);
+    if (caps.host !== "") {
+      const adRaw = adapters.find(
+        (a) =>
+          a !== null &&
+          typeof a === "object" &&
+          /** @type {Record<string, unknown>} */ (a)["host"] === caps.host,
+      );
+      if (
+        adRaw !== undefined &&
+        adRaw !== null &&
+        typeof adRaw === "object" &&
+        /** @type {Record<string, unknown>} */ (adRaw)["transcript"] === true
+      ) {
+        nonTranscriptHosts.delete(caps.host);
+        return true;
+      }
+    }
+    if (!caps.supportsTranscript || (caps.host !== "" && nonTranscriptHosts.has(caps.host))) {
+      const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
+      return normalizeTranscript(sig?.["transcript"]).length > 0;
+    }
+    return true;
+  }
+
+  /**
+   * Collapses the drawer into a clean single-column layout when the host provides no transcript,
+   * eliminating the empty right-hand grid column and half-empty single-tab segmented track.
+   * @param {boolean} supportsTx
+   * @param {{ showNotice?: boolean }} [opts]
+   */
+  function syncDrawerTranscriptChrome(supportsTx, opts = {}) {
+    const drawerNode = document.getElementById("seat-drawer");
+    drawerNode?.classList.toggle("is-no-transcript", !supportsTx);
+    const tabsWrap = document.getElementById("drawer-tabs");
+    if (tabsWrap !== null) tabsWrap.hidden = !supportsTx;
+    const txTabBtn = document.getElementById("drawer-tab-transcript");
+    if (txTabBtn !== null) txTabBtn.hidden = !supportsTx;
+    if (!supportsTx) {
+      const txPane = document.getElementById("drawer-transcript-pane");
+      if (txPane !== null) txPane.hidden = true;
+    }
+    const overviewPane = document.getElementById("drawer-overview-pane");
+    if (overviewPane === null) return;
+    let noTxNote = /** @type {HTMLElement | null} */ (
+      overviewPane.querySelector("#drawer-no-tx-note") ??
+        document.getElementById("drawer-no-tx-note")
+    );
+    const shouldShowNotice = !supportsTx && opts.showNotice === true;
+    if (shouldShowNotice) {
+      if (noTxNote === null) {
+        noTxNote = document.createElement("div");
+        noTxNote.id = "drawer-no-tx-note";
+        noTxNote.className = "tx-notice drawer-no-tx-note";
+        const healthNode = document.getElementById("drawer-health-sec");
+        if (healthNode !== null && healthNode.parentNode === overviewPane) {
+          overviewPane.insertBefore(noTxNote, healthNode.nextElementSibling);
+        } else {
+          overviewPane.append(noTxNote);
+        }
+      }
+      noTxNote.hidden = false;
+      if (noTxNote.childNodes.length === 0) {
+        noTxNote.replaceChildren(
+          iconEl(document, "transcript", { size: 12 }),
+          t("span", NO_TRANSCRIPT_HOST_NOTE),
+        );
+      }
+    } else if (noTxNote !== null) {
+      noTxNote.hidden = true;
+      noTxNote.replaceChildren();
+    }
+  }
+
   function stopSeatTranscript() {
+    cancelTranscriptRender();
+    txLastEntryRenderAt = null;
     if (page.transcriptId !== null) {
       deps.sendWs({ unfollow: page.transcriptId });
       page.transcriptId = null;
@@ -2258,6 +2478,8 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     sayStale();
     page.transcriptId = null;
+    if (txPendingRender) flushTranscriptRender();
+    else cancelTranscriptRender();
     // A gone seat's conversation is over: it is not connected again, and does not say it will be.
     if (page.queueSeat === null || page.transcriptError !== null || subject === "gone") return;
     transcriptBroke(TX_BROKEN.connection);
@@ -2327,11 +2549,12 @@ export function createSeatDrawerController(deps) {
     if (page.transcriptId !== null) deps.sendWs({ unfollow: page.transcriptId });
     page.transcriptId = null;
     txAgain = null;
+    txLastEntryRenderAt = null;
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
     sayTranscriptBroken(page.transcriptEntries.length > 0 ? TX_BROKEN.gone : null);
     // Drawn again: its last turn is not being worked on any more.
-    renderSeatTranscript();
+    flushTranscriptRender();
   }
 
   /** The followed conversation's stream ended (server.ts `ended`). */
@@ -2346,9 +2569,29 @@ export function createSeatDrawerController(deps) {
       // Refused when first asked for: there is nothing to go on from.
       stopSeatTranscript();
       page.transcriptError = error;
+      if (
+        error.code === "not_available" &&
+        /does not read its sessions' records|does not provide a session transcript/i.test(
+          error.message ?? "",
+        )
+      ) {
+        const curSeat = page.queueSeat;
+        const curObj = curSeat !== null ? drawerObject(drawerLine(), curSeat) : undefined;
+        const curHost = typeof curObj?.["host"] === "string" ? curObj["host"].trim() : "";
+        if (curHost !== "") {
+          nonTranscriptHosts.add(curHost);
+          setDrawerTab("overview");
+          syncDrawerTranscriptChrome(false, {
+            showNotice: subject !== "gone" && curObj !== undefined,
+          });
+          return;
+        }
+      }
       renderSeatTranscript();
       return;
     }
+    if (txPendingRender) flushTranscriptRender();
+    else cancelTranscriptRender();
     const code = error?.code ?? String(m.reason ?? "");
     transcriptBroke(
       code === "no_instance"
@@ -2368,7 +2611,7 @@ export function createSeatDrawerController(deps) {
       const into = txAgain ?? page.transcriptEntries;
       into.push(...parsed);
       if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
-      if (txAgain === null) renderSeatTranscript();
+      if (txAgain === null) scheduleTranscriptEntryRender();
     } else if (ev["event"] === "synced") {
       const again = txAgain;
       if (again !== null) {
@@ -2376,10 +2619,13 @@ export function createSeatDrawerController(deps) {
         page.transcriptEntries = resumeTranscript(page.transcriptEntries, again);
       }
       txLiveAt = Date.now();
+      txLastEntryRenderAt = null;
       sayTranscriptBroken(null);
-      renderSeatTranscript({ forceScrollBottom: again === null, replaySynced: true });
+      flushTranscriptRender({ forceScrollBottom: again === null, replaySynced: true });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
       // Entries were dropped on the way: read again.
+      if (txPendingRender) flushTranscriptRender();
+      else cancelTranscriptRender();
       deps.sendWs({ unfollow: page.transcriptId });
       transcriptBroke(TX_BROKEN.reading);
     }
@@ -2422,8 +2668,7 @@ export function createSeatDrawerController(deps) {
     stopSeatTranscript();
     if (!page.connected || line === null || line === "") return;
     const o = drawerObject(line, seat);
-    const caps = hostCapabilities(o, adaptersList());
-    if (!caps.supportsTranscript) return;
+    if (!seatSupportsTranscript(o)) return;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -2440,23 +2685,27 @@ export function createSeatDrawerController(deps) {
   function setDrawerTab(tab) {
     const seat = page.queueSeat;
     const o = seat !== null ? drawerObject(drawerLine(), seat) : undefined;
-    const supportsTx = hostCapabilities(o, adaptersList()).supportsTranscript;
+    const supportsTx = seatSupportsTranscript(o);
     const effectiveTab = !supportsTx && tab === "transcript" ? "overview" : tab;
     page.drawerTab = effectiveTab;
     const wide = window.matchMedia("(min-width: 720px)").matches;
     const txTabBtn = el("drawer-tab-transcript");
-    txTabBtn.hidden = !supportsTx;
+    syncDrawerTranscriptChrome(supportsTx, {
+      showNotice: subject !== "gone" && o !== undefined,
+    });
     el("drawer-tab-overview").classList.toggle("is-on", effectiveTab === "overview");
     el("drawer-tab-overview").setAttribute("aria-selected", String(effectiveTab === "overview"));
     txTabBtn.classList.toggle("is-on", supportsTx && effectiveTab === "transcript");
     txTabBtn.setAttribute("aria-selected", String(supportsTx && effectiveTab === "transcript"));
     el("drawer-overview-pane").hidden = !wide && effectiveTab !== "overview";
     el("drawer-transcript-pane").hidden = !supportsTx || (!wide && effectiveTab !== "transcript");
-    requestAnimationFrame(() =>
-      updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
-    );
+    if (supportsTx) {
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
+      );
+    }
     if (supportsTx && (wide || effectiveTab === "transcript")) {
-      renderSeatTranscript({ forceScrollBottom: true });
+      flushTranscriptRender({ forceScrollBottom: true });
     }
   }
 
@@ -2561,6 +2810,13 @@ export function createSeatDrawerController(deps) {
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
     if (page.queueSeat === null || page.queueSeat !== seat || drawerLine() !== targetLine) {
       drawerOpenGen += 1;
+      if (
+        confirmingQueueDrop !== null &&
+        queueDropInFlightBySeat.get(`${confirmingQueueDrop.line}/${confirmingQueueDrop.seat}`) !==
+          confirmingQueueDrop.id
+      ) {
+        confirmingQueueDrop = null;
+      }
     }
     if (page.queueSeat !== null && (page.queueSeat !== seat || drawerLine() !== targetLine)) {
       markActiveRetryClosed();
@@ -2589,6 +2845,13 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     drawerOpenGen += 1;
+    if (
+      confirmingQueueDrop !== null &&
+      queueDropInFlightBySeat.get(`${confirmingQueueDrop.line}/${confirmingQueueDrop.seat}`) !==
+        confirmingQueueDrop.id
+    ) {
+      confirmingQueueDrop = null;
+    }
     markActiveRetryClosed();
     closeLinkConfirm(false);
     closeRefPopover();
@@ -2607,12 +2870,351 @@ export function createSeatDrawerController(deps) {
     deps.draw();
   }
 
+  /** @type {{ line: string, seat: string, id: string } | null} */
+  let confirmingQueueDrop = null;
+  /** @type {Map<string, string>} in-flight `queue.drop` message ID keyed by `${line}/${seat}` */
+  const queueDropInFlightBySeat = new Map();
+  /** @type {Map<string, { kind: "dropped" | "kept" | "error", text: string }>} */
+  const queueDropOutcomeBySeat = new Map();
+  /** @type {{ line: string, seat: string, raw: Record<string, unknown>[] } | null} */
+  let cachedQueueSnapshot = null;
+
+  /** @param {string} line @param {string} seat @param {string} msgId */
+  function clearFinishedQueueDropState(line, seat, msgId) {
+    const seatKeyStr = `${line}/${seat}`;
+    if (queueDropInFlightBySeat.get(seatKeyStr) === msgId) {
+      queueDropInFlightBySeat.delete(seatKeyStr);
+    }
+    if (
+      confirmingQueueDrop !== null &&
+      confirmingQueueDrop.line === line &&
+      confirmingQueueDrop.seat === seat &&
+      confirmingQueueDrop.id === msgId
+    ) {
+      confirmingQueueDrop = null;
+    }
+  }
+
+  /**
+   * Renders `#drawer-queue` from `rawList` (`queue.list` entries) plus any open confirmation or
+   * latest `queue.drop` outcome for `{line, seat}` (#966).
+   * @param {string} line
+   * @param {string} seat
+   * @param {Record<string, unknown>[]} rawList
+   * @param {{ focusDefaultNoId?: string | null, focusAskId?: string | null }} [focusOpts]
+   */
+  function renderQueueItems(line, seat, rawList, focusOpts = {}) {
+    const list = el("drawer-queue");
+    const cnt = el("drawer-queue-cnt");
+    const rows = queueRows(/** @type {never} */ (rawList));
+    cnt.textContent = String(rows.length);
+
+    const o = drawerObject(line, seat);
+    const isForeign =
+      typeof o?.["user"] === "string" &&
+      o["user"] !== "" &&
+      page.me !== "" &&
+      o["user"] !== page.me;
+    const canDropOnSeat =
+      !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
+    const seatKeyStr = `${line}/${seat}`;
+    const inFlightIdForSeat = queueDropInFlightBySeat.get(seatKeyStr) ?? null;
+
+    // If a background `queue.list` refresh removed or advanced the message currently being confirmed,
+    // drop the stale confirmation prompt cleanly unless its `queue.drop` request is already in flight.
+    if (
+      confirmingQueueDrop !== null &&
+      confirmingQueueDrop.line === line &&
+      confirmingQueueDrop.seat === seat &&
+      inFlightIdForSeat === null
+    ) {
+      const stillDroppable = rawList.some((entry) => {
+        const msg =
+          entry["message"] !== null && typeof entry["message"] === "object"
+            ? /** @type {Record<string, unknown>} */ (entry["message"])
+            : null;
+        return msg?.["id"] === confirmingQueueDrop?.id && canDropQueueStage(entry["stage"]);
+      });
+      if (!stillDroppable) confirmingQueueDrop = null;
+    }
+
+    /** @type {HTMLElement[]} */
+    const children = [];
+    const outcome = queueDropOutcomeBySeat.get(seatKeyStr) ?? null;
+    if (outcome !== null) {
+      const banner = document.createElement("li");
+      banner.className = `q-drop-outcome is-${outcome.kind}`;
+      banner.setAttribute("role", "status");
+      banner.setAttribute("data-q-drop-outcome", outcome.kind);
+      const textSpan = t("span", outcome.text, { className: "q-drop-outcome-text" });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "ic-btn sm q-drop-outcome-close";
+      dismissBtn.title = "Dismiss";
+      dismissBtn.setAttribute("aria-label", "Dismiss notice");
+      dismissBtn.textContent = "×";
+      dismissBtn.addEventListener("click", () => {
+        queueDropOutcomeBySeat.delete(seatKeyStr);
+        if (
+          cachedQueueSnapshot !== null &&
+          cachedQueueSnapshot.line === line &&
+          cachedQueueSnapshot.seat === seat
+        ) {
+          renderQueueItems(line, seat, cachedQueueSnapshot.raw);
+        }
+      });
+      banner.append(textSpan, dismissBtn);
+      children.push(banner);
+    }
+
+    if (rows.length === 0) {
+      children.push(t("li", "Queue is empty", { className: "hint" }));
+      list.replaceChildren(...children);
+      return;
+    }
+
+    const lineMsgs = messagesForLine(line);
+    const nowMs = Date.now();
+    /** @type {HTMLButtonElement | null} */
+    let focusTarget = null;
+
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const row = rows[idx];
+      if (row === undefined) continue;
+      const entry = rawList[idx] ?? {};
+      const msg =
+        entry["message"] !== null && typeof entry["message"] === "object"
+          ? /** @type {Record<string, unknown>} */ (entry["message"])
+          : {};
+      const msgId = row.messageId;
+      const fallbackMsg = msgId !== null ? lineMsgs?.get(msgId) : undefined;
+      const fromObj = msg["from"] ?? fallbackMsg?.["from"];
+      const tsStr =
+        typeof msg["ts"] === "string"
+          ? msg["ts"]
+          : typeof fallbackMsg?.["ts"] === "string"
+            ? fallbackMsg["ts"]
+            : "";
+      const rawBody =
+        typeof msg["body"] === "string"
+          ? msg["body"]
+          : typeof fallbackMsg?.["body"] === "string"
+            ? fallbackMsg["body"]
+            : undefined;
+      const hasMeta = fromObj !== undefined || tsStr !== "" || rawBody !== undefined;
+      const senderLabel = formatQueueSender(fromObj, page.me ?? "");
+      const ageLabel = formatQueueAge(tsStr, nowMs);
+      const clockLabel = tsStr !== "" ? formatTranscriptTime(tsStr) : "";
+      const whenLabel =
+        ageLabel !== "" && clockLabel !== ""
+          ? `${ageLabel} (${clockLabel})`
+          : ageLabel || clockLabel;
+      const beginLabel = formatQueueBeginning(rawBody);
+
+      const isDroppable =
+        canDropOnSeat && canDropQueueStage(entry["stage"]) && isCanonicalMessageUlid(msgId);
+      const isConfirming =
+        isDroppable &&
+        msgId !== null &&
+        ((confirmingQueueDrop !== null &&
+          confirmingQueueDrop.line === line &&
+          confirmingQueueDrop.seat === seat &&
+          confirmingQueueDrop.id === msgId) ||
+          inFlightIdForSeat === msgId);
+
+      const li = document.createElement("li");
+      li.className = `q-row${isConfirming ? " is-confirming" : ""}`;
+      if (msgId !== null) li.setAttribute("data-q-msg-id", msgId);
+      li.setAttribute("data-q-stage", String(entry["stage"] ?? ""));
+
+      const top = document.createElement("div");
+      top.className = "q-row-top";
+
+      const main = document.createElement("div");
+      main.className = "q-main";
+      main.append(t("span", row.text, { className: "mono" }));
+      if (hasMeta) {
+        const previewBits = [
+          ...(fromObj !== undefined ? [`from ${senderLabel}`] : []),
+          ...(whenLabel !== "" ? [whenLabel] : []),
+          ...(beginLabel !== null ? [beginLabel] : []),
+        ];
+        if (previewBits.length > 0) {
+          main.append(t("span", previewBits.join(" · "), { className: "q-preview" }));
+        }
+      }
+      top.append(main);
+
+      if (isDroppable && !isConfirming && msgId !== null) {
+        const actions = document.createElement("div");
+        actions.className = "q-actions";
+        const askBtn = document.createElement("button");
+        askBtn.type = "button";
+        askBtn.className = "btn-subtle sm q-drop-btn";
+        askBtn.setAttribute("data-q-drop-ask", msgId);
+        askBtn.textContent = "Take out";
+        askBtn.disabled = inFlightIdForSeat !== null;
+        askBtn.addEventListener("click", () => {
+          if (queueDropInFlightBySeat.has(seatKeyStr)) return;
+          confirmingQueueDrop = { line, seat, id: msgId };
+          renderQueueItems(line, seat, rawList, { focusDefaultNoId: msgId });
+        });
+        actions.append(askBtn);
+        top.append(actions);
+        if (focusOpts.focusAskId === msgId) focusTarget = askBtn;
+      }
+
+      li.append(top);
+
+      if (isConfirming && msgId !== null) {
+        const inFlight = inFlightIdForSeat === msgId;
+        const confirmBox = document.createElement("div");
+        confirmBox.className = "q-drop-confirm";
+        confirmBox.setAttribute("role", "group");
+        confirmBox.setAttribute("data-q-drop-confirm", msgId);
+        confirmBox.setAttribute("aria-label", "Confirm taking message out of queue");
+
+        const summary = document.createElement("div");
+        summary.className = "q-drop-summary";
+        const whoWhen = `From ${senderLabel}${whenLabel !== "" ? ` · ${whenLabel}` : ""}`;
+        summary.append(
+          t("div", whoWhen, { className: "q-drop-meta" }),
+          t(
+            "div",
+            beginLabel !== null
+              ? `Begins: ${beginLabel}`
+              : "Begins: (message body not shown in queue envelope)",
+            { className: "q-drop-snippet" },
+          ),
+        );
+
+        const question = t(
+          "p",
+          `Take this message out of @${visible(seat)}'s queue? It will not go to the session.`,
+          { className: "q-drop-question" },
+        );
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "q-drop-btns";
+
+        // "No" is placed first and focused initially so confirming accidentally keeps the message.
+        const noBtn = document.createElement("button");
+        noBtn.type = "button";
+        noBtn.className = "btn-subtle sm q-drop-no is-default-choice";
+        noBtn.setAttribute("data-q-drop-no", msgId);
+        noBtn.textContent = "No, keep";
+        noBtn.disabled = inFlight;
+        noBtn.addEventListener("click", () => {
+          if (queueDropInFlightBySeat.has(seatKeyStr)) return;
+          confirmingQueueDrop = null;
+          renderQueueItems(line, seat, rawList, { focusAskId: msgId });
+        });
+
+        const yesBtn = document.createElement("button");
+        yesBtn.type = "button";
+        yesBtn.className = "btn-subtle sm q-drop-yes";
+        yesBtn.setAttribute("data-q-drop-yes", msgId);
+        yesBtn.textContent = inFlight ? "Taking out…" : "Yes, take out";
+        yesBtn.disabled = inFlight;
+        yesBtn.addEventListener("click", () => {
+          void submitQueueDrop(line, seat, msgId, rawList);
+        });
+
+        confirmBox.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && !queueDropInFlightBySeat.has(seatKeyStr)) {
+            e.preventDefault();
+            e.stopPropagation();
+            confirmingQueueDrop = null;
+            renderQueueItems(line, seat, rawList, { focusAskId: msgId });
+          }
+        });
+
+        btnRow.append(noBtn, yesBtn);
+        confirmBox.append(summary, question, btnRow);
+        li.append(confirmBox);
+        if (focusOpts.focusDefaultNoId === msgId) focusTarget = noBtn;
+      }
+
+      children.push(li);
+    }
+
+    list.replaceChildren(...children);
+    if (focusTarget !== null) {
+      focusTarget.focus();
+    }
+  }
+
+  /**
+   * Sends `queue.drop` for a single confirmed waiting `msgId`, records the real `{ dropped, kept }`
+   * outcome for `{line, seat}`, and immediately reloads `queue.list` (#966).
+   * @param {string} line
+   * @param {string} seat
+   * @param {string} msgId
+   * @param {Record<string, unknown>[]} currentRaw
+   */
+  async function submitQueueDrop(line, seat, msgId, currentRaw) {
+    const seatKeyStr = `${line}/${seat}`;
+    if (queueDropInFlightBySeat.has(seatKeyStr)) return;
+    queueDropInFlightBySeat.set(seatKeyStr, msgId);
+    renderQueueItems(line, seat, currentRaw);
+    try {
+      const r = await deps.ask("queue.drop", { seat, message_ids: [msgId] }, line);
+      clearFinishedQueueDropState(line, seat, msgId);
+      if (!r.ok) {
+        const code = String(r.error?.code ?? "");
+        const text =
+          code === "not_listed" || code === "unknown_op"
+            ? QUEUE_DROP_UNSUPPORTED_NOTE
+            : visible(
+                r.error?.message
+                  ? `${code || "error"}: ${r.error.message}`
+                  : code || "Could not take message out of queue.",
+              );
+        queueDropOutcomeBySeat.set(seatKeyStr, { kind: "error", text });
+      } else {
+        const outcome = describeQueueDropReply(r.result, { seat });
+        queueDropOutcomeBySeat.set(seatKeyStr, {
+          kind: outcome.kind,
+          text: outcome.text,
+        });
+        if (outcome.droppedIds.length > 0 && page.rejectedMessages instanceof Map) {
+          const tsNow = new Date().toISOString();
+          for (const dId of outcome.droppedIds) {
+            page.rejectedMessages.set(dId, {
+              messageId: dId,
+              line,
+              seat,
+              type: "expired",
+              reason: "dropped",
+              ts: tsNow,
+            });
+          }
+          syncComposer();
+          deps.draw();
+        }
+      }
+      if (page.queueSeat === seat && drawerLine() === line) {
+        await loadQueue();
+      }
+    } catch {
+      clearFinishedQueueDropState(line, seat, msgId);
+      queueDropOutcomeBySeat.set(seatKeyStr, {
+        kind: "error",
+        text: "Could not take message out of queue.",
+      });
+      if (page.queueSeat === seat && drawerLine() === line) {
+        renderQueueItems(line, seat, currentRaw);
+      }
+    }
+  }
+
   async function loadQueue() {
     const seat = page.queueSeat;
     const line = drawerLine();
     const list = el("drawer-queue");
     const cnt = el("drawer-queue-cnt");
     if (seat === null || line === null || line === "") {
+      cachedQueueSnapshot = null;
       list.replaceChildren();
       cnt.textContent = "0";
       return;
@@ -2622,6 +3224,7 @@ export function createSeatDrawerController(deps) {
     const r = await deps.ask("queue.list", { seat }, line);
     if (!page.queueTickets.current(ticket, `${drawerLine() ?? ""}/${page.queueSeat ?? ""}`)) return;
     if (!r.ok) {
+      cachedQueueSnapshot = null;
       list.replaceChildren(
         t("li", `${r.error.code}${r.error.message ? `: ${r.error.message}` : ""}`, {
           className: "error",
@@ -2629,20 +3232,18 @@ export function createSeatDrawerController(deps) {
       );
       return;
     }
-    const rows = queueRows(/** @type {never} */ (r.result));
-    cnt.textContent = String(rows.length);
-    if (rows.length === 0) {
-      list.replaceChildren(t("li", "Queue is empty", { className: "hint" }));
-      return;
-    }
-    list.replaceChildren(
-      ...rows.map((row) => {
-        const li = document.createElement("li");
-        li.className = "q-row";
-        li.append(t("span", row.text, { className: "mono" }));
-        return li;
-      }),
+    const rawList = Array.isArray(r.result)
+      ? /** @type {Record<string, unknown>[]} */ (
+          r.result.filter((/** @type {unknown} */ x) => x !== null && typeof x === "object")
+        )
+      : [];
+    cachedQueueSnapshot = { line, seat, raw: rawList };
+    const activeEl = /** @type {{ getAttribute?: (name: string) => string | null } | null} */ (
+      document.activeElement
     );
+    const activeNoId =
+      typeof activeEl?.getAttribute === "function" ? activeEl.getAttribute("data-q-drop-no") : null;
+    renderQueueItems(line, seat, rawList, { focusDefaultNoId: activeNoId });
   }
 
   /** @param {{ messageCount: number, toolCount: number, active: boolean }} seg */
@@ -3224,9 +3825,9 @@ export function createSeatDrawerController(deps) {
     const st = gone ? "gone" : stateClass(o?.["state"]);
     const adapters = adaptersList();
     const caps = hostCapabilities(o, adapters);
-    const txTabBtn = document.getElementById("drawer-tab-transcript");
-    if (txTabBtn !== null) txTabBtn.hidden = !caps.supportsTranscript;
-    if (!caps.supportsTranscript && page.drawerTab === "transcript") {
+    const supportsTx = seatSupportsTranscript(o);
+    syncDrawerTranscriptChrome(supportsTx, { showNotice: !gone && o !== undefined });
+    if (!supportsTx && page.drawerTab === "transcript") {
       setDrawerTab("overview");
     }
     const title = seatTitle(o, seat, page.localDevice);
@@ -3245,7 +3846,13 @@ export function createSeatDrawerController(deps) {
         })
       : null;
     const rbCause = replyBlockedCauseFor(line, seat);
-    const rb = !isForeign ? describeReplyBlocked(o?.["reply_blocked"], { cause: rbCause }) : null;
+    const rb = !isForeign
+      ? describeReplyBlocked(o?.["reply_blocked"], {
+          cause: rbCause,
+          host: hostName,
+          adapters,
+        })
+      : null;
 
     el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
     el("drawer-seat-name").textContent = visible(formatSeatHeading(o, seat, page.localDevice));
@@ -3684,9 +4291,12 @@ export function createSeatDrawerController(deps) {
       if (sandboxInfo !== null) {
         const sbChip = document.createElement("div");
         const sbTone =
-          sandboxInfo.mode === "danger-full-access"
+          sandboxInfo.mode === "danger-full-access" ||
+          caps.skipPermissionModes.includes(sandboxInfo.mode)
             ? "is-critical"
-            : sandboxInfo.mode === "workspace-write"
+            : sandboxInfo.mode === "workspace-write" ||
+                sandboxInfo.mode === "edit" ||
+                sandboxInfo.mode === "acceptEdits"
               ? "is-warm"
               : "is-healthy";
         sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;
@@ -3828,6 +4438,7 @@ export function createSeatDrawerController(deps) {
     getSentOutcome,
     isTurnEndedWithoutAnswer,
     refreshLineSentEvents,
+    refreshSentOutcome,
     publishToSeat,
     openLinkConfirm,
     setComposeDraft,

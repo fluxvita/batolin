@@ -167,7 +167,7 @@ describe("a device joining a LAN hub (5.11)", () => {
     const token = await poll(r, j, deviceCode);
     assert.equal(token.status, 200, JSON.stringify(token.json));
     assert.equal(token.json["device_id"], j.device.id);
-    assert.equal(token.json["account"], "lan:julian");
+    assert.equal(token.json["account"], "lan:joseph");
     assert.equal(token.json["network_id"], NETWORK);
     assert.equal(token.json["epoch"], 1);
     assert.equal(token.json["fingerprint"], r.fingerprint);
@@ -702,7 +702,7 @@ describe("device.approve's params by deployment (5.10, 5.11)", () => {
     });
     const db = stores.control;
     const { user } = initNetwork(db, {
-      admin: "julian",
+      admin: "joseph",
       device: { id: "dev-1", name: "box", confirmKey: confirmJwk() },
     });
     const control = new ControlPlane({ db, log: () => {} });
@@ -753,7 +753,7 @@ describe("device.approve's confirmation page (5.11)", () => {
     const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(
       page,
-      /a new device asks to join lan:julian; compare the check code.*\n {2}approve it into your account\n {2}the name it gives itself:\n {2}│ "[^"]+"/,
+      /a new device asks to join lan:joseph; compare the check code.*\n {2}approve it into your account\n {2}the name it gives itself:\n {2}│ "[^"]+"/,
     );
     assert.doesNotMatch(page, /proposed by|on device/);
   });

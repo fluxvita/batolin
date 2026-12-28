@@ -305,6 +305,8 @@ export const en = {
     "{which} is not online ({when}): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now",
   hub_not_followed:
     "{which} is not online ({when}): its machine may be asleep or off. A hub of its network at {other} was found and is not followed ({why}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
+  notice_put_away: "put away on the page {time}: {text}",
+  notice_put_away_advice: "put away on the page {time}: {text}; {advice}",
   hub_restored:
     "{which} was restored from a backup (seen {time}). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again",
   hub_no_backup:
@@ -840,9 +842,11 @@ export const zh: Chinese<typeof en> = {
     "2fc7ca6e",
     "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。在 {other} 找到一个同一网络的中枢，但没有跟过去（{why}），等着也没有用。如果它是你的：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",
   ],
+  notice_put_away: ["2ffb0b3e", "{time} 在页面上收起过：{text}"],
+  notice_put_away_advice: ["29e5c715", "{time} 在页面上收起过：{text}。{advice}"],
   hub_restored: [
     "a2ca993c",
-    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（撤销电脑、改规则、共享或删除 line），可能要再做一遍",
+    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（吊销电脑、改规则、共享或删除 line），可能要再做一遍",
   ],
   hub_no_backup: [
     "102b3a24",

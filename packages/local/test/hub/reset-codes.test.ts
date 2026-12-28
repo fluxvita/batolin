@@ -112,7 +112,7 @@ describe("user.reset", () => {
     const theirs = await h.ask("maria", h.r.members.other, h.maria);
     assert.equal(code(theirs), "not_allowed");
     assert.match(message(theirs), /only the administrator/);
-    const own = await h.ask("julian");
+    const own = await h.ask("joseph");
     assert.equal(code(own), "not_allowed");
     assert.match(message(own), /--local/);
     assert.equal(code(await h.ask("nobody")), "not_found");
@@ -156,7 +156,7 @@ describe("confirm_key.reset", () => {
     assert.deepEqual(h.key(), jwk);
     const mine = h.told("maria").at(-1);
     assert.deepEqual([mine?.["event"], mine?.["how"]], ["confirm_key.added", "reset_code"]);
-    const theirs = h.told("julian").at(-1);
+    const theirs = h.told("joseph").at(-1);
     assert.deepEqual(
       [theirs?.["event"], theirs?.["account"], theirs?.["check_code"]],
       ["reset_code.used", "lan:maria", checkCode(h.r.members.other.device.id)],
@@ -170,10 +170,10 @@ describe("confirm_key.reset", () => {
     const text = codeOf(await h.reset());
     const jwk = newKey();
     result(await h.give(text, jwk));
-    const before = [h.told("maria").length, h.told("julian").length];
+    const before = [h.told("maria").length, h.told("joseph").length];
     h.later(RESET_CODE_MS + 1);
     assert.deepEqual(result(await h.give(text, jwk)), {});
-    assert.deepEqual([h.told("maria").length, h.told("julian").length], before);
+    assert.deepEqual([h.told("maria").length, h.told("joseph").length], before);
     assert.deepEqual(h.key(), jwk);
   });
 
@@ -218,11 +218,11 @@ describe("confirm_key.reset", () => {
       assert.equal(code(no), "bad_credential");
       assert.ok(message(no).includes(left), message(no));
     }
-    assert.equal(h.told("julian").at(-1)?.["event"], "reset_code.spoilt");
-    const spoilt = h.told("julian").length;
+    assert.equal(h.told("joseph").at(-1)?.["event"], "reset_code.spoilt");
+    const spoilt = h.told("joseph").length;
     assert.equal(code(await h.give(text)), "not_allowed");
     assert.equal(code(await h.give(NEVER)), "bad_credential");
-    assert.equal(h.told("julian").length, spoilt, "told once");
+    assert.equal(h.told("joseph").length, spoilt, "told once");
     assert.equal(h.key(), null);
     const next = codeOf(await h.reset());
     assert.equal(code(await h.give(text)), "not_allowed", "the one before stays void");

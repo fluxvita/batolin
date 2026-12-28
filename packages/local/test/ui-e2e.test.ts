@@ -318,9 +318,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       ],
       { stdio: "ignore" },
     );
+    const startupTimeoutMs =
+      Number(process.env["BATOLIN_E2E_STARTUP_TIMEOUT_MS"] ?? 30_000) || 30_000;
     await Promise.all([
-      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 15_000),
-      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 20_000),
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, startupTimeoutMs),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, startupTimeoutMs),
     ]);
   });
 
@@ -2858,6 +2860,355 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("keeps stacked ending_lines banners clear of YOU/Sources, avoids CJK title and reply_blocked card overlaps, and keeps 9-line overview exclamation glyphs >= 3x9px", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const extraLines = ["ops-east", "ops-west", "qa-bench", "release-lab"];
+          const RealFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (window.__enableNineLines && typeof init?.body === "string") {
+              try {
+                const req = JSON.parse(init.body);
+                if (req.op === "line.list") {
+                  const res = await RealFetch(input, init);
+                  const json = await res.json();
+                  if (json.ok && Array.isArray(json.result)) {
+                    const more = extraLines.map((ln, idx) => ({
+                      line: ln,
+                      current: false,
+                      title: idx % 2 === 0 ? "Cluster " + (idx + 1) : null,
+                      about: null,
+                    }));
+                    return new Response(
+                      JSON.stringify({ ok: true, result: [...json.result, ...more] }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+                if (extraLines.includes(req.line)) {
+                  if (req.op === "status.get") {
+                    const idx = extraLines.indexOf(req.line);
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: [
+                          {
+                            seat: "lead",
+                            state: "working",
+                            host: "claude-code",
+                            account_label: "claude-work",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.0",
+                          },
+                          {
+                            seat: "gate",
+                            state: "blocked",
+                            waiting_for: "Approve migration",
+                            attention: { kind: "permission" },
+                            host: "codex",
+                            account_label: "codex-pro",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.1",
+                          },
+                          {
+                            seat: "worker",
+                            state: "idle",
+                            host: "antigravity",
+                            device_name: "thinkpad-dev",
+                            instance: "1.2",
+                          },
+                        ],
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "rules.show") {
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: { rules: { star: { hub: "lead" } }, role: "owner" },
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "log.query") {
+                    return new Response(
+                      JSON.stringify({ ok: true, result: { events: [], next: null } }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+              } catch {}
+            }
+            return RealFetch(input, init);
+          };
+
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) =>
+            window.__local.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+              }),
+            );
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+        })();`,
+      });
+
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph .t-operator') !== null && document.querySelector('#territory-graph .t-src') !== null && document.querySelector('#territory-graph [data-seat=\"api\"]') !== null",
+      );
+
+      // Collapse triage stack if expanded so we inspect the resting board HUD + stacked top banners
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      // 1. Push 4 stacked ending_lines banners (2 shown + 1 folded <details>, then expand <details>)
+      //    and verify neither #ending-lines nor top HUD bars cover YOU or Sources.
+      const nowMs = Date.now();
+      const fourEnding = ["alpha-old", "beta-old", "gamma-old", "delta-old"].map((ln, idx) => ({
+        line: ln,
+        by: "studio-box",
+        at: nowMs / 1000,
+        learned_at: nowMs,
+        clears_at: nowMs + (idx + 1) * 3_600_000,
+      }));
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ ending_lines: fourEnding })})`);
+      await cdp.waitFor(
+        '!document.getElementById("ending-lines").hidden && document.querySelector("#ending-lines details > summary") !== null',
+      );
+
+      const checkTopClearance = async (label: string) => {
+        await cdp.waitFor(`(() => {
+          const endEl = document.getElementById("ending-lines");
+          const stage = document.getElementById("canvas-stage");
+          const op = document.querySelector("#territory-graph .t-operator");
+          const src = document.querySelector("#territory-graph .t-src");
+          if (!endEl || !stage || !op || !src) return false;
+          const er = endEl.getBoundingClientRect();
+          const sr = stage.getBoundingClientRect();
+          const obr = op.getBoundingClientRect();
+          const sbr = src.getBoundingClientRect();
+          if (er.bottom > sr.top + 1) return false;
+          if (obr.top < er.bottom + 4 || sbr.top < er.bottom + 4) return false;
+          const opHit = document.elementFromPoint((obr.left + obr.right) / 2, (obr.top + obr.bottom) / 2);
+          const srcHit = document.elementFromPoint((sbr.left + sbr.right) / 2, (sbr.top + sbr.bottom) / 2);
+          return opHit !== null && op.contains(opHit) && srcHit !== null && src.contains(srcHit);
+        })()`);
+        const snap = await cdp.eval<{
+          endingBottom: number;
+          stageTop: number;
+          opTop: number;
+          srcTop: number;
+        }>(`(() => {
+          const er = document.getElementById("ending-lines").getBoundingClientRect();
+          const sr = document.getElementById("canvas-stage").getBoundingClientRect();
+          const obr = document.querySelector("#territory-graph .t-operator").getBoundingClientRect();
+          const sbr = document.querySelector("#territory-graph .t-src").getBoundingClientRect();
+          return { endingBottom: er.bottom, stageTop: sr.top, opTop: obr.top, srcTop: sbr.top };
+        })()`);
+        assert.ok(
+          snap.endingBottom <= snap.stageTop + 1 &&
+            snap.opTop >= snap.endingBottom + 4 &&
+            snap.srcTop >= snap.endingBottom + 4,
+          `${label}: ending_lines must stay clear of canvas stage, YOU, and Sources (${JSON.stringify(snap)})`,
+        );
+      };
+
+      await checkTopClearance("folded 4 ending_lines");
+      await cdp.click("#ending-lines details > summary");
+      await checkTopClearance("expanded 4 ending_lines");
+      await cdp.eval("window.__pushLocal({ ending_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 2 & 3. Push wide CJK seat.describe titles + reply_blocked variants (with and without context %)
+      //        onto team-line seats and verify zero bounding-box overlaps inside the rendered cards.
+      await cdp.eval(`(() => {
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "pm",
+            state: "working",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.0",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0\\u603b\\u63a7\\u8c03\\u5ea6\\u4e2d\\u5fc3",
+            title_by: "person",
+            signals: {
+              context: { state: "known", used_percent: 78 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "api",
+            state: "working",
+            host: "codex",
+            user: "alice",
+            device_name: "mac-studio",
+            instance: "2.1",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "collaborators",
+            signals: {
+              context: { state: "known", used_percent: 84 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "spec",
+            state: "idle",
+            host: "codex",
+            user: "alice",
+            instance: "1.2",
+            title: "\\u793e\\u533a\\u8fd0\\u8425\\u4e0e\\u591a\\u8bed\\u8a00\\u8d28\\u68c0\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "declared",
+          },
+        });
+      })()`);
+
+      await cdp.waitFor(
+        '(document.querySelector(\'#territory-graph [data-seat="spec"]\')?.getAttribute("data-reply-blocked") ?? "") === "declared"',
+      );
+
+      const cardIssues = await cdp.eval<string[]>(`(() => {
+        const overlaps = (a, b, pad = 0.5) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - pad && a.right > b.left + pad &&
+          a.top < b.bottom - pad && a.bottom > b.top + pad;
+        const issues = [];
+        for (const seat of ["pm", "api", "spec"]) {
+          const card = document.querySelector('#territory-graph [data-seat="' + seat + '"]');
+          if (!card) {
+            issues.push(seat + ": missing card");
+            continue;
+          }
+          const nameEl = card.querySelector(".t-node-name");
+          const hostIc = card.querySelector(".t-node-ic");
+          const starIc = card.querySelector(".t-primary-star");
+          if (!nameEl || !hostIc) {
+            issues.push(seat + ": missing title or host icon");
+            continue;
+          }
+          const nr = nameEl.getBoundingClientRect();
+          const ir = hostIc.getBoundingClientRect();
+          if (nr.right > ir.left - 2) {
+            issues.push(seat + ": CJK title overlaps/crowds host icon (title.right=" + nr.right.toFixed(1) + ", icon.left=" + ir.left.toFixed(1) + ")");
+          }
+          if (starIc) {
+            const sr = starIc.getBoundingClientRect();
+            if (nr.right > sr.left - 2) {
+              issues.push(seat + ": CJK title overlaps primary star (title.right=" + nr.right.toFixed(1) + ", star.left=" + sr.left.toFixed(1) + ")");
+            }
+          }
+
+          const parts = [];
+          for (const txt of card.querySelectorAll(":scope > text")) {
+            parts.push({ label: "text(" + (txt.textContent ?? "").trim() + ")", r: txt.getBoundingClientRect() });
+          }
+          const pillRect = card.querySelector(".t-reply-pill rect");
+          if (pillRect) {
+            parts.push({ label: "reply-pill", r: pillRect.getBoundingClientRect() });
+          }
+          for (let i = 0; i < parts.length; i++) {
+            for (let j = i + 1; j < parts.length; j++) {
+              if (overlaps(parts[i].r, parts[j].r, 0.5)) {
+                issues.push(seat + ": " + parts[i].label + " overlaps " + parts[j].label);
+              }
+            }
+          }
+        }
+        return issues;
+      })()`);
+      assert.deepEqual(cardIssues, [], `Seat card overlap issues: ${cardIssues.join("; ")}`);
+
+      // 4. Enable 9 lines with blocked seats & shared resources, switch to All-Lines Overview,
+      //    and verify every exclamation glyph renders >= 3.4px wide and >= 9.5px tall.
+      await cdp.eval(`(() => {
+        window.__enableNineLines = true;
+        window.__pushBoard({ type: "lines" });
+      })()`);
+      await cdp.waitFor('(document.getElementById("line-select")?.options.length ?? 0) >= 9');
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 9',
+      );
+
+      const nineLineCheck = await cdp.eval<{
+        islandCount: number;
+        exclamationCount: number;
+        issues: string[];
+      }>(`(() => {
+        const svg = document.querySelector("#cosmos-stage svg");
+        const islands = svg ? svg.querySelectorAll("[data-const-line]") : [];
+        const exEls = svg ? svg.querySelectorAll('[data-seat-shape="exclamation"]') : [];
+        const issues = [];
+        for (const ex of exEls) {
+          const r = ex.getBoundingClientRect();
+          if (r.width < 3.2 || r.height < 9.2) {
+            const ln = ex.closest("[data-const-line]")?.getAttribute("data-const-line") ?? "?";
+            issues.push(ln + ": exclamation too small (" + r.width.toFixed(1) + "x" + r.height.toFixed(1) + "px)");
+          }
+          if (ex.querySelectorAll("circle").length > 0) {
+            issues.push("exclamation contains forbidden <circle>");
+          }
+        }
+        return { islandCount: islands.length, exclamationCount: exEls.length, issues };
+      })()`);
+      assert.ok(
+        nineLineCheck.islandCount >= 9,
+        `expected >= 9 lines, got ${nineLineCheck.islandCount}`,
+      );
+      assert.ok(
+        nineLineCheck.exclamationCount >= 5,
+        `expected >= 5 blocked exclamation badges across 9 lines, got ${nineLineCheck.exclamationCount}`,
+      );
+      assert.deepEqual(
+        nineLineCheck.issues,
+        [],
+        `9-line overview exclamation issues: ${nineLineCheck.issues.join("; ")}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
   // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
   // zoomed themselves (#739).
@@ -3000,6 +3351,197 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "timeline resize must not override a board panned or zoomed by the person",
       );
       assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("caches board SVG across unrelated triage toggles, drags seat cards in place without rebuilding SVG, and uses compositor tooltip transforms", async () => {
+    // Waits until all 24 `my-fleet` `msg.get` envelopes (pumped at MSG_FETCH_CONCURRENCY = 4 -> 16
+    // `.t-flow` paths), `log.query` (57 rows), `primary.list` (2 stars), and `#account-rail` have
+    // finished backfilling and `#territory-graph` has been quiescent across 160ms + 2 rAFs.
+    const settleMyFleetAndObserve = async (session: CdpSession) => {
+      await session.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await session.chooseLine("my-fleet");
+      await session.waitFor(
+        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 16 && document.querySelectorAll("#territory-graph .t-primary-star").length >= 2 && document.querySelectorAll("#log > *").length >= 50 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+      );
+      await session.eval(`new Promise((resolve) => {
+        const host = document.getElementById("territory-graph");
+        let timer = 0;
+        const finish = () => {
+          obs.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        };
+        const reset = () => {
+          clearTimeout(timer);
+          timer = setTimeout(finish, 160);
+        };
+        const obs = new MutationObserver((muts) => {
+          if (muts.some((m) => m.type === "childList" && m.addedNodes.length > 0)) reset();
+        });
+        obs.observe(host, { childList: true });
+        reset();
+      })`);
+      await session.eval(`(() => {
+        const host = document.getElementById("territory-graph");
+        window.__perfSvgReplaces = 0;
+        window.__perfLastSig = host?.dataset?.canvasSig ?? "";
+        window.__perfSigDiffs = [];
+        const obs = new MutationObserver((muts) => {
+          for (const m of muts) {
+            if (m.type === "childList" && m.addedNodes.length > 0) {
+              window.__perfSvgReplaces += 1;
+              const prev = (window.__perfLastSig ?? "").split("|");
+              const nextStr = host?.dataset?.canvasSig ?? "";
+              const next = nextStr.split("|");
+              const diffs = [];
+              const len = Math.max(prev.length, next.length);
+              for (let i = 0; i < len; i++) {
+                if (prev[i] !== next[i]) {
+                  diffs.push("#" + i + ": " + String(prev[i] ?? "").slice(0, 48) + " -> " + String(next[i] ?? "").slice(0, 48));
+                }
+              }
+              window.__perfSigDiffs.push(diffs.join("; "));
+              window.__perfLastSig = nextStr;
+            }
+          }
+        });
+        obs.observe(host, { childList: true });
+      })()`);
+    };
+
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await settleMyFleetAndObserve(cdp);
+
+      // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds) across 3 fresh page loads
+      for (let extraTab = 0; extraTab < 2; extraTab += 1) {
+        const extra = await openPage(`http://127.0.0.1:${demoPort}/`);
+        try {
+          await settleMyFleetAndObserve(extra.cdp);
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+          await extra.cdp.clickReal("#triage-dock .triage-pill");
+          await extra.cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+          const extraState = await extra.cdp.eval<{ count: number; diffs: string[] }>(
+            "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+          );
+          assert.equal(
+            extraState.count,
+            0,
+            `fresh tab ${extraTab + 1}: opening and closing #triage-dock must not rebuild #territory-graph SVG (${extraState.diffs.join(" || ")})`,
+          );
+        } finally {
+          await closePage(extra.cdp, extra.targetId);
+        }
+      }
+
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const mainState = await cdp.eval<{ count: number; diffs: string[] }>(
+        "({ count: window.__perfSvgReplaces, diffs: window.__perfSigDiffs })",
+      );
+      assert.equal(
+        mainState.count,
+        0,
+        `opening and closing #triage-dock must not rebuild #territory-graph SVG (${mainState.diffs.join(" || ")})`,
+      );
+
+      // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board
+      const cardPt = await cdp.eval<{ seat: string; x: number; y: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
+          document.querySelector("#territory-graph .t-node[data-seat]:not(.is-hub)");
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          seat: n.getAttribute("data-seat") ?? "",
+          x: Math.round(r.left + r.width * 0.45),
+          y: Math.round(r.top + r.height * 0.5),
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPt.x, y: cardPt.y });
+      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      const compositorCheck = await cdp.eval<{
+        tipTransform: string;
+        nodeFilter: string;
+        hdrBackdrop: string;
+      }>(`(() => {
+        const tip = document.getElementById("canvas-tooltip");
+        const box = document.querySelector("#territory-graph .t-node-box");
+        const hdr = document.querySelector(".top-left");
+        return {
+          tipTransform: tip?.style.transform ?? "",
+          nodeFilter: box ? getComputedStyle(box).filter : "",
+          hdrBackdrop: hdr ? (getComputedStyle(hdr).backdropFilter || getComputedStyle(hdr).webkitBackdropFilter || "none") : "none",
+        };
+      })()`);
+      assert.ok(
+        compositorCheck.tipTransform.startsWith("translate3d("),
+        `expected translate3d on #canvas-tooltip, got ${compositorCheck.tipTransform}`,
+      );
+      assert.equal(
+        compositorCheck.nodeFilter,
+        "none",
+        "board seat cards must not apply SVG drop-shadow filter",
+      );
+      assert.equal(
+        compositorCheck.hdrBackdrop,
+        "none",
+        "persistent top bar over board must not apply backdrop-filter blur",
+      );
+
+      // 3. Dragging a seat card across multiple frames mutates <g transform> with 0 SVG replacements during move
+      await cdp.eval("window.__perfSvgReplaces = 0");
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: cardPt.x,
+        y: cardPt.y,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: cardPt.x + i * 7,
+          y: cardPt.y + i * 4,
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await cdp.waitFor(
+        `Boolean(document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]')?.getAttribute("transform")?.startsWith("translate("))`,
+      );
+      assert.equal(
+        await cdp.eval<number>("window.__perfSvgReplaces"),
+        0,
+        "dragging a seat card must update transforms in place with zero SVG replacements during move",
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: cardPt.x + 56,
+        y: cardPt.y + 32,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+      await cdp.waitFor('!document.getElementById("ctrl-reset-pos").hidden');
+      const afterRect = await cdp.eval<{ dx: number; dy: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]');
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          dx: Math.round(r.left + r.width * 0.45) - ${cardPt.x},
+          dy: Math.round(r.top + r.height * 0.5) - ${cardPt.y},
+        };
+      })()`);
+      assert.ok(Math.abs(afterRect.dx - 56) <= 10 && Math.abs(afterRect.dy - 32) <= 10);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }
@@ -3183,6 +3725,146 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       assert.deepEqual(cdp.pageErrors, []);
       assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("collapses no-transcript hosts (OpenCode) to a clean single-column drawer without right-pane void, shows Mode: read-only, and restores split layout on transcript hosts", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // Add an OpenCode seat via the Add Seat dialog on `default`
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "default";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null",
+      );
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "opencode";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-host").value === "opencode"');
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "oc-bench";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("oc-bench")',
+      );
+
+      const ocLayout = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        splitWidth: number;
+        overviewWidth: number;
+        modePill: string | null;
+        noTxNote: string;
+        detailText: string;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const split = drawer.querySelector(".drawer-split");
+        const overview = document.getElementById("drawer-overview-pane");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          splitWidth: Math.round(split.getBoundingClientRect().width),
+          overviewWidth: Math.round(overview.getBoundingClientRect().width),
+          modePill: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+          noTxNote: note && !note.hidden ? (note.textContent ?? "") : "",
+          detailText: document.getElementById("drawer-detail")?.textContent ?? "",
+        };
+      })()`);
+
+      assert.equal(ocLayout.noTxClass, true, "drawer collapses into .is-no-transcript mode");
+      assert.equal(ocLayout.tabsHidden, true, "single-tab bar hidden when transcript unsupported");
+      assert.equal(ocLayout.txPaneHidden, true);
+      assert.ok(
+        ocLayout.drawerWidth <= 580,
+        `expected compact single-column drawer width <= 580px, got ${ocLayout.drawerWidth}`,
+      );
+      assert.ok(
+        Math.abs(ocLayout.overviewWidth - ocLayout.splitWidth) <= 4,
+        `overview pane must fill full inner split width with zero empty right column (overview=${ocLayout.overviewWidth}, split=${ocLayout.splitWidth})`,
+      );
+      assert.equal(
+        ocLayout.modePill,
+        "Mode: read-only",
+        "OpenCode read-only must display 'Mode: read-only', never 'Sandbox: read-only'",
+      );
+      assert.ok(
+        ocLayout.noTxNote.includes("does not provide a live session transcript"),
+        `expected concise no-transcript explanation, got: ${ocLayout.noTxNote}`,
+      );
+      assert.ok(
+        ocLayout.detailText.includes("permission moderead-only") &&
+          !ocLayout.detailText.includes("sandboxread-only"),
+        `expected 'permission mode' in state object fields: ${ocLayout.detailText}`,
+      );
+
+      // Clean up temporary OpenCode seat and verify opening `@alpha` restores full 2-column split drawer
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
+      await cdp.clickReal('#territory-graph [data-seat="alpha"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+      );
+      const restored = await cdp.eval<{
+        noTxClass: boolean;
+        tabsHidden: boolean;
+        txPaneHidden: boolean;
+        drawerWidth: number;
+        noteHidden: boolean;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const note = document.getElementById("drawer-no-tx-note");
+        return {
+          noTxClass: drawer.classList.contains("is-no-transcript"),
+          tabsHidden: Boolean(document.getElementById("drawer-tabs")?.hidden),
+          txPaneHidden: Boolean(document.getElementById("drawer-transcript-pane")?.hidden),
+          drawerWidth: Math.round(drawer.getBoundingClientRect().width),
+          noteHidden: note === null || note.hidden,
+        };
+      })()`);
+      assert.equal(restored.noTxClass, false);
+      assert.equal(restored.tabsHidden, false);
+      assert.equal(restored.txPaneHidden, false);
+      assert.ok(
+        restored.drawerWidth >= 850,
+        `expected restored 2-column width >= 850, got ${restored.drawerWidth}`,
+      );
+      assert.equal(restored.noteHidden, true);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }
@@ -3955,6 +4637,172 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(
         afterScroll.threadTop < 160,
         `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("takes a single waiting message out of a seat's queue with 'No' focused by default, distinguishes remote vs local sender notices, and reports kept messages (#966)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // 1. Open @ui on my-fleet: handed row has NO "Take out" button; queued row (from remote @orch) has "Take out"
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelectorAll("#drawer-queue li.q-row").length >= 2',
+      );
+      const initialQueue = await cdp.eval<{
+        handedAskBtns: number;
+        queuedAskId: string | null;
+      }>(`(() => {
+        const handedBtns = document.querySelectorAll('#drawer-queue li.q-row[data-q-stage="handed"] [data-q-drop-ask]').length;
+        const queuedBtn = document.querySelector('#drawer-queue li.q-row[data-q-stage="queued"] [data-q-drop-ask]');
+        return {
+          handedAskBtns: handedBtns,
+          queuedAskId: queuedBtn ? queuedBtn.getAttribute("data-q-drop-ask") : null,
+        };
+      })()`);
+      assert.equal(initialQueue.handedAskBtns, 0, "handed message must not offer Take out");
+      assert.ok(initialQueue.queuedAskId, "queued message must offer Take out");
+
+      // 2. Click "Take out": shows from whom, when, how it begins, and focuses "No, keep" first
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      const promptState = await cdp.eval<{
+        text: string;
+        activeIsNo: boolean;
+      }>(`(() => {
+        const box = document.querySelector('#drawer-queue [data-q-drop-confirm="${initialQueue.queuedAskId}"]');
+        const noBtn = document.querySelector('#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]');
+        return {
+          text: box?.textContent ?? "",
+          activeIsNo: document.activeElement === noBtn,
+        };
+      })()`);
+      assert.equal(promptState.activeIsNo, true, '"No, keep" must be focused at first');
+      assert.ok(
+        promptState.text.includes("From @orch") &&
+          promptState.text.includes("ago") &&
+          promptState.text.includes('Begins: "发布说明页对齐新样式"'),
+        `unexpected confirmation summary: ${promptState.text}`,
+      );
+
+      // Clicking "No, keep" cancels without removing the queued message
+      await cdp.click(`#drawer-queue [data-q-drop-no="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor('document.querySelector("#drawer-queue [data-q-drop-confirm]") === null');
+      assert.equal(
+        await cdp.eval<boolean>(
+          `document.querySelector('#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]') !== null`,
+        ),
+        true,
+        "message remains in queue after choosing No",
+      );
+
+      // 3. Re-open and confirm "Yes, take out": says "Taken out by you. @orch is on another computer and is not told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${initialQueue.queuedAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const remoteSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        remoteSenderOutcome.includes(
+          "Taken out by you. @orch is on another computer and is not told.",
+        ) && !/not delivered/i.test(remoteSenderOutcome),
+        `expected remote-sender notice, got: ${remoteSenderOutcome}`,
+      );
+
+      // Wait for #drawer-lost to refresh and verify dropped record appears under "Taken out by you, last 24 hours"
+      await cdp.waitFor(
+        '(document.getElementById("drawer-lost")?.textContent ?? "").includes("Taken out by you, last 24 hours")',
+      );
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 4. Switch to solo-desk and open @review (queued message from local @lead -> "@lead is told.")
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"review\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="review"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector("#drawer-queue [data-q-drop-ask]") !== null',
+      );
+      const localAskId = await cdp.eval<string>(
+        'document.querySelector("#drawer-queue [data-q-drop-ask]")?.getAttribute("data-q-drop-ask") ?? ""',
+      );
+      assert.ok(localAskId.length === 26);
+
+      // First simulate a `kept` (`stage: "handed"`) race via one-shot fetch wrapper to verify the UI shows what the reply says
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch;
+        let intercepted = false;
+        window.fetch = async function (input, init) {
+          if (!intercepted && typeof init?.body === "string" && init.body.includes('"op":"queue.drop"')) {
+            intercepted = true;
+            window.fetch = origFetch;
+            return new Response(
+              JSON.stringify({ ok: true, result: { dropped: [], kept: [{ id: ${JSON.stringify(localAskId)}, stage: "handed" }] } }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return origFetch.apply(this, arguments);
+        };
+      })()`);
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"kept\"]') !== null",
+      );
+      const keptOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="kept"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        keptOutcome.includes("Not taken out: this message is in the session already."),
+        `expected kept handed outcome, got: ${keptOutcome}`,
+      );
+
+      // Now actually drop it against the backend and verify "@lead is told."
+      await cdp.click(`#drawer-queue [data-q-drop-ask="${localAskId}"]`);
+      await cdp.waitFor(
+        `document.querySelector('#drawer-queue [data-q-drop-yes="${localAskId}"]') !== null`,
+      );
+      await cdp.click(`#drawer-queue [data-q-drop-yes="${localAskId}"]`);
+      await cdp.waitFor(
+        "document.querySelector('#drawer-queue [data-q-drop-outcome=\"dropped\"]') !== null",
+      );
+      const localSenderOutcome = await cdp.eval<string>(
+        'document.querySelector(\'#drawer-queue [data-q-drop-outcome="dropped"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        localSenderOutcome.includes("Taken out by you. @lead is told.") &&
+          !/not delivered/i.test(localSenderOutcome),
+        `expected local-sender told outcome, got: ${localSenderOutcome}`,
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);

@@ -655,8 +655,8 @@ describe("two computers, start to end", () => {
     } as unknown as CommandContext;
     const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
     const extra: Record<string, OptionValues> = {
-      "hub start": { listen, admin: "julian", "same-user": true },
-      "device join": { account: "lan:julian", name: "desk", timeout: "30" },
+      "hub start": { listen, admin: "joseph", "same-user": true },
+      "device join": { account: "lan:joseph", name: "desk", timeout: "30" },
     };
     const run: SeveralDeps["run"] = async (x, command, values, positionals) => {
       const cmd = command.name === "device approve" ? approve : command;

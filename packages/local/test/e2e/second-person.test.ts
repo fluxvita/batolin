@@ -60,7 +60,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       users.map((u) => [u.name, u.devices]),
       [
         ["alice", 1],
-        ["julian", 1],
+        ["joseph", 1],
       ],
     );
 

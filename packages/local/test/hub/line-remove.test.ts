@@ -9,17 +9,17 @@ import { code, result, rig } from "./lan-rig.ts";
 
 const RULES = '{"version": 1}';
 
-/** julian's line `team`: box and spare on it, and maria, a collaborator, with other. */
+/** joseph's line `team`: box and spare on it, and maria, a collaborator, with other. */
 async function team(t: Parameters<typeof rig>[0]) {
   const r = await rig(t);
   const db = r.reopen();
   const userOf = (id: string) =>
     (db.prepare("SELECT user FROM devices WHERE id = ?").get(id) as { user: string }).user;
   const { admin, spare, other } = r.members;
-  const julian = userOf(admin.device.id);
+  const joseph = userOf(admin.device.id);
   const maria = userOf(other.device.id);
   const cp = r.cloud.controlPlane;
-  cp.createLine(julian, {
+  cp.createLine(joseph, {
     name: "team",
     rules: JSON.stringify({
       version: 2,
@@ -32,18 +32,18 @@ async function team(t: Parameters<typeof rig>[0]) {
   ).run(maria);
   for (const m of [admin, spare, other]) cp.setDeviceLines(m.device.id, ["team"]);
   cp.nameRegister(
-    { device: spare.device.id, user: julian },
+    { device: spare.device.id, user: joseph },
     { line: "team", kind: "seat", name: "dev" },
   );
   cp.nameRegister(
-    { device: spare.device.id, user: julian },
+    { device: spare.device.id, user: joseph },
     { line: "team", kind: "source", name: "ci" },
   );
   cp.nameRegister(
     { device: other.device.id, user: maria },
     { line: "team", kind: "seat", name: "maria-1" },
   );
-  return { ...r, db, cp, julian, maria };
+  return { ...r, db, cp, joseph, maria };
 }
 /** The notices of a hello's reply. */
 const noticesOf = (hello: Record<string, unknown>) =>
@@ -128,7 +128,7 @@ describe("line.remove", () => {
     const make = (device: string | null) =>
       proposals.create(
         { kind: "line.remove", params: { line: "team" } },
-        { user: r.julian, device },
+        { user: r.joseph, device },
       );
     assert.throws(
       () => make(null),
@@ -202,7 +202,7 @@ describe("line.remove", () => {
   it("proposals about it alone are void", async (t) => {
     const r = await team(t);
     const { admin } = r.members;
-    r.cp.createLine(r.julian, { name: "side", rules: RULES });
+    r.cp.createLine(r.joseph, { name: "side", rules: RULES });
     const box = await r.connect(admin);
     const submit = async (line: string) =>
       result(await r.submit(box, admin, "line.remove", { line }))["proposal_id"] as string;

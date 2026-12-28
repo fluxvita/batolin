@@ -35,7 +35,7 @@ it("only once the hub removed that very line; never one made again", {
     const r = await c.cli(args);
     assert.equal(r.code, EXIT.ok, `${c.name} ${args.join(" ")}: ${r.stderr}`);
   };
-  const hub = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "julian"];
+  const hub = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "joseph"];
   await run(box, [...hub, "--passphrase-file", box.passFile, "--same-user"]);
   assert.ok(await box.connected(30_000), `box: ${box.cloudState()}`);
   await joinTo(box, laptop, port, "laptop");
@@ -115,7 +115,7 @@ it("batolin line remove, line keep, --on-hub: as a person runs them", {
     assert.equal(r.code, EXIT.ok, `${c.name} ${args.join(" ")}: ${r.stderr}`);
     return r;
   };
-  const hub = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "julian"];
+  const hub = ["hub", "start", "--listen", `127.0.0.1:${port}`, "--admin", "joseph"];
   await run(box, [...hub, ...pass(box), "--same-user"]);
   assert.ok(await box.connected(30_000), `box: ${box.cloudState()}`);
   await joinTo(box, laptop, port, "laptop");
