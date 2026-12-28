@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Allow taking a single waiting message out of a local seat's queue from Seat Details (`queue.drop`), asking first with "No" chosen by default and reporting the actual `dropped` / `kept` outcome.
+On the page, a message that waits for a seat on this computer can be taken out of its queue, in the seat's details. It asks first, with "No" chosen.

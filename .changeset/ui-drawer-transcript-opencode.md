@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Coalesce rapid `seat.transcript.follow` streaming entries over an 85ms window in the seat drawer, collapse the drawer into a clean single-column layout when a host adapter provides no session transcript, and show non-sandboxed permission modes such as OpenCode's `"read-only"` as `"Mode: read-only"` rather than `"Sandbox: read-only"`.
+In a seat's details, a conversation that comes in fast no longer makes the page stutter, a host that gives no conversation leaves no empty column, and an OpenCode seat's mode is called a mode, not a sandbox.
