@@ -3104,6 +3104,37 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "first Escape must close only the dropdown, keeping New seat open",
       );
 
+      // Reopen directory dropdown: typing a prefix while open highlights nothing and Enter keeps the typed text.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const fullSavedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      const typedPrefix = fullSavedDir.length > 2 ? fullSavedDir.slice(0, -2) : fullSavedDir;
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.focus();
+        inp.value = ${JSON.stringify(typedPrefix)};
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".sf-dropdown .sf-dd-item.is-hi").length',
+        ),
+        0,
+        "typing in combobox while open must highlight no row",
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("sf-cwd").value'),
+        typedPrefix,
+        "Enter without arrow/pointer highlight must keep typed text",
+      );
+
       // Reopen directory dropdown and pick the first item.
       await cdp.clickReal("#sf-cwd-btn");
       await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');

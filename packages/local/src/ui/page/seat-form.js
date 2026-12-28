@@ -440,6 +440,7 @@ export function createSeatFormController(deps) {
    *   allItems: DropdownOption[],
    *   filtered: DropdownOption[],
    *   selectedValue: string,
+   *   combobox: boolean,
    *   hiIndex: number,
    *   emptyMessage: string,
    *   filterInput: HTMLInputElement | null,
@@ -518,7 +519,9 @@ export function createSeatFormController(deps) {
       positionDropdown(dd.panel, dd.anchor);
       return;
     }
-    if (dd.hiIndex < 0 || dd.hiIndex >= dd.filtered.length) {
+    if (dd.combobox) {
+      if (dd.hiIndex >= dd.filtered.length) dd.hiIndex = -1;
+    } else if (dd.hiIndex < 0 || dd.hiIndex >= dd.filtered.length) {
       const selIdx = dd.filtered.findIndex((it) => it.value === dd.selectedValue);
       dd.hiIndex = Math.max(selIdx, 0);
     }
@@ -584,6 +587,7 @@ export function createSeatFormController(deps) {
    *   trigger: HTMLElement,
    *   items: DropdownOption[],
    *   selectedValue: string,
+   *   combobox?: boolean,
    *   filterInput?: HTMLInputElement | null,
    *   emptyMessage?: string,
    *   onSelect: (value: string) => void,
@@ -634,20 +638,27 @@ export function createSeatFormController(deps) {
       if (dd.filtered.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        dd.hiIndex = (dd.hiIndex + 1) % dd.filtered.length;
+        dd.hiIndex = dd.hiIndex < 0 ? 0 : (dd.hiIndex + 1) % dd.filtered.length;
         syncDropdownHighlight();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        dd.hiIndex = (dd.hiIndex - 1 + dd.filtered.length) % dd.filtered.length;
+        dd.hiIndex =
+          dd.hiIndex < 0
+            ? dd.filtered.length - 1
+            : (dd.hiIndex - 1 + dd.filtered.length) % dd.filtered.length;
         syncDropdownHighlight();
       } else if (e.key === "Enter") {
-        const picked = dd.filtered[dd.hiIndex];
-        if (picked !== undefined) {
-          e.preventDefault();
-          e.stopPropagation?.();
-          const selectCb = dd.onSelect;
+        if (dd.hiIndex >= 0 && dd.hiIndex < dd.filtered.length) {
+          const picked = dd.filtered[dd.hiIndex];
+          if (picked !== undefined) {
+            e.preventDefault();
+            e.stopPropagation?.();
+            const selectCb = dd.onSelect;
+            closeActiveDropdown(false);
+            selectCb(picked.value);
+          }
+        } else if (dd.combobox) {
           closeActiveDropdown(false);
-          selectCb(picked.value);
         }
       }
     };
@@ -671,6 +682,7 @@ export function createSeatFormController(deps) {
       allItems: opts.items,
       filtered: opts.items,
       selectedValue: opts.selectedValue,
+      combobox: opts.combobox === true,
       hiIndex: -1,
       emptyMessage: opts.emptyMessage ?? "No matching option.",
       filterInput: opts.filterInput ?? null,
@@ -935,6 +947,7 @@ export function createSeatFormController(deps) {
         trigger: btn ?? inp,
         items: cfg.options,
         selectedValue: inp.value.trim(),
+        combobox: true,
         filterInput: filterWithInput ? inp : null,
         emptyMessage: cfg.emptyMessage ?? "No saved match — keep typing to use your own value.",
         onSelect: (nextVal) => {
@@ -969,14 +982,22 @@ export function createSeatFormController(deps) {
       if (activeDropdown?.id === cfg.id) {
         activeDropdown.selectedValue = inp.value.trim();
         activeDropdown.filterInput = inp;
-        activeDropdown.hiIndex = 0;
+        activeDropdown.hiIndex = -1;
         renderDropdownItems();
       }
     });
     inp.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" && cfg.options.length > 0 && activeDropdown?.id !== cfg.id) {
+      if (
+        (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+        cfg.options.length > 0 &&
+        activeDropdown?.id !== cfg.id
+      ) {
         e.preventDefault();
         openCombo(false);
+        if (activeDropdown !== null && activeDropdown.filtered.length > 0) {
+          activeDropdown.hiIndex = e.key === "ArrowUp" ? activeDropdown.filtered.length - 1 : 0;
+          syncDropdownHighlight();
+        }
       }
     });
 
@@ -1081,11 +1102,19 @@ export function createSeatFormController(deps) {
           label: aItem.label ? `${quoted(aItem.label)} (single login)` : "Default login",
         };
       }
+      const fullPath = visible(aItem.config_dir);
+      if (aItem.label) {
+        return {
+          value: val,
+          label: quoted(aItem.label),
+          sub: fullPath,
+          title: fullPath,
+        };
+      }
       return {
         value: val,
-        label: aItem.label ? quoted(aItem.label) : splitDirectoryLabel(aItem.config_dir).name,
-        sub: aItem.config_dir,
-        title: aItem.config_dir,
+        label: fullPath,
+        title: fullPath,
       };
     });
     const acctPicker = buildDraftingSelect({

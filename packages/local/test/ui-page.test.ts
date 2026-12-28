@@ -8616,7 +8616,38 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
       try {
-        const manyDirs = Array.from({ length: 12 }, (_, i) => `/srv/workspaces/repo-${i + 1}`);
+        const docListeners = new Map<string, Set<(ev: Record<string, unknown>) => void>>();
+        const docRec = dom.doc as unknown as Record<string, unknown>;
+        docRec["addEventListener"] = (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          let s = docListeners.get(ev);
+          if (s === undefined) {
+            s = new Set();
+            docListeners.set(ev, s);
+          }
+          s.add(fn);
+        };
+        docRec["removeEventListener"] = (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          docListeners.get(ev)?.delete(fn);
+        };
+        const pressDocKey = (key: string) => {
+          let prevented = false;
+          for (const fn of [...(docListeners.get("keydown") ?? [])]) {
+            fn({
+              key,
+              preventDefault: () => {
+                prevented = true;
+              },
+              stopPropagation: () => {},
+              stopImmediatePropagation: () => {},
+            });
+          }
+          return prevented;
+        };
+
+        const manyDirs = [
+          "/work/app-old",
+          ...Array.from({ length: 11 }, (_, i) => `/srv/workspaces/repo-${i + 2}`),
+        ];
         const choices: SeatChoices = {
           hosts: [
             {
@@ -8631,7 +8662,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               host: "claude-code",
               accounts: [
                 {
-                  config_dir: "/home/a/.claude",
+                  config_dir: "~/.claude",
+                  label: null,
+                  allows_batolin: true,
+                  profiles: null,
+                },
+                {
+                  config_dir: "/work/alt/.claude",
+                  label: null,
+                  allows_batolin: true,
+                  profiles: null,
+                },
+                {
+                  config_dir: "/home/a/.claude-work",
                   label: "work",
                   allows_batolin: true,
                   profiles: null,
@@ -8685,7 +8728,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           );
         }
 
-        // Open directory dropdown: mounts on document.body and lists all 12 directories (no 6-item cap).
+        // Open directory dropdown: mounts on document.body and lists all 12 directories (no 6-item cap),
+        // with NO row pre-highlighted before an arrow key or pointer selects one.
         const ddRoot = ((dom.doc as unknown as { body?: unknown }).body ?? sheet) as never;
         cwdBtn.dispatch("click");
         const dd = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
@@ -8693,13 +8737,85 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         const opts = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
         assert.equal(opts.length, 12);
         assert.ok(opts[11] !== undefined && textOf(opts[11]).includes("repo-12"));
+        assert.equal(
+          dom.findAll(dd, (n) => n.className.includes("is-hi")).length,
+          0,
+          "opening a combobox list must highlight nothing until arrow key or pointer",
+        );
 
-        // Live filtering narrows visible options while typing in #sf-cwd.
+        // Typing /work/app with /work/app-old in the open list leaves nothing highlighted,
+        // and pressing Enter keeps /work/app rather than taking /work/app-old.
         const cwdInp = dom.findAll(sheet, (n) => n.id === "sf-cwd")[0];
         assert.ok(cwdInp !== undefined);
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        const appMatches = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(appMatches.length, 1);
+        assert.equal(appMatches[0]?.dataset["value"], "/work/app-old");
+        assert.equal(
+          dom.findAll(dd, (n) => n.className.includes("is-hi")).length,
+          0,
+          "typing in combobox must not auto-highlight the first match",
+        );
+        const enterPrevented = pressDocKey("Enter");
+        assert.equal(enterPrevented, false, "Enter without highlight must not swallow form Enter");
+        assert.equal(cwdInp.value, "/work/app", "Enter must preserve typed /work/app");
+        assert.equal(
+          dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd").length,
+          0,
+          "Enter closes the unhighlighted combobox dropdown cleanly",
+        );
+
+        // ArrowDown highlights the row so Enter picks /work/app-old; pointerenter also highlights,
+        // and typing again clears the highlight.
+        cwdBtn.dispatch("click");
+        const dd2 = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd2 !== undefined);
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        const hoverRow = dom.findAll(dd2, (n) => n.className.includes("sf-dd-item"))[0];
+        hoverRow?.dispatch("pointerenter");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          1,
+          "pointerenter highlights the hovered row",
+        );
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          0,
+          "typing again clears any previous highlight",
+        );
+        pressDocKey("ArrowDown");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          1,
+          "ArrowDown highlights the first matching row",
+        );
+        assert.equal(pressDocKey("Enter"), true);
+        assert.equal(cwdInp.value, "/work/app-old");
+
+        // Line combobox likewise keeps typed prefix ("agent") on Enter when "agentx" is in the list.
+        const lineBtn = dom.findAll(sheet, (n) => n.id === "sf-line-btn")[0];
+        const lineInp = dom.findAll(sheet, (n) => n.id === "sf-line")[0];
+        assert.ok(lineBtn !== undefined && lineInp !== undefined);
+        lineBtn.dispatch("click");
+        lineInp.value = "agent";
+        lineInp.dispatch("input");
+        pressDocKey("Enter");
+        assert.equal(lineInp.value, "agent");
+
+        // Live filtering + pointer click selects a directory and closes the dropdown.
+        cwdBtn.dispatch("click");
+        const dd3 = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd3 !== undefined);
         cwdInp.value = "repo-11";
         cwdInp.dispatch("input");
-        const filtered = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        const filtered = dom.findAll(dd3, (n) => n.className.includes("sf-dd-item"));
         assert.equal(filtered.length, 1);
         filtered[0]?.dispatch("click");
         assert.equal(cwdInp.value, "/srv/workspaces/repo-11");
@@ -8708,6 +8824,30 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           0,
           "selecting a directory closes the dropdown",
         );
+
+        // Switching to claude-code: unlabeled accounts show their full config_dir path when closed
+        // so "~/.claude" and "/work/alt/.claude" never both collapse to ".claude".
+        const hostSel = dom.findAll(sheet, (n) => n.id === "sf-host")[0];
+        assert.ok(hostSel !== undefined);
+        hostSel.value = "claude-code";
+        hostSel.dispatch("change");
+        let acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), "~/.claude");
+
+        const acctSel = dom.findAll(sheet, (n) => n.id === "sf-account")[0];
+        assert.ok(acctSel !== undefined);
+        acctSel.value = "/work/alt/.claude";
+        acctSel.dispatch("change");
+        acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), "/work/alt/.claude");
+
+        acctSel.value = "/home/a/.claude-work";
+        acctSel.dispatch("change");
+        acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), '"work"');
 
         // Picking a run mode via custom trigger updates the synced hidden <select> and terminal preview.
         const runBtn = dom.findAll(sheet, (n) => n.id === "sf-run-btn")[0];

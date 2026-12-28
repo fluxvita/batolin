@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Redesign the New seat and seat configuration dialogs in `batolin ui` to match the Drafting-Line aesthetic, replacing multi-row directory chips and OS native dropdowns with unified searchable combobox and popover menus.
+On the page, the New seat dialog lists every directory your seats use, and narrows the list as you type; the account, the permission mode and the rest are chosen from menus that look like the rest of the page.
