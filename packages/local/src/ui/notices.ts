@@ -7,7 +7,7 @@
 import { noticeText, notYou, ofOwnAccount, worthTelling } from "../cli/notices.ts";
 import { type Client, RequestError } from "../client.ts";
 import { type Upstream, upstreamIn, upstreamOf } from "../cloud/deployment.ts";
-import { DISMISS_MAX, NOTICES_MAX } from "../local/person-notices.ts";
+import { NOTICES_MAX } from "../local/person-notices.ts";
 
 /** Summary of waiting hub notices pushed on `local.status`, `local.follow`, and `board.follow`. */
 export interface NoticesSummary {
@@ -59,21 +59,16 @@ export function noticeListParams(given: Record<string, unknown>): {
   return out;
 }
 
-/** Validates `notice.dismiss` params from the page: `ids` only, 1..DISMISS_MAX non-empty strings. */
-export function noticeDismissParams(given: Record<string, unknown>): { ids: string[] } {
+/** Validates `notice.dismiss` params from the page: `ids` only, containing exactly one non-empty notice id. */
+export function noticeDismissParams(given: Record<string, unknown>): { ids: [string] } {
   for (const k of Object.keys(given)) {
     if (!DISMISS_KEYS.has(k)) throw badRequest(`notice.dismiss does not take ${k}`);
   }
   const ids = given["ids"];
-  if (
-    !Array.isArray(ids) ||
-    ids.length < 1 ||
-    ids.length > DISMISS_MAX ||
-    !ids.every((id) => typeof id === "string" && id !== "")
-  ) {
-    throw badRequest(`ids must be a list of 1 to ${DISMISS_MAX} non-empty notice ids`);
+  if (!Array.isArray(ids) || ids.length !== 1 || typeof ids[0] !== "string" || ids[0] === "") {
+    throw badRequest("notice.dismiss from the page takes exactly one non-empty notice id in ids");
   }
-  return { ids: [...ids] };
+  return { ids: [ids[0]] };
 }
 
 /** Parses `local.status.notices`; returns `null` when absent or malformed (older local process). */
@@ -266,7 +261,7 @@ export async function adjustNoticesSummary(
       before = next;
     } while (before !== null);
   } catch (err) {
-    if (err instanceof RequestError && (err.code === "unknown_op" || err.code === "not_allowed")) {
+    if (err instanceof RequestError && err.code === "unknown_op") {
       return null;
     }
     return summary;

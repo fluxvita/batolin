@@ -1918,7 +1918,7 @@ function startBrowserApp() {
         page.forYouCounts = null;
         forYouCtrl.render();
       }
-      hubNoticesCtrl.applySummary(res?.notices ?? null, { initial: true });
+      hubNoticesCtrl.applySummary(res?.notices ?? null, { initial: true, reset: true });
       void seatRebindCtrl.probeSupport();
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -2053,7 +2053,7 @@ function startBrowserApp() {
     }
     opsCtrl.syncAccountHostSelect();
     if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
-    hubNoticesCtrl.applySummary(raw["notices"]);
+    hubNoticesCtrl.render();
     drawEndingLines();
     draw();
   }
@@ -2093,6 +2093,7 @@ function startBrowserApp() {
     page.connected = state === "connected";
     if (!page.connected) {
       say(STATE_TEXT[/** @type {keyof typeof STATE_TEXT} */ (state)] ?? state, "off");
+      hubNoticesCtrl.resetStream();
       drawerCtrl.disconnected();
       return;
     }

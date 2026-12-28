@@ -176,9 +176,9 @@ export function createHubNoticesController(deps) {
   let historyError = null;
   let lastRenderSig = "";
 
-  /** @param {string | undefined} code */
-  function isUnsupportedError(code) {
-    return code === "not_listed" || code === "unknown_op" || code === "not_allowed";
+  /** Only an unknown `notice.list` op means an older local process / server; never `not_allowed`. @param {string | undefined} code */
+  function isListUnknownError(code) {
+    return code === "not_listed" || code === "unknown_op";
   }
 
   function disableUnsupported() {
@@ -243,7 +243,7 @@ export function createHubNoticesController(deps) {
       const r = await deps.ask("notice.list", { said: false, limit: 50 });
       if (reqSeq !== waitingReqSeq) return;
       if (!r.ok) {
-        if (isUnsupportedError(r.error?.code)) {
+        if (isListUnknownError(r.error?.code)) {
           disableUnsupported();
           return;
         }
@@ -283,7 +283,7 @@ export function createHubNoticesController(deps) {
       const r = await deps.ask("notice.list", { said: false, limit: 50, before: cursor });
       if (reqSeq !== waitingReqSeq) return;
       if (!r.ok) {
-        if (isUnsupportedError(r.error?.code)) {
+        if (isListUnknownError(r.error?.code)) {
           disableUnsupported();
           return;
         }
@@ -324,7 +324,7 @@ export function createHubNoticesController(deps) {
       const r = await deps.ask("notice.list", params);
       if (reqSeq !== historyReqSeq) return;
       if (!r.ok) {
-        if (isUnsupportedError(r.error?.code)) {
+        if (isListUnknownError(r.error?.code)) {
           disableUnsupported();
           return;
         }
@@ -377,10 +377,6 @@ export function createHubNoticesController(deps) {
     try {
       const r = await deps.ask("notice.dismiss", { ids: [item.id] });
       if (!r.ok) {
-        if (isUnsupportedError(r.error?.code)) {
-          disableUnsupported();
-          return;
-        }
         deps.showReceipt(
           `Could not put notice away: ${visible(r.error?.message || r.error?.code || "unknown error")}`,
           true,
@@ -398,18 +394,28 @@ export function createHubNoticesController(deps) {
     }
   }
 
+  /** Resets the revision high-water mark when the live stream disconnects/reconnects. */
+  function resetStream() {
+    lastRev = null;
+  }
+
   /**
-   * Applies a `notices: { waiting, rev }` summary from `board.follow`, `local.status`, or
-   * `local.follow`. Deduplicates by `rev` so duplicate pushes never spam `notice.list`.
+   * Applies a `notices: { waiting, rev }` summary from `board.follow`.
+   * Ignores late summaries with a smaller `rev` until `resetStream()` is called on reconnect, and
+   * deduplicates identical `rev` values so duplicate pushes never spam `notice.list`.
    * @param {unknown} raw
-   * @param {{ initial?: boolean }} [opts]
+   * @param {{ initial?: boolean, reset?: boolean }} [opts]
    */
   function applySummary(raw, opts = {}) {
+    if (opts.reset === true) lastRev = null;
     const summary = parseNoticesCount(raw);
     if (summary === null) {
       if (opts.initial === true && !supported) {
         render();
       }
+      return;
+    }
+    if (lastRev !== null && summary.rev < lastRev) {
       return;
     }
     supported = true;
@@ -744,6 +750,7 @@ export function createHubNoticesController(deps) {
 
   return {
     applySummary,
+    resetStream,
     refreshWaiting,
     toggleHistory,
     loadHistory,

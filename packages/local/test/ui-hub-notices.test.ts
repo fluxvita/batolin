@@ -21,6 +21,7 @@ import {
   normalizeHubNotice,
   parseNoticesCount,
 } from "../src/ui/page/hub-notices.js";
+import { UiServer } from "../src/ui/server.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
@@ -160,17 +161,15 @@ function flush(): Promise<void> {
 }
 
 describe("ui/notices parameter validation and enrichment (#1004)", () => {
-  it("validates notice.dismiss ids strictly (1..100 non-empty strings, no seq/extra keys)", () => {
+  it("validates notice.dismiss ids strictly (exactly one non-empty string, no batch or extra keys)", () => {
     assert.deepEqual(noticeDismissParams({ ids: ["n1"] }), { ids: ["n1"] });
-    const hundred = Array.from({ length: 100 }, (_, i) => `n-${i}`);
-    assert.equal(noticeDismissParams({ ids: hundred }).ids.length, 100);
 
     for (const bad of [
       {},
       { ids: [] },
+      { ids: ["n1", "n2"] },
       { ids: [""] },
       { ids: [123] },
-      { ids: Array.from({ length: 101 }, (_, i) => `n-${i}`) },
       { ids: ["n1"], seq: 1 },
       { seqs: [1] },
       { all: true },
@@ -451,6 +450,58 @@ describe("CliBackend notices filtering via worthTelling and degradation (#1004)"
     assert.equal(page.next, null);
   });
 
+  it("rejects empty or multi-id notice.dismiss at UiServer + CliBackend without forwarding to the local process", async (t) => {
+    const { b, asked } = setupBackend(t, {
+      status: () => ({ cloud: { mode: "lan", state: "connected", inbox_rev: 0 } }),
+      dismiss: () => ({}),
+    });
+    const srv = new UiServer({ port: 0, backend: b, assets: new Map(), say: () => {} });
+    const port = await srv.listen();
+    t.after(() => srv.stop());
+
+    const origin = `http://127.0.0.1:${port}`;
+    const token = new URL(srv.url).hash.slice("#token=".length);
+    const ex = (await (
+      await fetch(`${origin}/${srv.prefix}/session`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      })
+    ).json()) as { ok: boolean; credential: string };
+    assert.equal(ex.ok, true);
+
+    const postApi = async (params: Record<string, unknown>) =>
+      (await (
+        await fetch(`${origin}/${srv.prefix}/api`, {
+          method: "POST",
+          headers: {
+            Origin: origin,
+            Authorization: `Bearer ${ex.credential}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ op: "notice.dismiss", params }),
+        })
+      ).json()) as { ok: boolean; error?: { code?: string } };
+
+    for (const bad of [{ ids: [] }, { ids: ["n1", "n2"] }, { seqs: [1] }]) {
+      const res = await postApi(bad);
+      assert.equal(res.ok, false, JSON.stringify(bad));
+      assert.equal(res.error?.code, "bad_request", JSON.stringify(bad));
+    }
+    assert.equal(
+      asked.some((a) => a.op === "notice.dismiss"),
+      false,
+      "rejected dismiss requests must never reach the local process",
+    );
+
+    const okRes = await postApi({ ids: ["n1"] });
+    assert.equal(okRes.ok, true);
+    assert.deepEqual(
+      asked.filter((a) => a.op === "notice.dismiss"),
+      [{ op: "notice.dismiss", params: { ids: ["n1"] } }],
+    );
+  });
+
   it("degrades silently on an older local process without notices in local.status", async (t) => {
     const { b, asked } = setupBackend(t, {
       status: () => ({ cloud: { mode: "lan", state: "connected", inbox_rev: 0 } }),
@@ -717,6 +768,152 @@ describe("hub-notices.js page controller (#1004)", () => {
       assert.equal(dom.el("hub-notices")?.hidden, true);
       assert.equal(dom.el("hub-notices-panel")?.hidden, true);
       assert.deepEqual(receipts, []);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps all notices (including account-safety) visible and shows an error when notice.dismiss returns not_allowed", async () => {
+    const dom = installDom();
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const waitingList = [
+        {
+          id: "nid-sec-1",
+          seq: 99,
+          action: "device.added",
+          at: 1_760_000_200,
+          said_at: null,
+          put_away_at: null,
+          text: 'device "studio" was registered on your account',
+          of_own_account: true,
+          not_you: "if this was not you, check your devices",
+        },
+        {
+          id: "nid-info-2",
+          seq: 98,
+          action: "collaborator.left",
+          at: 1_760_000_100,
+          said_at: null,
+          put_away_at: null,
+          text: 'lan:bob left your line "team"',
+          of_own_account: false,
+          not_you: null,
+        },
+      ];
+      const ctrl = createHubNoticesController({
+        page: { localRawStatus: { cloud: { mode: "lan" } } },
+        ask: async (op) => {
+          if (op === "notice.list")
+            return { ok: true, result: { notices: waitingList, next: null } };
+          if (op === "notice.dismiss") {
+            return { ok: false, error: { code: "not_allowed", message: "operator only" } };
+          }
+          return { ok: false, error: { code: "unknown_op" } };
+        },
+        topEl: () => dom.el("hub-notices") as never,
+        opsEl: () => dom.el("hub-notices-panel") as never,
+        showReceipt: (msg, isError = false) => receipts.push({ msg, isError }),
+      });
+
+      ctrl.applySummary({ waiting: 2, rev: 1 }, { initial: true, reset: true });
+      await flush();
+      const top = dom.el("hub-notices") as FakeNode;
+      (dom.findAll(top, (n) => n.className.includes("hn-list-toggle"))[0] as FakeNode).click();
+      const secRow = dom.findAll(top, (n) => n.dataset["noticeId"] === "nid-sec-1")[0] as FakeNode;
+      (dom.findAll(secRow, (n) => n.className.includes("hn-open-btn"))[0] as FakeNode).click();
+
+      const secRowOpen = dom.findAll(
+        top,
+        (n) => n.dataset["noticeId"] === "nid-sec-1",
+      )[0] as FakeNode;
+      const dismissBtn = dom.findAll(secRowOpen, (n) =>
+        n.className.includes("hn-dismiss-btn"),
+      )[0] as FakeNode;
+      dismissBtn.click();
+      await flush();
+
+      assert.equal(ctrl.isSupported(), true, "refused dismissal must never hide hub notices");
+      assert.equal(top.hidden, false);
+      assert.equal(dom.findAll(top, (n) => n.dataset["noticeId"] === "nid-sec-1").length, 1);
+      assert.equal(dom.findAll(top, (n) => n.dataset["noticeId"] === "nid-info-2").length, 1);
+      const secStillOpen = dom.findAll(
+        top,
+        (n) => n.dataset["noticeId"] === "nid-sec-1",
+      )[0] as FakeNode;
+      assert.equal(
+        (dom.findAll(secStillOpen, (n) => n.className.includes("hn-dismiss-btn"))[0] as FakeNode)
+          .disabled,
+        false,
+      );
+      assert.deepEqual(receipts, [
+        { msg: "Could not put notice away: operator only", isError: true },
+      ]);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("ignores late lower-rev summaries until resetStream on reconnect", async () => {
+    const dom = installDom();
+    try {
+      let listCalls = 0;
+      let currentNotices = [
+        {
+          id: "n-a",
+          action: "collaborator.left",
+          at: 1_760_000_200,
+          said_at: null,
+          put_away_at: null,
+          text: 'lan:bob left your line "team"',
+          of_own_account: false,
+          not_you: null,
+        },
+        {
+          id: "n-b",
+          action: "device.added",
+          at: 1_760_000_100,
+          said_at: null,
+          put_away_at: null,
+          text: 'device "studio" was registered on your account',
+          of_own_account: true,
+          not_you: "if this was not you, check your devices",
+        },
+      ];
+      const ctrl = createHubNoticesController({
+        page: { localRawStatus: { cloud: { mode: "lan" } } },
+        ask: async (op) => {
+          if (op === "notice.list") {
+            listCalls += 1;
+            return { ok: true, result: { notices: currentNotices, next: null } };
+          }
+          return { ok: true, result: {} };
+        },
+        topEl: () => dom.el("hub-notices") as never,
+        opsEl: () => dom.el("hub-notices-panel") as never,
+        showReceipt: () => {},
+      });
+
+      ctrl.applySummary({ waiting: 2, rev: 5 }, { initial: true, reset: true });
+      await flush();
+      assert.equal(ctrl.waitingCount(), 2);
+      assert.equal(listCalls, 1);
+
+      // Late stale summaries with smaller rev MUST be ignored (no count rollback, no refetch)
+      ctrl.applySummary({ waiting: 1, rev: 3 });
+      ctrl.applySummary({ waiting: 0, rev: 4 });
+      await flush();
+      assert.equal(ctrl.waitingCount(), 2);
+      assert.equal(dom.el("hub-notices")?.hidden, false);
+      assert.equal(listCalls, 1);
+
+      // After disconnect -> reconnect, a restarted local process starting back at rev 0 takes effect
+      ctrl.resetStream();
+      currentNotices = currentNotices.slice(0, 1);
+      ctrl.applySummary({ waiting: 1, rev: 0 }, { initial: true, reset: true });
+      await flush();
+      assert.equal(ctrl.waitingCount(), 1);
+      assert.equal(listCalls, 2);
     } finally {
       dom.restore();
     }
