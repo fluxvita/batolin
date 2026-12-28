@@ -1033,7 +1033,7 @@ export class DshAdapter {
         return;
       }
     }
-    await this.transcripts.start(e.tid, e.tail, path, dshParser, "zstd");
+    await this.transcripts.start(e, path, dshParser, "zstd");
   }
 
   /**

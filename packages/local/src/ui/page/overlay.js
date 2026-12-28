@@ -23,6 +23,7 @@ import {
   prefersReducedMotion,
   updateSegmentedSlider,
 } from "./motion.js";
+import { ANOTHER_COMPUTER, isElsewhereUnnamed } from "./not-delivered.js";
 import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
 import {
   formatDurationShort,
@@ -512,7 +513,9 @@ export function createOverlayController(deps) {
         const dev =
           typeof o["device_name"] === "string" && o["device_name"] !== ""
             ? o["device_name"]
-            : page.localDevice;
+            : isElsewhereUnnamed(o)
+              ? ANOTHER_COMPUTER
+              : page.localDevice;
         const entry = {
           key: `${s.line}|${seatName}`,
           line: s.line,
@@ -2195,7 +2198,8 @@ export function createOverlayController(deps) {
             });
             headActs.append(enterBtn);
           }
-          if (s.state === "working") {
+          const here = !isElsewhereUnnamed(s.obj);
+          if (here && s.state === "working") {
             const stopBtn = document.createElement("button");
             stopBtn.type = "button";
             stopBtn.className = "ov-foot-btn";
@@ -2205,7 +2209,7 @@ export function createOverlayController(deps) {
               void deps.lifecycleSeatAction("seat.stop", s.seat, s.line, stopBtn);
             });
             headActs.append(stopBtn);
-          } else if (s.state === "failed" || s.state === "start_failed") {
+          } else if (here && (s.state === "failed" || s.state === "start_failed")) {
             const clrBtn = document.createElement("button");
             clrBtn.type = "button";
             clrBtn.className = "ov-foot-btn";
@@ -2231,7 +2235,7 @@ export function createOverlayController(deps) {
             });
             abortBar.append(
               t("span", `⚠ Seat stopped with error: ${abortObj.summary ?? "execution aborted"}`),
-              clearBtn,
+              ...(here ? [clearBtn] : []),
             );
             wrap.append(abortBar);
           } else if (matchingBlocker !== undefined) {
@@ -2660,7 +2664,8 @@ export function createOverlayController(deps) {
                 triggerJelly();
               };
               const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
-              if (s.state === "working") {
+              const here = !isElsewhereUnnamed(s.obj);
+              if (here && s.state === "working") {
                 const stopBtn = document.createElement("button");
                 stopBtn.type = "button";
                 stopBtn.className = "ov-foot-btn";
@@ -2671,7 +2676,7 @@ export function createOverlayController(deps) {
                   void deps.lifecycleSeatAction("seat.stop", s.seat, s.line, stopBtn);
                 });
                 acts.append(stopBtn);
-              } else if (s.state === "failed" || s.state === "start_failed") {
+              } else if (here && (s.state === "failed" || s.state === "start_failed")) {
                 const recBtn = document.createElement("button");
                 recBtn.type = "button";
                 recBtn.className = "ov-foot-btn";

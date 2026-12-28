@@ -154,6 +154,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { statsHandlers } from "./stats.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
+import type { AskedLines } from "./store/asked-lines.ts";
 import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
 import { notTakenIn, spelledDefault } from "./taken-in.ts";
@@ -338,6 +339,7 @@ export class LocalProcess {
     this.snapshots = snapshots;
     this.adapters?.useSnapshots(snapshots);
     this.envReader = extra.envReader ?? platformEnvReader();
+    if (store !== null) store.cloudLines.lineHere = (line, hub) => this.ownLine(line, hub);
     const cloud = this.cloud;
     const { hubs } = extra;
     const upstreamOn = (line: string) =>
@@ -1361,6 +1363,10 @@ export class LocalProcess {
           lines: [...(store?.cloudLines.joined() ?? [])].sort(),
           // Why leaving.json cannot be read (0035), or null: for doctor.
           leaving_problem: extra.leaving?.problem() ?? null,
+          // On the hub's list, and this computer has one of its own (5.0): for doctor.
+          not_asked: this.ofAsked((a, link) => a.refused(link)),
+          // Taken part in by the hub's word, its person not told yet (5.0): for status.
+          given: this.ofAsked((a, link) => a.notTold(link)),
           // Proposals waiting for this device's confirmation (4.13); null: not known.
           confirmable: extra.confirmable?.count() ?? null,
           // The names from before a line was joined, not registered there yet (5.0): for doctor.
@@ -1638,6 +1644,12 @@ export class LocalProcess {
                 leaving: extra.leaving,
                 isJoined: (line) => store.cloudLines.isJoined(line),
                 leave: (line) => extra.cloudSync?.leave?.(line) ?? Promise.resolve(false),
+                isRefused: (line) => this.ofAsked((a, link) => a.refused(link)).includes(line),
+                take: (line) => extra.cloudSync?.agree?.(line) === true,
+                told: (lines) => {
+                  const link = store.cloudLines.link();
+                  if (link !== null) store.cloudLines.asked.told(link, lines);
+                },
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
@@ -1650,6 +1662,23 @@ export class LocalProcess {
                   shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
             lineHere: (line) => line === "default" || this.lineExists(line),
+            ...(store === null
+              ? {}
+              : {
+                  asking: {
+                    lines: (lines: readonly string[]) => {
+                      const link = store.cloudLines.link();
+                      if (link !== null) store.cloudLines.asked.ask(link, lines);
+                    },
+                    submitted: (lines: readonly string[], proposal: string | null) => {
+                      const link = store.cloudLines.link();
+                      if (link === null) return;
+                      if (proposal === null) store.cloudLines.asked.unask(link, lines);
+                      else store.cloudLines.asked.asked(link, lines, proposal);
+                    },
+                    ended: (proposal: string) => store.cloudLines.asked.ended(proposal),
+                  },
+                }),
             invitesChanged: () => extra.waitingInvites?.refresh(),
             decided: (p, state) => extra.confirmable?.decided(p, state),
             home: this.paths.home,
@@ -2240,6 +2269,7 @@ export class LocalProcess {
     extra: Partial<Registry>,
   ): EndingLines {
     return new EndingLines({
+      kept: (line) => store.cloudLines.asked.kept(line),
       removals: store.lineRemovals,
       isJoined: (line) => store.cloudLines.isJoined(line),
       exists: (line) => this.lineExists(line),
@@ -2331,6 +2361,32 @@ export class LocalProcess {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Whether `line` is one of this computer's own as a hub names it (5.0): it exists here, or a
+   * wildcard seat is declared for it, or a message waits in it. Not one that was `hub`'s and is
+   * to be cleared here, its person not having said to keep it: a hub restored from a backup made
+   * before the removal has it still, and refused, the last there is of it would be cleared.
+   */
+  private ownLine(line: string, hub: string): boolean {
+    const removals = this.store?.lineRemovals;
+    const ending = removals?.endingLines().find((e) => e.line === line);
+    if (typeof ending?.clears_at === "number" && removals?.lastHubOf(line) === hub) return false;
+    const view = this.extraConfig?.view();
+    // Not to be read: what is declared is not known, so it may be.
+    if (view?.config === null) return true;
+    const config = view?.config;
+    return (
+      this.lineExists(line) ||
+      config?.wildcards.some((w) => w.line === line) === true ||
+      this.store?.messaging.waitsIn(line) === true
+    );
+  }
+
+  private ofAsked(of: (asked: AskedLines, link: string) => string[]): string[] {
+    const link = this.store?.cloudLines.link() ?? null;
+    return link === null || this.store === null ? [] : of(this.store.cloudLines.asked, link).sort();
   }
 
   /** `end` is called when this stops. */
@@ -2522,6 +2578,8 @@ export interface CloudSyncPort {
   leave?(line: string): Promise<boolean>;
   /** `line` is on the hub no more: not taken part in from now on; absent in some tests. */
   gone?(line: string): void;
+  /** Its person has `line`, on the hub's list, take part (5.0); absent in some tests. */
+  agree?(line: string): boolean;
 }
 
 /** Something that happened, for whoever listens. */

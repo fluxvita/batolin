@@ -34,7 +34,7 @@ Open two sessions. Tell the first "Join batolin's line default as dev", the seco
 
 Or have it installed for you: tell a Claude Code session "install https://github.com/fluxvita/batolin". It asks you what it needs to know.
 
-More, with a second account, seats that start by themselves and several computers: [Getting started](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/getting-started.md).
+More, with a second account, seats that start by themselves and several computers: [Getting started](https://github.com/fluxvita/batolin/blob/v0.5.1/docs/getting-started.md).
 
 ## Which programs it works with
 
@@ -91,7 +91,7 @@ The steps are on a page of their own: [docs/install-for-agents.md](docs/install-
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.1/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.1/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)

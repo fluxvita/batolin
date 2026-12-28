@@ -55,6 +55,7 @@ export function renderPermissionInspector(ctx) {
   el.hidden = false;
   if (wasHidden) {
     el.classList.remove("is-open");
+    void el.offsetWidth;
     requestAnimationFrame(() => el.classList.add("is-open"));
   } else {
     el.classList.add("is-open");

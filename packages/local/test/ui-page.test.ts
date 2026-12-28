@@ -217,6 +217,7 @@ import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
+  isExpandedControl,
   shouldDismissTriageOutside,
 } from "../src/ui/page/popovers.js";
 import {
@@ -230,6 +231,7 @@ import {
   createSeatFormController,
   describeSeatRemovalImpact,
   mapSeatAddErrorField,
+  splitDirectoryLabel,
 } from "../src/ui/page/seat-form.js";
 import {
   buildRebindParams,
@@ -5400,12 +5402,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         closest(sel: string): StubElement | null {
           const wantTitle = sel.includes("[title]");
           const wantTip = sel.includes("[data-ui-tip]");
+          const wantExpanded = sel.includes('[aria-expanded="true"]');
           let cur: StubNode | null = this;
           while (cur !== null) {
             if (cur instanceof StubElement) {
               if (
                 (wantTitle && cur.getAttribute("title") !== null) ||
-                (wantTip && cur.dataset["uiTip"] !== undefined)
+                (wantTip && cur.dataset["uiTip"] !== undefined) ||
+                (wantExpanded && cur.getAttribute("aria-expanded") === "true")
               ) {
                 return cur;
               }
@@ -5520,6 +5524,113 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(tip.hidden, true);
       assert.equal(tip.classList.contains("is-visible"), false);
       assert.equal(zoomBtn.getAttribute("title"), "Fit to viewport (F)");
+
+      // 4. Expanded controls (aria-expanded="true") hide active tooltips on open and stay silent on inner pointerover (#1094)
+      const menuBtn = new StubHtmlElement();
+      menuBtn.setAttribute("title", "Switch active line (my-fleet)");
+      menuBtn.setAttribute("aria-expanded", "false");
+      const menuLabel = new StubElement();
+      menuLabel.parentNode = menuBtn;
+      menuBtn.children.push(menuLabel);
+
+      assert.equal(isExpandedControl(menuBtn as never), false);
+      assert.equal(isExpandedControl(menuLabel as never), false);
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.textContent, "Switch active line (my-fleet)");
+
+      // Simulate opening menu via openPorcelainMenu (or any aria-expanded="true" panel)
+      const fakeMenu = dom.doc.createElement("div") as unknown as FakeEl & {
+        offsetWidth?: number;
+        offsetHeight?: number;
+      };
+      fakeMenu.id = "ui-menu";
+      fakeMenu.hidden = true;
+      fakeMenu.offsetWidth = 220;
+      fakeMenu.offsetHeight = 160;
+      fakeMenu.getBoundingClientRect = () => ({ width: 220, height: 160, top: 40, left: 100 });
+      const origGetById = dom.doc.getElementById;
+      (dom.doc as unknown as { getElementById: (id: string) => unknown }).getElementById = (
+        id: string,
+      ) => (id === "ui-menu" ? fakeMenu : origGetById(id));
+
+      ctrl.openPorcelainMenu(menuBtn as never, [
+        { value: "my-fleet", label: "my-fleet", selected: true, onSelect: () => {} },
+      ]);
+      assert.equal(menuBtn.getAttribute("aria-expanded"), "true");
+      assert.equal(isExpandedControl(menuBtn as never), true);
+      assert.equal(isExpandedControl(menuLabel as never), true);
+      assert.equal(tip.hidden, true, "opening menu must hide any visible tooltip immediately");
+
+      // Moving pointer across the trigger and its child span while menu is open keeps tooltip hidden
+      fireDoc("pointerover", { pointerType: "mouse", target: menuBtn });
+      assert.equal(tip.hidden, true);
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, true);
+      assert.equal(menuBtn.getAttribute("title"), null);
+
+      // Closing menu clears aria-expanded, restores title, and re-enables hover tooltip
+      ctrl.closePorcelainMenu();
+      assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
+      assert.equal(menuBtn.getAttribute("title"), "Switch active line (my-fleet)");
+      fireDoc("pointerover", { pointerType: "mouse", target: menuLabel });
+      assert.equal(tip.hidden, false);
+      assert.equal(tip.textContent, "Switch active line (my-fleet)");
+      fireDoc("pointerout", { target: menuBtn, relatedTarget: canvasEl });
+      assert.equal(tip.hidden, true);
+
+      // Avatar popover also manages aria-expanded and hides active tooltip on open
+      const avatarPop = dom.doc.createElement("div") as unknown as FakeEl & {
+        offsetWidth?: number;
+        offsetHeight?: number;
+      };
+      avatarPop.id = "avatar-popover";
+      avatarPop.hidden = true;
+      avatarPop.offsetWidth = 260;
+      avatarPop.offsetHeight = 200;
+      const historyPop = dom.doc.createElement("div") as unknown as FakeEl;
+      historyPop.id = "history-popover";
+      const historyBtn = dom.doc.createElement("button") as unknown as FakeEl;
+      historyBtn.id = "history-toggle-btn";
+      const notifyPop = dom.doc.createElement("div") as unknown as FakeEl;
+      notifyPop.id = "notify-popover";
+      const notifyBtn = dom.doc.createElement("button") as unknown as FakeEl;
+      notifyBtn.id = "notify-toggle-btn";
+      const bgPop = dom.doc.createElement("div") as unknown as FakeEl;
+      bgPop.id = "bg-popover";
+      const extraById = new Map<string, unknown>([
+        ["ui-menu", fakeMenu],
+        ["avatar-popover", avatarPop],
+        ["history-popover", historyPop],
+        ["history-toggle-btn", historyBtn],
+        ["notify-popover", notifyPop],
+        ["notify-toggle-btn", notifyBtn],
+        ["bg-popover", bgPop],
+      ]);
+      const avCtrl = createPopoversController({
+        page: { line: "my-fleet", snoozedUntil: new Map(), decisionHistory: [] },
+        el: ((id: string) => extraById.get(id) ?? dom.el(id)) as never,
+        isOverlaySurface: false,
+        saveNotifyPrefs: () => {},
+        playNotificationChime: () => {},
+        showLiveNudge: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        renderSeatDrawer: () => {},
+        setQuietMode: () => {},
+      });
+      (dom.doc as unknown as { getElementById: (id: string) => unknown }).getElementById = (
+        id: string,
+      ) => extraById.get(id) ?? origGetById(id);
+
+      const avTrigger = new StubHtmlElement();
+      avTrigger.setAttribute("title", "Customize avatar");
+      avCtrl.openAvatarPopover("orch", avTrigger as never);
+      assert.equal(avTrigger.getAttribute("aria-expanded"), "true");
+      avCtrl.closeAvatarPopover();
+      assert.equal(avTrigger.getAttribute("aria-expanded"), "false");
     } finally {
       if (prevWin === undefined) delete g["window"];
       else g["window"] = prevWin;
@@ -9075,6 +9186,279 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           promptLine?.className.includes("seat-confirm-indent-4"),
           "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("renders Working directory as a searchable Drafting-Line combobox across all saved directories and replaces native selects with custom pickers", async () => {
+      assert.deepEqual(splitDirectoryLabel("/Users/admin/.gemini/scratch/batolin"), {
+        name: "batolin",
+        path: "/Users/admin/.gemini/scratch/batolin",
+      });
+      assert.deepEqual(splitDirectoryLabel("/Users/admin/"), {
+        name: "admin",
+        path: "/Users/admin/",
+      });
+      assert.deepEqual(splitDirectoryLabel("/"), { name: "/", path: "/" });
+      assert.deepEqual(splitDirectoryLabel("C:\\work\\alpha\\"), {
+        name: "alpha",
+        path: "C:\\work\\alpha\\",
+      });
+
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const docListeners = new Map<string, Set<(ev: Record<string, unknown>) => void>>();
+        const docRec = dom.doc as unknown as Record<string, unknown>;
+        docRec["addEventListener"] = (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          let s = docListeners.get(ev);
+          if (s === undefined) {
+            s = new Set();
+            docListeners.set(ev, s);
+          }
+          s.add(fn);
+        };
+        docRec["removeEventListener"] = (ev: string, fn: (e: Record<string, unknown>) => void) => {
+          docListeners.get(ev)?.delete(fn);
+        };
+        const pressDocKey = (key: string) => {
+          let prevented = false;
+          for (const fn of [...(docListeners.get("keydown") ?? [])]) {
+            fn({
+              key,
+              preventDefault: () => {
+                prevented = true;
+              },
+              stopPropagation: () => {},
+              stopImmediatePropagation: () => {},
+            });
+          }
+          return prevented;
+        };
+
+        const manyDirs = [
+          "/work/app-old",
+          ...Array.from({ length: 11 }, (_, i) => `/srv/workspaces/repo-${i + 2}`),
+        ];
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "antigravity",
+              accounts: [{ config_dir: null, label: null, allows_batolin: null, profiles: null }],
+              permission_modes: [],
+              mode_required: false,
+              mode_default: null,
+              options: {},
+            },
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "~/.claude",
+                  label: null,
+                  allows_batolin: true,
+                  profiles: null,
+                },
+                {
+                  config_dir: "/work/alt/.claude",
+                  label: null,
+                  allows_batolin: true,
+                  profiles: null,
+                },
+                {
+                  config_dir: "/home/a/.claude-work",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual", "plan"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: manyDirs,
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "agentx", lineOrder: ["agentx", "batolin", "ops"] },
+          ask: (async (op: string) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+
+        await ctrl.openNewSeatSheet({ line: "agentx" });
+        const sheet = dom.el("seat-form-sheet");
+
+        // Zero inline directory chip wall; all 12 directories are reachable via the combobox dropdown.
+        const textOf = (node: { children: unknown[]; textContent: string }) =>
+          dom
+            .findAll(node as never, () => true)
+            .map((n) => n.textContent)
+            .join(" ");
+        assert.equal(dom.findAll(sheet, (n) => n.className.includes("sf-chip")).length, 0);
+        assert.equal(dom.findAll(sheet, (n) => n.className.includes("sf-dir-chips")).length, 0);
+        const cwdBtn = dom.findAll(sheet, (n) => n.id === "sf-cwd-btn")[0];
+        assert.ok(cwdBtn !== undefined, "expected #sf-cwd-btn combobox trigger");
+        assert.equal(textOf(cwdBtn).trim(), "12");
+
+        // Native <select> controls are visually hidden (.sr-only-sel) and backed by custom triggers.
+        for (const id of ["sf-host", "sf-account", "sf-run", "sf-permission-mode"]) {
+          const sel = dom.findAll(sheet, (n) => n.id === id)[0];
+          const btn = dom.findAll(sheet, (n) => n.id === `${id}-btn`)[0];
+          assert.ok(sel?.className.includes("sr-only-sel"), `${id} must use .sr-only-sel`);
+          assert.ok(
+            btn?.className.includes("sf-select-btn"),
+            `${id}-btn must render custom picker`,
+          );
+        }
+
+        // Open directory dropdown: mounts on document.body and lists all 12 directories (no 6-item cap),
+        // with NO row pre-highlighted before an arrow key or pointer selects one.
+        const ddRoot = ((dom.doc as unknown as { body?: unknown }).body ?? sheet) as never;
+        cwdBtn.dispatch("click");
+        const dd = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd !== undefined, "directory dropdown should mount when triggered");
+        const opts = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(opts.length, 12);
+        assert.ok(opts[11] !== undefined && textOf(opts[11]).includes("repo-12"));
+        assert.equal(
+          dom.findAll(dd, (n) => n.className.includes("is-hi")).length,
+          0,
+          "opening a combobox list must highlight nothing until arrow key or pointer",
+        );
+
+        // Typing /work/app with /work/app-old in the open list leaves nothing highlighted,
+        // and pressing Enter keeps /work/app rather than taking /work/app-old.
+        const cwdInp = dom.findAll(sheet, (n) => n.id === "sf-cwd")[0];
+        assert.ok(cwdInp !== undefined);
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        const appMatches = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(appMatches.length, 1);
+        assert.equal(appMatches[0]?.dataset["value"], "/work/app-old");
+        assert.equal(
+          dom.findAll(dd, (n) => n.className.includes("is-hi")).length,
+          0,
+          "typing in combobox must not auto-highlight the first match",
+        );
+        const enterPrevented = pressDocKey("Enter");
+        assert.equal(enterPrevented, false, "Enter without highlight must not swallow form Enter");
+        assert.equal(cwdInp.value, "/work/app", "Enter must preserve typed /work/app");
+        assert.equal(
+          dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd").length,
+          0,
+          "Enter closes the unhighlighted combobox dropdown cleanly",
+        );
+
+        // ArrowDown highlights the row so Enter picks /work/app-old; pointerenter also highlights,
+        // and typing again clears the highlight.
+        cwdBtn.dispatch("click");
+        const dd2 = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd2 !== undefined);
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        const hoverRow = dom.findAll(dd2, (n) => n.className.includes("sf-dd-item"))[0];
+        hoverRow?.dispatch("pointerenter");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          1,
+          "pointerenter highlights the hovered row",
+        );
+        cwdInp.value = "/work/app";
+        cwdInp.dispatch("input");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          0,
+          "typing again clears any previous highlight",
+        );
+        pressDocKey("ArrowDown");
+        assert.equal(
+          dom.findAll(dd2, (n) => n.classList.contains("is-hi") || n.className.includes("is-hi"))
+            .length,
+          1,
+          "ArrowDown highlights the first matching row",
+        );
+        assert.equal(pressDocKey("Enter"), true);
+        assert.equal(cwdInp.value, "/work/app-old");
+
+        // Line combobox likewise keeps typed prefix ("agent") on Enter when "agentx" is in the list.
+        const lineBtn = dom.findAll(sheet, (n) => n.id === "sf-line-btn")[0];
+        const lineInp = dom.findAll(sheet, (n) => n.id === "sf-line")[0];
+        assert.ok(lineBtn !== undefined && lineInp !== undefined);
+        lineBtn.dispatch("click");
+        lineInp.value = "agent";
+        lineInp.dispatch("input");
+        pressDocKey("Enter");
+        assert.equal(lineInp.value, "agent");
+
+        // Live filtering + pointer click selects a directory and closes the dropdown.
+        cwdBtn.dispatch("click");
+        const dd3 = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd3 !== undefined);
+        cwdInp.value = "repo-11";
+        cwdInp.dispatch("input");
+        const filtered = dom.findAll(dd3, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(filtered.length, 1);
+        filtered[0]?.dispatch("click");
+        assert.equal(cwdInp.value, "/srv/workspaces/repo-11");
+        assert.equal(
+          dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd").length,
+          0,
+          "selecting a directory closes the dropdown",
+        );
+
+        // Switching to claude-code: unlabeled accounts show their full config_dir path when closed
+        // so "~/.claude" and "/work/alt/.claude" never both collapse to ".claude".
+        const hostSel = dom.findAll(sheet, (n) => n.id === "sf-host")[0];
+        assert.ok(hostSel !== undefined);
+        hostSel.value = "claude-code";
+        hostSel.dispatch("change");
+        let acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), "~/.claude");
+
+        const acctSel = dom.findAll(sheet, (n) => n.id === "sf-account")[0];
+        assert.ok(acctSel !== undefined);
+        acctSel.value = "/work/alt/.claude";
+        acctSel.dispatch("change");
+        acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), "/work/alt/.claude");
+
+        acctSel.value = "/home/a/.claude-work";
+        acctSel.dispatch("change");
+        acctVal = dom.findAll(sheet, (n) => n.id === "sf-account-btn")[0];
+        assert.ok(acctVal !== undefined);
+        assert.equal(textOf(acctVal).trim(), '"work"');
+
+        // Picking a run mode via custom trigger updates the synced hidden <select> and terminal preview.
+        const runBtn = dom.findAll(sheet, (n) => n.id === "sf-run-btn")[0];
+        runBtn?.dispatch("click");
+        const runDd = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-run")[0];
+        assert.ok(runDd !== undefined, "run mode dropdown should open");
+        const manualOpt = dom
+          .findAll(runDd, (n) => n.className.includes("sf-dd-item"))
+          .find((n) => n.dataset["value"] === "manual");
+        manualOpt?.dispatch("click");
+        const runSel = dom.findAll(sheet, (n) => n.id === "sf-run")[0];
+        assert.equal(runSel?.value, "manual");
+        assert.ok(
+          dom
+            .findAll(sheet, (n) => n.id === "sf-term-cmd")[0]
+            ?.textContent.includes("--run manual"),
+        );
+
+        ctrl.closeSeatFormSheet();
       } finally {
         dom.restore();
       }
@@ -14926,6 +15310,269 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("flushes layout before rAF in showOverlaySurface, runs onHidden only after hide completes, and defines center-outward panel animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const events: string[] = [];
+      const timers = new Map<number, () => void>();
+      let nextTimerId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        events.push("raf-scheduled");
+        cb(16);
+        return 1;
+      };
+      g["cancelAnimationFrame"] = () => {};
+      g["window"] = {
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      Object.defineProperty(surface, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(
+            `surface-flush:hidden=${String(surface.hidden)},open=${String(surface.classList.contains("is-open"))}`,
+          );
+          return 520;
+        },
+      });
+      Object.defineProperty(backdrop, "offsetWidth", {
+        configurable: true,
+        get() {
+          events.push(`backdrop-flush:hidden=${String(backdrop.hidden)}`);
+          return 1280;
+        },
+      });
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.deepEqual(events, [
+        "surface-flush:hidden=false,open=false",
+        "backdrop-flush:hidden=false",
+        "raf-scheduled",
+      ]);
+      assert.equal(surface.classList.contains("is-open"), true);
+
+      // Closing schedules hide timer and defers onHidden until hidden; reopening cancels stale onHidden.
+      let hiddenCalls = 0;
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(surface.hidden, false);
+      assert.equal(hiddenCalls, 0);
+      assert.equal(timers.size, 1);
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(timers.size, 0, "reopening cancels pending close timer");
+      assert.equal(hiddenCalls, 0);
+
+      // Normal close runs onHidden once the transition delay finishes.
+      hideOverlaySurface(surface as never, backdrop as never, {
+        onHidden: () => {
+          hiddenCalls++;
+        },
+      });
+      assert.equal(timers.size, 1);
+      for (const fn of [...timers.values()]) fn();
+      assert.equal(surface.hidden, true);
+      assert.equal(backdrop.hidden, true);
+      assert.equal(hiddenCalls, 1);
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(
+        css.includes("lnDropIn"),
+        false,
+        "no dead @keyframes reference on history popover",
+      );
+      assert.ok(css.includes("@keyframes stackCollapse"));
+      assert.ok(css.includes(".proposal-sheet.is-open"));
+      assert.ok(css.includes(".seat-form-sheet.is-closing"));
+      assert.ok(css.includes("transform-origin: center center;"));
+      assert.ok(css.includes("transform-origin: top center;"));
+      assert.ok(css.includes("scaleX("));
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
+  it("ignores Declare seat and Remove clicks and disables pointer events while the sheet folds closed", async () => {
+    const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const timers = new Map<number, () => void>();
+      let nextTimerId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        cb(16);
+        return 1;
+      };
+      g["cancelAnimationFrame"] = () => {};
+      g["window"] = {
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (fn: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          timers.delete(id);
+        },
+      };
+
+      const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+      const ctrl = createSeatFormController({
+        page: { line: "default", lineOrder: ["default"] },
+        ask: (async (op: string, params: Record<string, unknown> = {}) => {
+          calls.push({ op, params });
+          if (op === "seat.choices") {
+            return {
+              ok: true,
+              result: {
+                hosts: [
+                  {
+                    host: "codex",
+                    accounts: [
+                      {
+                        config_dir: "/Users/test/.codex",
+                        label: "work",
+                        allows_batolin: true,
+                        profiles: null,
+                      },
+                    ],
+                    permission_modes: ["workspace-write"],
+                    mode_required: false,
+                    mode_default: null,
+                    options: {},
+                  },
+                ],
+                directories: ["/Users/test/repo"],
+              },
+            };
+          }
+          if (op === "seat.add" && params["check"] === true) {
+            return {
+              ok: true,
+              result: {
+                declaration: { line: "default", name: "dev", kind: "codex" },
+                sha256: "sha-add-1",
+              },
+            };
+          }
+          if (op === "seat.remove" && params["check"] === true) {
+            return {
+              ok: true,
+              result: {
+                running: null,
+                queued: 0,
+                stays: false,
+                session: null,
+                drops_at: null,
+                sha256: "sha-rm-1",
+              },
+            };
+          }
+          if (op === "rules.show") {
+            return { ok: true, result: { rules: { version: 2, grants: [] } } };
+          }
+          return { ok: true, result: {} };
+        }) as never,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        onLinesChanged: () => {},
+        onSeatRemoved: () => {},
+      });
+
+      const sheet = dom.el("seat-form-sheet");
+      const backdrop = dom.el("seat-form-backdrop");
+      sheet.hidden = true;
+      backdrop.hidden = true;
+
+      // 1. New seat confirmation: close sheet, click "Declare seat" before 190ms hide completes.
+      await ctrl.openNewSeatSheet({ line: "default" });
+      const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+      assert.ok(nameInp !== undefined);
+      nameInp.value = "dev";
+      nameInp.dispatch("input");
+      const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+      assert.ok(form !== undefined);
+      form.dispatch("submit");
+      await new Promise((r) => setTimeout(r, 0));
+
+      const addBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+      assert.ok(addBtn !== undefined, "Declare seat button should be rendered");
+
+      ctrl.closeSeatFormSheet();
+      assert.equal(sheet.hidden, false, "sheet stays mounted while folding closed");
+      assert.equal(sheet.classList.contains("is-closing"), true);
+      assert.equal(backdrop.classList.contains("is-closing"), true);
+
+      addBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(
+        calls.filter((c) => c.op === "seat.add" && c.params["check"] !== true).length,
+        0,
+        "no seat.add write may go out after the sheet is closed",
+      );
+
+      for (const fn of [...timers.values()]) fn();
+      timers.clear();
+      assert.equal(sheet.hidden, true);
+      assert.equal(sheet.classList.contains("is-closing"), false);
+      assert.equal(sheet.children.length, 0);
+
+      // 2. Remove seat confirmation: close sheet, click "Remove declaration" before 190ms hide completes.
+      await ctrl.openRemoveSeatSheet("dev", "default");
+      const rmBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn")[0];
+      assert.ok(rmBtn !== undefined, "Remove declaration button should be rendered");
+
+      ctrl.closeSeatFormSheet();
+      assert.equal(sheet.hidden, false, "remove sheet stays mounted while folding closed");
+      assert.equal(sheet.classList.contains("is-closing"), true);
+
+      rmBtn.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(
+        calls.filter((c) => c.op === "seat.remove" && c.params["check"] !== true).length,
+        0,
+        "no seat.remove write may go out after the sheet is closed",
+      );
+
+      for (const fn of [...timers.values()]) fn();
+      timers.clear();
+      assert.equal(sheet.hidden, true);
+      assert.equal(sheet.classList.contains("is-closing"), false);
+      assert.equal(sheet.children.length, 0);
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
   describe("0057 seat name, description, and Change session (#736)", () => {
     it("matches protocol describeProblem validation without regex v flags and pairs @seat everywhere", () => {
       const samples: Array<["title" | "about", string]> = [
@@ -15170,6 +15817,20 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             objects: new Map<string, Record<string, unknown>>([
               ["frontend", frontendObj],
               ["remote-worker", remoteObj],
+              // Another person's, as the local process gives it (#1100): no computer named.
+              [
+                "alice-desk",
+                {
+                  seat: "alice-desk",
+                  state: "stopped",
+                  host: null,
+                  instance: "1.1",
+                  title: null,
+                  about: null,
+                  device_name: null,
+                  remote_reason: null,
+                },
+              ],
               [
                 "lead",
                 {
@@ -15332,9 +15993,44 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           0,
         );
 
+        // Another person's: nothing that changes it, and not said to be on this computer (#1100)
+        const offered = () =>
+          ["drawer-actions", "drawer-describe-sec"]
+            .flatMap((id) => dom.findAll(dom.el(id), (n) => n.type === "button"))
+            .map((n) => n.children.at(-1)?.textContent ?? n.textContent);
+        for (const [state, remote_reason] of [
+          ["stopped", null],
+          ["working", null],
+          ["failed", null],
+          ["unknown", "holder_offline"],
+        ] as const) {
+          const { objects } = page["status"] as { objects: Map<string, Record<string, unknown>> };
+          objects.set("alice-desk", { ...objects.get("alice-desk"), state, remote_reason });
+          drawerCtrl.openSeatDrawer("alice-desk");
+          assert.deepEqual(offered(), [], state);
+          assert.equal(
+            dom.el("drawer-seat-sub").textContent,
+            "solo-desk · unknown host · another computer",
+          );
+        }
+        assert.ok(
+          dom
+            .findAll(dom.el("drawer-describe-sec"), () => true)
+            .some((n) => n.textContent.includes("This seat is on another computer. Change")),
+        );
+
         // 2. Local seat shows "written by session" attribution, edits via seat.describe, and offers Change session
         drawerCtrl.openSeatDrawer("frontend");
         assert.equal(dom.el("drawer-seat-name").textContent, '"UI Workbench" (@frontend)');
+        // As the local process gives one of this computer: with neither of the two.
+        const { device_name: _, ...own } = frontendObj;
+        const objects = (page["status"] as { objects: Map<string, Record<string, unknown>> })
+          .objects;
+        for (const o of [own, frontendObj]) {
+          objects.set("frontend", o);
+          drawerCtrl.openSeatDrawer("frontend");
+          assert.deepEqual(offered(), ["Enter", "Start", "Stop", "Change session", "Edit"]);
+        }
         const initDescText = dom
           .findAll(dom.el("drawer-describe-sec"), () => true)
           .map((n) => n.textContent)

@@ -54,6 +54,7 @@ import {
   hostIconName,
   iconEl,
 } from "./icons.js";
+import { ANOTHER_COMPUTER, isElsewhereUnnamed } from "./not-delivered.js";
 import { quoted, visible } from "./text.js";
 import {
   accountQuotaPools,
@@ -2736,7 +2737,11 @@ export function renderTerritoryCanvas(ctx) {
           : typeof n.obj["host"] === "string" && n.obj["host"] !== ""
             ? n.obj["host"]
             : "unknown host";
-        const devTxt = n.isBlackbox ? "device hidden (§6.2)" : (n.device ?? ctx.localDevice);
+        const devTxt = n.isBlackbox
+          ? "device hidden (§6.2)"
+          : isElsewhereUnnamed(n.obj)
+            ? ANOTHER_COMPUTER
+            : (n.device ?? ctx.localDevice);
         const headLabel = !n.isBlackbox
           ? formatSeatHeading(n.obj, n.name, ctx.localDevice)
           : `@${n.name}`;

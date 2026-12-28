@@ -3014,6 +3014,165 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders New seat in Drafting-Line style with full-width directory combobox and custom porcelain selects", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null',
+      );
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cwd-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+
+      const layout = await cdp.eval<{
+        sectionTitles: string[];
+        chipCount: number;
+        visibleNativeSelects: number;
+        pickerBtnCount: number;
+      }>(`(() => {
+        const sheet = document.getElementById("seat-form-sheet");
+        return {
+          sectionTitles: Array.from(sheet.querySelectorAll(".sf-sec-title")).map((e) => (e.textContent ?? "").trim()),
+          chipCount: sheet.querySelectorAll(".sf-chip, .sf-dir-chips").length,
+          visibleNativeSelects: Array.from(sheet.querySelectorAll("select")).filter((s) => !s.classList.contains("sr-only-sel")).length,
+          pickerBtnCount: sheet.querySelectorAll(".sf-select-btn").length,
+        };
+      })()`);
+      assert.deepEqual(layout.sectionTitles, ["IDENTITY", "RUNTIME", "POLICY"]);
+      assert.equal(layout.chipCount, 0, "must not render sprawling inline directory chips");
+      assert.equal(
+        layout.visibleNativeSelects,
+        0,
+        "must not render visible OS native <select> elements",
+      );
+      assert.equal(
+        layout.pickerBtnCount,
+        4,
+        "Host, Account, When it runs, and Permission mode use custom pickers",
+      );
+      await cdp.screenshot("seat-form-drafting");
+
+      // Open Working directory combobox dropdown: matches full combo width and stays unclipped on document.body.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const ddCheck = await cdp.eval<{
+        inBody: boolean;
+        optionCount: number;
+        widthDiff: number;
+        inViewport: boolean;
+      }>(`(() => {
+        const dd = document.querySelector('.sf-dropdown[data-sf-dropdown="sf-cwd"]');
+        const combo = document.getElementById("sf-cwd").closest(".sf-combo");
+        const dr = dd.getBoundingClientRect();
+        const cr = combo.getBoundingClientRect();
+        return {
+          inBody: dd.parentElement === document.body,
+          optionCount: dd.querySelectorAll(".sf-dd-item").length,
+          widthDiff: Math.abs(dr.width - cr.width),
+          inViewport: dr.left >= 0 && dr.right <= window.innerWidth && dr.bottom <= window.innerHeight,
+        };
+      })()`);
+      assert.equal(ddCheck.inBody, true);
+      assert.ok(
+        ddCheck.optionCount >= 1,
+        `expected saved directories in dropdown: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.ok(
+        ddCheck.widthDiff <= 4,
+        `dropdown width should match combobox width: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.equal(ddCheck.inViewport, true);
+      await cdp.screenshot("seat-form-cwd-dropdown");
+
+      // Escape closes ONLY the open dropdown and keeps New seat open underneath.
+      await cdp.eval(
+        'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))',
+      );
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<boolean>('!document.getElementById("seat-form-sheet").hidden'),
+        true,
+        "first Escape must close only the dropdown, keeping New seat open",
+      );
+
+      // Reopen directory dropdown: typing a prefix while open highlights nothing and Enter keeps the typed text.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const fullSavedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      const typedPrefix = fullSavedDir.length > 2 ? fullSavedDir.slice(0, -2) : fullSavedDir;
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.focus();
+        inp.value = ${JSON.stringify(typedPrefix)};
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".sf-dropdown .sf-dd-item.is-hi").length',
+        ),
+        0,
+        "typing in combobox while open must highlight no row",
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("sf-cwd").value'),
+        typedPrefix,
+        "Enter without arrow/pointer highlight must keep typed text",
+      );
+
+      // Reopen directory dropdown and pick the first item.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const pickedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      await cdp.click(".sf-dropdown .sf-dd-item");
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(await cdp.eval<string>('document.getElementById("sf-cwd").value'), pickedDir);
+
+      // Open When it runs custom picker and choose manual.
+      await cdp.clickReal("#sf-run-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      await cdp.screenshot("seat-form-run-dropdown");
+      await cdp.click('.sf-dropdown[data-sf-dropdown="sf-run"] .sf-dd-item[data-value="manual"]');
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      const runState = await cdp.eval<{ selectVal: string; btnText: string }>(`({
+        selectVal: document.getElementById("sf-run").value,
+        btnText: (document.getElementById("sf-run-btn").textContent ?? "").trim(),
+      })`);
+      assert.equal(runState.selectVal, "manual");
+      assert.ok(
+        runState.btnText.includes("manual"),
+        `expected manual label in ${runState.btnText}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows visible hover tooltips on top and bottom icon buttons and dismisses Needs you / For you on outside clicks and Escape", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
@@ -3167,6 +3326,193 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.clickReal("#notify-toggle-btn");
       await cdp.waitFor(
         '!document.getElementById("notify-popover").hidden && document.querySelector("#triage-dock .triage-stack") === null',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("plays center-outward unfold and fold animations on For you, New seat, command palette, and popovers", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null && !document.getElementById("for-you-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // Record real Chromium transitionstart / animationstart events across all target surfaces.
+      await cdp.eval(`(() => {
+        window.__motionLog = [];
+        document.addEventListener("animationstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "anim",
+            id: el.id || el.className.split(" ")[0] || "",
+            name: e.animationName,
+          });
+        }, true);
+        document.addEventListener("transitionstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "trans",
+            id: el.id || el.className.split(" ")[0] || "",
+            prop: e.propertyName,
+          });
+        }, true);
+      })()`);
+
+      // 1. For you / Needs you unfolds horizontally from top-center and folds closed on outside click.
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.waitFor(
+        '(() => { const s = document.querySelector("#triage-dock .triage-stack"); return s !== null && s.getAnimations().every((a) => a.playState !== "running"); })()',
+      );
+      const triageCheck = await cdp.eval<{
+        hasReveal: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.querySelector("#triage-dock .triage-stack");
+        const cs = getComputedStyle(s);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackReveal"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        triageCheck.hasReveal,
+        true,
+        `Expected stackReveal animation: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(
+        triageCheck.originCentered,
+        true,
+        `Expected centered transform-origin on .triage-stack: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(triageCheck.opacity, "1");
+
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const triageClosed = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackCollapse")',
+      );
+      assert.equal(triageClosed, true, "Expected stackCollapse close animation on .triage-stack");
+
+      // 2. New seat sheet runs real CSS transitions on open (proving layout flush before rAF works) and on close.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cancel-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const seatFormOpen = await cdp.eval<{
+        hadTransform: boolean;
+        hadOpacity: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.getElementById("seat-form-sheet");
+        const cs = getComputedStyle(s);
+        const [ox, oy] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+          hadOpacity: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "opacity"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2 && Math.abs(oy - r.height / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        seatFormOpen.hadTransform,
+        true,
+        `Expected real transform transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.hadOpacity,
+        true,
+        `Expected real opacity transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.originCentered,
+        true,
+        `Expected centered transform-origin on New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(seatFormOpen.opacity, "1");
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#sf-cancel-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      const seatFormClose = await cdp.eval<{ hadTransform: boolean; childCount: number }>(`({
+        hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+        childCount: document.getElementById("seat-form-sheet").children.length,
+      })`);
+      assert.equal(
+        seatFormClose.hadTransform,
+        true,
+        `Expected smooth reverse transform transition closing New seat: ${JSON.stringify(seatFormClose)}`,
+      );
+      assert.equal(
+        seatFormClose.childCount,
+        0,
+        "Expected New seat DOM to clear after close transition finishes",
+      );
+
+      // 3. Command palette and History popover run real center-outward open animations.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const palOpen = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "trans" && m.id === "cmd-palette" && m.prop === "transform")',
+      );
+      assert.equal(palOpen, true, "Expected real transform transition opening command palette");
+      await cdp.clickReal("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#history-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("history-popover").hidden && window.__motionLog.some((m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("history-popover").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const histOpen = await cdp.eval<{ hasReveal: boolean; originCentered: boolean }>(`(() => {
+        const p = document.getElementById("history-popover");
+        const cs = getComputedStyle(p);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = p.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some(
+            (m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal",
+          ),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+        };
+      })()`);
+      assert.equal(histOpen.hasReveal, true, "Expected popReveal animation on history popover");
+      assert.equal(
+        histOpen.originCentered,
+        true,
+        `Expected centered transform-origin on history popover: ${JSON.stringify(histOpen)}`,
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
@@ -4319,7 +4665,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.clickReal('#territory-graph [data-seat="alpha"]');
       await cdp.waitFor(
-        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+        '(() => { const d = document.getElementById("seat-drawer"); return d !== null && !d.hidden && d.classList.contains("is-open") && d.getAnimations().every((a) => a.playState !== "running") && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha"); })()',
       );
       const restored = await cdp.eval<{
         noTxClass: boolean;
@@ -6657,6 +7003,139 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.match(historyText, /alice-studio/);
       assert.match(historyText, /Put away /);
       assert.match(historyText, /Shown /);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if a button's tooltip returns when moving the pointer inside it while its menu or panel
+  // is open (covering the first menu item), or fails to return once that menu or panel closes (#1094).
+  it("keeps tooltips hidden while a button's menu or panel is open across line menu, popovers, For you, and Threads (#1094)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+
+      const sweepButtonPoints = async (selector: string) => {
+        const pts = await cdp.eval<{ x: number; y: number }[]>(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return [];
+          const r = el.getBoundingClientRect();
+          const y = r.top + r.height / 2;
+          return [
+            { x: r.left + Math.min(6, r.width * 0.15), y },
+            { x: r.left + r.width * 0.5, y },
+            { x: r.right - Math.min(6, r.width * 0.15), y },
+          ];
+        })()`);
+        assert.ok(pts.length === 3, `expected visible button bounds for ${selector}`);
+        for (const p of pts) {
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+        }
+      };
+
+      // 1. Line menu (`#line-picker-btn`): hover shows tooltip -> open menu hides it -> moving pointer inside button keeps it hidden -> closing restores tooltip
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      await cdp.clickReal("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "true"',
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+        true,
+        "opening the line menu must hide its tooltip immediately",
+      );
+
+      // Move pointer across dot, label, and chevron inside #line-picker-btn while #ui-menu is open
+      await sweepButtonPoints("#line-picker-btn");
+      await new Promise((r) => setTimeout(r, 120));
+      const menuOpenAudit = await cdp.eval<{
+        tipHidden: boolean;
+        nativeTitle: string | null;
+        firstItemClickable: boolean;
+      }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        const btn = document.getElementById("line-picker-btn");
+        const first = document.querySelector("#ui-menu .ui-menu-item");
+        const fr = first ? first.getBoundingClientRect() : null;
+        const hit = fr ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) : null;
+        return {
+          tipHidden: Boolean(tip?.hidden),
+          nativeTitle: btn?.getAttribute("title") ?? null,
+          firstItemClickable: first !== null && hit !== null && first.contains(hit),
+        };
+      })()`);
+      assert.equal(
+        menuOpenAudit.tipHidden,
+        true,
+        "moving pointer inside #line-picker-btn must not re-show #ui-tooltip over #ui-menu",
+      );
+      assert.equal(
+        menuOpenAudit.nativeTitle,
+        null,
+        "native title attribute must stay suppressed while pointer rests on expanded button",
+      );
+      assert.equal(
+        menuOpenAudit.firstItemClickable,
+        true,
+        "first item of #ui-menu must remain unobstructed",
+      );
+
+      // Close #ui-menu via Escape, move away and back -> tooltip works again
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "false"',
+      );
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      // 2. Other buttons that open popovers / panels / drawers: #history-toggle-btn, #for-you-pill, #board-threads-btn
+      for (const spec of [
+        {
+          btn: "#history-toggle-btn",
+          openCond: '!document.getElementById("history-popover").hidden',
+          closeCond: 'document.getElementById("history-popover").hidden',
+        },
+        {
+          btn: "#for-you-pill",
+          openCond: 'document.querySelector("#triage-dock .triage-stack") !== null',
+          closeCond: 'document.querySelector("#triage-dock .triage-stack") === null',
+        },
+        {
+          btn: "#board-threads-btn",
+          openCond: '!document.getElementById("board-threads-drawer").hidden',
+          closeCond: 'document.getElementById("board-threads-drawer").hidden',
+        },
+      ]) {
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.openCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "true"`,
+        );
+        await sweepButtonPoints(spec.btn);
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+          true,
+          `tooltip must stay hidden while ${spec.btn} panel is open`,
+        );
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.closeCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "false"`,
+        );
+      }
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
