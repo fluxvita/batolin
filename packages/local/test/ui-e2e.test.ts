@@ -2875,6 +2875,83 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("shows visible hover tooltips on top and bottom icon buttons", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("status")?.classList.contains("on")');
+
+      // 1. Hover topbar icon button (`#quiet-toggle-btn`) and move onto its child `<svg>`:
+      //    `#ui-tooltip` becomes genuinely opaque (`opacity > 0.9`, `.is-visible`) and stays visible.
+      const quietPts = await cdp.eval<{
+        edge: { x: number; y: number };
+        center: { x: number; y: number };
+      }>(`(() => {
+        const btn = document.getElementById("quiet-toggle-btn");
+        const r = btn.getBoundingClientRect();
+        return {
+          edge: { x: r.left + 2, y: r.top + r.height / 2 },
+          center: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.edge });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...quietPts.center });
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && document.getElementById("ui-tooltip").classList.contains("is-visible") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const topTip = await cdp.eval<{ text: string; above: boolean }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        return { text: tip.textContent ?? "", above: tip.classList.contains("is-above") };
+      })()`);
+      assert.equal(topTip.text, "Quiet mode (P0 alerts only)");
+      assert.equal(topTip.above, false);
+
+      // 2. Hover canvas zoom button (`#zoom-fit-btn`) and bottom-edge timeline toggle (`#tl-toggle-size`):
+      //    bottom-edge control flips above (`.is-above`) within viewport bounds.
+      const zoomPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const btn = document.getElementById("zoom-fit-btn");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: zoomPt.x, y: zoomPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Fit to viewport (F)" && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+
+      const tlPt = await cdp.eval<{ x: number; y: number; top: number }>(`(() => {
+        const btn = document.getElementById("tl-toggle-size");
+        const r = btn.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, top: r.top };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: tlPt.x, y: tlPt.y });
+      await cdp.waitFor(
+        '(document.getElementById("ui-tooltip").textContent ?? "") === "Expand timeline" && document.getElementById("ui-tooltip").classList.contains("is-above") && parseFloat(getComputedStyle(document.getElementById("ui-tooltip")).opacity) > 0.9',
+      );
+      const bottomTip = await cdp.eval<{ bottom: number; right: number; vw: number }>(`(() => {
+        const r = document.getElementById("ui-tooltip").getBoundingClientRect();
+        return { bottom: r.bottom, right: r.right, vw: window.innerWidth };
+      })()`);
+      assert.ok(
+        bottomTip.bottom <= tlPt.top,
+        `expected bottom-edge tooltip above button (${bottomTip.bottom} <= ${tlPt.top})`,
+      );
+      assert.ok(bottomTip.right <= bottomTip.vw, "tooltip must stay within right viewport edge");
+
+      // Move pointer onto blank canvas: hides tooltip and restores `title` attribute.
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await cdp.waitFor('document.getElementById("ui-tooltip").hidden');
+      assert.equal(
+        await cdp.eval<string>(
+          'document.getElementById("tl-toggle-size")?.getAttribute("title") ?? ""',
+        ),
+        "Expand timeline",
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
   it("line menu and avatar customizer open visibly, close first on Escape, and clear with palette", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
