@@ -184,35 +184,36 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
 
   // Fails if a page that reads slowly loses entries as it opens the longest there is: told `lost`,
   // it would open it again, and lose them again.
-  it("line breaks, 200 long replies, a slow reader: none lost, the latest whole", async (t) => {
-    const s = await serve(t);
-    const a = await s.adapter();
-    ok(await a.conn.request("adapter.claim", CLAIM));
-    const op = await s.open();
-    ok(await op.request("status.follow"));
-    const f = await follow(op, { seat: "dev", tail: 200, line_breaks: true });
-    const { tid } = (await a.event("transcript.open")) ?? {};
-    // The worst there is: every byte of it takes two on the way.
-    const reply = (i: number) =>
-      finish({ at: null, kind: "assistant", text: `${i}\n${'"\n'.repeat(10_000)}` }, true);
-    const parts = batches(withinTail(Array.from({ length: 200 }, (_, i) => reply(i))));
-    op.socket.pause();
-    for (const [i, entries] of parts.entries()) {
-      const synced = i === parts.length - 1;
-      ok(await a.conn.request("adapter.transcript", { tid, entries, synced }));
-    }
-    op.socket.resume();
-    assert.notEqual(await f.event("synced"), null);
-    assert.equal(await f.event("lost", 50), null);
-    const texts: string[] = [];
-    for (let i = 0; i < 200; i++) {
-      const { entry } = (await f.event("entry")) as { entry: { text: string } };
-      texts.push(entry.text);
-    }
-    assert.ok(texts.every((x, i) => x.startsWith(`${i}\n`)));
-    assert.equal(texts.at(-1), reply(199).text);
-    assert.ok(JSON.stringify(texts[0]).length <= 2048 + 2, "and an older one cut");
-  });
+  for (const kind of ["assistant", "tool_result"] as const)
+    it(`line breaks, 200 long entries (${kind}), a slow reader: none lost, the latest whole`, async (t) => {
+      const s = await serve(t);
+      const a = await s.adapter();
+      ok(await a.conn.request("adapter.claim", CLAIM));
+      const op = await s.open();
+      ok(await op.request("status.follow"));
+      const f = await follow(op, { seat: "dev", tail: 200, line_breaks: true });
+      const { tid } = (await a.event("transcript.open")) ?? {};
+      // The worst there is: every byte of it takes two on the way.
+      const reply = (i: number) =>
+        finish({ at: null, kind, text: `${i}\n${'"\n'.repeat(10_000)}` }, true);
+      const parts = batches(withinTail(Array.from({ length: 200 }, (_, i) => reply(i))));
+      op.socket.pause();
+      for (const [i, entries] of parts.entries()) {
+        const synced = i === parts.length - 1;
+        ok(await a.conn.request("adapter.transcript", { tid, entries, synced }));
+      }
+      op.socket.resume();
+      assert.notEqual(await f.event("synced"), null);
+      assert.equal(await f.event("lost", 50), null);
+      const texts: string[] = [];
+      for (let i = 0; i < 200; i++) {
+        const { entry } = (await f.event("entry")) as { entry: { text: string } };
+        texts.push(entry.text);
+      }
+      assert.ok(texts.every((x, i) => x.startsWith(`${i}\n`)));
+      assert.equal(texts.at(-1), reply(199).text);
+      assert.ok(JSON.stringify(texts[0]).length <= 2048 + 2, "and an older one cut");
+    });
 
   // Fails if a seat with no instance, one whose host's adapter does not read records, a caller
   // that is not an operator, or a tail out of range is not refused with its code.
