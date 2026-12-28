@@ -635,7 +635,9 @@ test("the hook's entry point is silent and exits 0, with or without a local proc
   const none = await hookStep("no local process", env, input);
   assert.deepEqual(none, { code: 0, stdout: "", stderr: "" });
   assert.equal(sb.localPidOrNull(), null, "the hook did not start a local process");
-  await step("the local process starts", sb.hello(), { late: () => logOf(sb.home) });
+  // Longer than the command line waits for it (client.ts START_WAIT).
+  const start = { limitMs: 22_000, late: () => logOf(sb.home) };
+  await step("the local process starts", sb.hello(), start);
   const session = { ...env, BATOLIN: "1", BATOLIN_CREDENTIAL: "c" };
   const refused = await hookStep("a session's, refused", session, input);
   assert.deepEqual(refused, { code: 0, stdout: "", stderr: "" });
