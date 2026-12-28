@@ -9,7 +9,7 @@ import { readSecretCode } from "../../src/hub/lan/secret-code.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { code, result, rig } from "./lan-rig.ts";
 
-// Invitations on a LAN hub (5.11 "邀请", decision 0053): the administrator, julian, owns the line
+// Invitations on a LAN hub (5.11 "邀请", decision 0053): the administrator, joseph, owns the line
 // team and invites maria, who has a device of her own.
 
 const WEEK_S = 7 * 24 * 3600;
@@ -90,13 +90,13 @@ describe("an invitation on a LAN hub", () => {
     assert.equal(more.length, 0);
     assert.deepEqual(
       [told?.["event"], told?.["line"], told?.["account"], told?.["prefix"]],
-      ["invite.waiting", "team", "lan:julian", "maria-"],
+      ["invite.waiting", "team", "lan:joseph", "maria-"],
     );
     const { sent, received } = await h.list();
     assert.deepEqual([sent, received.length], [[], 1]);
     assert.deepEqual(
       [received[0]?.["line"], received[0]?.["inviter"], received[0]?.["prefix"]],
-      ["team", "lan:julian", "maria-"],
+      ["team", "lan:joseph", "maria-"],
     );
     const own = await h.list(h.admin);
     assert.deepEqual(
@@ -115,7 +115,7 @@ describe("an invitation on a LAN hub", () => {
       [{ bind: null }, "bad_request"],
       [{ bind: "github:maria" }, "bad_request"],
       [{ bind: "lan:nobody" }, "not_found"],
-      [{ bind: "lan:julian" }, "not_allowed"],
+      [{ bind: "lan:joseph" }, "not_allowed"],
       [{ open: ["dev"] }, "bad_request"],
       [{ wake: true }, "bad_request"],
       [{ has_device: true }, "bad_request"],
@@ -136,7 +136,7 @@ describe("an invitation on a LAN hub", () => {
     await h.invited();
     const asked = await h.accept();
     const params = await h.content(asked, h.maria);
-    assert.deepEqual(params["inviter"], { user: "lan:julian", name: "julian" });
+    assert.deepEqual(params["inviter"], { user: "lan:joseph", name: "joseph" });
     assert.deepEqual(params["joining"], { device: h.r.members.other.device.id, name: "other" });
     assert.equal(params["prefix"], "maria-");
     // Hers to confirm, nobody else's.
@@ -146,7 +146,7 @@ describe("an invitation on a LAN hub", () => {
     assert.deepEqual(h.collaborators(), [{ line: "team", prefix: "maria-" }]);
     assert.deepEqual(h.takesPart(), ["hers", "team"], "besides the lines it was on");
     assert.deepEqual(
-      h.told("julian").map((n) => [n["event"], n["line"], n["account"]]),
+      h.told("joseph").map((n) => [n["event"], n["line"], n["account"]]),
       [["invite.accepted", "team", "lan:maria"]],
     );
     assert.deepEqual((await h.list()).received, []);
@@ -219,12 +219,12 @@ describe("an invitation on a LAN hub", () => {
     assert.equal((await h.content(await revoke()))["user"], "lan:maria");
     result(await h.decide(await revoke()));
     assert.equal(code(await h.accept()), "not_found");
-    assert.deepEqual(h.told("julian"), []);
+    assert.deepEqual(h.told("joseph"), []);
     await h.invited();
     assert.deepEqual(result(await h.maria.ask("invite.decline", { line: "team" })), {});
     assert.equal(code(await h.maria.ask("invite.decline", { line: "team" })), "not_found");
     assert.deepEqual(
-      h.told("julian").map((n) => [n["event"], n["account"]]),
+      h.told("joseph").map((n) => [n["event"], n["account"]]),
       [["invite.declined", "lan:maria"]],
     );
   });
@@ -311,10 +311,10 @@ describe("an invitation on a LAN hub", () => {
     await h.invited({ line: "other" });
     const later = Date.now() + 3601_000;
     sweepInvites(h.db, Date.now());
-    assert.deepEqual(h.told("julian"), []);
+    assert.deepEqual(h.told("joseph"), []);
     for (let i = 0; i < 2; i++) sweepInvites(h.db, later);
     assert.deepEqual(
-      h.told("julian").map((n) => [n["event"], n["line"]]),
+      h.told("joseph").map((n) => [n["event"], n["line"]]),
       [["invite.expired", "team"]],
     );
     assert.deepEqual(
@@ -383,7 +383,7 @@ describe("an invitation on a LAN hub", () => {
 });
 
 describe("a person off a line: who is told (5.10, #984)", () => {
-  /** maria, on julian's line team, is off it: asked for by `by`. What each account was told of it. */
+  /** maria, on joseph's line team, is off it: asked for by `by`. What each account was told of it. */
   const off = async (t: TestContext, by: "admin" | "other") => {
     const h = await hub(t);
     await h.line();
@@ -415,7 +415,7 @@ describe("a person off a line: who is told (5.10, #984)", () => {
     assert.deepEqual(told, [
       {
         ...{ to: "maria", event: "collaborator.removed", line: "team", version },
-        ...{ account: "lan:julian", self: false, devices: [device], asked_on: null },
+        ...{ account: "lan:joseph", self: false, devices: [device], asked_on: null },
       },
     ]);
   });
@@ -425,10 +425,10 @@ describe("a person off a line: who is told (5.10, #984)", () => {
   it("left by herself: the owner is told, and her other computers", async (t) => {
     const { told, version, device } = await off(t, "other");
     assert.deepEqual(told, [
-      { to: "julian", event: "collaborator.left", line: "team", account: "lan:maria" },
+      { to: "joseph", event: "collaborator.left", line: "team", account: "lan:maria" },
       {
         ...{ to: "maria", event: "collaborator.removed", line: "team", version },
-        ...{ account: "lan:julian", self: true, devices: [device], asked_on: device },
+        ...{ account: "lan:joseph", self: true, devices: [device], asked_on: device },
       },
     ]);
   });

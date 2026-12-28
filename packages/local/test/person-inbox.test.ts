@@ -239,11 +239,11 @@ describe("whose they are (0055)", () => {
     const lines = r.w.store.cloudLines;
     await r.say("here only");
     lines.claim("net-1", "D1", "https://192.0.2.1:7443");
-    lines.setSelfUser("lan:julian");
-    const q = r.kept("person.lan_3ajulian", "julian's?", "question");
-    assert.deepEqual(await r.bodies(), ["julian's?", "here only"]);
+    lines.setSelfUser("lan:joseph");
+    const q = r.kept("person.lan_3ajoseph", "joseph's?", "question");
+    assert.deepEqual(await r.bodies(), ["joseph's?", "here only"]);
     lines.clear();
-    assert.deepEqual(await r.bodies(), ["julian's?", "here only"], "left the hub");
+    assert.deepEqual(await r.bodies(), ["joseph's?", "here only"], "left the hub");
     assert.deepEqual(await r.forYou(), { unread: 2, questions: 1 });
     lines.claim("net-1", "D2", "https://192.0.2.1:7443");
     assert.deepEqual(await r.bodies(), ["here only"], "not said yet whose it is");
@@ -252,11 +252,11 @@ describe("whose they are (0055)", () => {
     assert.deepEqual(await r.bodies(), ["maria's", "here only"], "another account");
     assert.equal(code(await r.mark([q], "read")), "not_found");
     lines.claim("net-2", "D3", "https://192.0.2.2:7443");
-    lines.setSelfUser("lan:julian");
-    assert.deepEqual(await r.bodies(), ["here only"], "another hub's julian");
+    lines.setSelfUser("lan:joseph");
+    assert.deepEqual(await r.bodies(), ["here only"], "another hub's joseph");
     lines.claim("net-1", "D4", "https://192.0.2.1:7443");
-    lines.setSelfUser("lan:julian");
-    assert.deepEqual(await r.bodies(), ["julian's?", "here only"], "back");
+    lines.setSelfUser("lan:joseph");
+    assert.deepEqual(await r.bodies(), ["joseph's?", "here only"], "back");
   });
 
   // Fails if messages kept while the hub was known by its address go when it is by its network.
@@ -265,8 +265,8 @@ describe("whose they are (0055)", () => {
     const lines = r.w.store.cloudLines;
     const at = "https://192.0.2.1:7443";
     lines.claim(at, "D1");
-    lines.setSelfUser("lan:julian");
-    r.kept("person.lan_3ajulian", "before");
+    lines.setSelfUser("lan:joseph");
+    r.kept("person.lan_3ajoseph", "before");
     lines.claim("net-1", "D1", at);
     assert.deepEqual(await r.bodies(), ["before"]);
   });
@@ -309,7 +309,7 @@ describe("whose they are (0055)", () => {
        VALUES (?, 'team', '2026-01-01T00:00:00Z', ?, ?, 'dev', 'session', 'turn', '[]', ?, 'question')`,
     );
     put.run(ulid(1), "person.local", "seat", "here");
-    put.run(ulid(2), "person.lan_3ajulian", "seat", "shared");
+    put.run(ulid(2), "person.lan_3ajoseph", "seat", "shared");
     put.run(ulid(3), "seat.dev", "seat", "between seats");
     raw.close();
     chmodSync(path, 0o600);

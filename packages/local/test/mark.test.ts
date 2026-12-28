@@ -58,7 +58,7 @@ describe("a message's mark (0042)", () => {
     const seat = { kind: "seat", name: "orch", instance: "1.1" };
     assert.equal(parseEnvelope({ ...given, from: seat, origin: "session" }).mark, "done");
     const person = {
-      ...{ from: { kind: "person", user: "lan:julian" }, origin: "person", subject: "seat.dev" },
+      ...{ from: { kind: "person", user: "lan:joseph" }, origin: "person", subject: "seat.dev" },
     };
     assert.equal(parseEnvelope({ ...given, ...person }).mark, "done");
     // One that a later version added: the message goes on, without the word.

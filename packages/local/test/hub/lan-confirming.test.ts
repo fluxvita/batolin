@@ -234,7 +234,7 @@ describe("a device's revocation takes its confirm key in the same transaction (5
     const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const j = publicKey.export({ format: "jwk" });
     initNetwork(db, {
-      admin: "julian",
+      admin: "joseph",
       device: { id: "dev-1", name: "box", confirmKey: { kty: "EC", crv: "P-256", x: j.x, y: j.y } },
     });
     const revoked = () =>

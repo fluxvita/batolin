@@ -66,7 +66,7 @@ async function two(t: TestContext) {
           when: /[\s\S]*account (\S+)\. Is it yours\?[^◇]*$/,
           type: (m) => {
             const code = CHECK_CODE.exec(m[0])?.[1];
-            assert.deepEqual([code, m[1]], [shown, "lan:julian"], "as box asked about");
+            assert.deepEqual([code, m[1]], [shown, "lan:joseph"], "as box asked about");
             return "y";
           },
         },
@@ -84,7 +84,7 @@ async function two(t: TestContext) {
       [
         several(1),
         { when: /Go on\?[^◇]*$/, type: "y" },
-        { when: /The administrator's account name: $/, type: "julian" },
+        { when: /The administrator's account name: $/, type: "joseph" },
         pass("New batolin passphrase for this computer"),
         pass("New batolin passphrase for this computer, again"),
         { when: /Which line do your computers share\?\n[^◇]*● .*A new line…[^◇]*$/, type: "" },

@@ -138,7 +138,7 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
         "--lan",
         `127.0.0.1:${port}`,
         "--account",
-        "lan:julian",
+        "lan:joseph",
         "--name",
         "laptop",
         "--passphrase-file",
@@ -176,15 +176,15 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
   it("usage errors (exit 2)", async (t) => {
     const j = joiner(t);
     for (const args of [
-      ["device", "join", "https://cloud.example", "--account", "lan:julian"],
+      ["device", "join", "https://cloud.example", "--account", "lan:joseph"],
       ["device", "join", "https://cloud.example", "--rejoin"],
-      ["device", "join", "--lan", "--account", "lan:julian"],
-      ["device", "join", "--lan", "127.0.0.1", "--pair", "x", "--account", "lan:julian"],
-      ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--account", "lan:julian"],
+      ["device", "join", "--lan", "--account", "lan:joseph"],
+      ["device", "join", "--lan", "127.0.0.1", "--pair", "x", "--account", "lan:joseph"],
+      ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--account", "lan:joseph"],
       ["device", "join", "--lan", "127.0.0.1", "--rejoin", "--name", "x"],
-      ["device", "join", "--lan", "127.0.0.1", "--account", "julian"],
+      ["device", "join", "--lan", "127.0.0.1", "--account", "joseph"],
       ["device", "join", "--lan", "127.0.0.1", "--passphrase-file", j.passFile],
-      ["device", "join", "--lan", "https://127.0.0.1", "--account", "lan:julian"],
+      ["device", "join", "--lan", "https://127.0.0.1", "--account", "lan:joseph"],
     ]) {
       const r = await cli(args, j.env);
       assert.equal(r.code, EXIT.usage, `${args.join(" ")}: ${r.stderr}`);
@@ -197,7 +197,7 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
   it("the confirm key: made and taken away again; one there unlocked, never removed", async (t) => {
     const j = joiner(t);
     // Nothing listens there: the join ends before any approval.
-    const nowhere = ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:julian"];
+    const nowhere = ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:joseph"];
     const made = await cli([...nowhere, "--passphrase-file", j.passFile], j.env);
     assert.equal(made.code, EXIT.error, made.stderr);
     assert.ok(!existsSync(join(j.sb.home, CONFIRM_KEY_FILE)), "the one made here is gone");
@@ -293,7 +293,7 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
 });
 
 /** The command's arguments for a join to the rig's hub. */
-const joinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string, account = "lan:julian") => [
+const joinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string, account = "lan:joseph") => [
   "device",
   "join",
   "--lan",
@@ -332,7 +332,7 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
         "--lan",
         "127.0.0.1",
         "--account",
-        "lan:julian",
+        "lan:joseph",
         "--passphrase-file",
         j.passFile,
       ],
@@ -359,14 +359,14 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     const port = new URL(r.origin).port;
     // No passphrase file: a passphrase asked out of a terminal would be a usage error.
     const already = await cli(
-      ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:julian", "--timeout", "1"],
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--account", "lan:joseph", "--timeout", "1"],
       j.env,
     );
     assert.notEqual(already.code, EXIT.usage, already.stderr);
     assert.match(already.stderr, /joined .* already/);
     assert.equal(keyOf(j.sb.home), null, "no key made");
     const elsewhere = await cli(
-      ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:julian"],
+      ["device", "join", "--lan", "127.0.0.1:9", "--account", "lan:joseph"],
       j.env,
     );
     assert.equal(elsewhere.code, EXIT.error);
@@ -538,7 +538,7 @@ describe("batolin device join --lan interrupted once approved (5.11)", () => {
       .run(ctx, {
         values: {
           lan: true,
-          account: "lan:julian",
+          account: "lan:joseph",
           name: "laptop",
           "passphrase-file": j.passFile,
         } as never,
@@ -734,7 +734,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
   });
 
   // Fails if batolin device rejoin does not mark a device of the account by its name (submitted
-  // through cloud.propose, shown, confirmed with this device's confirm key), or, julian being the
+  // through cloud.propose, shown, confirmed with this device's confirm key), or, joseph being the
   // administrator, another account's device by its id, the page naming that account. (Anyone
   // else marking another account's device is refused on the hub: hub/lan-rejoin.test.ts.)
   it("batolin device rejoin: by name; the administrator, by id, for maria", async (t) => {
@@ -752,7 +752,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     >;
     assert.equal(said["state"], "marked");
     assert.equal(marked(r.members.spare.device.id), true);
-    assert.match(ok.stderr, /mark a device of lan:julian.*\n {2}device name:\n {2}│ "spare"/);
+    assert.match(ok.stderr, /mark a device of lan:joseph.*\n {2}device name:\n {2}│ "spare"/);
     const theirs = await cli(
       // --id=<id>: a device id is base64url and may start with "-" (as the usage writes it).
       ["device", "rejoin", `--id=${r.members.other.device.id}`, "--passphrase-file", j.passFile],
@@ -789,7 +789,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     assert.equal(said["state"], "awaiting_target");
     assert.match(
       done.stderr,
-      /hand this LAN hub over to a device of lan:julian.*\n {2}device name:\n {2}│ "spare"/,
+      /hand this LAN hub over to a device of lan:joseph.*\n {2}device name:\n {2}│ "spare"/,
     );
     assert.equal(staged(), 1);
     const id = said["proposal_id"] as string;
@@ -884,7 +884,7 @@ describe("batolin device join --lan without an address (5.11 发现)", () => {
       .run(ctx, {
         values: {
           lan: true,
-          account: "lan:julian",
+          account: "lan:joseph",
           name: "laptop",
           "passphrase-file": j.passFile,
           timeout: "0",

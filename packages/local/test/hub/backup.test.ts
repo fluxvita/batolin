@@ -65,7 +65,7 @@ describe("a hub's backup", () => {
     const before = readdirSync(dir).sort();
     const text = makeBackup(dir, PASS, null, new Date("2026-01-02T03:04:05Z"));
     assert.deepEqual(readdirSync(dir).sort(), before, "no file made on the way");
-    for (const word of ["julian", "maria", NETWORK, "PRIVATE KEY"]) {
+    for (const word of ["joseph", "maria", NETWORK, "PRIVATE KEY"]) {
       assert.ok(!text.includes(word), word);
     }
     const b = openBackup(text, PASS);
@@ -77,7 +77,7 @@ describe("a hub's backup", () => {
       rowsOf(b, "lan_accounts")
         .map((r) => r["name"])
         .sort(),
-      ["julian", "maria"],
+      ["joseph", "maria"],
     );
     for (const table of ["devices", "confirm_keys"]) {
       const there = onControl(dir, (db) => db.prepare(`SELECT * FROM ${table}`).all());
@@ -99,6 +99,25 @@ describe("a hub's backup", () => {
     assert.equal(rowsOf(b, "rate_counts").length, 0);
     assert.ok(!b.control.includes("only-for-now-"));
   });
+
+  // Fails if a code comes back with a restore, carrying the certificate there was; or if what is left
+  // of one can be read in the backup.
+  for (const table of ["lan_pair_codes", "lan_reset_codes"]) {
+    it(`leaves out the codes given to people: ${table}`, async (t) => {
+      const { dir } = await rig(t);
+      const hash = "hash-of-a-code-".repeat(20);
+      onControl(dir, (db) => {
+        db.prepare(
+          `INSERT INTO ${table} (key_hash, user_id, created, expires, fingerprint)
+           SELECT ?, id, 0, ?, 'f' FROM users LIMIT 1`,
+        ).run(hash, Date.now() + 600_000);
+        assert.equal(db.prepare(`SELECT 1 FROM ${table}`).all().length, 1, "one is open here");
+      });
+      const b = openBackup(makeBackup(dir, PASS, null), PASS);
+      assert.equal(rowsOf(b, table).length, 0);
+      assert.ok(!b.control.includes("hash-of-a-code-"));
+    });
+  }
 
   it("puts every table of control.db in one list or the other", async (t) => {
     const { dir } = await rig(t);

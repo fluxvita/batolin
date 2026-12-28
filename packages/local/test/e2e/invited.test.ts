@@ -8,7 +8,7 @@ import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, seat } from "./steps.ts";
 
 // Another person invited to a line on a LAN hub (5.11 "邀请", decision 0053), every part a process of
-// its own (devices.ts): box is julian's, the hub's computer; laptop is alice's.
+// its own (devices.ts): box is joseph's, the hub's computer; laptop is alice's.
 
 const NEW_PASS = [
   { when: /New batolin passphrase for this computer: $/, type: PASS },
@@ -40,7 +40,7 @@ const shared = async (box: Device) => {
   await box.ok(["line", "init", "team"]);
   await box.ok(["line", "share", "team"], { answers: CONFIRMED });
 };
-/** No seat of julian's there yet: nothing is asked about opening any. */
+/** No seat of joseph's there yet: nothing is asked about opening any. */
 const invited = (box: Device, ...more: string[]) =>
   box.ok(["invite", "create", "team", "--to", "alice", ...more], { answers: MINE });
 
@@ -48,7 +48,7 @@ const invited = (box: Device, ...more: string[]) =>
 const seesIt = (all: Devices, d: Device) =>
   all.wait(`${d.name} sees the invitation`, async () => {
     const { stdout } = await d.ok(["status"]);
-    return /lan:julian invites you to the line team, until .*invite accept team/.test(stdout)
+    return /lan:joseph invites you to the line team, until .*invite accept team/.test(stdout)
       ? true
       : null;
   });
@@ -199,7 +199,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(without.stderr, /"laptop" has a line "team" of its own already, so it does NOT/);
     assert.match(
       without.stdout,
-      /you take part in the line team, but this computer does not yet: .*: batolin device lines add team\. lan:julian then sees them/,
+      /you take part in the line team, but this computer does not yet: .*: batolin device lines add team\. lan:joseph then sees them/,
     );
     assert.match(
       without.stdout,
@@ -278,7 +278,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         : null;
     });
     assert.deepEqual(await linesOf(laptop), ["team"]);
-    await all.wait("julian sees hers, and none of the others", async () => {
+    await all.wait("joseph sees hers, and none of the others", async () => {
       const there = await box.json<{ seat: string }[]>(["status", "team"]);
       const names = there.map((s) => s.seat);
       assert.ok(!names.includes("ops"), names.join());
@@ -356,7 +356,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined)?.[1] ?? "none";
     await seesIt(all, laptop);
     const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
-    assert.match(accepted.stderr, /not at once: lan:julian first asks you which computer is yours/);
+    assert.match(accepted.stderr, /not at once: lan:joseph first asks you which computer is yours/);
     const hers = await all.wait("a seat of hers registered", async () => {
       const r = await laptop.cli(["seat", "register", "team:alice-qa", "--json"]);
       if (r.code !== 0) return null;
@@ -369,7 +369,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         : null;
     });
     await all.wait("she is told that it waits", async () =>
-      /lan:julian still has to confirm which computer is yours/.test(
+      /lan:joseph still has to confirm which computer is yours/.test(
         (await laptop.ok(["status"])).stdout,
       )
         ? true
@@ -487,7 +487,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       assert.notEqual(back.code, 0);
       assert.match(
         back.stderr,
-        /there is no seat dev on line team: this computer takes part in the line of lan:julian no more/,
+        /there is no seat dev on line team: this computer takes part in the line of lan:joseph no more/,
       );
       assert.ok(!(await bodies(box, "dev")).includes("too late, back"));
       const seen = await laptop.json<{ seat: string }[]>(["status", "team"]);
@@ -499,7 +499,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       // Where she left from it was said already; a session is never told.
       const said = async (o = {}) => (await laptop.ok(["status"], o)).stdout;
       const gone =
-        /you take part in the line team of lan:julian no more, since \d{4}-.*line keep team/;
+        /you take part in the line team of lan:joseph no more, since \d{4}-.*line keep team/;
       if (self) assert.doesNotMatch(await said(), gone);
       else await all.wait("status says it", async () => (gone.test(await said()) ? true : null));
       assert.doesNotMatch(await said(hers), gone);
@@ -524,7 +524,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     for (const c of [["status"], ["line", "ls", "--json"], ["status"]]) {
       assert.doesNotMatch((await laptop.ok(c)).stderr, /took you off/);
     }
-    await told(laptop, /lan:julian took you off the line “team”/);
+    await told(laptop, /lan:joseph took you off the line “team”/);
     await off(first, kept);
     assert.match((await laptop.ok(["line", "keep", "team"])).stdout, /team stays/);
     assert.doesNotMatch((await laptop.ok(["status"])).stdout, /no more, since/);
@@ -542,7 +542,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const third = await on();
     const last = await qa();
     const mine = await laptop.cli(["line", "leave", "team"], NOT_NOW);
-    assert.match(mine.stderr, /leave the line "team" of lan:julian, with all your computers\n/);
+    assert.match(mine.stderr, /leave the line "team" of lan:joseph, with all your computers\n/);
     assert.match(mine.stderr, /these seats of yours are on it no more: alice-qa\n/);
     assert.match(mine.stderr, /they stay, with their messages, .*; their sessions go on\n/);
     assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
@@ -642,7 +642,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await invited(box);
     await seesIt(all, laptop);
     const declined = await laptop.ok(["invite", "decline", "team"]);
-    assert.match(declined.stdout, /you do not take part in team\. lan:julian is told/);
+    assert.match(declined.stdout, /you do not take part in team\. lan:joseph is told/);
     await all.wait("status says it no more", async () =>
       (await laptop.ok(["status"])).stdout.includes("invites you") ? null : true,
     );
@@ -704,7 +704,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const users = await box.json<{ name: string }[]>(["hub", "user", "ls"]);
     assert.deepEqual(
       users.map((u) => u.name),
-      ["alice", "julian"],
+      ["alice", "joseph"],
     );
 
     const join = (d: Device, code: string, accept: string) =>
@@ -724,7 +724,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       joined.stderr,
       /You are invited to a line\. It is not accepted unless you say so\./,
     );
-    assert.match(joined.stderr, /accept the invitation of lan:julian to the line "team"/);
+    assert.match(joined.stderr, /accept the invitation of lan:joseph to the line "team"/);
     assert.match(joined.stderr, /you take part in team, with this computer/);
     assert.ok(
       !`${joined.stdout}${joined.stderr}`.includes(PASS),

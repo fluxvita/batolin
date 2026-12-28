@@ -126,8 +126,8 @@ describe("joining a LAN hub, the device's side (5.11)", () => {
   for (const [what, o] of [
     ["--account another", { account: "lan:maria" }],
     // Exactly the same text: not by case, not with spaces.
-    ["--account in another case", { account: "lan:Julian" }],
-    ["--account with spaces", { account: " lan:julian " }],
+    ["--account in another case", { account: "lan:Joseph" }],
+    ["--account with spaces", { account: " lan:joseph " }],
     ["not recognized", { recognize: async () => false }],
     [
       "interrupted while asked",
@@ -233,7 +233,7 @@ async function fakeHub(
           token_type: "DPoP",
           expires_in: 3600,
           device_id: (joining as { device: string }).device,
-          account: "lan:julian",
+          account: "lan:joseph",
           network_id: NETWORK,
           epoch: 1,
           fingerprint,

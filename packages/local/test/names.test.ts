@@ -25,7 +25,7 @@ const page = (kind: string, params: Record<string, unknown>) =>
   confirmPage(
     {
       ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
-      initiator: { user: "lan:julian", device: D, device_name: NAME },
+      initiator: { user: "lan:joseph", device: D, device_name: NAME },
       params: { device: D, ...params },
     },
     "en",
