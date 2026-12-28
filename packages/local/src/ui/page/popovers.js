@@ -42,13 +42,60 @@ export function createPopoversController(deps) {
   /** @type {{ seat: string, trigger: Element } | null} */
   let avatarPopState = null;
 
+  function isPorcelainMenuOpen() {
+    const menu = document.getElementById("ui-menu");
+    return menu !== null && !menu.hidden;
+  }
+
+  /**
+   * Positions a fixed popover anchored to `trigger`, flipping above near the bottom viewport edge,
+   * clamping inside the viewport, and marking it visible.
+   * @param {HTMLElement} panel
+   * @param {Element} trigger
+   * @param {{ fallbackWidth: number, fallbackHeight: number, gap: number, pad: number }} opts
+   */
+  function showAnchoredPopover(panel, trigger, opts) {
+    panel.hidden = false;
+    const r = trigger.getBoundingClientRect();
+    const rectTop = typeof r.top === "number" ? r.top : 0;
+    const rectBottom = typeof r.bottom === "number" ? r.bottom : rectTop;
+    const rectLeft = typeof r.left === "number" ? r.left : 0;
+    const winW = typeof window.innerWidth === "number" ? window.innerWidth : 1280;
+    const winH = typeof window.innerHeight === "number" ? window.innerHeight : 800;
+    const pr =
+      typeof panel.getBoundingClientRect === "function" ? panel.getBoundingClientRect() : null;
+    const panelW =
+      panel.offsetWidth > 0
+        ? panel.offsetWidth
+        : pr !== null && pr.width > 0
+          ? pr.width
+          : opts.fallbackWidth;
+    const panelH =
+      panel.offsetHeight > 0
+        ? panel.offsetHeight
+        : pr !== null && pr.height > 0
+          ? pr.height
+          : opts.fallbackHeight;
+    const { gap, pad } = opts;
+    const above = rectBottom + gap + panelH > winH - pad && rectTop - gap - panelH >= pad;
+    const rawTop = above ? rectTop - gap - panelH : rectBottom + gap;
+    const left = Math.max(pad, Math.min(winW - panelW - pad, rectLeft));
+    const top = Math.max(pad, Math.min(winH - panelH - pad, rawTop));
+    panel.classList?.toggle("is-above", above);
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(top)}px`;
+    panel.classList?.add("is-visible");
+  }
+
   function closePorcelainMenu() {
     const menu = document.getElementById("ui-menu");
     if (menu !== null) {
+      menu.classList?.remove("is-visible", "is-above");
       menu.hidden = true;
       menu.replaceChildren();
     }
     if (activeMenuTrigger !== null) {
+      activeMenuTrigger.classList?.remove("is-open");
       activeMenuTrigger.setAttribute("aria-expanded", "false");
       activeMenuTrigger = null;
     }
@@ -64,7 +111,7 @@ export function createPopoversController(deps) {
    */
   function syncMenuOption(btn, it) {
     btn.dataset["value"] = it.value;
-    btn.className = `ui-menu-item${it.selected ? " is-on" : ""}`;
+    btn.className = `ui-menu-item${it.selected ? " is-selected" : ""}`;
     btn.setAttribute("aria-selected", String(Boolean(it.selected)));
     menuHandlers.set(btn, it.onSelect);
     /** @type {Node[]} */
@@ -75,8 +122,11 @@ export function createPopoversController(deps) {
       dot.style.background = it.dot;
       children.push(dot);
     }
-    children.push(t("span", it.label, { className: "ui-menu-lbl" }));
-    if (it.meta) children.push(t("span", it.meta, { className: "ui-menu-meta mono" }));
+    const textWrap = document.createElement("span");
+    textWrap.className = "ui-menu-text";
+    textWrap.append(t("span", it.label, { className: "ui-menu-lbl" }));
+    if (it.meta) textWrap.append(t("span", it.meta, { className: "ui-menu-sub" }));
+    children.push(textWrap);
     if (it.selected) {
       children.push(iconEl(document, "check", { size: 12, className: "ui-menu-chk" }));
     }
@@ -184,12 +234,15 @@ export function createPopoversController(deps) {
     }
     closePorcelainMenu();
     activeMenuTrigger = trigger;
+    trigger.classList?.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
     fillPorcelainMenu(menu, items, trigger);
-    const r = trigger.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - 228, r.left))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 240, r.bottom + 6)}px`;
-    menu.hidden = false;
+    showAnchoredPopover(menu, trigger, {
+      fallbackWidth: 220,
+      fallbackHeight: 232,
+      gap: 6,
+      pad: 8,
+    });
   }
 
   /**
@@ -202,16 +255,31 @@ export function createPopoversController(deps) {
     const menu = document.getElementById("ui-menu");
     if (menu === null || menu.hidden || activeMenuTrigger !== trigger) return false;
     fillPorcelainMenu(menu, items, trigger);
+    showAnchoredPopover(menu, trigger, {
+      fallbackWidth: 220,
+      fallbackHeight: 232,
+      gap: 6,
+      pad: 8,
+    });
     return true;
+  }
+
+  function isAvatarPopoverOpen() {
+    const pop = document.getElementById("avatar-popover");
+    return pop !== null && !pop.hidden;
   }
 
   function closeAvatarPopover() {
     const pop = document.getElementById("avatar-popover");
     if (pop !== null) {
+      pop.classList?.remove("is-visible", "is-above");
       pop.hidden = true;
       pop.replaceChildren();
     }
-    avatarPopState = null;
+    if (avatarPopState !== null) {
+      avatarPopState.trigger.classList?.remove("is-open");
+      avatarPopState = null;
+    }
   }
 
   function renderAvatarPopoverBody() {
@@ -220,16 +288,27 @@ export function createPopoversController(deps) {
     const { seat } = avatarPopState;
     const line = page.line ?? "";
     const cur = getSeatAvatar(seat, { line });
+    const activeSkin = AVATAR_SKINS.find((sk) => sk.id === cur.skin)?.name ?? cur.skin;
+    const activeHat = AVATAR_HATS.find((h) => h.id === cur.hat)?.name ?? cur.hat;
+    const activeEye = AVATAR_EYEWEAR.find((ey) => ey.id === cur.eyewear)?.name ?? cur.eyewear;
     pop.replaceChildren();
+
     const head = document.createElement("div");
-    head.className = "av-pop-head";
-    head.append(
-      createAvatarMedallion(document, cur, { size: 28 }),
-      t("span", `@${seat} avatar`, { className: "av-pop-title" }),
+    head.className = "avp-head";
+    const idWrap = document.createElement("div");
+    idWrap.className = "avp-id";
+    const metaWrap = document.createElement("div");
+    metaWrap.className = "avp-meta";
+    metaWrap.append(
+      t("span", `@${seat}`, { className: "avp-name" }),
+      t("span", `${cur.roleZh} · ${cur.shapeName}`, { className: "avp-sub" }),
     );
+    idWrap.append(createAvatarMedallion(document, cur, { size: 28 }), metaWrap);
+    const acts = document.createElement("div");
+    acts.className = "avp-head-acts";
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
-    resetBtn.className = "btn-subtle sm";
+    resetBtn.className = "avp-reset";
     resetBtn.textContent = "Reset";
     resetBtn.addEventListener("click", () => {
       resetSeatAvatarOverride(line, seat);
@@ -237,70 +316,97 @@ export function createPopoversController(deps) {
       deps.draw();
       if (page.queueSeat !== null) deps.renderSeatDrawer();
     });
-    head.append(resetBtn);
+    acts.append(resetBtn);
+    head.append(idWrap, acts);
     pop.append(head);
 
+    /** @param {string} label @param {string} val @param {HTMLElement} content */
+    const addSection = (label, val, content) => {
+      const sec = document.createElement("div");
+      sec.className = "avp-sec";
+      const lbl = document.createElement("div");
+      lbl.className = "avp-lbl";
+      lbl.append(t("span", label), t("span", val, { className: "avp-lbl-val" }));
+      sec.append(lbl, content);
+      pop.append(sec);
+    };
+
     const skinRow = document.createElement("div");
-    skinRow.className = "av-pop-row";
+    skinRow.className = "avp-skins";
     for (const sk of AVATAR_SKINS) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `av-swatch${cur.skin === sk.id ? " is-on" : ""}`;
+      b.className = `avp-skin${cur.skin === sk.id ? " is-on" : ""}`;
       b.title = sk.name;
+      b.setAttribute("aria-label", `Color: ${sk.name}`);
+      b.setAttribute("aria-pressed", String(cur.skin === sk.id));
       b.style.background = sk.hex;
+      if (sk.rim) b.style.borderColor = sk.rim;
       b.addEventListener("click", () => {
         setSeatAvatarOverride(line, seat, { skin: sk.id });
         renderAvatarPopoverBody();
         deps.draw();
+        if (page.queueSeat !== null) deps.renderSeatDrawer();
       });
       skinRow.append(b);
     }
-    pop.append(skinRow);
+    addSection("Color", activeSkin, skinRow);
 
     const hatRow = document.createElement("div");
-    hatRow.className = "av-pop-chips";
+    hatRow.className = "avp-chips";
     for (const h of AVATAR_HATS) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `av-chip${cur.hat === h.id ? " is-on" : ""}`;
+      b.className = `avp-chip${cur.hat === h.id ? " is-on" : ""}`;
+      b.setAttribute("aria-pressed", String(cur.hat === h.id));
       b.textContent = h.name;
       b.addEventListener("click", () => {
         setSeatAvatarOverride(line, seat, { hat: h.id });
         renderAvatarPopoverBody();
         deps.draw();
+        if (page.queueSeat !== null) deps.renderSeatDrawer();
       });
       hatRow.append(b);
     }
-    pop.append(hatRow);
+    addSection("Hat", activeHat, hatRow);
 
     const eyeRow = document.createElement("div");
-    eyeRow.className = "av-pop-chips";
+    eyeRow.className = "avp-chips";
     for (const ey of AVATAR_EYEWEAR) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `av-chip${cur.eyewear === ey.id ? " is-on" : ""}`;
+      b.className = `avp-chip${cur.eyewear === ey.id ? " is-on" : ""}`;
+      b.setAttribute("aria-pressed", String(cur.eyewear === ey.id));
       b.textContent = ey.name;
       b.addEventListener("click", () => {
         setSeatAvatarOverride(line, seat, { eyewear: ey.id });
         renderAvatarPopoverBody();
         deps.draw();
+        if (page.queueSeat !== null) deps.renderSeatDrawer();
       });
       eyeRow.append(b);
     }
-    pop.append(eyeRow);
+    addSection("Eyewear", activeEye, eyeRow);
   }
 
   /** @param {string} seat @param {Element} trigger */
   function openAvatarPopover(seat, trigger) {
     const pop = document.getElementById("avatar-popover");
     if (pop === null) return;
+    if (avatarPopState?.seat === seat && avatarPopState.trigger === trigger && !pop.hidden) {
+      closeAvatarPopover();
+      return;
+    }
     closeAllTopPopovers();
     avatarPopState = { seat, trigger };
+    trigger.classList?.add("is-open");
     renderAvatarPopoverBody();
-    const r = trigger.getBoundingClientRect();
-    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 260, r.left))}px`;
-    pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 240, r.bottom + 8))}px`;
-    pop.hidden = false;
+    showAnchoredPopover(pop, trigger, {
+      fallbackWidth: 284,
+      fallbackHeight: 240,
+      gap: 8,
+      pad: 12,
+    });
   }
 
   function hideUiTooltip() {
@@ -532,6 +638,8 @@ export function createPopoversController(deps) {
   }
 
   return {
+    isPorcelainMenuOpen,
+    isAvatarPopoverOpen,
     closePorcelainMenu,
     openPorcelainMenu,
     updatePorcelainMenu,

@@ -1903,6 +1903,7 @@ function openPalette() {
 
 function closePalette() {
   if (!page.paletteOpen) return;
+  popoversCtrl.closePorcelainMenu();
   page.paletteOpen = false;
   hideOverlaySurface(el("cmd-palette"), el("palette-backdrop"));
 }
@@ -2996,7 +2997,13 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (seatRebindCtrl.isRebindSeatOpen()) {
+      if (popoversCtrl.isPorcelainMenuOpen()) {
+        e.preventDefault();
+        popoversCtrl.closePorcelainMenu();
+      } else if (popoversCtrl.isAvatarPopoverOpen()) {
+        e.preventDefault();
+        popoversCtrl.closeAvatarPopover();
+      } else if (seatRebindCtrl.isRebindSeatOpen()) {
         e.preventDefault();
         if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
       } else if (lineDescribeCtrl.isLineDescribeOpen()) {
