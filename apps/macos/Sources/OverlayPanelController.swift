@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import QuartzCore
 import WebKit
 
 // Top-center non-activating floating overlay panel (`⌥B`), synced with the single Menu Bar dot.
@@ -55,10 +56,23 @@ final class OverlayDropView: NSView {
 }
 
 @MainActor
-final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+final class OverlayPanelController: NSObject,
+  NSWindowDelegate,
+  WKScriptMessageHandler,
+  WKNavigationDelegate,
+  WKUIDelegate
+{
   enum Mode {
     case webOverlay(port: Int)
+    case webOverlayDirect(url: URL)
     case nativeMirror(sourceLabel: String)
+  }
+
+  private var isWebOverlayMode: Bool {
+    switch mode {
+    case .webOverlay, .webOverlayDirect: return true
+    case .nativeMirror: return false
+    }
   }
 
   private let panel: FloatingOverlayPanel
@@ -95,10 +109,15 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   private var lastReconnectAt: TimeInterval = 0
   private var nativeMirrorVisible = false
   private var globalClickMonitor: Any?
+  private var localClickMonitor: Any?
+  private var localKeyMonitor: Any?
+  private var animGen: Int = 0
+  private var isAnimatingClose = false
 
   var onOpenMainWindow: (() -> Void)?
   var onOverlayStateChanged: ((Int, Int, Bool) -> Void)?
   var onQuietModeChanged: ((Bool) -> Void)?
+  var onOverlayReconnectRequested: (() -> Void)?
 
   override init() {
     let initial = NSRect(x: 400, y: 700, width: 112, height: 74)
@@ -122,22 +141,32 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
       NSEvent.removeMonitor(mon)
       globalClickMonitor = nil
     }
+    if let mon = localClickMonitor {
+      NSEvent.removeMonitor(mon)
+      localClickMonitor = nil
+    }
+    if let mon = localKeyMonitor {
+      NSEvent.removeMonitor(mon)
+      localKeyMonitor = nil
+    }
   }
 
   private func setupPanel() {
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hasShadow = false
+    panel.appearance = NSAppearance(named: .aqua)
     panel.level = .floating
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     panel.hidesOnDeactivate = false
     panel.isReleasedWhenClosed = false
     panel.ignoresMouseEvents = false
+    panel.delegate = self
 
     dropRoot.wantsLayer = true
     dropRoot.onDropReceived = { [weak self] payload in
       guard let self else { return }
-      if case .webOverlay = self.mode {
+      if self.isWebOverlayMode {
         self.showExpandedFocused()
         self.sendWebDropPayload(payload)
       } else {
@@ -193,9 +222,10 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   private func setupNativeMirrorCard() {
+    nativeCard.appearance = NSAppearance(named: .aqua)
     nativeCard.wantsLayer = true
-    nativeCard.layer?.backgroundColor = NSColor(calibratedRed: 0.985, green: 0.982, blue: 0.97, alpha: 0.96).cgColor
-    nativeCard.layer?.borderColor = NSColor(calibratedWhite: 0.12, alpha: 0.14).cgColor
+    nativeCard.layer?.backgroundColor = NSColor(calibratedRed: 0.985, green: 0.982, blue: 0.97, alpha: 0.97).cgColor
+    nativeCard.layer?.borderColor = NSColor(calibratedWhite: 0.12, alpha: 0.16).cgColor
     nativeCard.layer?.borderWidth = 1
     nativeCard.layer?.cornerRadius = 14
     nativeCard.layer?.shadowColor = NSColor.black.cgColor
@@ -206,11 +236,11 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
     nativeCard.isHidden = true
 
     mirrorTitle.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-    mirrorTitle.textColor = .labelColor
+    mirrorTitle.textColor = NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1.0)
     mirrorMeta.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-    mirrorMeta.textColor = .secondaryLabelColor
+    mirrorMeta.textColor = NSColor(calibratedRed: 0.36, green: 0.39, blue: 0.45, alpha: 1.0)
     mirrorStats.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-    mirrorStats.textColor = .labelColor
+    mirrorStats.textColor = NSColor(calibratedRed: 0.14, green: 0.16, blue: 0.20, alpha: 1.0)
 
     let openBtn = NSButton(
       title: L10n.tr("Open Workspace", "打开主工作台"),
@@ -263,16 +293,39 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   private func setupGlobalClickMonitor() {
     globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
       DispatchQueue.main.async {
-        guard let self, !self.isShowingOpenPanel else { return }
-        if case .webOverlay = self.mode {
-          if self.currentUiMode == "expanded" {
-            self.sendWebCommand("collapse")
-          }
-        } else if self.nativeMirrorVisible {
-          self.hideNativeMirror()
-        }
+        self?.dismissIfExpandedOnOutsideInteraction()
       }
     }
+    localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+      guard let self else { return event }
+      if event.window !== self.panel {
+        self.dismissIfExpandedOnOutsideInteraction()
+      }
+      return event
+    }
+    localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+      guard let self else { return event }
+      if event.keyCode == 53 && self.panel.isVisible && self.nativeMirrorVisible {
+        self.hideNativeMirror()
+        return nil
+      }
+      return event
+    }
+  }
+
+  private func dismissIfExpandedOnOutsideInteraction() {
+    guard !isShowingOpenPanel, !isAnimatingClose else { return }
+    if isWebOverlayMode {
+      if currentUiMode == "expanded" && panel.isVisible {
+        collapseWebOverlayAnimated()
+      }
+    } else if nativeMirrorVisible {
+      hideNativeMirror()
+    }
+  }
+
+  func windowDidResignKey(_ notification: Notification) {
+    dismissIfExpandedOnOutsideInteraction()
   }
 
   func configureForPort(_ port: Int) {
@@ -285,6 +338,26 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
     currentUiMode = "hidden"
     panel.orderOut(nil)
     connectWebOverlay(port: port)
+  }
+
+  func configureForDirectURL(_ url: URL) {
+    connectGeneration += 1
+    let wasMirrorVisible = nativeMirrorVisible
+    mode = .webOverlayDirect(url: url)
+    nativeMirrorVisible = false
+    nativeCard.isHidden = true
+    webView.isHidden = false
+    webLoaded = false
+    reconnectDelay = 1.0
+    currentUiMode = "hidden"
+    if wasMirrorVisible {
+      pendingExpandAfterLoad = true
+    } else {
+      panel.orderOut(nil)
+    }
+    var wr = URLRequest(url: url)
+    wr.cachePolicy = .reloadIgnoringLocalCacheData
+    webView.load(wr)
   }
 
   func configureNativeMirror(sourceLabel: String) {
@@ -315,7 +388,7 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   func setMuted(_ muted: Bool) {
     mutedNudges = muted
     mirrorQuietBtn.title = muted ? L10n.tr("Unmute", "取消勿扰") : L10n.tr("Quiet", "勿扰")
-    if case .webOverlay = mode, muted && currentUiMode == "pill" && !hasAlert {
+    if isWebOverlayMode && muted && currentUiMode == "pill" && !hasAlert {
       sendWebCommand("forceHide")
     }
   }
@@ -331,7 +404,7 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   private func evaluateMainWindowFocusSilence() {
-    guard case .webOverlay = mode else { return }
+    guard isWebOverlayMode else { return }
     if smartSilenceEnabled && mainWindowFocused && !hasAlert && currentUiMode == "pill" {
       panel.orderOut(nil)
     }
@@ -347,8 +420,20 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
         connectWebOverlay(port: port)
         return
       }
-      if currentUiMode == "expanded" {
-        sendWebCommand("collapse")
+      if currentUiMode == "expanded" && panel.isVisible && !isAnimatingClose {
+        collapseWebOverlayAnimated()
+      } else {
+        showExpandedFocused()
+        sendWebCommand("expand")
+      }
+    case .webOverlayDirect:
+      if !webLoaded {
+        pendingExpandAfterLoad = true
+        onOverlayReconnectRequested?()
+        return
+      }
+      if currentUiMode == "expanded" && panel.isVisible && !isAnimatingClose {
+        collapseWebOverlayAnimated()
       } else {
         showExpandedFocused()
         sendWebCommand("expand")
@@ -356,7 +441,108 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
     }
   }
 
+  private func topCenterScaledTransform(size: CGSize, sx: CGFloat, sy: CGFloat, ty: CGFloat) -> CATransform3D {
+    let cx = size.width * 0.5
+    let cy = size.height
+    var t = CATransform3DIdentity
+    t = CATransform3DTranslate(t, cx, cy + ty, 0)
+    t = CATransform3DScale(t, sx, sy, 1)
+    t = CATransform3DTranslate(t, -cx, -cy, 0)
+    return t
+  }
+
+  private func animatePanelOpen() {
+    animGen += 1
+    isAnimatingClose = false
+    guard let layer = dropRoot.layer else { return }
+    layer.removeAllAnimations()
+    let sz = dropRoot.bounds.size
+    let startTransform = topCenterScaledTransform(size: sz, sx: 0.92, sy: 0.86, ty: 14)
+
+    let spring = CASpringAnimation(keyPath: "transform")
+    spring.fromValue = NSValue(caTransform3D: startTransform)
+    spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+    spring.mass = 0.72
+    spring.stiffness = 380
+    spring.damping = 24
+    spring.initialVelocity = 2.4
+    spring.duration = spring.settlingDuration
+    spring.fillMode = .backwards
+
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0.0
+    fade.toValue = 1.0
+    fade.duration = 0.14
+    fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+    layer.transform = CATransform3DIdentity
+    layer.opacity = 1.0
+    layer.add(spring, forKey: "batolinOpenSpring")
+    layer.add(fade, forKey: "batolinOpenFade")
+  }
+
+  private func animatePanelClose(completion: (() -> Void)? = nil) {
+    guard panel.isVisible else {
+      completion?()
+      return
+    }
+    animGen += 1
+    let gen = animGen
+    isAnimatingClose = true
+    panel.allowKeyFocus = false
+
+    guard let layer = dropRoot.layer else {
+      isAnimatingClose = false
+      panel.hasShadow = false
+      glassView.isHidden = true
+      panel.orderOut(nil)
+      completion?()
+      return
+    }
+
+    let sz = dropRoot.bounds.size
+    let endTransform = topCenterScaledTransform(size: sz, sx: 0.92, sy: 0.86, ty: 14)
+
+    CATransaction.begin()
+    CATransaction.setCompletionBlock { [weak self] in
+      guard let self, self.animGen == gen else { return }
+      self.isAnimatingClose = false
+      layer.removeAllAnimations()
+      layer.transform = CATransform3DIdentity
+      layer.opacity = 1.0
+      self.panel.hasShadow = false
+      self.glassView.isHidden = true
+      self.panel.orderOut(nil)
+      completion?()
+    }
+
+    let anim = CABasicAnimation(keyPath: "transform")
+    anim.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? CATransform3DIdentity)
+    anim.toValue = NSValue(caTransform3D: endTransform)
+    anim.duration = 0.18
+    anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.20, 1.0)
+
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = layer.presentation()?.opacity ?? 1.0
+    fade.toValue = 0.0
+    fade.duration = 0.15
+    fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+
+    layer.transform = endTransform
+    layer.opacity = 0.0
+    layer.add(anim, forKey: "batolinCloseScale")
+    layer.add(fade, forKey: "batolinCloseFade")
+    CATransaction.commit()
+  }
+
+  private func collapseWebOverlayAnimated() {
+    currentUiMode = "hidden"
+    sendWebCommand("collapse")
+    animatePanelClose()
+  }
+
   private func showNativeMirror() {
+    let shouldAnimate = !panel.isVisible || isAnimatingClose
     nativeMirrorVisible = true
     glassView.isHidden = true
     nativeCard.isHidden = false
@@ -366,12 +552,13 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
     applyPanelGeometry()
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
+    if shouldAnimate { animatePanelOpen() }
   }
 
   private func hideNativeMirror() {
+    guard nativeMirrorVisible || panel.isVisible else { return }
     nativeMirrorVisible = false
-    panel.allowKeyFocus = false
-    panel.orderOut(nil)
+    animatePanelClose()
   }
 
   @objc private func handleMirrorOpenMain() {
@@ -466,6 +653,7 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   private func showExpandedFocused() {
+    let shouldAnimate = !panel.isVisible || isAnimatingClose
     nativeCard.isHidden = true
     panel.allowKeyFocus = true
     if targetWidth < 576 { targetWidth = 576 }
@@ -475,17 +663,18 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
     applyPanelGeometry()
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
+    if shouldAnimate { animatePanelOpen() }
   }
 
   private func hidePanel() {
-    panel.allowKeyFocus = false
-    panel.hasShadow = false
-    glassView.isHidden = true
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
-      guard let self else { return }
-      if (self.currentUiMode == "hidden" || self.currentUiMode == "bead") && !self.nativeMirrorVisible {
-        self.panel.orderOut(nil)
-      }
+    if isAnimatingClose { return }
+    if panel.isVisible && !nativeMirrorVisible {
+      animatePanelClose()
+    } else {
+      panel.allowKeyFocus = false
+      panel.hasShadow = false
+      glassView.isHidden = true
+      panel.orderOut(nil)
     }
   }
 
@@ -497,7 +686,7 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   func handleSystemDidWake() {
-    guard case .webOverlay(let port) = mode else { return }
+    guard isWebOverlayMode else { return }
     let probe = "Boolean(window.__batolinOverlay && typeof window.__batolinOverlay.onCommand === 'function');"
     webView.evaluateJavaScript(probe) { [weak self] result, err in
       DispatchQueue.main.async {
@@ -505,7 +694,14 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
         if err != nil || (result as? Bool) != true {
           self.webLoaded = false
           self.reconnectDelay = 1.0
-          self.connectWebOverlay(port: port)
+          switch self.mode {
+          case .webOverlay(let port):
+            self.connectWebOverlay(port: port)
+          case .webOverlayDirect:
+            self.onOverlayReconnectRequested?()
+          case .nativeMirror:
+            break
+          }
         }
       }
     }
@@ -548,7 +744,7 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   private func sendWebCommand(_ cmd: String) {
-    guard case .webOverlay(let port) = mode else { return }
+    guard isWebOverlayMode else { return }
     guard let arr = SecurityGuards.jsonLiteral([cmd]) else { return }
     let js = "(() => { if (!window.__batolinOverlay || typeof window.__batolinOverlay.onCommand !== 'function') return false; window.__batolinOverlay.onCommand(\(arr)[0]); return true; })();"
     webView.evaluateJavaScript(js) { [weak self] result, err in
@@ -558,26 +754,34 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
           self.webLoaded = false
           if cmd == "expand" || cmd == "toggle" { self.pendingExpandAfterLoad = true }
           self.reconnectDelay = 1.0
-          self.connectWebOverlay(port: port)
+          switch self.mode {
+          case .webOverlay(let port):
+            self.connectWebOverlay(port: port)
+          case .webOverlayDirect:
+            self.onOverlayReconnectRequested?()
+          case .nativeMirror:
+            break
+          }
         }
       }
     }
   }
 
   private func sendWebDropHover(_ active: Bool) {
-    guard case .webOverlay = mode else { return }
+    guard isWebOverlayMode else { return }
     let js = "window.__batolinOverlay && window.__batolinOverlay.onDropHover && window.__batolinOverlay.onDropHover(\(active ? "true" : "false"));"
     webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
   private func sendWebDropPayload(_ payload: [String: Any]) {
+    guard isWebOverlayMode else { return }
     guard let json = SecurityGuards.jsonLiteral(payload) else { return }
     let js = "window.__batolinOverlay && window.__batolinOverlay.onDropPayload && window.__batolinOverlay.onDropPayload(\(json));"
     webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if case .webOverlay = mode {
+    if isWebOverlayMode {
       webLoaded = true
       reconnectDelay = 1.0
       if pendingExpandAfterLoad {
@@ -601,14 +805,21 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
   }
 
   private func scheduleOverlayReconnect() {
-    guard case .webOverlay(let port) = mode else { return }
+    guard isWebOverlayMode else { return }
     webLoaded = false
     let gen = connectGeneration
     let delay = reconnectDelay
     reconnectDelay = min(10.0, reconnectDelay * 1.8)
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, self.connectGeneration == gen else { return }
-      self.connectWebOverlay(port: port)
+      switch self.mode {
+      case .webOverlay(let port):
+        self.connectWebOverlay(port: port)
+      case .webOverlayDirect:
+        self.onOverlayReconnectRequested?()
+      case .nativeMirror:
+        break
+      }
     }
   }
 
@@ -705,14 +916,21 @@ final class OverlayPanelController: NSObject, WKScriptMessageHandler, WKNavigati
       hidePanel()
 
     case "reconnect":
-      guard case .webOverlay(let port) = mode else { return }
+      guard isWebOverlayMode else { return }
       let now = Date().timeIntervalSinceReferenceDate
       if now - lastReconnectAt < 2.0 { return }
       lastReconnectAt = now
       if currentUiMode == "expanded" { pendingExpandAfterLoad = true }
       webLoaded = false
       reconnectDelay = 1.0
-      connectWebOverlay(port: port)
+      switch mode {
+      case .webOverlay(let port):
+        connectWebOverlay(port: port)
+      case .webOverlayDirect:
+        onOverlayReconnectRequested?()
+      case .nativeMirror:
+        break
+      }
 
     case "openFull":
       currentUiMode = "hidden"

@@ -16,6 +16,7 @@ final class AppController: NSObject, NSApplicationDelegate {
   private var overlayCtrl: OverlayPanelController!
   private let prefsCtrl = PreferencesWindowController()
   private let runtimeMgr = BundledRuntimeManager()
+  private let overlayRuntimeMgr = BundledRuntimeManager()
   private let notifications = NotificationManager()
 
   private var hotKeyMainRef: EventHotKeyRef?
@@ -125,6 +126,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     pulseTimer?.invalidate()
     pulseTimer = nil
     runtimeMgr.stopSynchronously()
+    overlayRuntimeMgr.stopSynchronously()
     overlayCtrl?.cleanup()
     if let r1 = hotKeyMainRef { UnregisterEventHotKey(r1); hotKeyMainRef = nil }
     if let r2 = hotKeyOverlayRef { UnregisterEventHotKey(r2); hotKeyOverlayRef = nil }
@@ -200,6 +202,12 @@ final class AppController: NSObject, NSApplicationDelegate {
     overlayCtrl.onQuietModeChanged = { [weak self] muted in
       self?.setQuietMode(muted)
     }
+    overlayCtrl.onOverlayReconnectRequested = { [weak self] in
+      guard let self else { return }
+      if self.activeMode == .bundledRuntime || self.activeMode == .auto {
+        self.overlayRuntimeMgr.start(port: 0)
+      }
+    }
 
     prefsCtrl.onApplyMode = { [weak self] mode, customUrl in
       self?.connect(mode: mode, customUrl: customUrl, persistPreference: true)
@@ -227,7 +235,9 @@ final class AppController: NSObject, NSApplicationDelegate {
           ? L10n.tr("Bundled Batolin (PID \(pid))", "内置运行时 (PID \(pid))")
           : L10n.tr("Local Batolin CLI (PID \(pid))", "本机 CLI (PID \(pid))")
         self.mainWindowCtrl.connectToDirectURL(url)
-        self.overlayCtrl.configureNativeMirror(sourceLabel: self.activeBackendLabel)
+        if case .stopped = self.overlayRuntimeMgr.state {
+          self.overlayRuntimeMgr.start(port: 0)
+        }
         let backendKind = isBundled ? "bundled" : "cli"
         fputs("[Batolin] Runtime ready: \(backendKind) (PID \(pid)) -> \(url.host ?? "127.0.0.1"):\(url.port ?? 0)\n", stderr)
       case .failed(let message):
@@ -235,6 +245,20 @@ final class AppController: NSObject, NSApplicationDelegate {
           title: L10n.tr("Batolin runtime exited", "Batolin 运行时未能启动"),
           detail: message
         )
+      }
+    }
+
+    overlayRuntimeMgr.onStateChanged = { [weak self] state in
+      guard let self else { return }
+      switch state {
+      case .running(let url, let pid, _):
+        self.overlayCtrl.configureForDirectURL(url)
+        fputs("[Batolin] Overlay runtime ready (PID \(pid)) -> \(url.host ?? "127.0.0.1"):\(url.port ?? 0)\n", stderr)
+      case .failed(let message):
+        fputs("[Batolin] Overlay runtime failed: \(message)\n", stderr)
+        self.overlayCtrl.configureNativeMirror(sourceLabel: self.activeBackendLabel)
+      case .stopped, .starting:
+        break
       }
     }
   }
@@ -260,6 +284,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if workbenchAlive {
           fputs("[Batolin] Auto-detected active local workbench on :\(port)\n", stderr)
           self.runtimeMgr.stop()
+          self.overlayRuntimeMgr.stop()
           self.activeBackendLabel = L10n.tr("Local Workbench", "本机活跃工作台")
           self.mainWindowCtrl.connectToLauncherPort(port)
           self.overlayCtrl.configureForPort(port)
@@ -275,6 +300,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     case .customUrl:
       runtimeMgr.stop()
+      overlayRuntimeMgr.stop()
       let raw = (customUrl ?? DesktopPreferences.shared.customUrl).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !raw.isEmpty, let url = URL(string: raw), SecurityGuards.isLoopbackURL(url) else {
         mainWindowCtrl.showConnectionError(
@@ -296,6 +322,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     mainWindowCtrl.showBundledRuntimeStarting()
     overlayCtrl.configureNativeMirror(sourceLabel: L10n.tr("Bundled Batolin (starting…)", "内置运行时（启动中…）"))
     runtimeMgr.start(port: DesktopPreferences.shared.managedUiPort)
+    overlayRuntimeMgr.start(port: 0)
     refreshPrefsStatus()
   }
 
