@@ -525,7 +525,11 @@ async function joinLanCommand(
   return EXIT.ok;
 }
 
-/** The code of --pair, given on the command line or, with -, on standard input. */
+/**
+ * The code of --pair, given on the command line or, with -, on standard input. Said first, as the hub
+ * is another person's: what they can read and do. Nothing is made or reached yet, so that Ctrl-C
+ * leaves nothing behind.
+ */
 async function pairCode(
   ctx: CommandContext,
   values: Record<string, unknown>,
@@ -534,6 +538,7 @@ async function pairCode(
   for (const option of ["account", "rejoin"]) {
     if (values[option] !== undefined) throw new UsageError(say("pair_alone", { option }));
   }
+  await note(ctx, `${say("pair_who_reads")}\n`);
   const given = await secretCodeGiven(ctx, String(values["pair"]), {
     asked: say("pair_asked"),
     notHidden: say("pair_not_hidden"),
