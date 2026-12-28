@@ -20,7 +20,14 @@ import {
   recordTurnEnded,
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
-import { createCollabViewController } from "./collab-view.js";
+import {
+  BOARD_THREADS_EXPANDED_PREF_KEY,
+  BOARD_THREADS_WIDTH_PREF_KEY,
+  clampBoardThreadsWidth,
+  createCollabViewController,
+  parseBoardThreadsWidthPref,
+  syncBoardThreadsDrawerLayout,
+} from "./collab-view.js";
 import { isSupportedPlainTextFile } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
@@ -114,6 +121,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
   taskTreeSummary,
@@ -634,11 +642,16 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 }
 
 /**
- * Filters and ranks cross-line seats and lines for `#cmd-palette` (⌘K).
- * Seats on `activeLine` and seats needing attention appear first; lines appear when matching the
- * search query or whenever multiple lines exist so users can jump straight to a line.
+ * Filters and ranks cross-line seats, threads, and lines for `#cmd-palette` (⌘K).
+ * When `query` is empty, lists every seat on `activeLine` without truncation (seats needing
+ * attention first), followed by urgent seats from other lines (noting `"and N more"` when capped),
+ * recent/matching threads, and lines.
  * @param {{
- *   snaps: readonly { line: string, objects: Map<string, Record<string, unknown>> }[],
+ *   snaps: readonly {
+ *     line: string,
+ *     objects: Map<string, Record<string, unknown>>,
+ *     threads?: Map<string, import("./threads.js").Thread>,
+ *   }[],
  *   lineOrder: readonly string[],
  *   activeLine: string | null,
  *   currentLine?: string | null,
@@ -647,20 +660,23 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
  *   adapters: readonly unknown[],
  *   query: string,
  *   maxSeats?: number,
+ *   maxThreads?: number,
  *   maxLines?: number,
  * }} opts
  */
 export function buildPaletteEntries(opts) {
   const q = opts.query.trim().toLowerCase();
-  const maxSeats = opts.maxSeats ?? 12;
   const maxLines = opts.maxLines ?? 12;
+  const maxThreads = opts.maxThreads ?? (q !== "" ? 10 : 6);
   const currentLine = opts.currentLine ?? null;
-  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>> }>} */
+  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>>, threads?: Map<string, import("./threads.js").Thread> }>} */
   const snapByLine = new Map();
   for (const snap of opts.snaps) snapByLine.set(snap.line, snap);
 
-  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
-  const seats = [];
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null, needsYou: boolean, _rank: number }[]} */
+  const rawSeats = [];
+  /** @type {{ line: string, lineLabel: string, threadId: string, title: string, status: string, statusLabel: string, _th: import("./threads.js").Thread }[]} */
+  const rawThreads = [];
   for (const snap of opts.snaps) {
     const lMeta = opts.lineMeta.get(snap.line) ?? null;
     const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
@@ -672,26 +688,88 @@ export function buildPaletteEntries(opts) {
       const hay =
         `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q !== "" && !hay.includes(q)) continue;
-      seats.push({
+      const st = stateClass(o["state"]);
+      const sig = o["signals"];
+      const rawQuestion =
+        sig !== null && typeof sig === "object"
+          ? /** @type {Record<string, unknown>} */ (sig)["question"]
+          : null;
+      const hasQuestion =
+        typeof rawQuestion === "string" ? rawQuestion.trim() !== "" : rawQuestion != null;
+      const startFailed = o["launcher"] === "start_failed";
+      const needsYou = st === "failed" || st === "blocked" || startFailed || hasQuestion;
+      const rank =
+        st === "failed" || startFailed
+          ? 0
+          : st === "blocked" || hasQuestion
+            ? 1
+            : (PALETTE_STATE_RANK[st] ?? 5);
+      rawSeats.push({
         line: snap.line,
         lineLabel,
         seat,
-        state: stateClass(o["state"]),
+        state: st,
         heading,
         canAttach: hostCapabilities(o, opts.adapters).canAttach,
         replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+        needsYou,
+        _rank: rank,
       });
     }
+    if (snap.threads instanceof Map) {
+      for (const th of snap.threads.values()) {
+        if (th.parent !== null || isSystemNoticeThread(th)) continue;
+        const statusLabel = STATUS_TEXT[th.status] ?? th.status;
+        const msgText = q !== "" ? th.messages.map((m) => m.body).join(" ") : "";
+        const hay =
+          `${snap.line} ${lMeta?.title ?? ""} ${th.title} ${th.participants.join(" ")} ${th.status} ${statusLabel} ${msgText}`.toLowerCase();
+        if (q !== "" && !hay.includes(q)) continue;
+        rawThreads.push({
+          line: snap.line,
+          lineLabel,
+          threadId: th.id,
+          title: th.title,
+          status: th.status,
+          statusLabel,
+          _th: th,
+        });
+      }
+    }
   }
-  seats.sort((a, b) => {
+  rawSeats.sort((a, b) => {
     const aCur = a.line === opts.activeLine ? 0 : 1;
     const bCur = b.line === opts.activeLine ? 0 : 1;
     if (aCur !== bCur) return aCur - bCur;
-    const aRank = PALETTE_STATE_RANK[a.state] ?? 5;
-    const bRank = PALETTE_STATE_RANK[b.state] ?? 5;
-    if (aRank !== bRank) return aRank - bRank;
+    if (a._rank !== b._rank) return a._rank - b._rank;
     return a.line.localeCompare(b.line) || a.seat.localeCompare(b.seat);
   });
+  const allSeats = rawSeats.map(({ _rank: _r, ...rest }) => rest);
+  /** @type {typeof allSeats} */
+  let seats;
+  if (typeof opts.maxSeats === "number") {
+    seats = allSeats.slice(0, opts.maxSeats);
+  } else if (q === "") {
+    const activeSeats = allSeats.filter((s) => s.line === opts.activeLine);
+    const otherSeats = allSeats.filter((s) => s.line !== opts.activeLine);
+    const otherCap = Math.max(4, 12 - activeSeats.length);
+    seats = [...activeSeats, ...otherSeats.slice(0, otherCap)];
+  } else {
+    seats = allSeats.slice(0, 24);
+  }
+  const moreSeatsCount = Math.max(0, allSeats.length - seats.length);
+  const activeSeatTotal = allSeats.filter((s) => s.line === opts.activeLine).length;
+  const activeSeatShown = seats.filter((s) => s.line === opts.activeLine).length;
+  const moreSeatsOtherLinesOnly = q === "" && activeSeatShown === activeSeatTotal;
+
+  rawThreads.sort((a, b) => {
+    const aCur = a.line === opts.activeLine ? 0 : 1;
+    const bCur = b.line === opts.activeLine ? 0 : 1;
+    if (aCur !== bCur) return aCur - bCur;
+    return threadOrder(a._th, b._th);
+  });
+  const allThreads = rawThreads.map(({ _th: _t, ...rest }) => rest);
+  const threads = allThreads.slice(0, maxThreads);
+  const moreThreadsCount = Math.max(0, allThreads.length - threads.length);
 
   const allLineNames = opts.lineOrder.length > 0 ? [...opts.lineOrder] : [...snapByLine.keys()];
   /** @type {{ line: string, lineLabel: string, seatCount: number, isViewing: boolean, isCurrent: boolean }[]} */
@@ -728,7 +806,11 @@ export function buildPaletteEntries(opts) {
   }
 
   return {
-    seats: seats.slice(0, maxSeats),
+    seats,
+    moreSeatsCount,
+    moreSeatsOtherLinesOnly,
+    threads,
+    moreThreadsCount,
     lines: lines.slice(0, maxLines),
   };
 }
@@ -867,6 +949,15 @@ function startBrowserApp() {
     defaultView: loadDefaultView(),
     entryMode: false,
     constellationMode: false,
+    boardThreadsOpen: false,
+    /** @type {number | null} */
+    boardThreadsWidth: parseBoardThreadsWidthPref(
+      readPref(BOARD_THREADS_WIDTH_PREF_KEY),
+      typeof window !== "undefined" ? window.innerWidth : 1440,
+    ),
+    boardThreadsExpanded: readPref(BOARD_THREADS_EXPANDED_PREF_KEY) === "1",
+    /** @type {"list" | "detail"} */
+    boardThreadsMobilePane: "list",
     paletteOpen: false,
     paletteQuery: "",
     paletteActiveIndex: 0,
@@ -1385,6 +1476,10 @@ function startBrowserApp() {
     },
     openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
     openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
+    openSeatThreads: (_seat, line, threadId) => {
+      if (line && line !== page.line) selectLine(line);
+      openBoardThreadsDrawer(threadId);
+    },
     draw,
   });
 
@@ -1501,7 +1596,8 @@ function startBrowserApp() {
     clearSeat: (seat) => drawerCtrl.lifecycleSeatAction("seat.clear", seat, page.line ?? ""),
     openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
     closeThreadLocally: (rootId) => {
-      page.closedThreads.add(rootId);
+      if (page.closedThreads.has(rootId)) page.closedThreads.delete(rootId);
+      else page.closedThreads.add(rootId);
       draw();
     },
     getForYouThreadState: () => forYouCtrl.getThreadDecisionState(),
@@ -1721,6 +1817,7 @@ function startBrowserApp() {
     page.highlightAccount = null;
     page.selectedThread = null;
     page.selectedExplicit = false;
+    page.boardThreadsMobilePane = "list";
 
     const snap = ensureLineSnap(line);
     page.status = statusView();
@@ -2277,14 +2374,102 @@ function startBrowserApp() {
     document.body.classList.toggle("is-constellation-mode", cosmos);
   }
 
+  function syncBoardThreadsVisibility() {
+    const drawerEl = document.getElementById("board-threads-drawer");
+    const btn = document.getElementById("board-threads-btn");
+    const expandBtn = document.getElementById("board-threads-expand");
+    const visibleDrawer =
+      page.view === "now" && page.boardThreadsOpen && !page.entryMode && !page.constellationMode;
+    if (drawerEl !== null) drawerEl.hidden = !visibleDrawer;
+    syncBoardThreadsDrawerLayout(
+      drawerEl,
+      expandBtn,
+      page.boardThreadsWidth,
+      page.boardThreadsExpanded,
+    );
+    if (btn !== null) {
+      btn.classList.toggle("is-on", visibleDrawer);
+      btn.setAttribute("aria-expanded", String(visibleDrawer));
+    }
+  }
+
+  function scheduleBoardRefitIfUnadjusted() {
+    requestAnimationFrame(() => {
+      ambient?.redraw();
+      if (
+        panZoom !== null &&
+        !panZoom.hasUserAdjusted() &&
+        page.view === "now" &&
+        !page.constellationMode &&
+        !page.entryMode
+      ) {
+        panZoom.fitToView();
+      }
+    });
+  }
+
+  /** @param {string | null} [threadId] */
+  function openBoardThreadsDrawer(threadId = null) {
+    const wasOpen = page.boardThreadsOpen && page.view === "now";
+    if (page.view !== "now") {
+      page.view = "now";
+      for (const v of /** @type {const} */ (["now", "dev"])) {
+        el(`view-${v}`).hidden = v !== "now";
+      }
+      for (const b of document.querySelectorAll("nav.views button[data-view]")) {
+        b.classList.toggle("selected", b.getAttribute("data-view") === "now");
+      }
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("nav-slider", 'nav.views button[data-view="now"]', ""),
+      );
+    }
+    if (page.entryMode || page.constellationMode) {
+      page.entryMode = false;
+      page.constellationMode = false;
+      page.cosmosFocusKey = null;
+      syncCanvasModeVisibility();
+      renderEntryDesk();
+    }
+    if (page.triageOpen) {
+      page.triageOpen = false;
+      page.triageFocusForYou = false;
+      el("triage-dock").removeAttribute("data-sig");
+    }
+    page.boardThreadsOpen = true;
+    if (threadId !== null) {
+      page.selectedThread = threadId;
+      page.selectedExplicit = true;
+      page.boardThreadsMobilePane = "detail";
+    } else if (!wasOpen) {
+      page.boardThreadsMobilePane = "list";
+    }
+    syncBoardThreadsVisibility();
+    draw();
+    if (!wasOpen) scheduleBoardRefitIfUnadjusted();
+  }
+
+  function closeBoardThreadsDrawer() {
+    const wasOpen = page.boardThreadsOpen;
+    page.boardThreadsOpen = false;
+    page.highlightedThread = null;
+    syncBoardThreadsVisibility();
+    draw();
+    if (wasOpen) scheduleBoardRefitIfUnadjusted();
+  }
+
   /** @param {boolean} on */
   function setEntryMode(on) {
     page.entryMode = on;
     if (on) {
       page.constellationMode = false;
       page.cosmosFocusKey = null;
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
     }
     syncCanvasModeVisibility();
+    syncBoardThreadsVisibility();
     renderEntryDesk();
     draw();
   }
@@ -2292,9 +2477,17 @@ function startBrowserApp() {
   /** @param {boolean} on */
   function setConstellationMode(on) {
     page.constellationMode = on;
-    if (on) page.entryMode = false;
-    else page.cosmosFocusKey = null;
+    if (on) {
+      page.entryMode = false;
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
+    } else {
+      page.cosmosFocusKey = null;
+    }
     syncCanvasModeVisibility();
+    syncBoardThreadsVisibility();
     draw();
   }
 
@@ -2327,20 +2520,23 @@ function startBrowserApp() {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    const { seats, lines } = buildPaletteEntries({
-      snaps: collectAllLineSnapshots(),
-      lineOrder: page.lineOrder,
-      activeLine: page.line,
-      currentLine: page.current,
-      lineMeta: page.lineMeta,
-      localDevice: page.localDevice,
-      adapters,
-      query: page.paletteQuery,
-    });
-    const total = seats.length + lines.length;
+    const { seats, moreSeatsCount, moreSeatsOtherLinesOnly, threads, moreThreadsCount, lines } =
+      buildPaletteEntries({
+        snaps: collectAllLineSnapshots(),
+        lineOrder: page.lineOrder,
+        activeLine: page.line,
+        currentLine: page.current,
+        lineMeta: page.lineMeta,
+        localDevice: page.localDevice,
+        adapters,
+        query: page.paletteQuery,
+      });
+    const total = seats.length + threads.length + lines.length;
     if (total === 0) {
       page.paletteActiveIndex = -1;
-      host.replaceChildren(t("p", "No matching seats or lines", { className: "pal-empty hint" }));
+      host.replaceChildren(
+        t("p", "No matching seats, threads, or lines", { className: "pal-empty hint" }),
+      );
       return;
     }
     const clampedActive =
@@ -2404,6 +2600,64 @@ function startBrowserApp() {
           row.append(enterBtn);
         }
         nodes.push(row);
+      }
+      if (moreSeatsCount > 0) {
+        nodes.push(
+          t(
+            "div",
+            moreSeatsOtherLinesOnly
+              ? `and ${moreSeatsCount} more on other lines — type to search`
+              : `and ${moreSeatsCount} more matching seats — refine search`,
+            { className: "pal-more-note" },
+          ),
+        );
+      }
+    }
+
+    if (threads.length > 0) {
+      nodes.push(t("div", "Threads", { className: "pal-sec-label" }));
+      for (const tm of threads) {
+        const myIdx = rowIdx++;
+        const row = document.createElement("div");
+        row.className = `pal-res-row is-thread${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.setAttribute("data-pal-thread", tm.threadId);
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          t("span", tm.lineLabel, { className: "pal-line-chip" }),
+          iconEl(document, "threads", { size: 12, className: "pal-line-ic" }),
+          t("span", tm.title, { className: "pal-row-title" }),
+        );
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        const dot = document.createElement("span");
+        const dotTone =
+          tm.status === "needs_you" ? "blocked" : tm.status === "active" ? "working" : "stopped";
+        dot.className = `pal-st-dot is-${dotTone}`;
+        meta.append(dot, t("span", tm.statusLabel, { className: "pal-st-lbl" }));
+        openBtn.append(left, meta);
+        openBtn.addEventListener("click", () => {
+          closePalette();
+          if (tm.line !== page.line) selectLine(tm.line);
+          openBoardThreadsDrawer(tm.threadId);
+        });
+        row.append(openBtn);
+        nodes.push(row);
+      }
+      if (moreThreadsCount > 0) {
+        nodes.push(
+          t("div", `and ${moreThreadsCount} more threads — type to filter`, {
+            className: "pal-more-note",
+          }),
+        );
       }
     }
 
@@ -2707,6 +2961,23 @@ function startBrowserApp() {
       syncSelectionBadge();
       renderEntryDesk();
 
+      const lineRootThreads = [...page.threads.values()].filter(
+        (th) => th.parent === null && !isSystemNoticeThread(th),
+      );
+      const openThreadCount = lineRootThreads.filter((r) => r.status !== "done").length;
+      const needsThreadCount = lineRootThreads.filter((r) => r.status === "needs_you").length;
+      const btdBadge = document.getElementById("board-threads-badge");
+      if (btdBadge !== null) {
+        const shownCount = openThreadCount > 0 ? openThreadCount : lineRootThreads.length;
+        btdBadge.hidden = shownCount === 0;
+        btdBadge.textContent = shownCount > 0 ? String(shownCount) : "";
+        btdBadge.classList.toggle("has-needs", needsThreadCount > 0);
+      }
+      syncBoardThreadsVisibility();
+      if (page.boardThreadsOpen && !page.constellationMode && !page.entryMode) {
+        collabCtrl.renderCollabView(now);
+      }
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -2973,12 +3244,11 @@ function startBrowserApp() {
           draw();
         },
         onHighlightThread: (rootId) => {
-          page.highlightedThread = page.highlightedThread === rootId ? null : rootId;
-          draw();
+          if (rootId === null) closeBoardThreadsDrawer();
+          else openBoardThreadsDrawer(rootId);
         },
         onOpenThread: (tid) => {
-          showView("collab");
-          collabCtrl.selectThread(tid, true);
+          openBoardThreadsDrawer(tid);
         },
         onInspectSeat: (seat) => drawerCtrl.openSeatDrawer(seat),
         onCloseThread: (rootId) => {
@@ -2988,12 +3258,9 @@ function startBrowserApp() {
         onJumpLineThread: (ln, rootId) => {
           selectLine(ln);
           setConstellationMode(false);
-          showView("collab");
-          collabCtrl.selectThread(rootId, true);
+          openBoardThreadsDrawer(rootId);
         },
       });
-    } else if (page.view === "collab") {
-      collabCtrl.renderCollabView(now);
     }
 
     if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
@@ -3003,10 +3270,15 @@ function startBrowserApp() {
 
   /** @param {"now" | "collab" | "dev"} view */
   function showView(view) {
+    if (view === "collab") {
+      openBoardThreadsDrawer();
+      return;
+    }
     page.view = view;
-    for (const v of /** @type {const} */ (["now", "collab", "dev"])) {
+    for (const v of /** @type {const} */ (["now", "dev"])) {
       el(`view-${v}`).hidden = v !== view;
     }
+    syncBoardThreadsVisibility();
     for (const b of document.querySelectorAll("nav.views button[data-view]")) {
       b.classList.toggle("selected", b.getAttribute("data-view") === view);
     }
@@ -3326,12 +3598,110 @@ function startBrowserApp() {
       draw();
     });
     el("ctrl-clear-focus").addEventListener("click", () => {
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        syncBoardThreadsVisibility();
+        scheduleBoardRefitIfUnadjusted();
+      }
       page.highlightedThread = null;
       page.highlightAccount = null;
       page.activeOnly = false;
       el("ctrl-active-only").classList.remove("is-on");
       draw();
     });
+    document.getElementById("board-threads-btn")?.addEventListener("click", () => {
+      if (page.boardThreadsOpen) closeBoardThreadsDrawer();
+      else openBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-close")?.addEventListener("click", () => {
+      closeBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-expand")?.addEventListener("click", () => {
+      page.boardThreadsExpanded = !page.boardThreadsExpanded;
+      writePref(BOARD_THREADS_EXPANDED_PREF_KEY, page.boardThreadsExpanded ? "1" : "0");
+      syncBoardThreadsVisibility();
+      scheduleBoardRefitIfUnadjusted();
+    });
+    document.getElementById("board-threads-back")?.addEventListener("click", () => {
+      page.boardThreadsMobilePane = "list";
+      document.getElementById("board-threads-drawer")?.setAttribute("data-mobile-pane", "list");
+    });
+    const btdResizer = document.getElementById("board-threads-resizer");
+    if (btdResizer !== null) {
+      /** @type {{ pointerId: number, startX: number, startWidth: number } | null} */
+      let activeResize = null;
+      const applyResizedWidth = (/** @type {number} */ rawPx) => {
+        const nextW = clampBoardThreadsWidth(rawPx, window.innerWidth);
+        page.boardThreadsWidth = nextW;
+        if (page.boardThreadsExpanded) {
+          page.boardThreadsExpanded = false;
+          writePref(BOARD_THREADS_EXPANDED_PREF_KEY, "0");
+        }
+        writePref(BOARD_THREADS_WIDTH_PREF_KEY, String(nextW));
+        syncBoardThreadsVisibility();
+      };
+      btdResizer.addEventListener("pointerdown", (e) => {
+        const pe = /** @type {PointerEvent} */ (e);
+        if (pe.button !== 0) return;
+        const drawerEl = document.getElementById("board-threads-drawer");
+        if (drawerEl === null || window.innerWidth <= 900) return;
+        pe.preventDefault();
+        activeResize = {
+          pointerId: pe.pointerId,
+          startX: pe.clientX,
+          startWidth: Math.round(drawerEl.getBoundingClientRect().width),
+        };
+        drawerEl.classList.add("is-resizing");
+        try {
+          btdResizer.setPointerCapture(pe.pointerId);
+        } catch {
+          // Synthetic pointer events without live browser capture still resize via window/element move.
+        }
+      });
+      btdResizer.addEventListener("pointermove", (e) => {
+        const pe = /** @type {PointerEvent} */ (e);
+        if (activeResize === null || pe.pointerId !== activeResize.pointerId) return;
+        applyResizedWidth(activeResize.startWidth + (activeResize.startX - pe.clientX));
+      });
+      const finishResize = (/** @type {PointerEvent} */ pe) => {
+        if (activeResize === null || pe.pointerId !== activeResize.pointerId) return;
+        activeResize = null;
+        document.getElementById("board-threads-drawer")?.classList.remove("is-resizing");
+        try {
+          if (btdResizer.hasPointerCapture?.(pe.pointerId)) {
+            btdResizer.releasePointerCapture(pe.pointerId);
+          }
+        } catch {
+          // Ignore synthetic pointer release errors.
+        }
+        scheduleBoardRefitIfUnadjusted();
+      };
+      btdResizer.addEventListener("pointerup", (e) =>
+        finishResize(/** @type {PointerEvent} */ (e)),
+      );
+      btdResizer.addEventListener("pointercancel", (e) =>
+        finishResize(/** @type {PointerEvent} */ (e)),
+      );
+      btdResizer.addEventListener("keydown", (e) => {
+        const ke = /** @type {KeyboardEvent} */ (e);
+        if (ke.key !== "ArrowLeft" && ke.key !== "ArrowRight") return;
+        const drawerEl = document.getElementById("board-threads-drawer");
+        if (drawerEl === null || window.innerWidth <= 900) return;
+        ke.preventDefault();
+        const curW = Math.round(drawerEl.getBoundingClientRect().width);
+        applyResizedWidth(curW + (ke.key === "ArrowLeft" ? 28 : -28));
+        scheduleBoardRefitIfUnadjusted();
+      });
+      window.addEventListener("resize", () => {
+        if (page.boardThreadsWidth !== null && window.innerWidth > 900) {
+          const clamped = clampBoardThreadsWidth(page.boardThreadsWidth, window.innerWidth);
+          if (clamped !== page.boardThreadsWidth) {
+            page.boardThreadsWidth = clamped;
+            syncBoardThreadsVisibility();
+          }
+        }
+      });
+    }
     el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
     el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
     el("sel-count-badge").addEventListener("click", () => {
@@ -3488,14 +3858,10 @@ function startBrowserApp() {
     });
     el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
-    // Collab view search & disabled composer
+    // Board threads drawer search
     el("tasks-search").addEventListener("input", (e) => {
       page.collabSearch = /** @type {HTMLInputElement} */ (e.target).value;
       draw();
-    });
-    el("composer").addEventListener("submit", (e) => {
-      e.preventDefault();
-      showReceipt(WRITE_FROM_DETAILS_MESSAGE);
     });
 
     // Ops view (`#view-dev`)
@@ -3636,6 +4002,9 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.boardThreadsOpen) {
+          e.preventDefault();
+          closeBoardThreadsDrawer();
         } else {
           popoversCtrl.closeAllTopPopovers();
         }
