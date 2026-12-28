@@ -5,7 +5,11 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, type Client, RequestError } from "../../client.ts";
-import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.ts";
+import {
+  receivedInvites,
+  type WaitingInvite,
+  type WaitingOpening,
+} from "../../cloud/waiting-invites.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
@@ -274,7 +278,7 @@ export async function listed(d: LanDevice, language: Language): Promise<Listed> 
     Record<keyof Listed, unknown>
   >;
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
-  return { sent: list(r.sent), received: list(r.received), opening: list(r.opening) };
+  return { sent: list(r.sent), received: receivedInvites(r.received), opening: list(r.opening) };
 }
 
 export const inviteLs: Command = {
@@ -406,7 +410,7 @@ export async function askAboutInvites(
   let received: WaitingInvite[];
   try {
     d = await lanDevice(ctx, "batolin device join", language);
-    received = (await listed(d, language)).received.filter((i) => isName(i.line));
+    received = (await listed(d, language)).received;
   } catch {
     write(say("not_read"));
     return asked;
