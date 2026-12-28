@@ -16,6 +16,9 @@ import { Store } from "../src/local/store/store.ts";
 import { Sandbox } from "./helpers.ts";
 
 type Reply = Record<string, unknown>;
+/** By name, whose device it is. */
+type Names = Record<string, string>;
+type Hold = { prefix: string; device: string; max_names: number };
 
 export interface TestHub {
   hub: string;
@@ -110,16 +113,9 @@ export function hubsOver(
   const hubs = new Hubs(all as never, store.cloudLines, {
     throughAlways: o.throughAlways === true,
   });
-  /** `line` is one of `h`'s, as pulled, with these seats on it by whose device they are. */
-  const joined = (
-    h: TestHub,
-    line: string,
-    names: Record<string, string> = {},
-    holds: { prefix: string; device: string; max_names: number }[] = [],
-  ) => {
-    const lines = store.cloudLines.of(h.hub);
-    lines.setJoined([...lines.joined(), line]);
-    lines.put({
+  /** `line` of `h`'s as pulled, with these seats on it by whose device they are. */
+  const pulled = (h: TestHub, line: string, names: Names = {}, holds: Hold[] = []) => {
+    store.cloudLines.of(h.hub).put({
       ...{ line, version: 1, retention_days: 14, rulesText: '{"version": 1}', rulesProblem: null },
       names: Object.entries(names).map(([name, device]) => ({
         ...{ kind: "seat" as const, name, device, holder: 7, device_name: null, user: null },
@@ -127,5 +123,11 @@ export function hubsOver(
       ...{ subscriptions: [], holds },
     });
   };
-  return { sb, store, config, logs, a, b, hubs, joined };
+  /** `line` is one of `h`'s from now on, and pulled. */
+  const joined = (h: TestHub, line: string, ...more: [names?: Names, holds?: Hold[]]) => {
+    const lines = store.cloudLines.of(h.hub);
+    lines.setJoined([...lines.joined(), line]);
+    pulled(h, line, ...more);
+  };
+  return { sb, store, config, logs, a, b, hubs, joined, pulled };
 }

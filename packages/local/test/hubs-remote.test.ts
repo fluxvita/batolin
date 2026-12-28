@@ -26,8 +26,15 @@ async function serve(t: TestContext) {
   for (const line of ["alpha", "beta"])
     w.store.identities.newInstance(line, "dev", "operator", DEFAULT_SEAT_CAPABILITIES, none);
   const hold = (prefix: string, device: string) => ({ prefix, device, max_names: 4 });
-  joined(a, "alpha", { dev: a.device, far: OTHER }, [hold("a-", a.device), hold("x-", OTHER)]);
-  joined(b, "beta", { dev: b.device, far: OTHER }, [hold("b-", b.device), hold("y-", OTHER)]);
+  // Spare is this computer's at each, and never was a seat here.
+  joined(a, "alpha", { dev: a.device, spare: a.device, far: OTHER }, [
+    hold("a-", a.device),
+    hold("x-", OTHER),
+  ]);
+  joined(b, "beta", { dev: b.device, spare: b.device, far: OTHER }, [
+    hold("b-", b.device),
+    hold("y-", OTHER),
+  ]);
   const each = [
     { h: a, other: b, line: "alpha" },
     { h: b, other: a, line: "beta" },
@@ -71,15 +78,34 @@ describe("other computers' seats with two registrations", () => {
     }
   });
 
-  // Fails if a line's names are told apart by this device's id at the other hub: its own seat would
-  // be followed there as another computer's.
+  // Fails if a line's names are told apart by this device's id at the other hub: a name of its own
+  // would be followed there, and given, as another computer's.
   it("status.follow of a line: the others' seats, at its hub", async (t) => {
     const s = await serve(t);
     for (const { h, line } of s.each) {
       h.answer = () => ({ ok: true, result: {} });
-      ok(await (await s.open({ line })).request("status.follow", {}));
+      const op = await s.open({ line });
+      ok(await op.request("status.follow", {}));
+      const given: unknown[] = [];
+      for (;;) {
+        const f = await op.next();
+        if (f["event"] === "synced") break;
+        given.push((f["status"] as Record<string, unknown>)["seat"]);
+      }
+      assert.deepEqual(given, ["dev", "far"], line);
       await until(() => s.asked(h, "status.follow").length > 0);
       assert.deepEqual(s.asked(h, "status.follow"), [`${line}/far`]);
+    }
+  });
+
+  // Fails likewise as a seat subscribes to every seat's state: this computer's own would be asked
+  // of the hub, and told of twice.
+  it("$sys.seat.*: the first states of the others' alone, of its hub", async (t) => {
+    const s = await serve(t);
+    for (const { h, line } of s.each) {
+      h.answer = () => ({ ok: true, result: STATE("idle") });
+      ok(await (await s.dev(line)).request("sub.add", { subject: "$sys.seat.*" }));
+      assert.deepEqual(s.asked(h, "status.get"), [`${line}/far`]);
     }
   });
 
@@ -159,6 +185,26 @@ describe("other computers' seats with two registrations", () => {
     off();
     for (const { h } of s.each) h.tell({ event: "accounts.changed" });
     assert.equal(told, 2);
+  });
+
+  // Fails if a name the second hub registered for this computer (4.8) is not known for its own.
+  it("a pull: the names and prefixes this computer has there", async (t) => {
+    const s = await serve(t);
+    const { wildcards } = s.local;
+    assert.ok(wildcards);
+    const adopted: unknown[] = [];
+    wildcards.adopt = (...given) => void adopted.push(given);
+    for (const { h, line } of s.each) {
+      const holds = [
+        { prefix: "w-", device: h.device, max_names: 4 },
+        { prefix: "x-", device: OTHER, max_names: 4 },
+      ];
+      s.pulled(h, line, { "w-1": h.device, far: OTHER }, holds);
+    }
+    assert.deepEqual(adopted, [
+      ["alpha", ["w-1"], ["w-"]],
+      ["beta", ["w-1"], ["w-"]],
+    ]);
   });
 
   // Fails if a line on no hub is asked of the first.
