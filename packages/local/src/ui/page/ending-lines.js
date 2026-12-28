@@ -90,13 +90,28 @@ export function endingNotes(raw, now) {
 }
 
 /**
+ * Whether local.status's `cloud` says the hub takes this computer no more (`state: "revoked"`,
+ * 4.13, #987): none of `left_lines` is listed beside that.
+ * @param {unknown} cloud
+ */
+function cloudRevoked(cloud) {
+  return (
+    cloud !== null &&
+    typeof cloud === "object" &&
+    /** @type {Record<string, unknown>} */ (cloud)["state"] === "revoked"
+  );
+}
+
+/**
  * What to say of local.status's `left_lines` (another person's lines this user is no longer on,
- * 5.0, #996), the latest first; what is not of the shape is left out.
+ * 5.0, 4.13, #996), the latest first; none when `cloud.state` is `"revoked"`, and what is not of
+ * the shape is left out.
  * @param {unknown} raw
+ * @param {unknown} [cloud]
  * @returns {EndingNote[]}
  */
-export function leftNotes(raw) {
-  if (!Array.isArray(raw)) return [];
+export function leftNotes(raw, cloud) {
+  if (cloudRevoked(cloud) || !Array.isArray(raw)) return [];
   /** @type {{ at: number, note: EndingNote }[]} */
   const out = [];
   for (const item of raw) {
@@ -162,10 +177,10 @@ export function foldedText(rest) {
  * Shows the notes in `box`; drawn again only when they changed.
  * @param {HTMLElement} box
  * @param {unknown} raw local.status's `ending_lines`
- * @param {{ left?: unknown, now: number, copyText: (text: string, btn: HTMLElement) => void }} o
+ * @param {{ left?: unknown, cloud?: unknown, now: number, copyText: (text: string, btn: HTMLElement) => void }} o
  */
 export function renderEndingLines(box, raw, o) {
-  const notes = [...endingNotes(raw, o.now), ...leftNotes(o.left)];
+  const notes = [...endingNotes(raw, o.now), ...leftNotes(o.left, o.cloud)];
   const said = JSON.stringify(notes);
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;

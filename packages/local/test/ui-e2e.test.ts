@@ -2660,6 +2660,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       assert.equal(await cdp.eval<boolean>(`${note}.hidden`), false);
 
+      // Hidden when cloud.state is "revoked" (4.13), and shown again otherwise
+      await cdp.eval('window.__push({ cloud: { state: "revoked" } })');
+      await cdp.waitFor(`${note}.hidden`);
+      await cdp.eval('window.__push({ cloud: { state: "connected" } })');
+      await cdp.waitFor(`!${note}.hidden`);
+
       await cdp.eval("window.__push({ left_lines: [] })");
       await cdp.waitFor(`${note}.hidden`);
       assert.deepEqual(cdp.pageErrors, []);

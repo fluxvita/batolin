@@ -362,4 +362,70 @@ describe("what the page says of another person's line one is no longer on (#996)
     assert.equal(box.hidden, true);
     assert.deepEqual(box.rows, []);
   });
+
+  // Fails if left_lines is still listed when cloud.state is "revoked" (4.13, status.ts), or if
+  // suppressing left_lines hides ending_lines too.
+  it("says nothing of left lines when cloud.state is revoked, while ending lines still show (4.13)", (t: TestContext) => {
+    assert.deepEqual(leftNotes([left("ops")], { state: "revoked" }), []);
+    assert.equal(leftNotes([left("ops")], { state: "connected" }).length, 1);
+    assert.equal(leftNotes([left("ops")], { state: "disconnected" }).length, 1);
+    assert.equal(leftNotes([left("ops")], null).length, 1);
+
+    interface El {
+      tag: string;
+      textContent: string;
+      className: string;
+      kids: El[];
+      append(...k: El[]): void;
+      addEventListener(ev: string, fn: () => void): void;
+    }
+    const make = (tag: string): El => ({
+      tag,
+      textContent: "",
+      className: "",
+      kids: [],
+      append(...k) {
+        this.kids.push(...k);
+      },
+      addEventListener() {},
+    });
+    const g = globalThis as { document?: unknown };
+    const had = g.document;
+    g.document = {
+      createElement: make,
+      createTextNode: (x: string) => ({ ...make("#"), textContent: x }),
+    };
+    t.after(() => {
+      g.document = had;
+    });
+
+    const box = {
+      hidden: true,
+      dataset: {} as Record<string, string>,
+      rows: [] as El[],
+      replaceChildren(...rows: El[]) {
+        this.rows = rows;
+      },
+    };
+    const draw = (rawEnding: unknown, rawLeft: unknown, cloud?: unknown) =>
+      renderEndingLines(box as never, rawEnding, {
+        left: rawLeft,
+        cloud,
+        now: NOW,
+        copyText: () => {},
+      });
+
+    draw([], [left("ops")], { state: "connected" });
+    assert.equal(box.hidden, false);
+    assert.equal(box.rows.length, 1);
+
+    draw([], [left("ops")], { state: "revoked" });
+    assert.equal(box.hidden, true);
+    assert.equal(box.rows.length, 0);
+
+    draw([ending("urgent")], [left("ops")], { state: "revoked" });
+    assert.equal(box.hidden, false);
+    assert.equal(box.rows.length, 1);
+    assert.equal(box.rows[0]?.className, "top-note is-warn");
+  });
 });

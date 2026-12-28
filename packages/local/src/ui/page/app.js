@@ -1842,6 +1842,7 @@ function startBrowserApp() {
   function drawEndingLines() {
     renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
       left: page.localRawStatus?.["left_lines"],
+      cloud: page.localRawStatus?.["cloud"],
       now: Date.now(),
       copyText,
     });
