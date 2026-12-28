@@ -52,6 +52,20 @@ export const en = {
   kind_seat: "seat",
   kind_source: "source",
 
+  // A line of this computer's own that the hub lists for it (5.0), as it joins. The person was shown
+  // these words before they were made (2026-12-28): changed, they are shown again.
+  own_here:
+    "The hub has a line {line} for this computer, and this computer has a line {line} of its own already{seats}.",
+  own_seats: ", with the seats {names}",
+  own_ask: "Have your own take part in it, with what is on it?",
+  own_stays:
+    "It stays as it is, on this computer alone. To have it take part later: batolin device lines add {line}",
+  own_takes_part: "This computer takes part in {line}.",
+  own_no_key:
+    "this computer's confirm key is gone, so it cannot be told that it is you: nothing was changed. For a new one, the hub's administrator runs batolin hub user reset <your account>, and you batolin device confirm-key reset --code - here. If you are the administrator: --local, on the hub's computer",
+  own_apart:
+    "{mine} is on the hub's list for this computer already, {rest} is not. One after the other: batolin device lines add {first}, then batolin device lines add {next}",
+
   takes_part: "this device takes part in {line} already",
   of_line: "{line}: {text}",
   part_at: "To have this device take part in {lines}, confirm at:",
@@ -127,6 +141,23 @@ export const zh: Chinese<typeof en> = {
   no_answer: ["d7688aa5", "还没有答复（进展看 batolin doctor）"],
   kind_seat: ["5d2c13d6", "席位"],
   kind_source: ["41cf6794", "来源"],
+
+  own_here: [
+    "94b6b559",
+    "中枢上有一条给这台电脑的 line {line}，而这台电脑上已经有一条自己的 line {line}{seats}。",
+  ],
+  own_seats: ["421ae7e7", "，上面有席位 {names}"],
+  own_ask: ["bb122567", "要让你自己的这条，带着上面的东西一起参加吗？"],
+  own_stays: ["6eeaa438", "它照旧，只在这台电脑上。以后要参加：batolin device lines add {line}"],
+  own_takes_part: ["99211324", "这台电脑参加了 {line}。"],
+  own_no_key: [
+    "0b704f7d",
+    "这台电脑的确认密钥不见了，没法核对是不是你本人，什么都没有变。要一把新的：请中枢的管理员执行 batolin hub user reset <your account>，再在这里执行 batolin device confirm-key reset --code -。你就是管理员的：在中枢那台电脑上用 --local",
+  ],
+  own_apart: [
+    "d7a7e088",
+    "中枢已经给这台电脑列了 {mine}，还没有列 {rest}：分两次执行，先 batolin device lines add {first}，再 batolin device lines add {next}",
+  ],
 
   takes_part: ["279fe422", "这台电脑已经参加了 {line}"],
   of_line: ["72338381", "{line}：{text}"],

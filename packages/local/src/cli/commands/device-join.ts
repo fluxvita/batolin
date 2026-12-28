@@ -45,6 +45,7 @@ import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
+import { askAboutOwnLines, isTheirs } from "../own-lines.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { secretCodeGiven } from "../secret-code-asked.ts";
@@ -54,6 +55,7 @@ import { emitsBroken, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
+import { whoseLines } from "./device-lines.ts";
 import { askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -518,6 +520,13 @@ async function joinLanCommand(
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own, w.out)),
       ].join("\n"),
   );
+  // This computer's own lines that were chosen for it on another (5.0): asked about here.
+  await askAboutOwnLines(ctx, {
+    terminal: tty && !ctx.json,
+    language,
+    whose: (client) => whoseLines(ctx, client, language),
+    ...(passphrase !== null ? {} : { sure: () => isTheirs(ctx, language) }),
+  });
   if (pair !== null && passphrase !== null) {
     const terminal = tty && values["passphrase-file"] === undefined;
     await askAboutInvites(ctx, passphrase, { terminal, language });

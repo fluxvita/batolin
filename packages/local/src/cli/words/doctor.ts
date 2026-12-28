@@ -277,6 +277,8 @@ export const en = {
   unknown: "unknown",
   leaving:
     "{why}; no line on {hub} is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)",
+  not_asked:
+    "{hub} lists line {line} for this computer, which has a line {line} of its own: nobody asked here to take part, so it does not, and yours is as it was. To have it take part: batolin device lines add {line}. Not wanted: batolin device lines remove {line}, and the hub lists it no more",
   name_not_registered: "{kind} {name} on line {line} is not registered on {hub}: {code}; {after}",
   kind_seat: "seat",
   kind_source: "source",
@@ -798,6 +800,10 @@ export const zh: Chinese<typeof en> = {
   leaving: [
     "c37b85ff",
     "{why}。修好之前，不会参加 {hub} 上新的 line（删掉 leaving.json，等于放弃还没有告诉对方的那几次退出）",
+  ],
+  not_asked: [
+    "e1af5b7f",
+    "{hub} 给这台电脑列了 line {line}，而这台电脑上已经有一条自己的 {line}。没有人在这台电脑上要参加它，所以没有参加，你自己的那条照旧。要参加：batolin device lines add {line}。不要它：batolin device lines remove {line}，中枢就不再列它",
   ],
   name_not_registered: [
     "45f840a4",

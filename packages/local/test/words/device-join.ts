@@ -11,6 +11,7 @@ export const words: Words = {
       "../cloud/pair-join.ts",
       "secret-code-asked.ts",
       "../cloud/own-hub.ts",
+      "own-lines.ts",
     ],
   },
   stays: [

@@ -125,6 +125,10 @@ export interface LocalStatus {
     lines: string[];
     /** Why leaving.json cannot be read (0035): no line is newly taken part in meanwhile. */
     leaving_problem: string | null;
+    /** The hub's lines for this computer that it has of its own, and does not take part in (5.0). */
+    not_asked: string[];
+    /** Lines it takes part in by the hub's word alone, its person not told yet (5.0). */
+    given: string[];
     /** The latest user.reset notice's time (Unix seconds), or null (5.11 "忘了口令"). */
     user_reset_at: number | null;
     /** When the LAN hub was seen restored from a backup (Unix seconds), or null (0052). */

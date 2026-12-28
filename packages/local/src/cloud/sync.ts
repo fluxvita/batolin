@@ -74,6 +74,8 @@ const REAL_TIMERS: SyncTimers = {
 };
 
 export interface SyncOptions {
+  /** A line on the hub's list, here already and not asked for by its person: not taken part in. */
+  notAsked?(line: string): void;
   lines: CloudLines;
   /**
    * The lines this device is leaving (decision record 0035, LeavingLines): never taken part in
@@ -191,7 +193,7 @@ export class CloudSync {
 
   /** Hello's lines pulled, then afterPull (steps 3 and 4). */
   private async helloPulls(epoch: number, lines: string[]): Promise<void> {
-    this.join(lines, true);
+    this.join(lines, true, true);
     for (const line of this.o.lines.joined()) {
       if (this.epoch !== epoch) return;
       try {
@@ -375,6 +377,21 @@ export class CloudSync {
   }
 
   /**
+   * The person of this computer has its own `line`, on the hub's list already, take part in it
+   * (5.0): nothing is asked of the hub. False: not connected to it, or not on its list; nothing done.
+   */
+  agree(line: string): boolean {
+    const { lines } = this.o;
+    const link = lines.link();
+    if (link === null || this.port === null) return false;
+    const listed = lines.asked.refused(link);
+    if (!listed.includes(line)) return false;
+    lines.asked.ask(link, [line]);
+    void this.pullJoined(this.join([...lines.joined(), ...listed], true));
+    return true;
+  }
+
+  /**
    * `line` is left here at once (4.13 `device lines remove`, 0035; it is recorded as being left
    * already): its cache and what hangs on it go, as when the hub takes the device off it, and the
    * hub is told now if it is there. Whether the hub has it.
@@ -399,7 +416,7 @@ export class CloudSync {
    * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
    * now) are returned. `heard`: they are the hub's word, not what is known here less some.
    */
-  private join(given: string[], heard = false): string[] {
+  private join(given: string[], heard = false, hello = false): string[] {
     const leaving = new Set(this.o.leaving?.lines() ?? []);
     let lines = given.filter((l) => !leaving.has(l));
     // leaving.json cannot be read: which lines are being left is not known, so none is newly
@@ -414,7 +431,12 @@ export class CloudSync {
       }
       lines = lines.filter((l) => now.has(l));
     }
-    const { added, removed } = this.o.lines.setJoined(lines);
+    if (heard) {
+      const { taken, refused } = this.o.lines.ofList(lines);
+      lines = taken;
+      for (const line of refused) this.o.notAsked?.(line);
+    }
+    const { added, removed } = this.o.lines.setJoined(lines, hello);
     if (heard) this.o.lines.listHeard(held);
     for (const line of removed) {
       this.changed.delete(line);
