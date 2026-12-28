@@ -34,7 +34,7 @@ btl ui             # 网页
 
 也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，要你决定的它会问你。
 
-接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/zh-CN/getting-started.md)。
+接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/zh-CN/getting-started.md)。
 
 ## 能和哪些程序一起用
 
@@ -87,7 +87,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.5.0/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)
