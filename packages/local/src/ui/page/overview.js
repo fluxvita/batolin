@@ -1503,16 +1503,75 @@ export function renderTerritoryCanvas(ctx) {
 
       const seatInfo = !n.isBlackbox ? seatDisplayInfo(n.obj, n.name, ctx.localDevice) : null;
       const liveSeatTitle = seatInfo ? (seatInfo.title ?? seatInfo.sessionName) : null;
-      const clipVisual = (/** @type {string} */ s, /** @type {number} */ maxUnits) => {
-        let units = 0;
-        let out = "";
+      const hasPrimaryStar = !n.isBlackbox && Boolean(ctx.primarySeats?.has(n.name));
+      const hasPairRow =
+        !n.isBlackbox &&
+        seatInfo !== null &&
+        ((seatInfo.kind === "title" && seatInfo.title !== null) ||
+          (seatInfo.kind === "session" && seatInfo.sessionName !== null));
+      /**
+       * Estimates conservative pixel width for CJK, fullwidth, emoji, and proportional/mono Latin
+       * glyphs so seat titles and subtitles stay clear of right-side icons and status pills.
+       * @param {string} s
+       * @param {number} fontPx
+       * @param {boolean} mono
+       */
+      const measureCardTextPx = (s, fontPx, mono) => {
+        let hasWide = false;
         for (const ch of s) {
-          const w = ch.charCodeAt(0) > 0x2e7f ? 1.75 : 1;
-          if (units + w > maxUnits) return `${out.trimEnd()}…`;
-          out += ch;
-          units += w;
+          const code = ch.codePointAt(0) ?? 0;
+          if (code >= 0x1100 || (code >= 0x2460 && code <= 0x27bf)) {
+            hasWide = true;
+            break;
+          }
         }
-        return out;
+        let px = 0;
+        for (const ch of s) {
+          const code = ch.codePointAt(0) ?? 0;
+          if (code >= 0x1100 || (code >= 0x2460 && code <= 0x27bf)) {
+            px += fontPx * (mono ? 1.05 : 1.1);
+          } else if (code === 0x2026 || code === 0x201c || code === 0x201d) {
+            px += fontPx * (hasWide ? 1.0 : 0.58);
+          } else if (mono) {
+            px += fontPx * 0.62;
+          } else if ("MWmw@%#&GOQDUHN".includes(ch)) {
+            px += fontPx * 0.84;
+          } else if ("ABCEFJKLPRSTVXYZ".includes(ch)) {
+            px += fontPx * 0.66;
+          } else if ("ilI1.,:;!|'\" -/()".includes(ch)) {
+            px += fontPx * 0.33;
+          } else if ("srtfj".includes(ch)) {
+            px += fontPx * 0.44;
+          } else {
+            px += fontPx * 0.56;
+          }
+        }
+        return px;
+      };
+      /**
+       * @param {string} core
+       * @param {number} fontPx
+       * @param {number} maxPx
+       * @param {{ mono?: boolean, format?: (s: string) => string }} [fitOpts]
+       */
+      const fitCardTextPx = (core, fontPx, maxPx, fitOpts = {}) => {
+        const mono = fitOpts.mono === true;
+        const fmt = fitOpts.format ?? ((/** @type {string} */ s) => s);
+        const full = fmt(core);
+        if (measureCardTextPx(full, fontPx, mono) <= maxPx) return full;
+        const chars = [...core];
+        let best = fmt(chars.length > 0 ? `${chars[0]}…` : "…");
+        for (let i = 1; i <= chars.length; i++) {
+          const trimmed = chars.slice(0, i).join("").trimEnd();
+          if (trimmed === "") continue;
+          const cand = fmt(`${trimmed}…`);
+          if (measureCardTextPx(cand, fontPx, mono) <= maxPx) {
+            best = cand;
+          } else {
+            break;
+          }
+        }
+        return best;
       };
 
       let textLeft = n.x + 14;
@@ -1552,40 +1611,55 @@ export function renderTerritoryCanvas(ctx) {
         }
         ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 2.9, class: `t-dot-${st}` }));
 
-        const hasPairRow =
-          seatInfo !== null &&
-          ((seatInfo.kind === "title" && seatInfo.title !== null) ||
-            (seatInfo.kind === "session" && seatInfo.sessionName !== null));
-        const nameY = n.y + (n.isHub ? (hasPairRow ? 22 : 25) : hasPairRow ? 19.5 : 22);
+        const titleFontPx = n.isHub ? 13 : 12;
+        const topRightLimit = n.w - (hasPrimaryStar ? 40 : 26);
+        const maxTopPx = Math.max(36, topRightLimit - (textLeft - n.x));
+        const maxPairSubPx = Math.max(36, n.w - 26 - (textLeft - n.x));
+        const nameY = n.y + (n.isHub ? (hasPairRow ? 18.5 : 25) : hasPairRow ? 15.5 : 22);
+        const pairSubY = nameY + (n.isHub ? 14.5 : 14);
         const nm = svgEl(doc, "text", {
           x: textLeft,
           y: nameY,
           class: "t-node-name",
         });
         if (seatInfo?.kind === "title" && seatInfo.title !== null) {
-          nm.textContent = visible(quoted(clipVisual(seatInfo.title, n.isHub ? 18 : 13)));
+          nm.textContent = visible(
+            fitCardTextPx(seatInfo.title, titleFontPx, maxTopPx, { format: quoted }),
+          );
           ng.append(nm);
           const idTxt = svgEl(doc, "text", {
             x: textLeft,
-            y: nameY + 11.5,
+            y: pairSubY,
             class: "t-node-sub t-node-handle",
           });
-          idTxt.textContent = visible(`@${clip(n.name, n.isHub ? 15 : 11)}`);
+          idTxt.textContent = visible(
+            fitCardTextPx(n.name, 10, maxPairSubPx, {
+              mono: true,
+              format: (s) => `@${s}`,
+            }),
+          );
           ng.append(idTxt);
         } else if (seatInfo?.kind === "session" && seatInfo.sessionName !== null) {
-          nm.textContent = visible(`@${clip(n.name, n.isHub ? 13 : 10)}`);
+          nm.textContent = visible(
+            fitCardTextPx(n.name, titleFontPx, maxTopPx, {
+              format: (s) => `@${s}`,
+            }),
+          );
           ng.append(nm);
           const sessTxt = svgEl(doc, "text", {
             x: textLeft,
-            y: nameY + 11.5,
+            y: pairSubY,
             class: "t-node-sub t-node-handle",
           });
           sessTxt.textContent = visible(
-            `session ${quoted(clipVisual(seatInfo.sessionName, n.isHub ? 12 : 7))}`,
+            fitCardTextPx(seatInfo.sessionName, 10, maxPairSubPx, {
+              mono: true,
+              format: (s) => `session ${quoted(s)}`,
+            }),
           );
           ng.append(sessTxt);
         } else {
-          nm.textContent = visible(clip(n.name, n.isHub ? 13 : 10));
+          nm.textContent = visible(fitCardTextPx(n.name, titleFontPx, maxTopPx));
           ng.append(nm);
         }
       } else {
@@ -1831,9 +1905,24 @@ export function renderTerritoryCanvas(ctx) {
       }
 
       const health = n.isBlackbox ? null : contextHealth(n.obj);
+      const hasReplyPill = rb !== null && st !== "blocked" && st !== "failed";
+      const hasStepsPill =
+        !hasReplyPill &&
+        st !== "blocked" &&
+        st !== "failed" &&
+        steps !== undefined &&
+        typeof steps.done === "number" &&
+        typeof steps.total === "number";
       const barX = textLeft;
-      const barY = n.y + n.h - 11;
-      const rightReserve = rb !== null && st !== "blocked" && st !== "failed" ? 64 : 48;
+      const barY =
+        n.y +
+        n.h -
+        (hasPairRow ? (health !== null ? (n.isHub ? 7.5 : 5.5) : n.isHub ? 10 : 9) : 11);
+      const rightReserve = hasReplyPill
+        ? health !== null && health.tier !== "healthy"
+          ? 68
+          : 64
+        : 48;
       const barW = Math.max(24, n.x + n.w - rightReserve - barX);
       if (health !== null) {
         ng.append(
@@ -1868,29 +1957,38 @@ export function renderTerritoryCanvas(ctx) {
         }
         const sub = svgEl(doc, "text", {
           x: barX,
-          y: barY - 4,
+          y: barY - (hasPairRow ? 3.5 : 4),
           class: `t-node-sub t-node-ctx is-${health.tier}`,
         });
         const tool = signals?.activity?.last_tool;
         const pctLabel = `${health.pct}%`;
-        const maxToolChars = Math.max(4, Math.floor((barW - pctLabel.length * 6 - 10) / 6));
-        sub.textContent = visible(tool ? `${clip(tool, maxToolChars)} ${pctLabel}` : pctLabel);
+        const availToolChars = Math.floor((barW - pctLabel.length * 6.2 - 10) / 6.2);
+        sub.textContent = visible(
+          tool && availToolChars >= 4 ? `${clip(tool, availToolChars)} ${pctLabel}` : pctLabel,
+        );
         ng.append(sub);
       } else {
+        const subRightReserve = hasReplyPill
+          ? 64
+          : st === "blocked" || st === "failed" || hasStepsPill
+            ? 46
+            : 14;
+        const maxSubPx = Math.max(28, n.x + n.w - subRightReserve - barX);
+        const rawSub = n.isBlackbox
+          ? `${SEAT_STATE_TEXT[st] ?? st} · §6.2 private`
+          : rb !== null && !hasReplyPill
+            ? rb.passesByItself
+              ? "Pending"
+              : "No reply"
+            : st === "unknown"
+              ? String(n.obj["remote_reason"] ?? "offline")
+              : (SEAT_STATE_TEXT[st] ?? st);
         const sub = svgEl(doc, "text", {
           x: barX,
           y: barY,
-          class: rb !== null ? "t-node-sub is-reply-blocked" : "t-node-sub",
+          class: rb !== null && !hasReplyPill ? "t-node-sub is-reply-blocked" : "t-node-sub",
         });
-        sub.textContent = visible(
-          n.isBlackbox
-            ? `${SEAT_STATE_TEXT[st] ?? st} · §6.2 private`
-            : rb !== null
-              ? rb.badge
-              : st === "unknown"
-                ? String(n.obj["remote_reason"] ?? "offline")
-                : (SEAT_STATE_TEXT[st] ?? st),
-        );
+        sub.textContent = visible(fitCardTextPx(rawSub, 10, maxSubPx, { mono: true }));
         ng.append(sub);
       }
 

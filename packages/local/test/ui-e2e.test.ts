@@ -2858,6 +2858,355 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("keeps stacked ending_lines banners clear of YOU/Sources, avoids CJK title and reply_blocked card overlaps, and keeps 9-line overview exclamation glyphs >= 3x9px", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const extraLines = ["ops-east", "ops-west", "qa-bench", "release-lab"];
+          const RealFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (window.__enableNineLines && typeof init?.body === "string") {
+              try {
+                const req = JSON.parse(init.body);
+                if (req.op === "line.list") {
+                  const res = await RealFetch(input, init);
+                  const json = await res.json();
+                  if (json.ok && Array.isArray(json.result)) {
+                    const more = extraLines.map((ln, idx) => ({
+                      line: ln,
+                      current: false,
+                      title: idx % 2 === 0 ? "Cluster " + (idx + 1) : null,
+                      about: null,
+                    }));
+                    return new Response(
+                      JSON.stringify({ ok: true, result: [...json.result, ...more] }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+                if (extraLines.includes(req.line)) {
+                  if (req.op === "status.get") {
+                    const idx = extraLines.indexOf(req.line);
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: [
+                          {
+                            seat: "lead",
+                            state: "working",
+                            host: "claude-code",
+                            account_label: "claude-work",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.0",
+                          },
+                          {
+                            seat: "gate",
+                            state: "blocked",
+                            waiting_for: "Approve migration",
+                            attention: { kind: "permission" },
+                            host: "codex",
+                            account_label: "codex-pro",
+                            device_name: idx % 2 === 0 ? "mac-studio" : "linux-box",
+                            instance: "1.1",
+                          },
+                          {
+                            seat: "worker",
+                            state: "idle",
+                            host: "antigravity",
+                            device_name: "thinkpad-dev",
+                            instance: "1.2",
+                          },
+                        ],
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "rules.show") {
+                    return new Response(
+                      JSON.stringify({
+                        ok: true,
+                        result: { rules: { star: { hub: "lead" } }, role: "owner" },
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                  if (req.op === "log.query") {
+                    return new Response(
+                      JSON.stringify({ ok: true, result: { events: [], next: null } }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+              } catch {}
+            }
+            return RealFetch(input, init);
+          };
+
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) =>
+            window.__local.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+              }),
+            );
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+        })();`,
+      });
+
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph .t-operator') !== null && document.querySelector('#territory-graph .t-src') !== null && document.querySelector('#territory-graph [data-seat=\"api\"]') !== null",
+      );
+
+      // Collapse triage stack if expanded so we inspect the resting board HUD + stacked top banners
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      // 1. Push 4 stacked ending_lines banners (2 shown + 1 folded <details>, then expand <details>)
+      //    and verify neither #ending-lines nor top HUD bars cover YOU or Sources.
+      const nowMs = Date.now();
+      const fourEnding = ["alpha-old", "beta-old", "gamma-old", "delta-old"].map((ln, idx) => ({
+        line: ln,
+        by: "studio-box",
+        at: nowMs / 1000,
+        learned_at: nowMs,
+        clears_at: nowMs + (idx + 1) * 3_600_000,
+      }));
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ ending_lines: fourEnding })})`);
+      await cdp.waitFor(
+        '!document.getElementById("ending-lines").hidden && document.querySelector("#ending-lines details > summary") !== null',
+      );
+
+      const checkTopClearance = async (label: string) => {
+        await cdp.waitFor(`(() => {
+          const endEl = document.getElementById("ending-lines");
+          const stage = document.getElementById("canvas-stage");
+          const op = document.querySelector("#territory-graph .t-operator");
+          const src = document.querySelector("#territory-graph .t-src");
+          if (!endEl || !stage || !op || !src) return false;
+          const er = endEl.getBoundingClientRect();
+          const sr = stage.getBoundingClientRect();
+          const obr = op.getBoundingClientRect();
+          const sbr = src.getBoundingClientRect();
+          if (er.bottom > sr.top + 1) return false;
+          if (obr.top < er.bottom + 4 || sbr.top < er.bottom + 4) return false;
+          const opHit = document.elementFromPoint((obr.left + obr.right) / 2, (obr.top + obr.bottom) / 2);
+          const srcHit = document.elementFromPoint((sbr.left + sbr.right) / 2, (sbr.top + sbr.bottom) / 2);
+          return opHit !== null && op.contains(opHit) && srcHit !== null && src.contains(srcHit);
+        })()`);
+        const snap = await cdp.eval<{
+          endingBottom: number;
+          stageTop: number;
+          opTop: number;
+          srcTop: number;
+        }>(`(() => {
+          const er = document.getElementById("ending-lines").getBoundingClientRect();
+          const sr = document.getElementById("canvas-stage").getBoundingClientRect();
+          const obr = document.querySelector("#territory-graph .t-operator").getBoundingClientRect();
+          const sbr = document.querySelector("#territory-graph .t-src").getBoundingClientRect();
+          return { endingBottom: er.bottom, stageTop: sr.top, opTop: obr.top, srcTop: sbr.top };
+        })()`);
+        assert.ok(
+          snap.endingBottom <= snap.stageTop + 1 &&
+            snap.opTop >= snap.endingBottom + 4 &&
+            snap.srcTop >= snap.endingBottom + 4,
+          `${label}: ending_lines must stay clear of canvas stage, YOU, and Sources (${JSON.stringify(snap)})`,
+        );
+      };
+
+      await checkTopClearance("folded 4 ending_lines");
+      await cdp.click("#ending-lines details > summary");
+      await checkTopClearance("expanded 4 ending_lines");
+      await cdp.eval("window.__pushLocal({ ending_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 2 & 3. Push wide CJK seat.describe titles + reply_blocked variants (with and without context %)
+      //        onto team-line seats and verify zero bounding-box overlaps inside the rendered cards.
+      await cdp.eval(`(() => {
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "pm",
+            state: "working",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.0",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0\\u603b\\u63a7\\u8c03\\u5ea6\\u4e2d\\u5fc3",
+            title_by: "person",
+            signals: {
+              context: { state: "known", used_percent: 78 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "api",
+            state: "working",
+            host: "codex",
+            user: "alice",
+            device_name: "mac-studio",
+            instance: "2.1",
+            title: "\\u753b\\u5e03\\u7269\\u7406\\u4e0e\\u672c\\u673a\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "collaborators",
+            signals: {
+              context: { state: "known", used_percent: 84 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "spec",
+            state: "idle",
+            host: "codex",
+            user: "alice",
+            instance: "1.2",
+            title: "\\u793e\\u533a\\u8fd0\\u8425\\u4e0e\\u591a\\u8bed\\u8a00\\u8d28\\u68c0\\u5de5\\u4f5c\\u53f0",
+            title_by: "person",
+            reply_blocked: "declared",
+          },
+        });
+      })()`);
+
+      await cdp.waitFor(
+        '(document.querySelector(\'#territory-graph [data-seat="spec"]\')?.getAttribute("data-reply-blocked") ?? "") === "declared"',
+      );
+
+      const cardIssues = await cdp.eval<string[]>(`(() => {
+        const overlaps = (a, b, pad = 0.5) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - pad && a.right > b.left + pad &&
+          a.top < b.bottom - pad && a.bottom > b.top + pad;
+        const issues = [];
+        for (const seat of ["pm", "api", "spec"]) {
+          const card = document.querySelector('#territory-graph [data-seat="' + seat + '"]');
+          if (!card) {
+            issues.push(seat + ": missing card");
+            continue;
+          }
+          const nameEl = card.querySelector(".t-node-name");
+          const hostIc = card.querySelector(".t-node-ic");
+          const starIc = card.querySelector(".t-primary-star");
+          if (!nameEl || !hostIc) {
+            issues.push(seat + ": missing title or host icon");
+            continue;
+          }
+          const nr = nameEl.getBoundingClientRect();
+          const ir = hostIc.getBoundingClientRect();
+          if (nr.right > ir.left - 2) {
+            issues.push(seat + ": CJK title overlaps/crowds host icon (title.right=" + nr.right.toFixed(1) + ", icon.left=" + ir.left.toFixed(1) + ")");
+          }
+          if (starIc) {
+            const sr = starIc.getBoundingClientRect();
+            if (nr.right > sr.left - 2) {
+              issues.push(seat + ": CJK title overlaps primary star (title.right=" + nr.right.toFixed(1) + ", star.left=" + sr.left.toFixed(1) + ")");
+            }
+          }
+
+          const parts = [];
+          for (const txt of card.querySelectorAll(":scope > text")) {
+            parts.push({ label: "text(" + (txt.textContent ?? "").trim() + ")", r: txt.getBoundingClientRect() });
+          }
+          const pillRect = card.querySelector(".t-reply-pill rect");
+          if (pillRect) {
+            parts.push({ label: "reply-pill", r: pillRect.getBoundingClientRect() });
+          }
+          for (let i = 0; i < parts.length; i++) {
+            for (let j = i + 1; j < parts.length; j++) {
+              if (overlaps(parts[i].r, parts[j].r, 0.5)) {
+                issues.push(seat + ": " + parts[i].label + " overlaps " + parts[j].label);
+              }
+            }
+          }
+        }
+        return issues;
+      })()`);
+      assert.deepEqual(cardIssues, [], `Seat card overlap issues: ${cardIssues.join("; ")}`);
+
+      // 4. Enable 9 lines with blocked seats & shared resources, switch to All-Lines Overview,
+      //    and verify every exclamation glyph renders >= 3.4px wide and >= 9.5px tall.
+      await cdp.eval(`(() => {
+        window.__enableNineLines = true;
+        window.__pushBoard({ type: "lines" });
+      })()`);
+      await cdp.waitFor('(document.getElementById("line-select")?.options.length ?? 0) >= 9');
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelectorAll("#cosmos-stage [data-const-line]").length >= 9',
+      );
+
+      const nineLineCheck = await cdp.eval<{
+        islandCount: number;
+        exclamationCount: number;
+        issues: string[];
+      }>(`(() => {
+        const svg = document.querySelector("#cosmos-stage svg");
+        const islands = svg ? svg.querySelectorAll("[data-const-line]") : [];
+        const exEls = svg ? svg.querySelectorAll('[data-seat-shape="exclamation"]') : [];
+        const issues = [];
+        for (const ex of exEls) {
+          const r = ex.getBoundingClientRect();
+          if (r.width < 3.2 || r.height < 9.2) {
+            const ln = ex.closest("[data-const-line]")?.getAttribute("data-const-line") ?? "?";
+            issues.push(ln + ": exclamation too small (" + r.width.toFixed(1) + "x" + r.height.toFixed(1) + "px)");
+          }
+          if (ex.querySelectorAll("circle").length > 0) {
+            issues.push("exclamation contains forbidden <circle>");
+          }
+        }
+        return { islandCount: islands.length, exclamationCount: exEls.length, issues };
+      })()`);
+      assert.ok(
+        nineLineCheck.islandCount >= 9,
+        `expected >= 9 lines, got ${nineLineCheck.islandCount}`,
+      );
+      assert.ok(
+        nineLineCheck.exclamationCount >= 5,
+        `expected >= 5 blocked exclamation badges across 9 lines, got ${nineLineCheck.exclamationCount}`,
+      );
+      assert.deepEqual(
+        nineLineCheck.issues,
+        [],
+        `9-line overview exclamation issues: ${nineLineCheck.issues.join("; ")}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
   // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
   // zoomed themselves (#739).

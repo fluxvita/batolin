@@ -14514,6 +14514,269 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("clips wide CJK seat.describe titles before host/primary icons, keeps reply_blocked card rows disjoint, and renders wide exclamation stems across 9-line overview", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+    ]);
+    try {
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "hub-cjk",
+          {
+            seat: "hub-cjk",
+            state: "working",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.0",
+            title:
+              "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0\u603b\u63a7\u8c03\u5ea6\u4e2d\u5fc3",
+            title_by: "person",
+          },
+        ],
+        [
+          "cjk-no-ctx",
+          {
+            seat: "cjk-no-ctx",
+            state: "working",
+            host: "codex",
+            user: "alice",
+            instance: "1.1",
+            title: "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0",
+            title_by: "person",
+            reply_blocked: "collaborators",
+          },
+        ],
+        [
+          "cjk-primary",
+          {
+            seat: "cjk-primary",
+            state: "idle",
+            host: "codex",
+            user: "alice",
+            instance: "1.2",
+            title: "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0",
+            title_by: "person",
+            reply_blocked: "line_pending",
+            signals: {
+              context: { state: "known", used_percent: 78 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        ],
+        [
+          "latin-short",
+          {
+            seat: "latin-short",
+            state: "idle",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.3",
+            title: "Web Console",
+            title_by: "person",
+          },
+        ],
+      ]);
+
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects,
+        line: "team",
+        rules: { star: { hub: "hub-cjk" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        primarySeats: new Set(["cjk-primary"]),
+        wildcardDevices: new Set(),
+        replyBlockedCauses: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onCustomizeAvatar: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onCollapseAllPools: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const seatNodes = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.getAttribute("data-seat") !== null,
+      );
+      const findSeat = (name: string) =>
+        seatNodes.find((n) => n.getAttribute("data-seat") === name);
+
+      const shortNode = findSeat("latin-short");
+      assert.ok(shortNode !== undefined);
+      const shortName = dom.findAll(shortNode, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.equal(shortName?.textContent, '"Web Console"');
+
+      // CJK titles clip conservatively before the top-right host icon (and tighter when primary star is present)
+      const cjkNoCtx = findSeat("cjk-no-ctx");
+      assert.ok(cjkNoCtx !== undefined);
+      const cjkNoCtxName = dom.findAll(cjkNoCtx, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.ok(cjkNoCtxName !== undefined);
+      assert.ok(cjkNoCtxName.textContent.endsWith('…"'));
+      assert.ok(
+        [...cjkNoCtxName.textContent].length <= 7,
+        `expected CJK title clipped to <=4 CJK chars + quotes/ellipsis, got: ${cjkNoCtxName.textContent}`,
+      );
+
+      const cjkPrimary = findSeat("cjk-primary");
+      assert.ok(cjkPrimary !== undefined);
+      const cjkPrimaryName = dom.findAll(cjkPrimary, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.ok(cjkPrimaryName !== undefined);
+      assert.ok(
+        [...cjkPrimaryName.textContent].length < [...cjkNoCtxName.textContent].length,
+        `primary star card must reserve extra right clearance (${cjkPrimaryName.textContent} vs ${cjkNoCtxName.textContent})`,
+      );
+
+      // reply_blocked card without context % avoids duplicating "Receives only" over the "No reply" pill
+      const noCtxTexts = dom
+        .findAll(cjkNoCtx, (n) => n.tag === "text")
+        .map((n) => n.textContent.trim());
+      assert.ok(noCtxTexts.includes("No reply"));
+      assert.ok(noCtxTexts.includes("working"));
+      assert.equal(
+        noCtxTexts.includes("Receives only"),
+        false,
+        `bottom-left subtitle must not collide with .t-reply-pill: ${JSON.stringify(noCtxTexts)}`,
+      );
+
+      // reply_blocked card with pair row + context % + tool omits overflowing tool name and spaces 3 text baselines >= 11px apart
+      const primaryTexts = dom.findAll(
+        cjkPrimary,
+        (n) => n.tag === "text" && !(n.attrs["class"] ?? "").includes("t-reply-pill-txt"),
+      );
+      assert.equal(primaryTexts.length, 3);
+      const ys = primaryTexts.map((n) => Number(n.attrs["y"]));
+      assert.ok(
+        (ys[1] ?? 0) - (ys[0] ?? 0) >= 11 && (ys[2] ?? 0) - (ys[1] ?? 0) >= 13,
+        `expected non-overlapping vertical text baselines, got: ${JSON.stringify(ys)}`,
+      );
+      assert.equal(
+        primaryTexts[2]?.textContent,
+        "78%",
+        "narrow reply_blocked context bar must omit tool prefix so text stays clear of Pending pill",
+      );
+
+      // 9-line overview exclamation glyph uses pure <path> wedge geometry >= 4.7 SVG units wide
+      const nineIslands = Array.from({ length: 9 }, (_, i) => ({
+        line: `line-${i + 1}`,
+        mode: "star" as const,
+        team: false,
+        hubName: "lead",
+        seats: [
+          { seat: "lead", state: "working", instance: "1" },
+          {
+            seat: "gate",
+            state: i % 2 === 0 ? "blocked" : "idle",
+            instance: "2",
+          },
+        ],
+        blockedCount: i % 2 === 0 ? 1 : 0,
+        workingCount: 1,
+        waitCount: 0,
+        doneTasks: 0,
+        totalTasks: 1,
+      }));
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("cosmos-viewport") as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: dom.el("cosmos-tooltip") as never,
+        currentLine: "line-1",
+        islands: nineIslands,
+        resources: { devices: [], quotas: [] },
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const exclamations = dom.findAll(
+        dom.el("cosmos-stage"),
+        (n) => n.attrs["data-seat-shape"] === "exclamation",
+      );
+      assert.equal(exclamations.length, 5);
+      for (const ex of exclamations) {
+        const circles = dom.findAll(ex, (n) => n.tag === "circle");
+        assert.equal(circles.length, 0, "exclamation glyph must contain zero <circle> nodes");
+        const paths = dom.findAll(ex, (n) => n.tag === "path");
+        const xs: number[] = [];
+        const ysEx: number[] = [];
+        for (const p of paths) {
+          const d = p.attrs["d"] ?? "";
+          for (const m of d.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)) {
+            xs.push(Number(m[1]));
+            ysEx.push(Number(m[2]));
+          }
+        }
+        const spanW = Math.max(...xs) - Math.min(...xs);
+        const spanH = Math.max(...ysEx) - Math.min(...ysEx);
+        assert.ok(
+          spanW >= 4.7 && spanH >= 11.5,
+          `exclamation SVG span must stay bold under 9-line scaling (got ${spanW.toFixed(2)}x${spanH.toFixed(2)})`,
+        );
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("declares Codex and ACP seats with model options and warns that the host has no always-ask mode even when read-only is chosen", async () => {
     const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
     try {
