@@ -59,6 +59,8 @@ export interface Question {
 export interface Choice {
   label: string;
   hint?: string;
+  /** A row of its own under the label, which then has the whole of its own. */
+  below?: string;
   selected?: boolean;
   locked?: boolean;
   /** The word that moves to it, typed whole or its first letters (one). */
@@ -483,7 +485,10 @@ export class Steps {
     }
   }
 
-  /** A question's lines, no more than the window has: first the explanations go, then entries. */
+  /**
+   * A question's lines, no more than the window has: first the explanations go, then what is below
+   * the entries, then entries.
+   */
   private question(
     q: Question,
     entries: string[],
@@ -505,13 +510,14 @@ export class Steps {
     const all = (mid: string[], b: string[], a: string[]) => [
       ...heading,
       ...(b.length > 0 ? [...b, gap] : []),
-      ...mid.map((l) => this.row(l, "cyan")),
+      ...mid.flatMap((e) => e.split("\n").map((l) => this.row(l, "cyan"))),
       ...(a.length > 0 ? [gap, ...a] : []),
       ...hints,
       ...foot,
     ];
     const rows = (this.term.output as { rows?: number }).rows ?? 0;
     const fits = (lines: string[]) => rows <= 0 || lines.length < rows;
+    const alone = entries.map((e) => e.split("\n")[0] as string);
     for (const lines of [
       all(entries, before, after),
       all(entries, before, []),
@@ -520,7 +526,7 @@ export class Steps {
       if (fits(lines)) return lines;
     const most = Math.max(1, rows - 1 - all([], [], []).length);
     const from = Math.min(Math.max(0, at - Math.floor(most / 2)), entries.length - most);
-    return all(entries.slice(Math.max(0, from), Math.max(0, from) + most), [], []);
+    return all(alone.slice(Math.max(0, from), Math.max(0, from) + most), [], []);
   }
 
   /** A question that got no answer: said so where it stood (not without raw mode: nothing was). */
@@ -533,7 +539,11 @@ export class Steps {
     const hint = c.hint === undefined ? "" : ` (${this.shown(c.hint)})`;
     const room = this.room() - width(this.sign.box) - 1 - width(hint);
     const label = fit(this.shown(c.label), Math.max(12, room), this.sign.more);
-    return `${mark} ${c.locked ? this.style("dim", label) : here ? this.style("cyan", label) : label}${hint}`;
+    const below =
+      c.below === undefined
+        ? ""
+        : `\n  ${this.style("dim", fit(this.shown(c.below), this.room() - 2, this.sign.more))}`;
+    return `${mark} ${c.locked ? this.style("dim", label) : here ? this.style("cyan", label) : label}${hint}${below}`;
   }
 
   /** Text as it may go to the terminal, `~` for the home directory. */

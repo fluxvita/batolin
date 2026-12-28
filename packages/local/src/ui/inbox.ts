@@ -21,7 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { type NetworkInterfaceInfo, networkInterfaces } from "node:os";
-import { confirmPage, confirmSummary, wideningLines } from "../cli/confirm-page.ts";
+import { confirmPage, confirmSummary, proposalWhat, wideningLines } from "../cli/confirm-page.ts";
 import {
   answerChallenge,
   type Control,
@@ -71,6 +71,8 @@ export interface UiInboxOptions {
   control: Control;
   /** The process's proof-of-presence guardrails (one for the whole batolin ui). */
   presence: Presence;
+  /** What each proposal listed does, by its id: the process's too, so each is asked for once. */
+  titles?: Map<string, string>;
   /** The page's session the request came in (its wrong passphrases are counted by it). */
   session: string;
   /** A request to the local process itself (hub.accept, local.status). */
@@ -241,8 +243,32 @@ export class UiInbox {
     return c.kind === "present" ? c.file.device_id : "";
   }
 
-  /** proposals.list: proposal.list's entries, their fields only. */
+  /** proposals.list: proposal.list's entries, their fields only, each with what it does. */
   private async proposals(): Promise<unknown[]> {
+    const listed = await this.listed();
+    const titles = this.o.titles ?? new Map<string, string>();
+    for (const id of titles.keys()) {
+      if (!listed.some((p) => p.proposal_id === id)) titles.delete(id);
+    }
+    await Promise.all(
+      listed.map(async ({ proposal_id: id }) => {
+        if (typeof id !== "string" || !PROPOSAL_ID.test(id) || titles.has(id)) return;
+        try {
+          // A proposal's content does not change. What is signed is fetched again all the same.
+          const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
+          titles.set(id, proposalWhat(content, LANGUAGE));
+        } catch {
+          // Decided meanwhile, or not to be had now: listed by its kind.
+        }
+      }),
+    );
+    return listed.map((p) => {
+      const title = titles.get(String(p.proposal_id));
+      return title === undefined ? p : { ...p, title };
+    });
+  }
+
+  private async listed() {
     const listed = await this.o.control("proposal.list");
     return (Array.isArray(listed) ? listed : []).map((p: Record<string, unknown>) => ({
       proposal_id: shown(p["proposal_id"]),
@@ -272,7 +298,7 @@ export class UiInbox {
   private async show(params: Record<string, unknown>): Promise<unknown> {
     const id = proposalId(params);
     const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
-    const listed = (await this.proposals()) as { proposal_id: unknown; may_confirm: boolean }[];
+    const listed = await this.listed();
     const widens = wideningLines(content, LANGUAGE);
     const apart = new Set(widens);
     return {
@@ -285,7 +311,10 @@ export class UiInbox {
       page: {
         title: confirmSummary(content, LANGUAGE),
         widens,
-        lines: confirmPage(content, LANGUAGE).filter((l) => !apart.has(l)),
+        // Its first is what the title says.
+        lines: confirmPage(content, LANGUAGE)
+          .slice(1)
+          .filter((l) => !apart.has(l)),
       },
     };
   }

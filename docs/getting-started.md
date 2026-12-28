@@ -431,7 +431,7 @@ btl device approve
 With one join waiting, it takes that one; with several, it lists them (index, device name, address, since when) for you to choose. `btl device approve VQBC-WKMG`, with the user code the new device shows, takes that one instead. Either way, the check code compared next is what makes sure it is the device in front of you. It shows what you are approving, and asks:
 
 ```
-Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
+Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
   approve it into your account
   the name it gives itself:
@@ -439,6 +439,7 @@ Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
+  Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
 ◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
 │  ○ Yes
@@ -459,7 +460,7 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 While proposals wait for this device's confirmation (this approval, a line to share, a rule change), `btl status` says so on its first line and `btl doctor` warns, with the same words:
 
 ```
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 ```
 
 The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
@@ -533,7 +534,7 @@ btl rules push team
 It shows the proposal and asks for your batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
-Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
+Change the rules of the line "team"
   ...
   change the rules of line "team"
   nothing that may give more than before
@@ -547,7 +548,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
 
-A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` shows it; with several waiting, it lists what each does and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
 
 ### 8.7 Hand the hub over to another computer
 
@@ -683,7 +684,7 @@ btl device revoke desk
 ```
 
 ```
-Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
+Revoke the computer "desk": it cannot connect any more
   proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
@@ -693,6 +694,7 @@ Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
   its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
+  Id mZX7aO6t35fRAX7gkw8zcg (device.revoke)
 ...
 the device "desk" is revoked
 ```

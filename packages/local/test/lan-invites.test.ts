@@ -53,7 +53,10 @@ describe("the pages of an invitation", () => {
     const text = page("invite.create", created);
     assert.match(text, /\n {2}invite lan:bob to the line "ops"\n/);
     assert.match(text, /names that begin with "bob-"\n/);
-    assert.match(text, /their seats and yours still cannot write to each other$/);
+    assert.match(
+      text,
+      /their seats and yours still cannot write to each other\n {2}Id [\w-]+ \(invite\.create\)$/,
+    );
     assert.doesNotMatch(text, /no device yet|takes the place/);
     const more = page("invite.create", {
       ...created,
