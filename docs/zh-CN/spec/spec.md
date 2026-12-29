@@ -1520,13 +1520,13 @@ flowchart LR
 {"line":"default","seat":"dev","state":"working","since":"…","instance":"1.7","host":"claude-code",
  "session_id":"…","last_active":"…","capabilities":{"push":["now","turn"],"take":["passive"],"confirms":false},
  "undelivered":3,"unconfirmed":0,"failed_deliveries":0,"usage":[{"limit":"seat_hour","left":21,"max":30,"resets_at":"…"}],
- "waiting_for":null,"attention":null,"account_paused":null,"same_name":[],"launcher":null,"asks":"reported","mode":"manual","open":{"argv":["claude","--resume","…"],"env":{}}}
+ "waiting_for":null,"attention":null,"account_paused":null,"same_name":[],"launcher":null,"asks":"reported","mode":"manual","opened_to":[],"open":{"argv":["claude","--resume","…"],"env":{}}}
 ```
 
 - `title`、`about` 是席位的名称和描述（决定记录 0057），没有时为 `null`：`title` 最多 64 个字符、256 字节，`about` 最多 500 个字符、2 KiB，都是一行，不能含控制字符和看不见的字符（5.1 那几种连接符和变体选择符除外）。`title_by`、`about_by` 是最后谁写的，`person` 或 `session`，没有时为 `null`，页面和 `seat show` 写明由会话写的。给本机所有调用方和同一个用户的别的设备，协作者的设备看不到。它们变了，`status.follow` 发一次事件，`$sys.seat` 不发。
 - `waiting_for` 是字符串（例如 `permission prompt`）或 `null`。
 - `attention` 是席位停在什么要人处理的事上，`account_paused` 是席位所在的账号是否在暂停中（4.16），没有时为 `null`。
-- `asks` 是这个席位的会话执行命令之前问不问人（决定记录 0065），`mode` 是宿主报的权限模式：`asks` 取 `never`、`host_decides`、`reported`（报了别的模式）或 `null`（不知道），`mode` 没有时为 `null`。照声明的 `start.permission_mode`、启动参数里写明的模式和宿主最近一次报的算，有报过的以它为准，归哪一种照适配器声明的 `asks`。宿主报的按实例记着，本机进程重启不丢，换了实例从头来；还没报过的，又没有声明的，是不知道。`reported` 只说报的不是前两种，不说它安全。**只给这台设备的操作者**：会话看不到，不经中枢，自己别的设备上为 `null`。
+- `asks` 是这个席位的会话执行命令之前问不问人（决定记录 0065），`mode` 是宿主报的权限模式：`asks` 取 `never`、`host_decides`、`reported`（报了别的模式）或 `null`（不知道），`mode` 没有时为 `null`。照声明的 `start.permission_mode`、启动参数里写明的模式和宿主最近一次报的算，有报过的以它为准，归哪一种照适配器声明的 `asks`。宿主报的按实例记着，本机进程重启不丢，换了实例从头来；还没报过的，又没有声明的，是不知道。`reported` 只说报的不是前两种，不说它安全。`opened_to` 是这个席位此刻放开给了哪些别的用户（他们能写到它的）：`[{user, name, deliver}]`，按生效的 `open` 算，没有是空数组，算不出的为 `null`。**这三样只给这台设备的操作者**：会话看不到，不经中枢，自己别的设备上为 `null`。
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`declared`、`collaborators`、`platform`、`socket_path`、`socket_failed`、`line_pending`（4.11「Codex」，4.14「席位专用的端点」）、`no_tool`（dsh 会话没有 batolin 的工具，4.11「dsh」）；别的情形为 `null`。
 - `session_not_found`：可选，只有 `true`：这个席位的会话，它的适配器找不到，送给它的消息都排着。条件是：实例只凭标记登记、没有适配器认领过，适配器在线、各账号都列得出来，实例产生之后开始的一次完整列表里没有它；`instances` 为 `per_batch`、`accounts` 为 `single` 的宿主不报（它们另有找法，下面「请适配器找一个会话」）。多半是会话在没有接入的账号里（4.13「加入」），本机进程看不出是哪个账号，所以不写目录。`status` 的备注说明，`doctor` 报 `warning`（`session_not_found`），写明怎么接入、接入后让它重新加入。
@@ -2836,7 +2836,7 @@ sequenceDiagram
   - 有 `never` 或 `host_decides` 的，在输口令之前多问一次，默认不放开，叫不叫得醒都问；叫得醒的写明对方随时能让它开工。不在交互终端里的拒绝，写明是哪个席位，带 `--unlimited-seats` 才往下走。`batolin ui` 里同样要问。
   - 同一条 line 上、这台电脑上还有别的 `never` 席位的，加一句：放开的席位请得动它们。不多问。
   - 适用于上面「所有者一侧」的那几种，和对方的 `invite.accept`（列他自己前缀里的席位）。
-  - 已经放开给别人的席位变成 `never` 的（换了模式、改了声明、新来的席位对上了放开的前缀）：不拦，照常收发；给用户的消息里告诉一次，同一个席位一天最多一次（初值）；`status` 标出来，`doctor` 给 `warning`，到不再是为止。`host_decides` 的不告诉、不警告。
+  - 已经放开给别人的席位变成 `never` 的（换了模式、改了声明、新来的席位对上了放开的前缀）：不拦，照常收发；在通知里告诉一次（`notice.list`，本机进程自己放进去的 `seat_stopped_asking`：`{line, seat, users: [{user, name}], at}`，不经中枢），同一个席位一天最多一次（初值），重启也记着；`status` 标出来，`doctor` 给 `warning`，到不再是为止。`host_decides` 的不告诉、不警告。
 - **什么时候生效，看所有者确认的那一页上列没列出他的设备**：选了放开的 `invite.create`，中枢在提案里加上 `devices`（这个账号那一刻没吊销的全部设备，`[{device, name, joined, known}]`，`known` 是这个所有者认没认过，设备自己带了它回 `bad_request`），确认页列出来，没认过的另带核对码（下面）。执行时再和他此刻的设备比：
   - 有设备，而且每一台都在页面上列过：接受的同时，在同一个事务里放开。
   - 一台都没有，或者有哪一台页面上没列过（页面打开之后、确认之前才加入的，核对码谁也没看过）：接受之后两边仍然不通，等所有者再确认一次（`invite.open`）。到邀请原来的过期时刻还没确认的，当作没有选放开；以后要放开，照平常改规则。
