@@ -70,7 +70,7 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
         ...{ join: h.indexes[0], invite: h.id, name: "bob", line: "team", prefix: "bob-" },
         ...{ open: DESK, rules_version: "", created: "", device_name: "laptop" },
         ...{ device: h.a.device.id, check_code: h.a.revealed["check_code"], source: "192.0.2.1" },
-        ...{ asked: { device_name: "box", by_session: false }, others: [] },
+        ...{ asked: { device_name: "box", by_session: false, seat: null }, others: [] },
       },
     );
     assert.deepEqual(h.made(), NOTHING, "claiming lets nobody in");

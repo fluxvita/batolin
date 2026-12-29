@@ -29,8 +29,8 @@ export interface UserAdmitParams {
   device: string;
   check_code: string;
   source: string;
-  /** On which of the administrator's computers it was asked for, and whether by a session. */
-  asked: { device_name: string; by_session: boolean };
+  /** On which of their computers it was asked for, and by which seat, if a session did. */
+  asked: { device_name: string; by_session: boolean; seat: string | null };
   /** Who else waits with this invitation, as it was when this was claimed. */
   others: { device_name: string; check_code: string; address: string; created: string }[];
 }
@@ -87,7 +87,7 @@ export function admitAsked(
     ...{ join: join.index, invite: its.id, name, line, prefix, open, rules_version },
     ...{ device_name: join.device_name, device: join.device, check_code: join.check_code },
     source: join.source,
-    asked: { device_name: by?.name ?? "", by_session: its.bySession },
+    asked: { device_name: by?.name ?? "", by_session: its.bySession, seat: its.seat },
     others: others.map((o) => ({
       ...{ device_name: o.device_name, check_code: o.check_code, address: o.source },
       created: new Date(o.created).toISOString(),

@@ -93,7 +93,7 @@ Let bob in?
   Their bob-desk and your api, qa-* can write to each other. It wakes no session: it comes with its next turn
   The sessions of api, qa-* may do what they write: read files, run commands, whatever they can do on that computer
   They see none of your other seats and lines, and can confirm nothing in your name
-  A session on "box" asked for this invitation
+  The session dev asked for this invitation
   2 computers were asking with this invitation when you opened this. It may have been passed on. Let in only the one whose check code bob can read to you
   "mini", from 192.0.2.8, check code ABCDE-12345
 Let bob in, on the line "team"

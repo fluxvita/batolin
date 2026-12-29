@@ -15,7 +15,7 @@ export const en = {
   note_quiet:
     "The sessions of {seats} may do what they write: read files, run commands, whatever they can do on that computer",
   not_theirs: "They see none of your other seats and lines, and can confirm nothing in your name",
-  by_session: "A session on {device} asked for this invitation",
+  by_session: "The session {session} asked for this invitation",
   others:
     "{n} computers were asking with this invitation when you opened this. It may have been passed on. Let in only the one whose check code {name} can read to you",
   other: "{device}, from {address}, check code {code}",
@@ -56,7 +56,7 @@ export const zh: Chinese<typeof en> = {
     "TA 写来的话，{seats} 的会话可能照着做：读文件、执行命令，它在那台电脑上能做的都算",
   ],
   not_theirs: ["10e70127", "TA 看不到你别的席位和别的 line，不能替你确认任何事"],
-  by_session: ["a33a2bd2", "这份邀请是 {device} 上的一个会话要的"],
+  by_session: ["75a01396", "这份邀请是会话 {session} 要的"],
   others: [
     "aa49451d",
     "你打开这一页时，有 {n} 台电脑在用这份邀请申请。邀请可能转给了别人。只放行 {name} 念得出核对码的那一台",

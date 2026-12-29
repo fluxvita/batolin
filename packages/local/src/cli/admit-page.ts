@@ -13,7 +13,7 @@ interface Admits {
   device_name?: unknown;
   check_code?: unknown;
   open?: { match?: unknown; to?: unknown; wake?: unknown };
-  asked?: { device_name?: unknown; by_session?: unknown };
+  asked?: { by_session?: unknown; seat?: unknown };
   others?: unknown;
 }
 
@@ -48,9 +48,7 @@ export function admitPage(content: Record<string, unknown>, language: Language):
     say(wakes ? "opens" : "opens_quiet", { desk, seats }),
     say(wakes ? "note" : "note_quiet", { seats }),
     say("not_theirs"),
-    ...(p.asked?.by_session === true
-      ? [say("by_session", { device: short(p.asked.device_name, language) })]
-      : []),
+    ...(p.asked?.by_session === true ? [say("by_session", { session: text(p.asked.seat) })] : []),
     ...(others.length === 0
       ? []
       : [
