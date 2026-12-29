@@ -10,11 +10,13 @@ export {
 export {
   captureSvgRects,
   emitTargetRipple,
+  isSeatOffline,
   launchSignalPulse,
   markSeats,
   playSvgFlip,
   prefersReducedMotion,
   SEAT_STATE_TEXT,
+  seatStateLabel,
 } from "./canvas-shared.js";
 export { renderConstellationCosmos } from "./constellation.js";
 export { renderPermissionInspector } from "./perm-inspector.js";
@@ -32,8 +34,9 @@ import { renderCanvasMiniMap } from "./canvas-camera.js";
 import {
   emitTargetRipple,
   intakeWedgePoints,
+  isSeatOffline,
   octagonPoints,
-  SEAT_STATE_TEXT,
+  seatStateLabel,
   svgEl,
   te,
 } from "./canvas-shared.js";
@@ -1980,10 +1983,12 @@ export function renderTerritoryCanvas(ctx) {
         ? describeReplyBlocked(n.obj["reply_blocked"], { cause: rbCause })
         : null;
 
+      const isOfflineSeat = isSeatOffline(n.obj, st);
       const ng = svgEl(doc, "g", {
         class: [
           "t-node",
           `st-${st}`,
+          isOfflineSeat ? "is-offline" : "",
           n.isHub ? "is-hub" : "",
           n.isBlackbox ? "is-blackbox" : "",
           isEphemeral ? "is-ephemeral" : "",
@@ -2191,7 +2196,7 @@ export function renderTerritoryCanvas(ctx) {
           w: avSize,
           h: avSize,
           rx: 6,
-          state: st,
+          state: isOfflineSeat ? "offline" : st,
           seat: n.name,
         });
         if (ctx.onCustomizeAvatar !== undefined) {
@@ -2584,14 +2589,12 @@ export function renderTerritoryCanvas(ctx) {
             : 14;
         const maxSubPx = Math.max(28, n.x + n.w - subRightReserve - barX);
         const rawSub = n.isBlackbox
-          ? `${SEAT_STATE_TEXT[st] ?? st} · §6.2 private`
+          ? `${seatStateLabel(n.obj, st)} · §6.2 private`
           : rb !== null && !hasReplyPill
             ? rb.passesByItself
               ? "Pending"
               : "No reply"
-            : st === "unknown"
-              ? String(n.obj["remote_reason"] ?? "offline")
-              : (SEAT_STATE_TEXT[st] ?? st);
+            : seatStateLabel(n.obj, st);
         const sub = svgEl(doc, "text", {
           x: barX,
           y: barY,
@@ -2752,7 +2755,7 @@ export function renderTerritoryCanvas(ctx) {
           nodeTipHead = `${headLabel} · ${rb.badge}`;
           nodeTipSub = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
         } else {
-          nodeTipHead = `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`;
+          nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
           nodeTipSub = waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
         }
       }

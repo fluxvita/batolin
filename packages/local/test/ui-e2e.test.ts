@@ -5103,6 +5103,149 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders live state:unknown seats as bright joined/unknown while keeping holder_offline seats dimmed offline (spec §4.7 / §4.14)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null && Boolean(window.__board)",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      await cdp.eval(`(() => {
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "alpha",
+            state: "unknown",
+            host: "antigravity",
+            instance: "inst-alpha-live",
+            user: "alice",
+            signals: {},
+          },
+        })});
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "beta",
+            state: "unknown",
+            host: "claude-code",
+            instance: null,
+            user: "alice",
+            signals: {},
+          },
+        })});
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "gamma",
+            state: "unknown",
+            host: "codex",
+            instance: null,
+            user: "alice",
+            device_name: "remote-box",
+            remote_reason: "holder_offline",
+            signals: {},
+          },
+        })});
+      })()`);
+
+      await cdp.waitFor(`(() => {
+        const a = document.querySelector('#territory-graph [data-seat="alpha"] .t-node-sub')?.textContent ?? "";
+        const b = document.querySelector('#territory-graph [data-seat="beta"] .t-node-sub')?.textContent ?? "";
+        const g = document.querySelector('#territory-graph [data-seat="gamma"] .t-node-sub')?.textContent ?? "";
+        return a.trim() === "joined" && b.trim() === "unknown" && g.trim() === "offline";
+      })()`);
+
+      const audit = await cdp.eval<{
+        alpha: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+        beta: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+        gamma: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+      }>(`(() => {
+        const inspect = (name) => {
+          const g = document.querySelector('#territory-graph [data-seat="' + name + '"]');
+          const box = g.querySelector(".t-node-box");
+          const sub = (g.querySelector(".t-node-sub")?.textContent ?? "").trim();
+          const body = g.querySelector(".cr-peek-body");
+          return {
+            offlineCls: g.classList.contains("is-offline"),
+            sub,
+            boxFill: getComputedStyle(box).fill,
+            ducked: (body?.getAttribute("transform") ?? "").includes("translate(0 9)"),
+          };
+        };
+        return {
+          alpha: inspect("alpha"),
+          beta: inspect("beta"),
+          gamma: inspect("gamma"),
+        };
+      })()`);
+
+      assert.equal(audit.alpha.offlineCls, false);
+      assert.equal(audit.alpha.sub, "joined");
+      assert.equal(audit.alpha.ducked, false);
+      assert.notEqual(audit.alpha.boxFill, "rgb(245, 244, 239)");
+
+      assert.equal(audit.beta.offlineCls, false);
+      assert.equal(audit.beta.sub, "unknown");
+      assert.equal(audit.beta.ducked, false);
+      assert.notEqual(audit.beta.boxFill, "rgb(245, 244, 239)");
+
+      assert.equal(audit.gamma.offlineCls, true);
+      assert.equal(audit.gamma.sub, "offline");
+      assert.equal(audit.gamma.ducked, true);
+      assert.equal(audit.gamma.boxFill, "rgb(245, 244, 239)");
+
+      await cdp.screenshot("unknown-not-offline-board");
+
+      // Opening Seat Details on @alpha shows "joined" (never "offline")
+      await cdp.clickReal('#territory-graph [data-seat="alpha"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-state")?.textContent ?? "").trim() === "joined"',
+      );
+      await cdp.screenshot("unknown-not-offline-drawer");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("0057 seat.describe and Change session (session.list / seat.rebind) work end-to-end (#736)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
