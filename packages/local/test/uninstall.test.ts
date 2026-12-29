@@ -16,7 +16,9 @@ import {
 } from "../src/cli/commands/uninstall.ts";
 import { main } from "../src/cli/main.ts";
 import { AbortedError, LocalUnavailable, RequestError } from "../src/client.ts";
+import { JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { CONFIRM_KEY_NONE_FILE, noteNoConfirmKey } from "../src/confirm-key-none.ts";
 import { dataDirId } from "../src/data-id.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { localParts } from "../src/local/process.ts";
@@ -90,12 +92,17 @@ describe("batolin uninstall", () => {
     );
     const settings = join(s.home, ".claude", "settings.json");
     assert.ok(readFileSync(settings, "utf8").includes("hook claude-code"));
+    noteNoConfirmKey(s.sb.home, "d");
+    writeFileSync(join(s.sb.home, JOIN_ASK_FILE), "{}", { mode: 0o600 });
     const r = await cli(["uninstall", "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.ok(!readFileSync(settings, "utf8").includes("hook claude-code"), "the hook taken out");
     assert.ok(existsSync(join(s.sb.home, "disabled")), "the mark");
     await s.local.stopped;
     assert.ok(existsSync(join(s.sb.home, "config.json")), "the data directory kept");
+    // Fails if somebody can still be let in, or "not set yet" turns into "lost" by the next start.
+    assert.equal(existsSync(join(s.sb.home, JOIN_ASK_FILE)), false);
+    assert.equal(existsSync(join(s.sb.home, CONFIRM_KEY_NONE_FILE)), true);
     assert.match(r.stdout, /batolin start enables it again/);
     assert.match(r.stdout, /npm uninstall --global @fluxvita\/batolin/);
     const again = await cli(["status"], s.env);

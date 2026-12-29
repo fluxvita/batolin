@@ -80,6 +80,7 @@ import {
   groupTranscriptTurns,
   hostCapabilities,
   isAskQuestionTool,
+  isForeignSeat,
   isSeat,
   normalizeTranscript,
   parseAskQuestionPayload,
@@ -362,6 +363,50 @@ export function createSeatDrawerController(deps) {
   const sentCheckState = new Map();
   /** @type {Map<string, string>} */
   const lastSentRowSig = new Map();
+  const DISMISSED_SENT_STORAGE_KEY = "batolin.dismissedSentReceipts";
+  const DISMISSED_SENT_MAX = 200;
+  /** @type {Set<string>} */
+  const dismissedSentReceipts = new Set();
+  try {
+    const raw = globalThis.sessionStorage?.getItem?.(DISMISSED_SENT_STORAGE_KEY);
+    if (typeof raw === "string" && raw !== "") {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const k of parsed) {
+          if (typeof k === "string" && k !== "") dismissedSentReceipts.add(k);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+
+  /** @param {string | null} line @param {string} seat @param {string} id */
+  function sentReceiptDismissKey(line, seat, id) {
+    return `${line ?? ""}\0${seat}\0${id}`;
+  }
+
+  /** @param {string | null} line @param {string} seat @param {string} id */
+  function dismissSentReceipt(line, seat, id) {
+    if (id === "") return;
+    const dKey = sentReceiptDismissKey(line, seat, id);
+    dismissedSentReceipts.delete(dKey);
+    dismissedSentReceipts.add(dKey);
+    while (dismissedSentReceipts.size > DISMISSED_SENT_MAX) {
+      const oldest = dismissedSentReceipts.values().next().value;
+      if (oldest === undefined) break;
+      dismissedSentReceipts.delete(oldest);
+    }
+    try {
+      globalThis.sessionStorage?.setItem?.(
+        DISMISSED_SENT_STORAGE_KEY,
+        JSON.stringify([...dismissedSentReceipts]),
+      );
+    } catch {
+      // Ignore restricted storage environments.
+    }
+    syncComposer();
+  }
   const SENT_POLL_MIN_MS = deps.sentPollMs ?? 1500;
   const SENT_POLL_MAX_MS = deps.sentPollMaxMs ?? 30_000;
   let sentPollDelayMs = SENT_POLL_MIN_MS;
@@ -1285,7 +1330,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1473,14 +1518,17 @@ export function createSeatDrawerController(deps) {
 
     if (sentListEl !== null) {
       const { items, repliesById } = collectSentAndReplies(line, seat);
-      if (items.length === 0) {
+      const visibleItems = items.filter(
+        (item) => !dismissedSentReceipts.has(sentReceiptDismissKey(line, item.seat, item.id)),
+      );
+      if (visibleItems.length === 0) {
         sentListEl.hidden = true;
         sentListEl.replaceChildren();
       } else {
         sentListEl.hidden = false;
         let scrollTarget = /** @type {HTMLElement | null} */ (null);
         let scrollLast = false;
-        const rows = items.map((item, idx) => {
+        const rows = visibleItems.map((item, idx) => {
           const rej = page.rejectedMessages?.get(item.id) ?? null;
           const sentStatus = sentCheckState.get(item.id) ?? null;
           const handed = page.handedMessages?.get(item.id) ?? null;
@@ -1544,10 +1592,24 @@ export function createSeatDrawerController(deps) {
                               : "Queued";
           const head = document.createElement("div");
           head.className = "drawer-sent-head";
-          head.append(t("span", clipped, { className: "drawer-sent-body" }));
+          const headCopy = document.createElement("div");
+          headCopy.className = "drawer-sent-head-copy";
+          headCopy.append(t("span", clipped, { className: "drawer-sent-body" }));
           if (metaText !== "") {
-            head.append(t("span", metaText, { className: "drawer-sent-meta" }));
+            headCopy.append(t("span", metaText, { className: "drawer-sent-meta" }));
           }
+          const dismissBtn = document.createElement("button");
+          dismissBtn.type = "button";
+          dismissBtn.className = "drawer-sent-dismiss";
+          dismissBtn.setAttribute("aria-label", "Dismiss receipt");
+          dismissBtn.title = "Hide from this bar (message stays in history)";
+          dismissBtn.setAttribute("data-dismiss-sent-id", item.id);
+          dismissBtn.append(iconEl(document, "close", { size: 11 }));
+          dismissBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            dismissSentReceipt(line, item.seat, item.id);
+          });
+          head.append(headCopy, dismissBtn);
           li.append(head);
           const lineMsgMap = messagesForLine(line);
           const extrasEl = renderMessageExtras(document, item, {
@@ -1602,7 +1664,7 @@ export function createSeatDrawerController(deps) {
           if (lastSentRowSig.get(sigKey) !== nextSig) {
             lastSentRowSig.set(sigKey, nextSig);
             scrollTarget = li;
-            scrollLast = idx === items.length - 1;
+            scrollLast = idx === visibleItems.length - 1;
           }
           return li;
         });
@@ -1775,7 +1837,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -3061,11 +3123,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3433,7 +3491,7 @@ export function createSeatDrawerController(deps) {
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -4377,7 +4435,12 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
+    const hasExplicitForeignUser =
+      typeof o?.["user"] === "string" &&
+      o["user"] !== "" &&
+      page.me !== "" &&
+      o["user"] !== page.me;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4531,7 +4594,7 @@ export function createSeatDrawerController(deps) {
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || isForeign || o === undefined) {
+      if (gone || hasExplicitForeignUser || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
@@ -5008,6 +5071,7 @@ export function createSeatDrawerController(deps) {
     lifecycleSeatAction,
     loadQueue,
     syncComposer,
+    dismissSentReceipt,
     syncComposerRules,
     getSeatDraft,
     setSeatDraft,
