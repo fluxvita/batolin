@@ -4,7 +4,7 @@
 
 import type { JoinAnswer, JoinFailure, JoinView } from "../local/join-asks.ts";
 import { quoted } from "../names.ts";
-import { deskOf } from "../protocol/admission.ts";
+import { type AdmissionEnd, deskOf } from "../protocol/admission.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type JoinPageWords, joinPageWords } from "./words/join-page.ts";
 
@@ -85,11 +85,12 @@ export function joinPageOf(view: JoinView, language: Language, failure?: JoinFai
       const later = ask.seat ? [] : [say("seat_later", { line, prefix })];
       return { ...page, first: [say("admitted")], after: later };
     }
-    case "refused":
-      return {
-        ...page,
-        first: [ask.reason === undefined ? say("waited", { from }) : say(ask.reason, { from })],
-      };
+    case "refused": {
+      const { reason } = ask;
+      if (reason === undefined) return { ...page, first: [say("waited", { from })] };
+      const why = reason === "other_hub" ? stands({ ...view, hindrance: reason }, say) : null;
+      return { ...page, first: [why ?? say(reason as AdmissionEnd, { from })] };
+    }
     case "expired":
       return { ...page, first: [say("waited", { from })] };
     case "declined":

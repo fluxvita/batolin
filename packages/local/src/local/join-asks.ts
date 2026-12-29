@@ -61,7 +61,7 @@ export interface JoinView {
   wake: boolean;
   session: Omit<AskingSession, "key"> | null;
   hindrance: Hindrance | null;
-  /** With `other_hub`: the address of the one it is on. */
+  /** With `other_hub`, here or as the reason it ended: the address of the one it is on. */
   joined?: string;
   /** Another request is waited for, which joining gives up. */
   replaces: { from: string; line: string } | null;
@@ -291,6 +291,7 @@ export class JoinAsks {
           ? null
           : { name: session.name, directory: session.directory, asks: session.asks },
       ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
+      ...(ask?.reason === "other_hub" ? { joined: this.o.registered()?.origin ?? "?" } : {}),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
       ask: ask === null ? null : (rest as Omit<Ask, "invitation">),

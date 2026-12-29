@@ -123,6 +123,7 @@ describe("the page of an invitation", () => {
       { state: "refused", reason: "invite_cancelled" },
       { state: "refused", reason: "another_admitted" },
       { state: "refused", reason: "hub_changed" },
+      { state: "refused", reason: "other_hub" },
     ] as const) {
       const p = joinPageOf(ask(o), "zh");
       assert.equal(p.first.length, 1);
@@ -130,7 +131,12 @@ describe("the page of an invitation", () => {
       seen.add(p.first[0] as string);
     }
     seen.add(joinPageOf({ ...VIEW, declined: true }, "zh").first[0] as string);
-    assert.equal(seen.size, 7);
+    assert.equal(seen.size, 8);
+    const elsewhere = {
+      ...ask({ state: "refused", reason: "other_hub" }),
+      joined: "https://10.0.0.9:7443",
+    };
+    assert.match(joinPageOf(elsewhere, "en").first[0] as string, /10\.0\.0\.9:7443 already/);
   });
 
   // Fails if a session's name, which it chooses itself, can pass for the page's words.
