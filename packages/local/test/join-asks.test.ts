@@ -73,7 +73,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
       },
     },
     lines: () => ["default"],
-    registered: () => false,
+    registered: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
     open: async (url) => {
@@ -148,9 +148,11 @@ describe("a session asks", () => {
     const first = await r.asks.ask(text(), SESSION);
     assert.deepEqual(first, {
       ...{ state: "asked", name: "mick", line: "apps", expires: invitation().expires },
-      ...{ seat: null, page: true },
+      ...{ seat: null, page: false },
     });
     const page = await r.browser();
+    await page({ op: "look" });
+    assert.equal((await r.asks.ask(text(), SESSION)).page, true);
     const joined = await page({ op: "answer", answer: "session" });
     assert.equal(joined.result.ask.checkCode, "EV2F6-9YDAX");
     for (const state of ["waiting", "differs", "admitted", "refused", "expired"] as const) {
@@ -269,13 +271,25 @@ describe("the page", () => {
   // Fails if the page gives a way in where there is none, or hides that another request is given up.
   it("what stands in the way, and what is given up, is said first", async (t) => {
     for (const [o, hindrance] of [
-      [{ registered: () => true }, "registered"],
+      [{ registered: () => ({ origin: "https://10.0.0.9:7443", fingerprint: "x" }) }, "other_hub"],
+      [
+        {
+          registered: () => ({
+            origin: "https://10.0.0.9:7443",
+            fingerprint: invitation().fingerprint,
+          }),
+        },
+        "this_hub",
+      ],
       [{ lines: () => ["apps"] }, "same_line"],
     ] as const) {
       const r = rig(t, o);
       await r.asks.ask(text(), SESSION);
       const page = await r.browser();
-      assert.equal((await page({ op: "look" })).result.hindrance, hindrance);
+      const { result } = await page({ op: "look" });
+      assert.equal(result.hindrance, hindrance);
+      const at = hindrance === "other_hub" ? "https://10.0.0.9:7443" : undefined;
+      assert.equal(result.joined, at);
       const got = await page({ op: "answer", answer: "session" });
       assert.deepEqual([got.error.code, got.error.reason], ["not_allowed", hindrance]);
       assert.deepEqual(r.agreed, []);

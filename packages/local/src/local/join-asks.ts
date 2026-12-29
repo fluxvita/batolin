@@ -42,8 +42,10 @@ const ANSWERS: readonly unknown[] = ["session", "only", "no"];
 
 /** Why there is nothing to agree to on this computer. */
 export type Hindrance =
-  /** It has joined a hub, and can be on one only. */
-  | "registered"
+  /** It has joined another hub, and can be on one only. */
+  | "other_hub"
+  /** It is on this very hub: its person is invited to the line as they are. */
+  | "this_hub"
   /** It has a line of that name. */
   | "same_line"
   /** The invitation's time is over. */
@@ -59,6 +61,8 @@ export interface JoinView {
   wake: boolean;
   session: Omit<AskingSession, "key"> | null;
   hindrance: Hindrance | null;
+  /** With `other_hub`: the address of the one it is on. */
+  joined?: string;
   /** Another request is waited for, which joining gives up. */
   replaces: { from: string; line: string } | null;
   /** The person said no; the hub was told nothing. */
@@ -76,7 +80,7 @@ export interface AskReply {
   expires: number;
   seat: boolean | null;
   reason?: string;
-  /** With `asked`: whether a page is open for it. Without one, the person answers in a terminal. */
+  /** With `asked`: whether somebody came to the page. If not, the person is sent to a terminal. */
   page?: boolean;
 }
 
@@ -84,7 +88,8 @@ export interface JoinAsksOptions {
   wait: Pick<AdmissionWait, "current" | "agree" | "answer">;
   /** The lines there are on this computer. */
   lines: () => string[];
-  registered: () => boolean;
+  /** The hub or cloud this computer is on; null: none. */
+  registered: () => { origin: string; fingerprint: string | null } | null;
   /** This computer's name, as the hub's owner sees it. */
   deviceName: () => string;
   assets: () => ReadonlyMap<string, Asset>;
@@ -260,8 +265,8 @@ export class JoinAsks {
     if (this.saidNo(invitation)) return { state: "declined", ...base };
     if (this.now() >= expires) return { state: "expired", ...base };
     const page = this.page;
-    const open = page?.id === invitation.id && this.isOpen(page);
-    return { state: "asked", ...base, page: open };
+    const came = page?.id === invitation.id && page.seen !== null && this.isOpen(page);
+    return { state: "asked", ...base, page: came };
   }
 
   private view(invitation: Invitation, session: AskingSession | null): JoinView {
@@ -278,17 +283,20 @@ export class JoinAsks {
         session === null
           ? null
           : { name: session.name, directory: session.directory, asks: session.asks },
-      hindrance: ask !== null || said ? null : this.hindrance(invitation),
+      ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
       ask: ask === null ? null : (rest as Omit<Ask, "invitation">),
     };
   }
 
-  private hindrance({ line, expires }: Invitation): Hindrance | null {
-    if (this.o.registered()) return "registered";
-    if (this.o.lines().includes(line)) return "same_line";
-    return this.now() >= expires ? "expired" : null;
+  private hindrance(i: Invitation): Pick<JoinView, "hindrance" | "joined"> {
+    const on = this.o.registered();
+    // By its certificate: a hub's address may have changed.
+    if (on !== null && on.fingerprint === i.fingerprint) return { hindrance: "this_hub" };
+    if (on !== null) return { hindrance: "other_hub", joined: on.origin };
+    if (this.o.lines().includes(i.line)) return { hindrance: "same_line" };
+    return { hindrance: this.now() >= i.expires ? "expired" : null };
   }
 
   /** Whether somebody may still answer on it: waited for a minute, then while it is looked at. */
