@@ -1617,6 +1617,25 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.equal(liveTailFold.toolCount, 1);
   });
 
+  // Fails if the page's list shows a proposal's kind and id where it was told what it does; or
+  // nothing where it was not told.
+  it("a proposal is listed by what it does; by its kind where that is not known", () => {
+    const of = { created: 1_000, expires_at: 9_000, may_confirm: true, kind: "line.create" };
+    const { proposals } = normalizeDecisionInbox(
+      {
+        proposals: [
+          { ...of, proposal_id: "a".repeat(22), title: 'Put the line "team" on the hub' },
+          { ...of, proposal_id: "b".repeat(22), created: 2_000 },
+        ],
+      },
+      5_000,
+    );
+    assert.deepEqual(
+      proposals.map((p) => p.title),
+      ['Put the line "team" on the hub', "line.create (bbbbbbbb)"],
+    );
+  });
+
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {
     const now = Date.parse("2026-12-19T10:05:00Z");
     const inbox = normalizeDecisionInbox(

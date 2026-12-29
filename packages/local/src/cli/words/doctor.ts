@@ -324,8 +324,8 @@ export const en = {
   never_connected: "never connected yet",
   last_connected: "last connected {time}",
   proposals_wait: {
-    one: "{n} proposal waits for this device's confirmation: batolin confirm",
-    other: "{n} proposals wait for this device's confirmation: batolin confirm",
+    one: "{n} thing waits for you to confirm: batolin confirm",
+    other: "{n} things wait for you to confirm: batolin confirm",
   },
   proposals_expire:
     "{waiting} (a proposal expires: then whoever submitted it has to submit it again)",
@@ -878,7 +878,7 @@ export const zh: Chinese<typeof en> = {
   ],
   never_connected: ["e18fd013", "还从来没有连上过"],
   last_connected: ["92d79e1e", "上次连上是 {time}"],
-  proposals_wait: ["115ba14d", "有 {n} 份提案等这台电脑确认：batolin confirm"],
+  proposals_wait: ["edc05589", "有 {n} 件事在等你确认：batolin confirm"],
   proposals_expire: ["dfb2113e", "{waiting}（提案会过期，过期后要由提出的人重新提）"],
   user_reset: [
     "16286bdf",

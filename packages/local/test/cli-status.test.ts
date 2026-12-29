@@ -748,7 +748,7 @@ describe("batolin status: proposals waiting for this device (4.13 #258)", () => 
     const two = await run({ confirmable: 2 }, false);
     assert.equal(
       two.out[0],
-      "2 proposals wait for this device's confirmation: batolin confirm\nline team\nno seats or sources",
+      "2 things wait for you to confirm: batolin confirm\nline team\nno seats or sources",
     );
     for (const cloud of [{ confirmable: 0 }, { confirmable: null }, {}]) {
       assert.equal((await run(cloud, false)).out[0], "line team\nno seats or sources");
@@ -801,7 +801,7 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
     } as never;
     assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
     assert.deepEqual(out[0]?.split("\n").slice(0, 2), [
-      "1 proposal waits for this device's confirmation: batolin confirm",
+      "1 thing waits for you to confirm: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
     assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);

@@ -132,7 +132,7 @@ describe("user.reset", () => {
     const id = result(await h.ask("maria"))["proposal_id"] as string;
     const shown = result(await h.admin.ask("proposal.show", { proposal_id: id }));
     const lines = confirmPage(shown["content"] as Record<string, unknown>, "en");
-    const at = lines.findIndex((l) => l.includes("lan:maria"));
+    const at = lines.findIndex((l) => l.startsWith("  ") && l.includes("lan:maria"));
     assert.match(
       lines[at] ?? "",
       /whoever uses the code can confirm everything in lan:maria's name/,

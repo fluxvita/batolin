@@ -24,12 +24,23 @@ export const en = {
   compared_next: "Its check code is compared next.",
   waiting: "{index}  {name}  from {address}  since {time}",
   waiting_rejoin: "{index}  {name}  from {address}  since {time}  (rejoining)",
+  // Of a device that joins again, which stays whose it is; of a new one, whose.
   at_hand: "Is that device at hand, and does it show the check code {code}?",
+  compare:
+    "A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.",
+  whose: "Does that computer show {code} too, and whose is it?",
+  whose_mine: "The same, and it is mine",
+  whose_theirs: "It is somebody else's",
+  whose_no: "It is not the same, or I am not adding a computer",
+  not_theirs:
+    "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code",
 
   none: "no join is waiting",
   cleared: "the join {index} is cleared",
   none_chosen: "none chosen: nothing claimed",
-  nothing_sent: "nothing sent; the approval stays pending until it expires",
+  left: "Not approved. Its request ends by itself at {time}",
+  // After not_theirs, which says the first half.
+  left_theirs: "Its request ends by itself at {time}",
   approved: "approved, it joins your account: {name}",
   refused: "refused: the device was not approved; it can join again",
   other: "proposal {id}: {state}",
@@ -65,11 +76,24 @@ export const zh: Chinese<typeof en> = {
   waiting: ["07488bf7", "{index}  {name}  来自 {address}  {time} 起在等"],
   waiting_rejoin: ["7ac292ff", "{index}  {name}  来自 {address}  {time} 起在等  （重新加入）"],
   at_hand: ["474d7f76", "那台电脑在你手边，显示的核对码也是 {code}，对吗？"],
+  compare: [
+    "de3400a4",
+    "核对码用来证明两台电脑是直接在和对方通信，中间没有别人。在两边屏幕上比对，每一位都要一样。",
+  ],
+  whose: ["e1585834", "那台电脑显示的核对码也是 {code} 吗？它是谁的？"],
+  whose_mine: ["1c50d327", "一样，是我自己的电脑"],
+  whose_theirs: ["553dbaf3", "是同事或别人的电脑"],
+  whose_no: ["f860ae65", "不一样，或者我没有在加电脑"],
+  not_theirs: [
+    "59502cbd",
+    "没有批准。要请别人加入，请中枢的管理员（可能就是你）执行：batolin hub user add <名字>，再把配对码给 TA",
+  ],
 
   none: ["249933b9", "没有电脑在等批准"],
   cleared: ["e2a55767", "第 {index} 个申请清掉了"],
   none_chosen: ["16784897", "没有选，什么都没有动"],
-  nothing_sent: ["efe05c0f", "什么都没有发出去。这份申请还在，到过期为止"],
+  left: ["6b686d4c", "没有批准。它的申请到 {time} 自己过期"],
+  left_theirs: ["96c24ec8", "它的申请到 {time} 自己过期"],
   approved: ["765de5e6", "已批准，它加入了你的账号：{name}"],
   refused: ["84247e15", "已拒绝：那台电脑没有被批准，它可以再申请"],
   other: ["97cdefb6", "提案 {id}：{state}"],
