@@ -26,6 +26,7 @@ import {
   Sandbox,
   STAND_IN_PID,
   testDeclaration,
+  until,
   writeFileSync,
 } from "./helpers.ts";
 import { ok } from "./world.ts";
@@ -277,6 +278,32 @@ it("whom it is open to", async (t) => {
   assert.deepEqual(of("qa"), []);
   assert.equal(of("nobody-knows"), null, "not known whose");
   lines.setSelfUser(ANN);
+  // Joined up: the local process itself finds one that does not ask, open to them, and tells.
+  local.declarations.record(CLAUDE);
+  const seats = [
+    {
+      ...{ line: "ops", name: "dev", kind: "claude-code", run: "manual" },
+      start: { argv: ["claude"], cwd: sb.home, permission_mode: "bypassPermissions" },
+    },
+  ];
+  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+    mode: 0o600,
+  });
+  await until(() => local.status?.seatNames("ops").includes("dev") === true);
+  Object.assign(local, { cloud: { deviceId: () => "d1", stop: () => {} } });
+  local.unasked?.check();
+  assert.deepEqual(
+    local.store?.cloudNotices.all("d1").map((n) => n.unasked),
+    [
+      {
+        ...{ line: "ops", seat: "dev" },
+        users: [
+          { user: ANN, name: "Ann" },
+          { user: BOB, name: "Bob" },
+        ],
+      },
+    ],
+  );
   put("collaborator");
   assert.deepEqual(of("ann-fe"), [{ user: BOSS, name: "boss", deliver: "passive" }]);
   const its = { rules: null, parties: { collaborators: [] } };

@@ -3,48 +3,28 @@
 // starting again does not forget it.
 
 import type { DatabaseSync } from "node:sqlite";
-import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import type { Identities } from "./identities.ts";
-
-/** Kept in local_settings: no table of its own, so an earlier batolin still opens the store. */
-const KEY = "reported_modes";
+import { Setting } from "./setting.ts";
 
 export class ReportedModes {
-  private readonly db: DatabaseSync;
+  private readonly kept: Setting;
   private readonly identities: Identities;
 
   constructor(db: DatabaseSync, identities: Identities) {
-    this.db = db;
+    this.kept = new Setting(db, "reported_modes");
     this.identities = identities;
   }
 
   of(seq: number): string | null {
-    return this.read()[String(seq)] ?? null;
+    return this.kept.read<string>()[String(seq)] ?? null;
   }
 
-  /** False when it is what was kept: nothing is written then. */
-  set(seq: number, mode: string): boolean {
-    const kept = this.read();
-    if (kept[String(seq)] === mode) return false;
-    const live = Object.entries(kept).filter(
+  set(seq: number, mode: string): void {
+    const all = this.kept.read<string>();
+    if (all[String(seq)] === mode) return;
+    const live = Object.entries(all).filter(
       ([s]) => this.identities.instance(Number(s))?.ended === null,
     );
-    this.db
-      .prepare(
-        `INSERT INTO local_settings (key, value) VALUES (?, ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(KEY, JSON.stringify({ ...Object.fromEntries(live), [String(seq)]: mode }));
-    return true;
-  }
-
-  private read(): Record<string, string> {
-    const r = this.db.prepare("SELECT value FROM local_settings WHERE key = ?").get(KEY) as
-      | { value: string }
-      | undefined;
-    const v = r === undefined ? null : parseJson(r.value);
-    return v?.ok === true && typeof v.value === "object" && v.value !== null
-      ? (v.value as Record<string, string>)
-      : {};
+    this.kept.write({ ...Object.fromEntries(live), [String(seq)]: mode });
   }
 }
