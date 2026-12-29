@@ -10,6 +10,7 @@ import {
   type WaitingInvite,
   type WaitingOpening,
 } from "../../cloud/waiting-invites.ts";
+import { checkCode } from "../../hub/device/register.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
@@ -28,6 +29,7 @@ import {
 } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
 import { Steps } from "../look.ts";
+import { noClaudeCode, noSeatThere } from "../next-step.ts";
 import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
@@ -36,6 +38,7 @@ import { CONFIRM_HANG, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
+import { nextWords } from "../words/next-step.ts";
 import { personWords } from "../words/person.ts";
 
 /** What a hub of an earlier batolin answers: it knows neither the kinds nor the operations. */
@@ -84,7 +87,7 @@ export async function proposeHere(
     submitted: Submitted;
     passphraseFile: unknown;
     /** Said once it is confirmed; of the page that was, when it depends on what was on it. */
-    done: string | ((content: Record<string, unknown>) => string);
+    done: string | ((content: Record<string, unknown>) => string | Promise<string>);
     what: "the_invitation" | "taking_back" | "accepting" | "opening" | "taking_off" | "leaving";
     failed?: Partial<Record<string, string>>;
   },
@@ -140,9 +143,8 @@ export async function proposeHere(
     ctx.emit({ state: "submitted", proposal_id: id }, () => result("submitted", { id }));
     return EXIT.ok;
   }
-  ctx.emit({ state: "confirmed", proposal_id: id }, () =>
-    typeof o.done === "string" ? o.done : o.done(page),
-  );
+  const done = ctx.json ? "" : typeof o.done === "string" ? o.done : await o.done(page);
+  ctx.emit({ state: "confirmed", proposal_id: id }, () => done);
   return EXIT.ok;
 }
 
@@ -340,7 +342,9 @@ export const inviteAccept: Command = {
       submitted,
       passphraseFile: values["passphrase-file"],
       what: "accepting",
-      done: joins ? takesPart(line, invite.prefix, out) : await doesNot(ctx, invite, out),
+      done: joins
+        ? (content) => takesPart(ctx, d, invite, content, out)
+        : await doesNot(ctx, invite, out),
       failed: notAccepted(invite, language),
     });
   },
@@ -384,10 +388,13 @@ const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<strin
   };
 };
 
+/** An account of a LAN hub as it is spoken of between people. */
+export const accountName = (user: string): string => visible(user.replace(/^lan:/, ""));
+
 /** Who invited whoever just joined, and the lines of theirs this computer takes part in now. */
 export interface Asked {
   inviters: string[];
-  joined: { line: string; prefix: string }[];
+  joined: { line: string; prefix: string; inviter: string }[];
 }
 
 /**
@@ -435,7 +442,7 @@ export async function askAboutInvites(
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
         // What is left to be done is said at the end, once (checkCodeLines).
-        if (joins) asked.joined.push({ line: i.line, prefix: i.prefix });
+        if (joins) asked.joined.push(i);
         write(joins ? say("joined", { line: i.line }) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
@@ -461,11 +468,27 @@ export async function askAboutInvites(
   return asked;
 }
 
-const takesPart = (line: string, prefix: string, language: Language) => {
-  const say = invitedWords(language);
-  const given = { line, prefix: visible(prefix) };
-  return `${say("takes_part", given)}\n${say("to_start", given)}`;
-};
+/** Accepted, with this computer: what is left, and first of all the check when one is waited for. */
+export async function takesPart(
+  ctx: CommandContext,
+  d: Pick<LanDevice, "deviceId">,
+  i: WaitingInvite,
+  content: Record<string, unknown>,
+  language: Language,
+): Promise<string> {
+  const say = nextWords(language);
+  const { open } = (content["params"] ?? {}) as { open?: { at_once?: unknown } | null };
+  const given = { line: i.line, prefix: visible(i.prefix) };
+  const any = await noClaudeCode(ctx.connect(), ctx.signal);
+  if (open != null && open.at_once !== true) {
+    const first = { ...given, user: accountName(i.inviter), code: checkCode(d.deviceId) };
+    return any ? say("check_first_any", first) : say("check_first", first);
+  }
+  return [
+    any ? say("one_left_any", given) : say("one_left", given),
+    invitedWords(language)("to_start", given),
+  ].join("\n");
+}
 
 /** With the seats that will not go along when it does: their names are not the person's there. */
 async function doesNot(ctx: CommandContext, i: WaitingInvite, language: Language): Promise<string> {
@@ -571,9 +594,12 @@ export const inviteOpen: Command = {
       submitted: submitted as Submitted,
       passphraseFile: values["passphrase-file"],
       what: "opening",
-      done: (content) => {
+      done: async (content) => {
         const { open } = (content["params"] ?? {}) as { open?: { match?: unknown } };
-        return result("opened", { seats: namesOpened(open?.match, out), name, line });
+        return [
+          result("opened", { seats: namesOpened(open?.match, out), name, line }),
+          ...(await noSeatThere(ctx.connect({ line }), line, `lan:${name}`, ctx.signal, out)),
+        ].join("\n");
       },
       failed: {
         invite_invalid: nothing,

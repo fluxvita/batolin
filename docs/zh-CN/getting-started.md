@@ -822,7 +822,7 @@ btl invite open team --to bob
 
 要在 `btl status` 写的日期之前做。过了那天，这条命令就不再放开，要照 9.4 放开。
 
-对方的 Agent 还没有坐上席位的话，现在可以让一个会话坐上，在会话里说：`加入 batolin 的 team 这条 line，当 bob-dev。` 你放开的席位和对方的，就像第 5 节那样互相联系。
+对方的 Agent 还没有坐上席位的话（在 box 上执行 `btl status team`，会写谁还没有席位），现在可以让一个会话坐上，在会话里说：`加入 batolin 的 team 这条 line，当 bob-dev。` 你放开的席位和对方的，就像第 5 节那样互相联系。
 
 你的 OpenCode 席位，和不是全权的 Codex 席位，在这样的 line 上收得到、回不了，除非你允许：`btl status` 会说怎么办。line 上没有别人以后，它又能回了。
 

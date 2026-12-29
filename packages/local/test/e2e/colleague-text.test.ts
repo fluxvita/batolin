@@ -65,20 +65,35 @@ describe("the text for a colleague's agent, followed", { skip: NOT_AMONG_FEW }, 
     const status = await laptop.ok(command("local status").slice(0, 2), { env: SESSION });
     assert.match(status.stdout, /^hub: connected/m);
 
-    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    // The check first, then the session (#1114).
+    assert.match(accepted.stdout, /First tell joseph this computer's check code.*alice-desk$/m);
+    assert.ok(accepted.stdout.includes(check), accepted.stdout);
     await all.wait("the agent sees that it takes part", async () =>
       (await there()) ? true : null,
     );
     const [, desk = ""] = command("join team");
     assert.equal(desk, "team:alice-desk");
-    await laptop.ok(["seat", "register", desk]);
     const sees = async () => (await laptop.ok(["status", "team"], { env: SESSION })).stdout;
     assert.doesNotMatch(await sees(), /^dev /m, "before joseph has checked");
+    // It is the owner who is waited for: not told that a session of hers is.
+    const owners = await all.wait("the owner is asked for the check", async () => {
+      const { stdout } = await box.ok(["status", "team"]);
+      return stdout.includes(check) ? stdout : null;
+    });
+    assert.doesNotMatch(owners, /with no seat yet/);
     const opened = await box.ok(["invite", "open", "team", "--to", "alice"], { answers: MINE });
     assert.ok(opened.stderr.includes(check), opened.stderr);
+    assert.match(opened.stdout, /They have no seat there yet\..*line team as alice-desk/);
+    await all.wait("the owner's status waits for her session, not for the check", async () => {
+      const { stdout } = await box.ok(["status", "team"]);
+      const yet = /lan:alice takes part, with no seat yet/.test(stdout);
+      return yet && !stdout.includes(check) ? true : null;
+    });
     await all.wait("the seat it writes to", async () =>
       /^dev /m.test(await sees()) ? true : null,
     );
+    await laptop.ok(["seat", "register", desk]);
     all.done();
   });
 });
