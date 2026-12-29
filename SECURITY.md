@@ -8,7 +8,7 @@ Include what you found, how to reproduce it, the affected version or commit, and
 
 ## Supported versions
 
-batolin has no release yet. Once it has, security fixes will go into a new release of the latest minor version only.
+Security fixes go into a new release of the latest minor version only.
 
 ## Scope
 
