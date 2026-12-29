@@ -2587,6 +2587,7 @@ const backend: UiBackend = {
           pairs: sortedPairs.slice(0, 5),
           pairs_more: sortedPairs.slice(5).reduce((sum, p) => sum + p.n, 0),
           not_delivered: notDelivered,
+          ...(requestedSpanMs >= 2 * 24 * 3_600_000 ? { answered_partial: true } : {}),
         };
 
         // 0.7.0 v2 bucketed telemetry (only emitted when `step_ms` is requested; exact shape from #897).
@@ -2695,7 +2696,6 @@ const backend: UiBackend = {
             (partialOffIdx >= 0 ? Math.round(stepMs * 0.38) : 0);
 
           out["step_ms"] = stepMs;
-          out["answered_partial"] = requestedSpanMs >= 2 * 24 * 3_600_000;
           out["buckets"] = buckets;
           out["seats"] = seats.map((s, idx) => {
             const obj = l.objects.get(s.seat);

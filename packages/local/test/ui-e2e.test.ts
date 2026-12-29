@@ -6964,6 +6964,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         ),
         fleetStats.body,
       );
+      await cdp.screenshot("stats-v2-24h");
 
       // 3. Selecting 7d surfaces the clamped log retention horizon banner, local-midnight daily bars, and answered_partial note
       await cdp.click('#stats-windows button[data-stats-win="7d"]');
@@ -6988,6 +6989,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           sevenDay.body.includes("more answers than are counted"),
         "7d demo exercises answered_partial indicator beside Answered in",
       );
+      await cdp.screenshot("stats-v2-7d");
 
       // 4. Switching to shared `team-line` keeps collaborators' seats collapsed under `other people's seats`
       await cdp.chooseLine("team-line");
@@ -7005,6 +7007,85 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           `shared line Stats must never name foreign seat ${foreignName}`,
         );
       }
+
+      // 5. Upgrade Day-1 payload (`off_ms: null`, 100% `unknown_ms` spent, real counts) + away-step-with-counts
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const res = await origFetch(input, init);
+          if (typeof init?.body === "string" && init.body.includes('"log.stats"')) {
+            const payload = await res.json();
+            if (payload?.ok && payload.result && Array.isArray(payload.result.buckets)) {
+              const step = payload.result.step_ms || 3600000;
+              payload.result.buckets = payload.result.buckets.map((b, idx) => ({
+                ...b,
+                received: b.received === null ? (idx % 3 === 0 ? 0 : 3) : b.received,
+                sent: b.sent === null ? (idx % 3 === 0 ? 0 : 2) : b.sent,
+                not_delivered: b.not_delivered === null ? 0 : b.not_delivered,
+                off_ms: null,
+              }));
+              payload.result.seats = (payload.result.seats || []).map((s) => ({
+                ...s,
+                received_by: Array.isArray(s.received_by)
+                  ? s.received_by.map((v) => (v === null ? 1 : v))
+                  : s.received_by,
+                sent_by: Array.isArray(s.sent_by)
+                  ? s.sent_by.map((v) => (v === null ? 1 : v))
+                  : s.sent_by,
+                spent: {
+                  turn_ms: 0,
+                  blocked_ms: 0,
+                  idle_ms: 0,
+                  closed_ms: 0,
+                  off_ms: 0,
+                  unknown_ms: Math.max(step, payload.result.buckets.length * step),
+                },
+              }));
+            }
+            return new Response(JSON.stringify(payload), {
+              status: res.status,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return res;
+        };
+      })()`);
+      await cdp.chooseLine("my-fleet");
+      await cdp.click('#stats-windows button[data-stats-win="24h"]');
+      await cdp.waitFor(
+        "document.querySelector('#stats-body .stats-activity-svg[data-chart-mode=\"step\"]') !== null && document.querySelector('#stats-body [data-spent-state=\"all-unknown\"]') !== null",
+      );
+      const day1Check = await cdp.eval<{
+        unknownBuckets: number;
+        awayUntracked: string | null;
+        spentState: string | null;
+        overflowX: number;
+        hasInlineStyles: boolean;
+        body: string;
+      }>(`(() => {
+        const root = document.getElementById("stats-body");
+        return {
+          unknownBuckets: root?.querySelectorAll('.stats-activity-svg [data-bucket-kind="unknown"]').length ?? -1,
+          awayUntracked: root?.querySelector('[data-stats-away-untracked]')?.getAttribute("data-stats-away-untracked") ?? null,
+          spentState: root?.querySelector('[data-spent-state]')?.getAttribute("data-spent-state") ?? null,
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hasInlineStyles: root?.querySelector("[style]") !== null,
+          body: root?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(
+        day1Check.unknownBuckets,
+        0,
+        "Upgrade Day-1 has zero false unknown-hatch columns",
+      );
+      assert.equal(day1Check.awayUntracked, "all");
+      assert.equal(day1Check.spentState, "all-unknown");
+      assert.equal(day1Check.overflowX, 0);
+      assert.equal(day1Check.hasInlineStyles, false);
+      assert.ok(
+        day1Check.body.includes("Seat state time was not recorded before this version ran"),
+      );
+      await cdp.screenshot("stats-v2-upgrade-day1");
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

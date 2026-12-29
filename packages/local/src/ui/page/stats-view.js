@@ -83,6 +83,7 @@ export const STATS_UNSUPPORTED_NOTE =
  *   free: StatsTimes,
  *   turn: StatsTimes,
  *   off_ms: number | null,
+ *   spanMs?: number,
  *   isPartialBoundary: boolean,
  * }} NormalizedStatsBucket
  * @typedef {{
@@ -255,6 +256,9 @@ export function normalizeLogStats(raw) {
       const atMs = Date.parse(b["at"]);
       if (Number.isNaN(atMs)) continue;
       const isPartialBoundary = atMs < fromMs || atMs + stepMs > toMs;
+      const clampedStart = Math.max(fromMs, atMs);
+      const clampedEnd = Math.min(toMs, atMs + stepMs);
+      const spanMs = clampedEnd > clampedStart ? clampedEnd - clampedStart : stepMs;
       parsedBuckets.push({
         at: b["at"],
         atMs,
@@ -264,6 +268,7 @@ export function normalizeLogStats(raw) {
         free: normalizeTimes(b["free"]),
         turn: normalizeTimes(b["turn"]),
         off_ms: nullableNonNegNum(b["off_ms"]),
+        spanMs,
         isPartialBoundary,
       });
     }
@@ -388,6 +393,17 @@ function formatLocalClock(ms) {
 }
 
 /**
+ * Returns true strictly when a bucket's counts are all `null`.
+ * Never infer unknown from `off_ms === step_ms`, because a record arriving just before batolin
+ * went away keeps numeric counts even when the entire step is marked away (#1162).
+ * @param {{ received: number | null, sent: number | null, not_delivered: number | null }} b
+ * @returns {boolean}
+ */
+export function isUnknownStatsBucket(b) {
+  return b.received === null && b.sent === null && b.not_delivered === null;
+}
+
+/**
  * Aggregates hourly `buckets` into daily bars cut strictly by the **viewer's local midnight**
  * (never UTC midnight; spec 0.7.0 #897). Preserves `null` when every bucket in a local day is
  * unknown/off, and records partial-off/unknown step counts when a day mixes active & off hours.
@@ -401,6 +417,8 @@ function formatLocalClock(ms) {
  *   sent: number | null,
  *   not_delivered: number | null,
  *   offMs: number | null,
+ *   spanMs: number,
+ *   hasNullOff: boolean,
  *   totalSteps: number,
  *   knownSteps: number,
  *   unknownSteps: number,
@@ -421,6 +439,8 @@ export function aggregateBucketsByLocalDay(buckets, stepMs) {
    *   hasNotDeliv: boolean,
    *   offSum: number,
    *   hasOff: boolean,
+   *   hasNullOff: boolean,
+   *   spanSum: number,
    *   totalSteps: number,
    *   knownSteps: number,
    *   unknownSteps: number,
@@ -444,6 +464,8 @@ export function aggregateBucketsByLocalDay(buckets, stepMs) {
         hasNotDeliv: false,
         offSum: 0,
         hasOff: false,
+        hasNullOff: false,
+        spanSum: 0,
         totalSteps: 0,
         knownSteps: 0,
         unknownSteps: 0,
@@ -452,8 +474,9 @@ export function aggregateBucketsByLocalDay(buckets, stepMs) {
       map.set(key, acc);
     }
     acc.totalSteps += 1;
+    acc.spanSum += b.spanMs !== undefined && b.spanMs > 0 ? b.spanMs : stepMs;
     if (b.isPartialBoundary) acc.isPartialBoundary = true;
-    const isUnknown = b.received === null && b.sent === null;
+    const isUnknown = isUnknownStatsBucket(b);
     if (isUnknown) acc.unknownSteps += 1;
     else acc.knownSteps += 1;
     if (b.received !== null) {
@@ -471,11 +494,13 @@ export function aggregateBucketsByLocalDay(buckets, stepMs) {
     if (b.off_ms !== null) {
       acc.offSum += b.off_ms;
       acc.hasOff = true;
+    } else {
+      acc.hasNullOff = true;
     }
   }
 
   return [...map.values()].map((acc) => {
-    const spanMs = Math.max(1, acc.totalSteps * stepMs);
+    const spanMs = Math.max(1, acc.spanSum);
     const offRatio = acc.hasOff
       ? Math.max(0, Math.min(1, acc.offSum / spanMs))
       : acc.unknownSteps / Math.max(1, acc.totalSteps);
@@ -487,6 +512,8 @@ export function aggregateBucketsByLocalDay(buckets, stepMs) {
       sent: acc.hasSent ? acc.sentSum : null,
       not_delivered: acc.hasNotDeliv ? acc.notDelivSum : null,
       offMs: acc.hasOff ? acc.offSum : null,
+      spanMs,
+      hasNullOff: acc.hasNullOff,
       totalSteps: acc.totalSteps,
       knownSteps: acc.knownSteps,
       unknownSteps: acc.unknownSteps,
@@ -860,28 +887,37 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
    *   not_delivered: number | null,
    *   offMs: number | null,
    *   partialOffRatio: number,
+   *   isFullAwayWithCounts: boolean,
+   *   offNotRecorded: boolean,
    *   isPartialBoundary: boolean,
    *   dayKey?: string,
    * }[]} */
   const slots = isDaily
-    ? aggregateBucketsByLocalDay(buckets, stepMs).map((d) => ({
-        label: d.label,
-        tipTitle: `${d.label} (local day)${d.isPartialBoundary ? " · partial day" : ""}`,
-        received: d.received,
-        sent: d.sent,
-        not_delivered: d.not_delivered,
-        offMs: d.offMs,
-        partialOffRatio: d.partialOffRatio,
-        isPartialBoundary: d.isPartialBoundary,
-        dayKey: d.dayKey,
-      }))
+    ? aggregateBucketsByLocalDay(buckets, stepMs).map((d) => {
+        const isUnknown = isUnknownStatsBucket(d);
+        return {
+          label: d.label,
+          tipTitle: `${d.label} (local day)${d.isPartialBoundary ? " · partial day" : ""}`,
+          received: d.received,
+          sent: d.sent,
+          not_delivered: d.not_delivered,
+          offMs: d.offMs,
+          partialOffRatio: d.partialOffRatio,
+          isFullAwayWithCounts:
+            !isUnknown && d.offMs !== null && d.spanMs > 0 && d.offMs >= d.spanMs,
+          offNotRecorded: d.offMs === null && d.hasNullOff,
+          isPartialBoundary: d.isPartialBoundary,
+          dayKey: d.dayKey,
+        };
+      })
     : buckets.map((b) => {
         const start = formatLocalClock(b.atMs);
         const end = formatLocalClock(b.atMs + stepMs);
-        const isUnknown = b.received === null && b.sent === null;
+        const isUnknown = isUnknownStatsBucket(b);
+        const bSpan = b.spanMs !== undefined && b.spanMs > 0 ? b.spanMs : stepMs;
         const offRatio =
-          !isUnknown && b.off_ms !== null && stepMs > 0
-            ? Math.max(0, Math.min(1, b.off_ms / stepMs))
+          !isUnknown && b.off_ms !== null && bSpan > 0
+            ? Math.max(0, Math.min(1, b.off_ms / bSpan))
             : 0;
         return {
           label: start,
@@ -891,6 +927,8 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
           not_delivered: b.not_delivered,
           offMs: b.off_ms,
           partialOffRatio: offRatio,
+          isFullAwayWithCounts: !isUnknown && b.off_ms !== null && bSpan > 0 && b.off_ms >= bSpan,
+          offNotRecorded: b.off_ms === null,
           isPartialBoundary: b.isPartialBoundary,
         };
       });
@@ -956,7 +994,7 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
     const s = slots[i];
     if (s === undefined) continue;
     const x0 = padL + i * slotW + groupPad;
-    const isUnknown = s.received === null && s.sent === null;
+    const isUnknown = isUnknownStatsBucket(s);
     const g = svgEl(doc, "g", {
       class: "stats-vol-slot",
       "data-bucket-kind": isUnknown
@@ -967,11 +1005,12 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
     });
     if (s.dayKey !== undefined) g.setAttribute("data-local-day", s.dayKey);
     if (s.isPartialBoundary) g.setAttribute("data-partial-step", "1");
+    if (s.isFullAwayWithCounts) g.setAttribute("data-away-with-counts", "1");
 
     const tip = doc.createElementNS(SVG_NS, "title");
     if (isUnknown) {
       const offNote =
-        s.offMs !== null && s.offMs > 0 ? ` · batolin off ${formatStatsTook(s.offMs)}` : "";
+        s.offMs !== null && s.offMs > 0 ? ` · batolin away ${formatStatsTook(s.offMs)}` : "";
       tip.textContent = `${s.tipTitle}: unknown (no data${offNote})`;
       g.append(
         svgEl(doc, "rect", {
@@ -995,7 +1034,13 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
       const rVal = s.received ?? 0;
       const sVal = s.sent ?? 0;
       const ndVal = s.not_delivered ?? 0;
-      const offNote = s.offMs !== null && s.offMs > 0 ? ` · off ${formatStatsTook(s.offMs)}` : "";
+      const offNote = s.isFullAwayWithCounts
+        ? " · batolin marked away for this step (counts recorded just before leaving)"
+        : s.offMs !== null && s.offMs > 0
+          ? ` · batolin away ${formatStatsTook(s.offMs)}`
+          : s.offNotRecorded
+            ? " · away time not recorded"
+            : "";
       const ndNote = ndVal > 0 ? ` · ${ndVal} not delivered` : "";
       tip.textContent =
         rVal === 0 && sVal === 0 && ndVal === 0
@@ -1132,13 +1177,14 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
   const turnH = 50;
   const turnBot = turnTop + turnH;
 
+  const hasFreeData = buckets.some((b) => !isUnknownStatsBucket(b) && b.free.half !== null);
   const maxFreeMs = Math.max(
     1_000,
     gatherMs * 1.35,
     ...buckets.map((b) => b.free.most ?? b.free.half ?? 0),
   );
   const turnVals = buckets.map((b) => b.turn.most ?? b.turn.half ?? 0);
-  const hasTurnData = buckets.some((b) => b.turn.half !== null);
+  const hasTurnData = buckets.some((b) => !isUnknownStatsBucket(b) && b.turn.half !== null);
   const maxTurnMs = Math.max(1_000, ...turnVals);
 
   const svg = /** @type {SVGSVGElement} */ (
@@ -1176,7 +1222,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
     }
     prevDay = dk;
 
-    if (b.received === null && b.sent === null) {
+    if (isUnknownStatsBucket(b)) {
       const rx = Number((padL + i * slotW).toFixed(1));
       const rw = Math.max(2, Number(slotW.toFixed(1)));
       const g = svgEl(doc, "g", { class: "stats-lat-unknown-col", "data-bucket-kind": "unknown" });
@@ -1293,7 +1339,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       const b = buckets[i];
       if (b === undefined) continue;
       const tm = kind === "free" ? b.free : b.turn;
-      const isGap = (b.received === null && b.sent === null) || tm.half === null;
+      const isGap = isUnknownStatsBucket(b) || tm.half === null;
       if (isGap || tm.half === null) {
         if (currentRun.length > 0) {
           runs.push(currentRun);
@@ -1367,7 +1413,18 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
     }
   };
 
-  renderSeries("free", freeTop, freeH, freeBot, maxFreeMs);
+  if (hasFreeData) {
+    renderSeries("free", freeTop, freeH, freeBot, maxFreeMs);
+  } else {
+    const emptyFree = svgEl(doc, "text", {
+      x: padL + plotW / 2,
+      y: freeTop + freeH / 2 + 3,
+      "text-anchor": "middle",
+      class: "stats-track-empty",
+    });
+    emptyFree.textContent = "No free deliveries in this window";
+    svg.append(emptyFree);
+  }
   if (hasTurnData) {
     renderSeries("turn", turnTop, turnH, turnBot, maxTurnMs);
   } else {
@@ -1385,14 +1442,18 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
   if (windowId === "7d") {
     /** @type {Set<string>} */
     const labeledDays = new Set();
+    let lastLabelX = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < buckets.length; i++) {
       const b = buckets[i];
       if (b === undefined) continue;
       const dk = localDateKey(b.atMs);
       if (labeledDays.has(dk)) continue;
       labeledDays.add(dk);
+      const lx = Math.min(W - padR - 14, Math.max(padL + 14, xCenter(i)));
+      if (lx - lastLabelX < 42) continue;
+      lastLabelX = lx;
       const lbl = svgEl(doc, "text", {
-        x: Math.min(W - padR - 14, Math.max(padL + 14, xCenter(i))).toFixed(1),
+        x: lx.toFixed(1),
         y: H - 6,
         "text-anchor": "middle",
         class: "stats-axis-lbl",
@@ -1579,9 +1640,20 @@ function createSeatSpentSvg(doc, spent, idx) {
     { key: "turn", label: "In a turn", ms: spent.turn_ms, cls: "is-turn" },
     { key: "blocked", label: "Waiting for you", ms: spent.blocked_ms, cls: "is-blocked" },
     { key: "idle", label: "Idle", ms: spent.idle_ms, cls: "is-idle" },
-    { key: "closed", label: "Closed", ms: spent.closed_ms, cls: "is-closed" },
-    { key: "off", label: "Off / sleep", ms: spent.off_ms, cls: "is-off", hatch: true },
-    { key: "unknown", label: "Unknown", ms: spent.unknown_ms, cls: "is-unknown" },
+    { key: "closed", label: "Closed (no session)", ms: spent.closed_ms, cls: "is-closed" },
+    {
+      key: "off",
+      label: "Batolin away / computer asleep",
+      ms: spent.off_ms,
+      cls: "is-off",
+      hatch: true,
+    },
+    {
+      key: "unknown",
+      label: "Unknown (before tracking or after restart before host reported)",
+      ms: spent.unknown_ms,
+      cls: "is-unknown",
+    },
   ];
 
   let cursor = 0;
@@ -1880,6 +1952,19 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       volHead,
       createActivityChartSvg(doc, stats.buckets, stats.step_ms, state.windowId),
     );
+    const anyNullOff = stats.buckets.some((b) => b.off_ms === null);
+    if (anyNullOff) {
+      const allNullOff = stats.buckets.every((b) => b.off_ms === null);
+      const awayNote = t(
+        "p",
+        allNullOff
+          ? "Away periods were not recorded before this version ran; message counts are still from the run log."
+          : "Away periods were not recorded for earlier steps before this version ran; message counts are still from the run log.",
+        { className: "hint stats-chart-note" },
+      );
+      awayNote.setAttribute("data-stats-away-untracked", allNullOff ? "all" : "partial");
+      volCard.append(awayNote);
+    }
     chartsGrid.append(volCard);
 
     // Chart B: Delivery vs Turn-Wait Dual-Track Latency
@@ -1912,80 +1997,131 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
 
   // --- Layer 3A: Seat Time Allocation (`spent` stacked ribbons, v2) ------------------------------
   if (seatsWithSpent.length > 0) {
+    const allSpentUnknown = seatsWithSpent.every(
+      (s) =>
+        s.spent !== null &&
+        s.spent !== undefined &&
+        s.spent.turn_ms === 0 &&
+        s.spent.blocked_ms === 0 &&
+        s.spent.idle_ms === 0 &&
+        s.spent.closed_ms === 0 &&
+        s.spent.off_ms === 0 &&
+        s.spent.unknown_ms > 0,
+    );
+    const anySeatHasUnknown = seatsWithSpent.some((s) => (s.spent?.unknown_ms ?? 0) > 0);
     const spentCard = doc.createElement("section");
-    spentCard.className = "stats-spent-card";
+    spentCard.className = allSpentUnknown ? "stats-spent-card is-all-unknown" : "stats-spent-card";
+    spentCard.setAttribute("data-spent-state", allSpentUnknown ? "all-unknown" : "tracked");
     const spentHead = doc.createElement("div");
     spentHead.className = "stats-chart-head";
     const spentTitleWrap = doc.createElement("div");
     spentTitleWrap.className = "stats-chart-title-wrap";
     spentTitleWrap.append(
       t("h3", "Seat time breakdown", { className: "stats-sub-title" }),
-      t("span", "busy share is of open time only", { className: "stats-chart-sub" }),
+      t(
+        "span",
+        allSpentUnknown ? "not recorded yet for this span" : "busy share is of open time only",
+        {
+          className: "stats-chart-sub",
+        },
+      ),
     );
-    const spentLeg = doc.createElement("div");
-    spentLeg.className = "stats-legend";
-    const mkSpentLeg = (/** @type {string} */ cls, /** @type {string} */ label) => {
-      const item = doc.createElement("span");
-      item.className = "stats-leg-item";
+
+    if (allSpentUnknown) {
+      spentHead.append(spentTitleWrap);
+      const banner = doc.createElement("div");
+      banner.className = "stats-spent-unknown-banner";
       const sw = doc.createElement("i");
-      sw.className = `stats-leg-sw ${cls}`;
-      item.append(sw, t("span", label));
-      return item;
-    };
-    spentLeg.append(
-      mkSpentLeg("is-spent-turn", "In a turn"),
-      mkSpentLeg("is-spent-blocked", "Waiting for you"),
-      mkSpentLeg("is-spent-idle", "Idle"),
-      mkSpentLeg("is-spent-closed", "Closed"),
-      mkSpentLeg("is-unknown", "Off / sleep"),
-      mkSpentLeg("is-spent-unknown", "Unknown"),
-    );
-    spentHead.append(spentTitleWrap, spentLeg);
+      sw.className = "stats-leg-sw is-spent-unknown";
+      sw.setAttribute("aria-hidden", "true");
+      const seatWord = seatsWithSpent.length === 1 ? "seat" : "seats";
+      const copyWrap = doc.createElement("div");
+      copyWrap.className = "stats-spent-unknown-copy";
+      copyWrap.append(
+        t(
+          "p",
+          `Seat state time was not recorded before this version ran (${seatsWithSpent.length} ${seatWord}, 100% unknown in this span). It fills in automatically as batolin runs — message counts and timings below are already from your run log.`,
+          { className: "stats-spent-unknown-lead" },
+        ),
+        t(
+          "p",
+          "After batolin restarts, a seat also stays unknown until its host reports state (seats with no session stay closed).",
+          { className: "hint stats-spent-note" },
+        ),
+      );
+      banner.append(sw, copyWrap);
+      spentCard.append(spentHead, banner);
+      children.push(spentCard);
+    } else {
+      const spentLeg = doc.createElement("div");
+      spentLeg.className = "stats-legend";
+      const mkSpentLeg = (/** @type {string} */ cls, /** @type {string} */ label) => {
+        const item = doc.createElement("span");
+        item.className = "stats-leg-item";
+        const sw = doc.createElement("i");
+        sw.className = `stats-leg-sw ${cls}`;
+        item.append(sw, t("span", label));
+        return item;
+      };
+      spentLeg.append(
+        mkSpentLeg("is-spent-turn", "In a turn"),
+        mkSpentLeg("is-spent-blocked", "Waiting for you"),
+        mkSpentLeg("is-spent-idle", "Idle"),
+        mkSpentLeg("is-spent-closed", "Closed"),
+        mkSpentLeg("is-unknown", "Off / sleep"),
+        mkSpentLeg("is-spent-unknown", "Unknown"),
+      );
+      spentHead.append(spentTitleWrap, spentLeg);
 
-    const spentList = doc.createElement("div");
-    spentList.className = "stats-spent-list";
-    seatsWithSpent.forEach((s, idx) => {
-      if (s.spent === null || s.spent === undefined) return;
-      const busy = computeSeatBusyShare(s.spent);
-      const row = doc.createElement("div");
-      row.className = "stats-spent-row";
-      row.setAttribute("data-stats-spent-seat", s.seat);
+      const spentList = doc.createElement("div");
+      spentList.className = "stats-spent-list";
+      seatsWithSpent.forEach((s, idx) => {
+        if (s.spent === null || s.spent === undefined) return;
+        const busy = computeSeatBusyShare(s.spent);
+        const row = doc.createElement("div");
+        row.className = "stats-spent-row";
+        row.setAttribute("data-stats-spent-seat", s.seat);
 
-      const seatHost = doc.createElement("div");
-      seatHost.className = "stats-spent-seat";
-      if (handlers.onOpenSeat !== undefined) {
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.className = "tr-seat-tag stats-seat-btn";
-        btn.textContent = `@${visible(s.seat)}`;
-        btn.addEventListener("click", () => handlers.onOpenSeat?.(s.seat, stats.line));
-        seatHost.append(btn);
-      } else {
-        seatHost.append(t("span", `@${s.seat}`, { className: "mono" }));
-      }
+        const seatHost = doc.createElement("div");
+        seatHost.className = "stats-spent-seat";
+        if (handlers.onOpenSeat !== undefined) {
+          const btn = doc.createElement("button");
+          btn.type = "button";
+          btn.className = "tr-seat-tag stats-seat-btn";
+          btn.textContent = `@${visible(s.seat)}`;
+          btn.addEventListener("click", () => handlers.onOpenSeat?.(s.seat, stats.line));
+          seatHost.append(btn);
+        } else {
+          seatHost.append(t("span", `@${s.seat}`, { className: "mono" }));
+        }
 
-      const bar = createSeatSpentSvg(doc, s.spent, idx);
+        const bar = createSeatSpentSvg(doc, s.spent, idx);
 
-      const busyEl = t("span", busy.pct !== null ? `${busy.label} busy` : "—", {
-        className: `stats-spent-busy mono${busy.pct === null ? " is-empty" : ""}`,
+        const busyEl = t("span", busy.pct !== null ? `${busy.label} busy` : "—", {
+          className: `stats-spent-busy mono${busy.pct === null ? " is-empty" : ""}`,
+        });
+        busyEl.setAttribute("data-busy-share", busy.pct === null ? "" : String(busy.pct));
+        if (busy.pct !== null) {
+          busyEl.title = `Busy ${busy.label} of ${formatStatsTook(busy.openMs)} open time (in a turn ${formatStatsTook(s.spent.turn_ms)}, waiting for you ${formatStatsTook(s.spent.blocked_ms)}, idle ${formatStatsTook(s.spent.idle_ms)})`;
+        } else if (s.spent.closed_ms === 0 && s.spent.off_ms === 0 && s.spent.unknown_ms > 0) {
+          busyEl.title = `State time not known for this span (unknown ${formatStatsTook(s.spent.unknown_ms)})`;
+        } else if (s.spent.unknown_ms > 0) {
+          busyEl.title = `No open time recorded in this span (closed ${formatStatsTook(s.spent.closed_ms)}, off ${formatStatsTook(s.spent.off_ms)}, unknown ${formatStatsTook(s.spent.unknown_ms)})`;
+        } else {
+          busyEl.title = `Not open during this span (closed ${formatStatsTook(s.spent.closed_ms)}, off ${formatStatsTook(s.spent.off_ms)})`;
+        }
+
+        row.append(seatHost, bar, busyEl);
+        spentList.append(row);
       });
-      busyEl.setAttribute("data-busy-share", busy.pct === null ? "" : String(busy.pct));
-      busyEl.title =
-        busy.pct !== null
-          ? `Busy ${busy.label} of ${formatStatsTook(busy.openMs)} open time (in a turn ${formatStatsTook(s.spent.turn_ms)}, waiting for you ${formatStatsTook(s.spent.blocked_ms)}, idle ${formatStatsTook(s.spent.idle_ms)})`
-          : `Not open during this span (closed ${formatStatsTook(s.spent.closed_ms)}, off ${formatStatsTook(s.spent.off_ms)}, unknown ${formatStatsTook(s.spent.unknown_ms)})`;
 
-      row.append(seatHost, bar, busyEl);
-      spentList.append(row);
-    });
-
-    const spentNote = t(
-      "p",
-      "Busy share is of open time (in a turn + waiting for you + idle), not the whole span. For hosts that cannot tell working from waiting for a person, in a turn includes both.",
-      { className: "hint stats-spent-note" },
-    );
-    spentCard.append(spentHead, spentList, spentNote);
-    children.push(spentCard);
+      const spentNoteText = anySeatHasUnknown
+        ? "Busy share is of open time (in a turn + waiting for you + idle), not the whole span. For hosts that cannot tell working from waiting for a person, in a turn includes both. Unknown covers time before this version began recording state and time after batolin restarts until a seat's host reports state (seats with no session stay closed)."
+        : "Busy share is of open time (in a turn + waiting for you + idle), not the whole span. For hosts that cannot tell working from waiting for a person, in a turn includes both.";
+      const spentNote = t("p", spentNoteText, { className: "hint stats-spent-note" });
+      spentCard.append(spentHead, spentList, spentNote);
+      children.push(spentCard);
+    }
   }
 
   // --- Layer 3B: Per-Seat Activity Sparklines & Timing Distributions -----------------------------
@@ -2493,10 +2629,12 @@ export function createDrawerStatsBlock(deps) {
       ...(summary.turnText !== null ? [`waited for a turn ${summary.turnText}`] : []),
       `answered in ${summary.answeredText}`,
     ];
-    copy.append(
-      t("span", spanTag, { className: "drawer-subhead drawer-stats-window" }),
-      t("span", parts.join(" · "), { className: "drawer-stats-figures mono" }),
-    );
+    const figsEl = t("span", parts.join(" · "), { className: "drawer-stats-figures mono" });
+    if (summary.answeredPartial) {
+      figsEl.title =
+        "Some older messages in this span are no longer kept, so there were more answers than are counted.";
+    }
+    copy.append(t("span", spanTag, { className: "drawer-subhead drawer-stats-window" }), figsEl);
 
     const jumpBtn = doc.createElement("button");
     jumpBtn.type = "button";
