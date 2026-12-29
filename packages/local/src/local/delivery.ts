@@ -874,6 +874,13 @@ export class Delivery {
       if (instance === null || instance.ended !== null) return;
       if (this.o.withdrawn?.(line, seat) === true) return;
       if (this.o.held?.(line, seat) === true) return;
+      // Just opened: its host would take it, and it would not get into the conversation (#1154).
+      // Urgent ones too. Its first turn, or the end of that time, has it looked at again.
+      const opening = this.o.store.begun.opening(line, seat, this.now());
+      if (opening > 0) {
+        this.lookLater(k, Number.isFinite(opening) ? opening : null);
+        return;
+      }
       // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
       // urgent message, at once.
       const retry = this.retrying.get(k);

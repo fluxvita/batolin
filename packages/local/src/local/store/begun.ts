@@ -11,10 +11,17 @@ import type { Identities } from "./identities.ts";
 const KEY = "begun";
 /** A host may be busy with itself as it opens: a turn seen from outside counts after this. */
 export const OPENING_MS = 15_000;
+/**
+ * How long after a session came to its seat what is pushed to it gets into the conversation, though
+ * nobody has written there yet. NOT MEASURED YET (#1154): null, if it never does before that.
+ */
+export const TAKES_AFTER_MS: number | null = 5_000;
 
 export class Begun {
   private readonly db: DatabaseSync;
   private readonly identities: Identities;
+  /** TAKES_AFTER_MS; tests that are not about it say 0. */
+  takesAfterMs: number | null = TAKES_AFTER_MS;
 
   constructor(db: DatabaseSync, identities: Identities) {
     this.db = db;
@@ -22,11 +29,30 @@ export class Begun {
   }
 
   /**
+   * How long still until a push to the seat's session gets into it: 0, now; infinite, once it has
+   * begun a turn and not before. Counted from when it came to the seat: when its process began is
+   * not known of one taken by its name, and is earlier.
+   */
+  opening(line: string, seat: string, now: number): number {
+    if (this.hasTurn(line, seat)) return 0;
+    if (this.takesAfterMs === null) return Number.POSITIVE_INFINITY;
+    const i = this.identities.seat(line, seat)?.instance ?? null;
+    const age = i === null ? 0 : now - Date.parse(i.created);
+    // A clock set back since: from now on, and no longer than that.
+    return age < 0 ? this.takesAfterMs : Math.max(0, this.takesAfterMs - age);
+  }
+
+  /** Whether what is pushed to the seat's session gets into it now. */
+  has(line: string, seat: string, now: number = Date.now()): boolean {
+    return this.opening(line, seat, now) === 0;
+  }
+
+  /**
    * The seat's session has begun a turn. True where no session is running, and of a host that starts
    * a process for each batch. By its hook, which tells what it can take with each prompt and never
    * sooner; by what was noted; or, for one without a hook, by the run log.
    */
-  has(line: string, seat: string): boolean {
+  private hasTurn(line: string, seat: string): boolean {
     const i = this.identities.seat(line, seat)?.instance ?? null;
     if (i === null || i.ended !== null || i.host === null) return true;
     if (this.identities.perBatch(i.host)) return true;

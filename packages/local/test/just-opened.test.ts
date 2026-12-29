@@ -34,11 +34,12 @@ const CAPS: Capabilities = { push: ["now"], take: [], confirms: false };
  * A host of a version that takes only `now`, with one seat in a session of it. What is pushed
  * before the session's first prompt is lost, as it was seen to be.
  */
-async function rig(t: TestContext) {
+async function rig(t: TestContext, takesAfterMs: number | null = null) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
   const start = async () => {
     const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    (local.store as Store).begun.takesAfterMs = takesAfterMs;
     await local.start(identity(sb.home));
     return { local, store: local.store as Store };
   };
@@ -119,6 +120,10 @@ async function rig(t: TestContext) {
     }
     await report("busy");
   };
+  /** From now on the host puts what it takes into the conversation, though nobody wrote there. */
+  const ready = () => {
+    takes = true;
+  };
   const send = async (body: string, deliver = "turn") => {
     const orch = await connect({ credential });
     const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }));
@@ -138,7 +143,7 @@ async function rig(t: TestContext) {
     await list();
     await report("idle");
   };
-  return Object.assign(s, { open, close, prompt, report, send, has, restart, openedAgo });
+  return Object.assign(s, { open, close, prompt, report, send, has, ready, restart, openedAgo });
 }
 const [PID, NEXT] = [STAND_IN_PID, STAND_IN_PID + 1];
 
@@ -191,10 +196,33 @@ it("open all the while batolin starts again: woken as before", async (t) => {
   await until(() => s.has("after-the-restart") === 1);
 });
 
+// Fails if one that goes at once, or is urgent, is pushed as the session opens, where it is lost; if
+// it waits for ever where nobody writes there; or if one open for that long already is made to wait.
+it("whatever its mode, not before the session takes it; then without anybody writing", async (t) => {
+  const s = await rig(t, 600);
+  await s.open("one", PID);
+  await s.send("goes-now", "now");
+  await s.send("may-wake", "turn");
+  await sleep(300);
+  assert.deepEqual([s.lost, s.entered], [[], []], "nothing pushed yet");
+  s.ready();
+  await until(() => s.has("goes-now") === 1);
+  await s.report("busy");
+  await s.report("idle");
+  await until(() => s.has("may-wake") === 1);
+  assert.deepEqual(s.lost, []);
+  await s.report("busy");
+  await s.report("idle");
+  const at = Date.now();
+  await s.send("later", "now");
+  await until(() => s.has("later") === 1);
+  assert.ok(Date.now() - at < 400, "open for long");
+});
+
 // Fails if one opened again is not told that some may not have reached it, or of how many; if those
 // its earlier session had not finished are missed, or one that it has read since is among them.
 it("opened again: told how many may not have reached it", async (t) => {
-  const s = await rig(t);
+  const s = await rig(t, 0); // pushed at once, and lost
   const told = () =>
     s.entered.join("").match(/(?:\d+ messages?) may not have reached this session[^"\\]*/g) ?? [];
   await s.open("one", PID);
@@ -221,6 +249,7 @@ it("opened again: told how many may not have reached it", async (t) => {
 // conversation cleared in it; or if either stands once it is closed and opened again (#1154).
 it("joined in a turn, and cleared: begun; opened again: not yet", async (t) => {
   const s = await sessionsRig(t);
+  s.store.begun.takesAfterMs = null;
   const begun = () => s.store.begun.has("team", "dev");
   ok(await s.join("a", "team:dev"));
   assert.equal(begun(), true);
