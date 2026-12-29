@@ -580,7 +580,9 @@ export interface HelloNotice {
   check_code?: string;
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
-  /** join_seated (NoticeSeated). */
+  /** join_not_seated: `never`, it runs commands without asking by now, or `other`. */
+  why?: string;
+  /** join_seated, join_not_seated (NoticeSeated). */
   seat?: string;
   session?: string | null;
   /** invite.accepted (NoticeInvite). */

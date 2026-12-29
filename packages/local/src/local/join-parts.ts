@@ -75,6 +75,9 @@ export class JoinParts {
     this.desk = new JoinDesk({
       ...o.desk,
       wait: this.wait,
+      nameOf: async (host, id) =>
+        (await o.openSessions()).find((s) => s.host === host && s.session_id === id)
+          ?.session_name ?? null,
       askedLately: (session) => this.asks.askedLately(session),
       log: o.log,
     });

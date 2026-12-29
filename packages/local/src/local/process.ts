@@ -897,7 +897,11 @@ export class LocalProcess {
               tellPerson: (seated) => {
                 const device = this.cloud?.deviceId() ?? null;
                 if (device !== null) {
-                  store.cloudNotices.keepOwn(device, { event: "join_seated", seated });
+                  store.cloudNotices.keepOwn(device, {
+                    event: seated.why === undefined ? "join_seated" : "join_not_seated",
+                    at: Math.floor(Date.now() / 1000),
+                    seated,
+                  });
                 }
               },
             },

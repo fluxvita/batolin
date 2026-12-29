@@ -8,6 +8,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { AdmissionWait, Ask, AskingProcess, Desk } from "../cloud/admission-wait.ts";
+import type { NoticeSeated } from "./store/cloud-notices.ts";
 
 /** For the hub to be connected to and the line's rules to be here (initial value). */
 export const DESK_WAIT_MS = 2 * 60_000;
@@ -35,7 +36,9 @@ export interface JoinDeskOptions {
   ) => Promise<SeatedSession>;
   /** Tells the session; whether that wakes it. */
   tellSession: (line: string, seat: string) => boolean;
-  tellPerson: (n: { line: string; seat: string; session: string | null }) => void;
+  tellPerson: (n: NoticeSeated) => void;
+  /** What its host calls that session, for the person. */
+  nameOf: (host: string, sessionId: string) => Promise<string | null>;
   log: (line: string) => void;
   now?: () => number;
   timers?: {
@@ -110,20 +113,28 @@ export class JoinDesk {
     const late = this.now() - this.since >= DESK_WAIT_MS;
     const { line, prefix } = ask.now ?? ask.invitation;
     const seat = `${prefix}desk`;
-    if (!this.o.ready(line)) return this.not(late, "the line's rules are not here");
     const at = ask.session.indexOf(" ");
     const [host, sessionId] = [ask.session.slice(0, at), ask.session.slice(at + 1)];
+    // The person may have closed the page: a notice says it too.
+    const not = async (over: boolean, why: string, never = false): Promise<boolean> => {
+      if (!over) return true;
+      this.o.log(`the session that was chosen was not given its seat: ${why}`);
+      this.o.wait.seated({ how: never ? "skips" : "not" });
+      const session = await this.o.nameOf(host, sessionId).catch(() => null);
+      this.o.tellPerson({ line, seat, session, why: never ? "never" : "other" });
+      return false;
+    };
+    if (!this.o.ready(line)) return not(late, "the line's rules are not here");
     // They were not told of that when they agreed, perhaps a day ago.
     if (ask.sure !== true && this.o.skips(host, sessionId)) {
-      this.o.wait.seated({ how: "skips" });
-      return false;
+      return not(true, "it runs commands without asking now", true);
     }
     let got: SeatedSession;
     try {
       got = await this.o.seat(line, seat, { host, sessionId, process: ask.process ?? null });
     } catch (err) {
       const over = err instanceof ProtocolError && FOR_GOOD.includes(err.code);
-      return this.not(late || over, (err as Error).message);
+      return not(late || over, (err as Error).message);
     }
     if (got.already) {
       this.o.wait.carried();
@@ -134,13 +145,6 @@ export class JoinDesk {
     this.o.wait.seated(seated);
     this.o.tellPerson({ line, seat, session: got.name });
     if (this.o.tellSession(line, seat)) this.o.wait.seated({ ...seated, wakes: true });
-    return false;
-  }
-
-  private not(over: boolean, why: string): boolean {
-    if (!over) return true;
-    this.o.log(`the session that was chosen was not given its seat: ${why}`);
-    this.o.wait.seated({ how: "not" });
     return false;
   }
 }
