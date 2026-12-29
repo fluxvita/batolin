@@ -22451,4 +22451,216 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
   });
+
+  describe("radial multi-person territory layouts", () => {
+    it("splits live status-link 2-person lines cleanly into YOU + collaborator with proportional vertical axis", async () => {
+      const { territoryLayout } = await import("../src/ui/page/graph.js");
+      // Matches live packages/local/src/cloud/status-link.ts output:
+      // local seat omits `remote_reason`; live remote seat carries `remote_reason: null` and `device_name: null`.
+      const lay = territoryLayout({
+        objects: [
+          { seat: "yiran-desk", state: "working", instance: "1" },
+          {
+            seat: "jasper-desk",
+            state: "idle",
+            instance: "2",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        rules: {
+          version: 3,
+          view: "collaborator",
+          open: [
+            {
+              from: { user: "lan:yiran", match: ["yiran-desk"] },
+              to: { user: "lan:jasper", match: ["jasper-desk"] },
+              deliver: "turn",
+            },
+          ],
+        },
+        localDevice: "mac-studio",
+        me: "you",
+        width: 1100,
+      });
+
+      assert.equal(lay.team, true);
+      assert.ok(lay.divider !== null, "2-person layout draws full-bleed vertical divider");
+      assert.equal(lay.dividerRays.length, 0);
+      assert.equal(lay.foreignOperators.length, 1);
+      assert.equal(lay.foreignOperators[0]?.user, "lan:jasper");
+      const ownNode = lay.nodes.find((n) => n.name === "yiran-desk");
+      const foreignNode = lay.nodes.find((n) => n.name === "jasper-desk");
+      assert.ok(ownNode !== undefined && foreignNode !== undefined);
+      assert.equal(ownNode.isForeign, false);
+      assert.equal(foreignNode.isForeign, true);
+      assert.ok(
+        ownNode.x + ownNode.w < lay.divider.x && foreignNode.x > lay.divider.x,
+        "local and foreign seats stay on opposite sides of the trust divider",
+      );
+    });
+
+    it("lays out 3-person Y-split and 4/5-person radial sectors with zero overlapping seat cards", async () => {
+      const { territoryLayout } = await import("../src/ui/page/graph.js");
+      const assertNoOverlap = (
+        nodes: { name: string; x: number; y: number; w: number; h: number }[],
+      ) => {
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = nodes[i];
+            const b = nodes[j];
+            if (!a || !b) continue;
+            const overlap =
+              a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+            assert.equal(overlap, false, `nodes ${a.name} and ${b.name} must not overlap`);
+          }
+        }
+      };
+
+      // 3-person Y-split
+      const lay3 = territoryLayout({
+        objects: [
+          { seat: "me-1", user: "alice", state: "working", instance: "1" },
+          { seat: "me-2", user: "alice", state: "idle", instance: "2" },
+          {
+            seat: "bob-1",
+            user: "bob",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "3",
+          },
+          {
+            seat: "cara-1",
+            user: "cara",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "4",
+          },
+          {
+            seat: "cara-2",
+            user: "cara",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "5",
+          },
+        ],
+        rules: { version: 3 },
+        localDevice: "mac",
+        me: "alice",
+        width: 1200,
+      });
+      assert.equal(lay3.team, true);
+      assert.equal(lay3.divider, null);
+      assert.equal(lay3.dividerRays.length, 3);
+      assert.equal(lay3.foreignOperators.length, 2);
+      assertNoOverlap(lay3.nodes);
+
+      // 4-person radial sectors
+      const lay4 = territoryLayout({
+        objects: [
+          { seat: "me-1", user: "alice", state: "idle", instance: "1" },
+          { seat: "me-2", user: "alice", state: "idle", instance: "2" },
+          { seat: "me-3", user: "alice", state: "idle", instance: "3" },
+          {
+            seat: "bob-1",
+            user: "bob",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "4",
+          },
+          {
+            seat: "cara-1",
+            user: "cara",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "5",
+          },
+          {
+            seat: "cara-2",
+            user: "cara",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "6",
+          },
+          {
+            seat: "dan-1",
+            user: "dan",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "7",
+          },
+        ],
+        rules: { version: 3 },
+        localDevice: "mac",
+        me: "alice",
+        width: 1200,
+      });
+      assert.equal(lay4.team, true);
+      assert.equal(lay4.dividerRays.length, 4);
+      assert.equal(lay4.foreignOperators.length, 3);
+      assertNoOverlap(lay4.nodes);
+
+      // 5-person radial sectors
+      const lay5 = territoryLayout({
+        objects: [
+          { seat: "me-1", user: "alice", state: "idle", instance: "1" },
+          {
+            seat: "bob-1",
+            user: "bob",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "2",
+          },
+          {
+            seat: "cara-1",
+            user: "cara",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "3",
+          },
+          {
+            seat: "dan-1",
+            user: "dan",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "4",
+          },
+          {
+            seat: "eva-1",
+            user: "eva",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "5",
+          },
+          {
+            seat: "eva-2",
+            user: "eva",
+            device_name: null,
+            remote_reason: null,
+            state: "idle",
+            instance: "6",
+          },
+        ],
+        rules: { version: 3 },
+        localDevice: "mac",
+        me: "alice",
+        width: 1200,
+      });
+      assert.equal(lay5.team, true);
+      assert.equal(lay5.dividerRays.length, 5);
+      assert.equal(lay5.foreignOperators.length, 4);
+      assertNoOverlap(lay5.nodes);
+    });
+  });
 });

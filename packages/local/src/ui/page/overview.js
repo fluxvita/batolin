@@ -1242,23 +1242,58 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(g);
     }
 
-    // 2. Curved Translucent Cross-User Security Membrane (replaces flat flowchart divider!)
-    if (lay.divider !== null) {
-      const { x: dx, y1, y2 } = lay.divider;
-      const my = (y1 + y2) / 2;
-      const curveD = `M ${dx} ${y1} C ${dx - 16} ${(y1 + my) / 2} ${dx + 16} ${(my + y2) / 2} ${dx} ${y2}`;
-      const dg = svgEl(doc, "g", { class: "t-trust-axis" });
-      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-band" }));
-      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-line" }));
-      const dl = svgEl(doc, "text", {
-        x: dx,
-        y: y1 - 8,
-        "text-anchor": "middle",
-        class: "t-divider-lbl",
-      });
-      dl.textContent = "§6.2 ZERO-TRUST MEMBRANE";
-      dg.append(dl);
+    // 2. Spatial Cross-User Dividers (2-person vertical split, 3-person Y-split, or N-sector radial rays)
+    if (Array.isArray(lay.dividerRays) && lay.dividerRays.length > 0) {
+      const dg = svgEl(doc, "g", { class: "t-trust-axis is-y-split" });
+      for (const ray of lay.dividerRays) {
+        const dStr = `M ${ray.x1} ${ray.y1} L ${ray.x2} ${ray.y2}`;
+        dg.append(svgEl(doc, "path", { d: dStr, class: "t-membrane-line" }));
+      }
+      const firstRay = lay.dividerRays[0];
+      if (firstRay !== undefined) {
+        dg.append(
+          svgEl(doc, "circle", {
+            cx: firstRay.x1,
+            cy: firstRay.y1,
+            r: 3.5,
+            class: "t-membrane-hub",
+          }),
+        );
+      }
       svg.append(dg);
+    } else if (lay.divider !== null) {
+      const { x: dx, y1, y2 } = lay.divider;
+      const lineD = `M ${dx} ${y1} L ${dx} ${y2}`;
+      const dg = svgEl(doc, "g", { class: "t-trust-axis" });
+      dg.append(svgEl(doc, "path", { d: lineD, class: "t-membrane-line" }));
+      svg.append(dg);
+    }
+
+    // 2b. Foreign Collaborator Person Medallions (symmetrical pair to `YOU` across spatial territories)
+    for (const fop of lay.foreignOperators ?? []) {
+      const fog = svgEl(doc, "g", {
+        class: "t-foreign-operator",
+        "data-foreign-operator": fop.user,
+      });
+      fog.append(
+        svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r + 5, class: "t-fop-halo" }),
+        svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r - 1, class: "t-fop-core" }),
+      );
+      appendSvgIcon(doc, fog, "person", fop.cx - 7, fop.cy - 12, 14, "t-fop-ic");
+      const ft = svgEl(doc, "text", {
+        x: fop.cx,
+        y: fop.cy + 13,
+        "text-anchor": "middle",
+        class: "t-fop-label",
+      });
+      ft.textContent = visible(clip(fop.label.toUpperCase(), 7));
+      fog.append(ft);
+      const fTipHead = `${fop.label} (${fop.user})`;
+      const fTipSub = "Collaborator territory · §6.2 cross-user boundary";
+      fog.addEventListener("mouseenter", (e) => showTip(e, fTipHead, fTipSub));
+      fog.addEventListener("mousemove", (e) => showTip(e, fTipHead, fTipSub));
+      fog.addEventListener("mouseleave", hideTip);
+      svg.append(fog);
     }
 
     // 3. Hardware Enclosures (Draggable translucent hardware bays)

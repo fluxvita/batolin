@@ -1824,9 +1824,14 @@ const T_PAD = 24;
  *   d: string, mx: number, my: number }} TFlowPath
  * @typedef {{ x: number, y: number, w: number, h: number, cx: number, cy: number, r: number,
  *   name: string, linkPath: string | null }} TOperator
+ * @typedef {{ user: string, label: string, cx: number, cy: number, r: number }} TForeignOperator
+ * @typedef {{ x1: number, y1: number, x2: number, y2: number }} TDividerRay
  * @typedef {{ width: number, height: number, mode: "star" | "mesh", team: boolean,
  *   operator: TOperator,
- *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null, gates: TGate[],
+ *   foreignOperators: TForeignOperator[],
+ *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null,
+ *   dividerRays: TDividerRay[],
+ *   gates: TGate[],
  *   enclosures: TEnclosure[], nodes: TNode[], pools: TPool[],
  *   sources: (Box & { name: string, obj: StateObject })[],
  *   anchors: Map<string, Box>,
@@ -1944,7 +1949,81 @@ export function territoryLayout(opts) {
   /** Applies user-dragged spatial offset to a node without shifting static frames/viewBox. @param {TNode} n */
   const withOffset = (n) => applyBoxOffset(n, n.name);
 
-  const userOf = (/** @type {StateObject} */ o) => str(o["user"]) ?? me;
+  /** Resolves collaborator user from `rules.open` bindings (never guessing by seat name prefix). */
+  const ruleOwnerForSeat = (/** @type {string} */ seatName) => {
+    const rawOpen = Array.isArray(opts.rules?.["open"])
+      ? /** @type {Record<string, unknown>[]} */ (opts.rules?.["open"])
+      : [];
+    const matchEntry = (/** @type {unknown} */ e) => {
+      if (typeof e === "string") {
+        return e.endsWith("*") ? seatName.startsWith(e.slice(0, -1)) : e === seatName;
+      }
+      if (e !== null && typeof e === "object") {
+        const eo = /** @type {{ exact?: unknown, prefix?: unknown }} */ (e);
+        if (typeof eo.exact === "string") return eo.exact === seatName;
+        if (typeof eo.prefix === "string") return seatName.startsWith(eo.prefix);
+      }
+      return false;
+    };
+    for (const op of rawOpen) {
+      for (const sideKey of /** @type {const} */ (["from", "to"])) {
+        const side = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op?.[sideKey]);
+        const su = str(side?.user);
+        if (su === null) continue;
+        const mList = Array.isArray(side?.match)
+          ? side.match
+          : typeof side?.match === "string"
+            ? [side.match]
+            : [];
+        if (mList.some(matchEntry)) return su;
+      }
+    }
+    return null;
+  };
+
+  const shortHandle = (/** @type {string} */ u) => {
+    const idx = u.indexOf(":");
+    return idx >= 0 && idx + 1 < u.length ? u.slice(idx + 1) : u;
+  };
+
+  // Per status-link.ts (§4.14): local seats omit `remote_reason` (`undefined`) and never set
+  // `device_name: null`, whereas remote seats carry the `remote_reason` key (`null` when live/idle,
+  // or a reason string when unknown) and foreign seats set `device_name: null`.
+  const isLocalSeatObj = (/** @type {StateObject} */ o) =>
+    o["remote_reason"] === undefined && o["device_name"] !== null;
+
+  /** @type {Set<string>} */
+  const localAliases = new Set([me]);
+  for (const s of seats) {
+    if (!isLocalSeatObj(s)) continue;
+    const explicit = str(s["user"]);
+    if (explicit !== null && explicit !== me && !(me === "you" && s["device_name"] === undefined)) {
+      continue;
+    }
+    if (explicit !== null) localAliases.add(explicit);
+    const fromRule = ruleOwnerForSeat(String(s["seat"] ?? ""));
+    if (fromRule !== null) localAliases.add(fromRule);
+  }
+
+  const userOf = (/** @type {StateObject} */ o) => {
+    // 1. Explicit protocol `user` field (PR #1134 / fixtures).
+    const explicit = str(o["user"]);
+    if (explicit !== null) {
+      if (explicit === me || localAliases.has(explicit)) return me;
+      if (isLocalSeatObj(o) && me === "you" && o["device_name"] === undefined) return me;
+      return explicit;
+    }
+    // 2. A seat running locally on this computer ALWAYS belongs to YOU (`me`).
+    if (isLocalSeatObj(o)) return me;
+    // 3. Another device belonging to the same user carries a non-null `device_name`.
+    if (str(o["device_name"]) !== null) return me;
+    // 4. Signed `rules.open` collaborator binding (excluding our own aliases).
+    const sName = String(o["seat"] ?? "");
+    const fromRule = ruleOwnerForSeat(sName);
+    if (fromRule !== null && !localAliases.has(fromRule)) return fromRule;
+    // 5. Relay-confirmed foreign seat (`remote_reason` present and `device_name` null).
+    return opts.rules?.["view"] === "collaborator" ? "owner" : "remote";
+  };
   const users = new Set(seats.map(userOf));
   const team = users.size > 1;
   const foreignUsers = [...users].filter((u) => u !== me).sort();
@@ -1989,6 +2068,10 @@ export function territoryLayout(opts) {
   const gates = [];
   /** @type {{ x: number, y1: number, y2: number } | null} */
   let divider = null;
+  /** @type {TDividerRay[]} */
+  const dividerRays = [];
+  /** @type {TForeignOperator[]} */
+  const foreignOperators = [];
 
   /** Maps seat name (or `"__person__"`) -> bounding box. @type {Map<string, Box>} */
   const anchorOf = new Map();
@@ -2129,30 +2212,85 @@ export function territoryLayout(opts) {
   let totalW = Math.max(820, Math.round(opts.width));
   let totalH = 380;
 
-  if (team) {
-    // ── FEDERATED MULTI-USER LAYOUT: Own Territory | Trust Divider + Gates | Foreign Zones ──
-    const srcColW = sources.length > 0 ? T_SRC_W + 26 : 0;
-    const ownInnerPad = 18;
+  if (team && foreignUsers.length === 1) {
+    // ── 2-PERSON PROPORTIONAL VERTICAL SPLIT: Left YOU | Full-bleed Trust Axis | Right Collaborator ──
+    const fu = /** @type {string} */ (foreignUsers[0]);
+    const fSeats = seats.filter((s) => userOf(s) === fu).sort(byName);
+    const vis = visMap.get(fu) ?? "blackbox";
+    const ownAllCount = Math.max(1, ownSeats.length + (hubObj !== null ? 1 : 0));
+    const fCount = Math.max(1, fSeats.length);
+    const share = Math.min(0.68, Math.max(0.32, ownAllCount / (ownAllCount + fCount)));
+
+    const srcColW = sources.length > 0 ? T_SRC_W + 24 : 0;
+    const ownInnerPad = 22;
+    const useEnclosures = ownDevices.length > 1;
+    const ownCols = Math.min(ownAllCount >= 5 ? 3 : 2, Math.max(1, ownSeats.length));
+    const ownGridW = ownCols * T_SEAT_W + Math.max(0, ownCols - 1) * T_GAP;
     const devMeasured = ownDevices.map((d) => ({
       d,
       m: measureEnclosure(d.seats, `${me}|${d.name}`, 2),
     }));
     const devRowW =
       devMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, devMeasured.length - 1) * 16;
-    const ownContentW = Math.max(T_HUB_W + 130, devRowW);
-    const ownZoneW = Math.max(420, ownInnerPad * 2 + srcColW + ownContentW);
+    const ownMinW = Math.max(
+      260,
+      ownInnerPad * 2 +
+        srcColW +
+        Math.max(hubObj !== null ? T_HUB_W + 24 : 0, useEnclosures ? devRowW : ownGridW),
+    );
+
+    /** @type {Map<string, StateObject[]>} */
+    const fDevMap = new Map();
+    if (vis === "transparent") {
+      for (const s of fSeats) {
+        const preview = /** @type {{ device_name?: unknown } | undefined} */ (
+          s["transparent_preview"]
+        );
+        const dName = str(s["device_name"]) ?? str(preview?.device_name) ?? `${fu}-host`;
+        const list = fDevMap.get(dName) ?? [];
+        list.push(s);
+        fDevMap.set(dName, list);
+      }
+    }
+    const fDevMeasured =
+      vis === "transparent"
+        ? [...fDevMap.entries()].map(([dName, dSeats]) => ({
+            dName,
+            dSeats,
+            m: measureEnclosure(dSeats, `${fu}|${dName}`, 2),
+          }))
+        : [];
+    const fEncRowW =
+      fDevMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, fDevMeasured.length - 1) * 12;
+
+    const fCols = Math.min(fCount >= 5 ? 3 : 2, fCount);
+    const fRows = Math.ceil(fCount / fCols);
+    const fMinW = Math.max(
+      260,
+      vis === "transparent"
+        ? 24 * 2 + fEncRowW
+        : 24 * 2 + fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP,
+    );
+
+    const gapW = 84;
+    const targetSpan = Math.max(totalW - T_PAD * 2 - gapW, ownMinW + fMinW);
+    const ownZoneW = Math.max(ownMinW, Math.round(targetSpan * share));
+    const fZoneW = Math.max(fMinW, Math.round(targetSpan * (1 - share)));
     const ownZoneX = T_PAD;
     const ownZoneY = T_PAD;
+    const divX = ownZoneX + ownZoneW + Math.round(gapW / 2);
+    const foreignX = ownZoneX + ownZoneW + gapW;
 
-    const hubAreaX = ownZoneX + ownInnerPad + srcColW;
-    const hubCenterX = hubAreaX + ownContentW / 2 - 10;
-    let curY = ownZoneY + 80;
+    const ownCenterX = ownZoneX + srcColW + (ownZoneW - srcColW) / 2;
+    defaultOpX = Math.round(ownCenterX - 26);
+    defaultOpY = ownZoneY + 26;
+    let curY = defaultOpY + 86;
 
     /** @type {TNode | null} */
     let hubNode = null;
     if (hubObj !== null) {
       hubNode = withOffset({
-        x: Math.round(hubCenterX - T_HUB_W / 2),
+        x: Math.round(ownCenterX - T_HUB_W / 2),
         y: curY,
         w: T_HUB_W,
         h: T_HUB_H,
@@ -2165,182 +2303,144 @@ export function territoryLayout(opts) {
         isBlackbox: false,
       });
       placedHub = hubNode;
-      // Place YOU medallion directly above Hub on federated lines so cross-user channels on the right stay 100% unobstructed!
-      defaultOpX = Math.round(hubCenterX - 26);
-      defaultOpY = ownZoneY + 14;
       nodes.push(hubNode);
       anchorOf.set(hubNode.name, hubNode);
-
-      // Inbound sources along left edge feeding hub
-      for (let i = 0; i < sources.length; i++) {
-        const s = /** @type {StateObject} */ (sources[i]);
-        const sx = ownZoneX + ownInnerPad;
-        const sy = curY + i * (T_SRC_H + 8);
-        const sb = applyBoxOffset(
-          { x: sx, y: sy, w: T_SRC_W, h: T_SRC_H, name: String(s["seat"]), obj: s },
-          `src:${String(s["seat"])}`,
-        );
-        srcBoxes.push(sb);
-        anchorOf.set(sb.name, sb);
-        const y1 = sb.y + sb.h / 2;
-        const y2 = hubNode.y + hubNode.h / 2 + (i - (sources.length - 1) / 2) * 12;
-        const midX = (sb.x + sb.w + hubNode.x) / 2;
-        busPaths.push({
-          key: `src-${sb.name}`,
-          d: `M ${sb.x + sb.w} ${y1} C ${midX} ${y1} ${midX} ${y2} ${hubNode.x} ${y2}`,
-        });
-      }
       curY += T_HUB_H + 34;
     }
 
-    // Place owned machine enclosures below hub
-    let dx = hubAreaX + Math.max(0, (ownContentW - devRowW) / 2);
-    let maxEncH = 0;
-    const placedOwnEnc = [];
-    for (const item of devMeasured) {
-      const enc = placeEnclosure(
-        { name: item.d.name, local: item.d.local, seats: item.d.seats, user: me, isForeign: false },
-        Math.round(dx),
-        curY,
-        2,
+    for (let i = 0; i < sources.length; i++) {
+      const s = /** @type {StateObject} */ (sources[i]);
+      const sb = applyBoxOffset(
+        {
+          x: ownZoneX + 14,
+          y: curY + i * (T_SRC_H + 8),
+          w: T_SRC_W,
+          h: T_SRC_H,
+          name: String(s["seat"]),
+          obj: s,
+        },
+        `src:${String(s["seat"])}`,
       );
-      placedOwnEnc.push(enc);
-      dx += item.m.w + 16;
-      if (item.m.h > maxEncH) maxEncH = item.m.h;
+      srcBoxes.push(sb);
+      anchorOf.set(sb.name, sb);
     }
-    if (hubNode !== null && placedOwnEnc.length > 0) {
-      for (const enc of placedOwnEnc) {
-        const cx = enc.x + enc.w / 2;
-        const midY = Math.round((hubNode.y + hubNode.h + enc.y) / 2);
-        busPaths.push({
-          key: `bus-own-${enc.name}`,
-          d: `M ${hubNode.x + hubNode.w / 2} ${hubNode.y + hubNode.h} V ${midY} H ${cx} V ${enc.y}`,
-        });
-      }
-    }
-    const ownZoneH = Math.max(230, curY + maxEncH + 18 - ownZoneY);
 
-    // Trust Divider + Foreign Collaborator Territories on the right
-    const divX = ownZoneX + ownZoneW + 62;
-    const foreignX = divX + 62;
-    let fy = ownZoneY;
-    let maxForeignW = 300;
-    /** @type {Map<string, TZone>} */
-    const foreignZoneByUser = new Map();
-
-    for (const fu of foreignUsers) {
-      const fSeats = seats.filter((s) => userOf(s) === fu).sort(byName);
-      const vis = visMap.get(fu) ?? "blackbox";
-
-      if (vis === "blackbox") {
-        // True §6.2 Blackbox: NO machine enclosure, ONLY open-exposed seat chips
-        const cols = Math.min(2, Math.max(1, fSeats.length));
-        const rows = Math.ceil(fSeats.length / cols);
-        const zw = Math.max(300, 18 * 2 + cols * T_SEAT_W + (cols - 1) * T_GAP);
-        const zh = 40 + rows * T_SEAT_H + (rows - 1) * T_GAP + 18;
-        const zone = {
-          x: foreignX,
-          y: fy,
-          w: zw,
-          h: zh,
-          user: fu,
-          isForeign: true,
-          visibility: /** @type {"blackbox"} */ ("blackbox"),
-          seatCount: fSeats.length,
-        };
-        zones.push(zone);
-        foreignZoneByUser.set(fu, zone);
-        for (let i = 0; i < fSeats.length; i++) {
-          const s = /** @type {StateObject} */ (fSeats[i]);
-          const node = withOffset({
-            x: foreignX + 18 + (i % cols) * (T_SEAT_W + T_GAP),
-            y: fy + 38 + Math.floor(i / cols) * (T_SEAT_H + T_GAP),
-            w: T_SEAT_W,
-            h: T_SEAT_H,
-            name: String(s["seat"]),
-            obj: s,
-            device: null,
-            user: fu,
-            isHub: false,
-            isForeign: true,
-            isBlackbox: true,
+    let ownBottom = curY + 60;
+    if (useEnclosures) {
+      let dx = ownZoneX + srcColW + Math.max(14, (ownZoneW - srcColW - devRowW) / 2);
+      let maxEncH = 0;
+      for (const item of devMeasured) {
+        const enc = placeEnclosure(
+          {
+            name: item.d.name,
+            local: item.d.local,
+            seats: item.d.seats,
+            user: me,
+            isForeign: false,
+          },
+          Math.round(dx),
+          curY,
+          2,
+        );
+        if (hubNode !== null) {
+          const cx = enc.x + enc.w / 2;
+          const midY = Math.round((hubNode.y + hubNode.h + enc.y) / 2);
+          busPaths.push({
+            key: `bus-own-${enc.name}`,
+            d: `M ${hubNode.x + hubNode.w / 2} ${hubNode.y + hubNode.h} V ${midY} H ${cx} V ${enc.y}`,
           });
-          nodes.push(node);
-          anchorOf.set(node.name, node);
         }
-        if (zw > maxForeignW) maxForeignW = zw;
-        fy += zh + 16;
-      } else {
-        // Opt-in Team Transparent: reveals collaborator's authorized machine enclosure(s)
-        /** @type {Map<string, StateObject[]>} */
-        const fDevMap = new Map();
-        for (const s of fSeats) {
-          const preview = /** @type {{ device_name?: unknown } | undefined} */ (
-            s["transparent_preview"]
-          );
-          const dName = str(s["device_name"]) ?? str(preview?.device_name) ?? `${fu}-host`;
-          const list = fDevMap.get(dName) ?? [];
-          list.push(s);
-          fDevMap.set(dName, list);
-        }
-        let ex = foreignX + 16;
-        let maxFH = 0;
-        for (const [dName, dSeats] of fDevMap) {
-          const fm = measureEnclosure(dSeats, `${fu}|${dName}`, 2);
-          placeEnclosure(
-            { name: dName, local: false, seats: dSeats, user: fu, isForeign: true },
-            ex,
-            fy + 38,
-            2,
-          );
-          ex += fm.w + 12;
-          if (fm.h > maxFH) maxFH = fm.h;
-        }
-        const zw = Math.max(300, ex - foreignX + 4);
-        const zh = 38 + maxFH + 16;
-        const zone = {
-          x: foreignX,
-          y: fy,
-          w: zw,
-          h: zh,
-          user: fu,
-          isForeign: true,
-          visibility: /** @type {"transparent"} */ ("transparent"),
-          seatCount: fSeats.length,
-        };
-        zones.push(zone);
-        foreignZoneByUser.set(fu, zone);
-        if (zw > maxForeignW) maxForeignW = zw;
-        fy += zh + 16;
+        dx += item.m.w + 16;
+        if (item.m.h > maxEncH) maxEncH = item.m.h;
       }
+      ownBottom = curY + maxEncH + 28;
+    } else {
+      const sortedOwn = [...ownSeats].sort(byName);
+      const startX = Math.round(ownCenterX - ownGridW / 2);
+      const ownRows = Math.ceil(sortedOwn.length / ownCols);
+      for (let i = 0; i < sortedOwn.length; i++) {
+        const s = /** @type {StateObject} */ (sortedOwn[i]);
+        const node = withOffset({
+          x: startX + (i % ownCols) * (T_SEAT_W + T_GAP),
+          y: curY + Math.floor(i / ownCols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: ownDeviceName(s),
+          user: me,
+          isHub: false,
+          isForeign: false,
+          isBlackbox: false,
+        });
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+      ownBottom = curY + Math.max(1, ownRows) * T_SEAT_H + Math.max(0, ownRows - 1) * T_GAP + 36;
     }
 
-    const totalZonesH = Math.max(ownZoneH, fy - 16 - ownZoneY);
-    zones.unshift({
-      x: ownZoneX,
-      y: ownZoneY,
-      w: ownZoneW,
-      h: totalZonesH,
-      user: me,
-      isForeign: false,
-      visibility: "transparent",
-      seatCount: ownSeats.length + (hubObj !== null ? 1 : 0),
+    // Foreign collaborator territory on right with symmetrical circular Person Medallion
+    const fCenterX = foreignX + fZoneW / 2;
+    const fOpCy = ownZoneY + 52;
+    foreignOperators.push({
+      user: fu,
+      label: shortHandle(fu),
+      cx: Math.round(fCenterX),
+      cy: fOpCy,
+      r: 26,
     });
+    const fStartY = fOpCy + 60;
+    let fBottom = fStartY + 60;
+    if (vis === "transparent" && fDevMeasured.length > 0) {
+      let ex = Math.round(fCenterX - fEncRowW / 2);
+      let maxFH = 0;
+      for (const item of fDevMeasured) {
+        placeEnclosure(
+          { name: item.dName, local: false, seats: item.dSeats, user: fu, isForeign: true },
+          ex,
+          fStartY,
+          2,
+        );
+        ex += item.m.w + 12;
+        if (item.m.h > maxFH) maxFH = item.m.h;
+      }
+      fBottom = fStartY + maxFH + 36;
+    } else {
+      const fGridW = fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP;
+      const fStartX = Math.round(fCenterX - fGridW / 2);
+      for (let i = 0; i < fSeats.length; i++) {
+        const s = /** @type {StateObject} */ (fSeats[i]);
+        const node = withOffset({
+          x: fStartX + (i % fCols) * (T_SEAT_W + T_GAP),
+          y: fStartY + Math.floor(i / fCols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: null,
+          user: fu,
+          isHub: false,
+          isForeign: true,
+          isBlackbox: vis === "blackbox",
+        });
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+      fBottom = fStartY + fRows * T_SEAT_H + Math.max(0, fRows - 1) * T_GAP + 36;
+    }
 
-    divider = { x: divX, y1: ownZoneY, y2: ownZoneY + totalZonesH };
-
-    // Place explicit `open` Gate Bridges centered on the trust divider, aligned with each collaborator
+    const totalZonesH = Math.max(260, ownBottom - ownZoneY, fBottom - ownZoneY);
+    divider = { x: divX, y1: -2400, y2: ownZoneY + totalZonesH + 2400 };
     const rawGates = opts.openGatesList ?? [];
-    for (const g of rawGates) {
-      const fu = g.fromUser === me ? g.toUser : g.fromUser;
-      const fz = foreignZoneByUser.get(fu);
-      const gy = fz !== undefined ? Math.round(fz.y + fz.h / 2 - 13) : ownZoneY + 80;
+    for (let gi = 0; gi < rawGates.length; gi++) {
+      const g = rawGates[gi];
+      if (!g) continue;
       const gw = 98;
       const gh = 26;
       gates.push({
         id: g.id,
         x: Math.round(divX - gw / 2),
-        y: gy,
+        y: Math.round(ownZoneY + totalZonesH / 2 - gh / 2 + (gi - (rawGates.length - 1) / 2) * 34),
         w: gw,
         h: gh,
         fromUser: g.fromUser,
@@ -2348,22 +2448,236 @@ export function territoryLayout(opts) {
         maxDeliver: g.maxDeliver,
         seats: g.seats,
       });
-      // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
-      if (hubNode !== null && fz !== undefined) {
-        const hx = hubNode.x + hubNode.w;
-        const hy = hubNode.y + hubNode.h / 2;
-        const gxL = divX - gw / 2;
-        const gxR = divX + gw / 2;
-        const gMidY = gy + gh / 2;
-        busPaths.push({
-          key: `gate-wire-${g.id}`,
-          d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
+    }
+    totalW = Math.max(totalW, foreignX + fZoneW + T_PAD);
+    totalH = ownZoneY + totalZonesH + T_PAD;
+  } else if (team && foreignUsers.length === 2) {
+    // ── 3-PERSON PROPORTIONAL Y-SPLIT: Top-Left YOU | Top-Right Collab 1 | Bottom Collab 2 ──
+    const fu1 = /** @type {string} */ (foreignUsers[0]);
+    const fu2 = /** @type {string} */ (foreignUsers[1]);
+    const f1Seats = seats.filter((s) => userOf(s) === fu1).sort(byName);
+    const f2Seats = seats.filter((s) => userOf(s) === fu2).sort(byName);
+    const ownList = [...(hubObj !== null ? [hubObj] : []), ...ownSeats].sort(byName);
+    const w0 = Math.max(1, ownList.length);
+    const w1 = Math.max(1, f1Seats.length);
+    const w2 = Math.max(1, f2Seats.length);
+
+    const topShare = Math.min(0.66, Math.max(0.34, w0 / (w0 + w1)));
+    const vertShare = Math.min(0.66, Math.max(0.44, (w0 + w1) / (w0 + w1 + w2)));
+
+    const c0 = Math.min(2, w0);
+    const c1 = Math.min(2, w1);
+    const c2 = Math.min(3, w2);
+    const r0 = Math.ceil(ownList.length / Math.max(1, c0));
+    const r1 = Math.ceil(f1Seats.length / Math.max(1, c1));
+    const r2 = Math.ceil(f2Seats.length / Math.max(1, c2));
+
+    const minLeftW = Math.max(280, c0 * T_SEAT_W + (c0 - 1) * T_GAP + 64);
+    const minRightW = Math.max(280, c1 * T_SEAT_W + (c1 - 1) * T_GAP + 64);
+    const minBotW = Math.max(360, c2 * T_SEAT_W + (c2 - 1) * T_GAP + 140);
+    const fullW = Math.max(totalW, minLeftW + minRightW + 96, minBotW + T_PAD * 2);
+
+    const topH = Math.max(230, 126 + Math.max(r0, r1) * (T_SEAT_H + T_GAP) + 32);
+    const botH = Math.max(210, 118 + r2 * (T_SEAT_H + T_GAP) + 32);
+    const fullH = Math.max(topH + botH + T_PAD * 2, Math.round(topH / vertShare));
+    const jx = Math.max(
+      minLeftW + T_PAD,
+      Math.min(fullW - minRightW - T_PAD, Math.round(fullW * topShare)),
+    );
+    const jy = Math.max(
+      topH + T_PAD,
+      Math.min(fullH - botH - T_PAD, Math.round(fullH * vertShare)),
+    );
+
+    dividerRays.push(
+      { x1: jx, y1: jy, x2: jx, y2: jy - 2400 },
+      { x1: jx, y1: jy, x2: jx - 2600, y2: jy + 1350 },
+      { x1: jx, y1: jy, x2: jx + 2600, y2: jy + 1350 },
+    );
+
+    const placeSectorSeats = (
+      /** @type {StateObject[]} */ list,
+      /** @type {string} */ ownerUser,
+      /** @type {boolean} */ isForeign,
+      /** @type {number} */ cx,
+      /** @type {number} */ startY,
+      /** @type {number} */ cols,
+    ) => {
+      const gridW = cols * T_SEAT_W + Math.max(0, cols - 1) * T_GAP;
+      const sx = Math.round(cx - gridW / 2);
+      for (let i = 0; i < list.length; i++) {
+        const s = /** @type {StateObject} */ (list[i]);
+        const isH = !isForeign && hubName !== null && s["seat"] === hubName;
+        const node = withOffset({
+          x: sx + (i % cols) * (T_SEAT_W + T_GAP),
+          y: startY + Math.floor(i / cols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: isForeign ? null : ownDeviceName(s),
+          user: ownerUser,
+          isHub: isH,
+          isForeign,
+          isBlackbox: isForeign && (visMap.get(ownerUser) ?? "blackbox") === "blackbox",
+        });
+        if (isH) placedHub = node;
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+    };
+
+    // Sector 0: Top-Left (YOU)
+    const leftCx = Math.round((T_PAD + jx) / 2);
+    defaultOpX = leftCx - 26;
+    defaultOpY = T_PAD + 20;
+    placeSectorSeats(ownList, me, false, leftCx, defaultOpY + 82, c0);
+
+    // Sector 1: Top-Right (Collaborator 1)
+    const rightCx = Math.round((jx + fullW - T_PAD) / 2);
+    foreignOperators.push({
+      user: fu1,
+      label: shortHandle(fu1),
+      cx: rightCx,
+      cy: T_PAD + 46,
+      r: 26,
+    });
+    placeSectorSeats(f1Seats, fu1, true, rightCx, T_PAD + 102, c1);
+
+    // Sector 2: Bottom (Collaborator 2)
+    const botCx = Math.round(fullW / 2);
+    foreignOperators.push({ user: fu2, label: shortHandle(fu2), cx: botCx, cy: jy + 48, r: 26 });
+    placeSectorSeats(f2Seats, fu2, true, botCx, jy + 104, c2);
+
+    totalW = fullW;
+    totalH = fullH;
+  } else if (team) {
+    // ── 4+ PERSON PROPORTIONAL RADIAL SECTORS: N full-bleed rays radiating from center junction ──
+    const ownList = [...(hubObj !== null ? [hubObj] : []), ...ownSeats].sort(byName);
+    const participants = [
+      { user: me, isForeign: false, seats: ownList },
+      ...foreignUsers.map((fu) => ({
+        user: fu,
+        isForeign: true,
+        seats: seats.filter((s) => userOf(s) === fu).sort(byName),
+      })),
+    ];
+    const n = participants.length;
+    const weights = participants.map((p) => Math.max(1, p.seats.length));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    const minAngle = Math.min(((2 * Math.PI) / n) * 0.65, (38 * Math.PI) / 180);
+    const remAngle = Math.max(0, 2 * Math.PI - n * minAngle);
+    const spans = weights.map((w) => minAngle + (remAngle * w) / Math.max(1, totalWeight));
+
+    // Measure each sector's seat block so dynamic ring radius guarantees zero card overlap
+    const metrics = participants.map((p) => {
+      const cols = Math.min(p.seats.length >= 5 ? 3 : 2, Math.max(1, p.seats.length));
+      const rows = Math.max(1, Math.ceil(p.seats.length / cols));
+      const gridW = cols * T_SEAT_W + Math.max(0, cols - 1) * T_GAP;
+      const gridH = rows * T_SEAT_H + Math.max(0, rows - 1) * T_GAP;
+      const blockW = Math.max(180, gridW);
+      const blockH = 74 + gridH;
+      return { cols, rows, gridW, gridH, blockW, blockH };
+    });
+
+    let ringR = 230;
+    let maxBlockW = 200;
+    let maxBlockH = 140;
+    for (let i = 0; i < n; i++) {
+      const m = /** @type {(typeof metrics)[number]} */ (metrics[i]);
+      const span = /** @type {number} */ (spans[i]);
+      const halfSin = Math.sin(Math.min(Math.PI / 2, span / 2));
+      const blockRadius = Math.hypot(m.blockW / 2, m.blockH / 2);
+      const needR = halfSin > 0.12 ? blockRadius / halfSin + 38 : 420;
+      if (needR > ringR) ringR = needR;
+      if (m.blockW > maxBlockW) maxBlockW = m.blockW;
+      if (m.blockH > maxBlockH) maxBlockH = m.blockH;
+    }
+    ringR = Math.round(Math.min(620, ringR));
+
+    const cx = Math.round(ringR + maxBlockW / 2 + 64);
+    const cy = Math.round(ringR + maxBlockH / 2 + 64);
+    totalW = Math.max(totalW, cx * 2);
+    totalH = Math.max(460, cy * 2);
+
+    // Center YOU's sector around Top-Left (-135deg) so orientation stays consistent with 2/3-person views
+    const firstSpan = /** @type {number} */ (spans[0]);
+    let angleCursor = -Math.PI * 0.75 - firstSpan / 2;
+    const RAY_LEN = 2800;
+
+    for (let i = 0; i < n; i++) {
+      const p = /** @type {(typeof participants)[number]} */ (participants[i]);
+      const m = /** @type {(typeof metrics)[number]} */ (metrics[i]);
+      const span = /** @type {number} */ (spans[i]);
+      const bAngle = angleCursor;
+      const midAngle = bAngle + span / 2;
+      angleCursor += span;
+
+      dividerRays.push({
+        x1: cx,
+        y1: cy,
+        x2: Math.round(cx + Math.cos(bAngle) * RAY_LEN),
+        y2: Math.round(cy + Math.sin(bAngle) * RAY_LEN),
+      });
+
+      const sectorCx = Math.round(cx + Math.cos(midAngle) * ringR);
+      const sectorCy = Math.round(cy + Math.sin(midAngle) * ringR);
+      const opCy = Math.round(sectorCy - m.gridH / 2 - 42);
+      if (!p.isForeign) {
+        defaultOpX = sectorCx - 26;
+        defaultOpY = opCy - 26;
+      } else {
+        foreignOperators.push({
+          user: p.user,
+          label: shortHandle(p.user),
+          cx: sectorCx,
+          cy: opCy,
+          r: 26,
         });
       }
-    }
 
-    totalW = Math.max(totalW, foreignX + maxForeignW + T_PAD);
-    totalH = ownZoneY + totalZonesH + T_PAD;
+      const startX = Math.round(sectorCx - m.gridW / 2);
+      const startY = Math.round(opCy + 42);
+      for (let j = 0; j < p.seats.length; j++) {
+        const s = /** @type {StateObject} */ (p.seats[j]);
+        const isH = !p.isForeign && hubName !== null && s["seat"] === hubName;
+        const node = withOffset({
+          x: startX + (j % m.cols) * (T_SEAT_W + T_GAP),
+          y: startY + Math.floor(j / m.cols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: p.isForeign ? null : ownDeviceName(s),
+          user: p.user,
+          isHub: isH,
+          isForeign: p.isForeign,
+          isBlackbox: p.isForeign && (visMap.get(p.user) ?? "blackbox") === "blackbox",
+        });
+        if (isH) placedHub = node;
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+
+      if (!p.isForeign && sources.length > 0) {
+        for (let si = 0; si < sources.length; si++) {
+          const src = /** @type {StateObject} */ (sources[si]);
+          const sb = applyBoxOffset(
+            {
+              x: Math.max(T_PAD, startX - T_SRC_W - 22),
+              y: startY + si * (T_SRC_H + 8),
+              w: T_SRC_W,
+              h: T_SRC_H,
+              name: String(src["seat"]),
+              obj: src,
+            },
+            `src:${String(src["seat"])}`,
+          );
+          srcBoxes.push(sb);
+          anchorOf.set(sb.name, sb);
+        }
+      }
+    }
   } else if (mode === "star" && ownDevices.length > 1) {
     // ── SINGLE-USER MULTI-DEVICE STAR (my-fleet, scale-fleet) ──
     const measured = ownDevices.map((d) => ({
@@ -2773,8 +3087,10 @@ export function territoryLayout(opts) {
     mode,
     team,
     operator,
+    foreignOperators,
     zones,
     divider,
+    dividerRays,
     gates,
     enclosures,
     nodes,
