@@ -431,7 +431,7 @@ btl device approve
 With one join waiting, it takes that one; with several, it lists them (index, device name, address, since when) for you to choose. `btl device approve VQBC-WKMG`, with the user code the new device shows, takes that one instead. Either way, the check code compared next is what makes sure it is the device in front of you. It shows what you are approving, and asks:
 
 ```
-Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
+Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
   approve it into your account
   the name it gives itself:
@@ -439,6 +439,7 @@ Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
+  Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
 ◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
 │  ○ Yes
@@ -459,7 +460,7 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 While proposals wait for this device's confirmation (this approval, a line to share, a rule change), `btl status` says so on its first line and `btl doctor` warns, with the same words:
 
 ```
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 ```
 
 The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
@@ -533,9 +534,8 @@ btl rules push team
 It shows the proposal and asks for your batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
-Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
+Change the rules of the line "team"
   ...
-  change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...
@@ -547,7 +547,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
 
-A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` shows it; with several waiting, it lists what each does and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
 
 ### 8.7 Hand the hub over to another computer
 
@@ -683,7 +683,7 @@ btl device revoke desk
 ```
 
 ```
-Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
+Revoke the computer "desk": it cannot connect any more
   proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
@@ -693,6 +693,7 @@ Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
   its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
+  Id mZX7aO6t35fRAX7gkw8zcg (device.revoke)
 ...
 the device "desk" is revoked
 ```
@@ -787,11 +788,13 @@ It asks which of your seats may exchange messages with theirs, all of theirs, an
 - Not waking a session only means later, not safer.
 - It can, as a rule, write to your other seats on the same line, and ask them to do it. Keep sessions that may do much on another line.
 
-After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+After that it shows two things, apart from each other:
+1. A **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+2. **A text to send to bob**, by any chat: the code is not in it. They hand it to their Claude Code, which installs batolin, connects it, gives them the one command to run themselves (9.2), waits until they have joined, and takes the seat `bob-desk`.
 
 ### 9.2 They join, and accept (on desk)
 
-With batolin installed and `btl start` done:
+bob's agent, given the text of 9.1, has installed batolin, and gives them this line for a terminal of their own. Without an agent: install batolin, run `btl start`, then
 
 ```sh
 btl device join --lan 192.168.1.20 --pair -
@@ -801,11 +804,13 @@ Or they run `btl start --several` and choose "Somebody gave me a pairing code": 
 
 It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
 
+Last it shows the **check code** of that computer, and whom to read it to: in person or by phone, not by chat.
+
 A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.
 
 ### 9.3 Check that the computer is theirs (on box)
 
-You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (`btl device list` there). Then:
+You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (shown when they joined, and by `btl device list` there). Then:
 
 ```sh
 btl invite open team --to bob
@@ -815,7 +820,7 @@ The page shows the code of each computer of theirs that you have not checked yet
 
 Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
 
-Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
+Now they have a session take a seat, if their agent has not done so already, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
 An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
 

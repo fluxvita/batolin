@@ -645,7 +645,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.eval(`(() => {
         const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
         const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
-        btn?.click();
+        btn.click();
       })()`);
       await cdp.waitFor(
         "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
@@ -1431,18 +1431,22 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
       // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
       // with a single roving Tab stop.
-      await cdp.eval(`(() => {
-        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
-          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
-        );
-        btn?.click();
-      })()`);
+      const twoMessages = `Array.from(document.querySelectorAll("#tasks button.task")).find(
+        (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+      )`;
+      await cdp.waitFor(`${twoMessages} !== undefined`);
+      await cdp.eval(`${twoMessages}.click()`);
       await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      // The rail is there for a frame when the thread is drawn (#1138), then hidden.
+      await cdp.waitFor(`(() => {
+        const body = document.getElementById("thread-body");
+        const fits = body.scrollHeight <= body.clientHeight + 4;
+        return fits && document.getElementById("thread-jump-rail").hidden;
+      })()`);
       const draftingCheck = await cdp.eval<{
         bubbleShadow: string;
         asksBg: string;
         pillShadow: string;
-        nonScrollHidden: boolean;
         scrollVisible: boolean;
         railDots: number;
         tabStops: number;
@@ -1452,7 +1456,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const b = document.querySelector("#thread-body .bubble");
         const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
         const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
-        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
         const prevMaxH = body.style.maxHeight;
         const prevFlex = body.style.flex;
         body.style.maxHeight = "96px";
@@ -1471,7 +1474,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
           asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
           pillShadow: p ? getComputedStyle(p).boxShadow : "",
-          nonScrollHidden,
           scrollVisible,
           railDots,
           tabStops,
@@ -1488,11 +1490,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "message waiting on the person keeps a light ground",
       );
       assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
-      assert.equal(
-        draftingCheck.nonScrollHidden,
-        true,
-        "jump rail hides when messages fit without scrolling",
-      );
       assert.equal(
         draftingCheck.scrollVisible,
         true,
@@ -3343,7 +3340,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
@@ -3645,7 +3642,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Collapse triage stack if expanded so we inspect the resting board HUD + stacked top banners
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
 
@@ -4429,7 +4426,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
           (r.textContent ?? "").includes("@build"),
         );
-        row?.querySelector("button")?.click();
+        row?.querySelector("button").click();
       })()`);
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("build")',
@@ -4948,7 +4945,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -5291,7 +5288,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -5371,7 +5368,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
           (b.textContent ?? "").includes("Run checkJs in your window"),
         );
-        btn?.click();
+        btn.click();
       })()`);
       const threadTurnSel = `#thread-body .msg-turn-ended[data-turn-ended-for=${JSON.stringify(sentInfo.msgId)}]`;
       await cdp.waitFor(`document.querySelector(${JSON.stringify(threadTurnSel)}) !== null`);
@@ -5563,7 +5560,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -5847,7 +5844,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
       );
-      await cdp.eval('document.getElementById("board-threads-close")?.click()');
+      await cdp.eval('document.getElementById("board-threads-close").click()');
       await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
       await cdp.click("#drawer-threads-btn");
       await cdp.waitFor(
@@ -5910,7 +5907,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(resized.storedPref, String(resized.draggedW));
 
       // Reload tab and confirm custom width persists from sessionStorage.
-      await cdp.eval("location.reload()");
+      await cdp.load();
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );
@@ -5955,7 +5952,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       }>(`(() => {
         const drawer = document.getElementById("board-threads-drawer");
         if (drawer.getAttribute("data-mobile-pane") === "detail") {
-          document.getElementById("board-threads-back")?.click();
+          document.getElementById("board-threads-back").click();
         }
         const backBtn = document.getElementById("board-threads-back");
         const closeBtn = document.getElementById("board-threads-close");
@@ -5971,7 +5968,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(listPaneCheck.closeText, "Back to board");
       assert.equal(listPaneCheck.closeAria, "Back to board");
 
-      await cdp.eval('document.querySelectorAll("#tasks button.task")[0]?.click()');
+      // The history comes page by page after a reload, and the threads with it (#1121).
+      await cdp.waitFor('document.querySelector("#tasks button.task") !== null');
+      await cdp.click("#tasks button.task");
       await cdp.waitFor(
         'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "detail" && getComputedStyle(document.querySelector("#board-threads-drawer .btd-list-pane")).display === "none" && getComputedStyle(document.getElementById("board-threads-back")).display !== "none"',
       );
@@ -6058,7 +6057,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
@@ -6715,7 +6714,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');

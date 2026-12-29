@@ -423,7 +423,7 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
     }
     const other = await r.join();
     const no = await r.run([other.userCode], { ask: () => false, chinese: true });
-    assert.match(no.err, /\n要拒绝的是：提案 /);
+    assert.match(no.err, /\n要去掉的是：让电脑 "laptop" 成为你的电脑\n/);
     assert.deepEqual(no.said, ["已拒绝：那台电脑没有被批准，它可以再申请"]);
   });
 
@@ -437,7 +437,7 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
       for (const yes of [true, false]) {
         const { userCode } = yes ? j : await r.join();
         const done = await r.run([userCode], { ask: () => yes, chinese: language === "zh" });
-        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To reject|要确认的是|要拒绝的是))/);
+        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To drop|要确认的是|要去掉的是))/);
         parts.push(
           `# ${yes ? "yes" : "no"}\n${page}\n${done.questions[0]}${rest}${done.said[0]}\n`,
         );
