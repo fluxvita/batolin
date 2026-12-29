@@ -433,24 +433,26 @@ btl device approve
 只有一条加入在等时，它直接认领那一条；有几条时，列出来（序号、设备名、地址、从什么时候起）让你选。`btl device approve VQBC-WKMG` 带上新设备显示的用户码，认领的就是那一条。不论哪种，确保批准的正是眼前这台设备的，是接下来比对的核对码。它显示你要批准的是什么，然后问：
 
 ```
-Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
+Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
+  Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
-◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
-│  ○ Yes
-│  ● No
+◆  Does that computer show V6PEC-1MKA2 too, and whose is it?
+│  ○ The same, and it is mine
+│  ○ It is somebody else's
+│  ● It is not the same, or I am not adding a computer
 │
-│  ↑↓ or y/n move · enter choose
+│  ↑↓ or m/t/n move · enter choose
 └
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
+只有 laptop 就在你面前、显示的是同一个核对码、而且是你自己的电脑时，才选第一项（按 `m` 再回车）。别人的电脑不要这样批：批准以后它就和你自己的电脑一样；请别人加入用 `btl hub user add <name>`。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -461,7 +463,7 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 有提案在等这台设备确认时（这次批准、共享一条 line、改规则），`btl status` 在第一行说出来，`btl doctor` 给一条警告，说的是同一句：
 
 ```
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 ```
 
 你在自己别的每台设备上执行的下一条命令，会显示你的账号发生了什么（box 上不说：laptop 就是在那里批准的）：
@@ -535,9 +537,8 @@ btl rules push team
 它显示这份提案，问你的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
-Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
+Change the rules of the line "team"
   ...
-  change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...
@@ -549,7 +550,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 确认页先列出可能比以前放得更宽的改动。在另一台设备上改之前，先用 `btl rules pull team` 把中枢的规则写进那里的草稿。
 
-没有当场确认的提案（你空着回车，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 列出等你的账号确认的提案，让你选一个。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
+没有当场确认的提案（你空着回车，或者不在终端里执行、又没给 `--passphrase-file`）会等着。`btl confirm` 显示它；有几份时先列出每份是做什么的，让你选一份。`btl confirm <proposal id>` 确认一个，`btl confirm --reject <proposal id>` 拒绝它。
 
 ### 8.7 把中枢移交给另一台电脑
 
@@ -685,7 +686,7 @@ btl device revoke desk
 ```
 
 ```
-Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
+Revoke the computer "desk": it cannot connect any more
   proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
@@ -695,6 +696,7 @@ Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
   its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
+  Id mZX7aO6t35fRAX7gkw8zcg (device.revoke)
 ...
 the device "desk" is revoked
 ```
