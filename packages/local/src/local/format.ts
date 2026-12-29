@@ -725,8 +725,20 @@ export interface ClaimedHow {
   ownEndpoint?: boolean;
   /** Back in the seat it joined, opened again (4.2). */
   again?: boolean;
+  /** How many messages the seat was handed that may not have got into a session (4.14). */
+  unconfirmed?: number;
   /** The line is new, made by this: the others here, so that a name mistyped is seen. */
   newLine?: readonly string[];
+}
+
+function unconfirmedText(seat: string, n: number): string {
+  checkCount(n);
+  if (n === 0) return "";
+  const [what, them] = n === 1 ? ["1 message", "it"] : [`${n} messages`, "them"];
+  return (
+    `${what} may not have reached this session: batolin queue ${seat} lists ${them}, ` +
+    "batolin msg get <id> shows one\n"
+  );
 }
 
 function newLineText(others: readonly string[]): string {
@@ -1179,6 +1191,7 @@ export function notice(
           `this session is ${n.again === true ? "again" : "now"} seat ${n.seat} on line ${n.line}` +
           `${n.newLine === undefined ? "" : `, ${newLineText(n.newLine)}`}; ` +
           "for how to use batolin, run: batolin guide\n" +
+          unconfirmedText(n.seat, n.unconfirmed ?? 0) +
           (n.ownEndpoint === true
             ? "This session's sandbox reaches batolin and nothing else on the network: installing " +
               "packages or fetching pages will fail. If the work needs that, say so in your reply.\n"

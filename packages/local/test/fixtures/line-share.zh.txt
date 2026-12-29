@@ -5,7 +5,7 @@
   名称："Website"
   说明："the new home page"
 想先改，这次就不要确认：执行 batolin line describe team 改好，再共享一次。
-提案 PPPPPPPPPPPPPPPPPPPPPP：line.create
+把 line "team" 放到中枢上
   lan:alice 在 ? 提出，? 之前有效
   提出它的电脑：
   │ "laptop"
@@ -14,6 +14,7 @@
   提交它的电脑 "laptop"（核对码 52H8M-A52H8）同时参加这条 line
   它的规则：
     {"version":2,"sources":{"ci":{"publish":["t.ci.>"]}}}
+  编号 PPPPPPPPPPPPPPPPPPPPPP（line.create）
 
 # on a public deployment, where it is confirmed on its page
 要把 team 放到云端上，到这里确认：

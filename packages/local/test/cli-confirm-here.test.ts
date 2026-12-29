@@ -215,7 +215,7 @@ describe("confirmed right here on a LAN hub (4.13)", () => {
   it("in a terminal: the passphrase is the confirmation, Enter alone is not now", async (t) => {
     const f = fake(t);
     assert.equal(await f.here({ typed: PASS }), "confirmed");
-    assert.match(f.err(), /Proposal /, "its page first");
+    assert.match(f.err(), /^Change the rules of the line "team"\n/, "its page first");
     for (const typed of ["", null]) {
       const n = fake(t);
       assert.equal(await n.here({ typed }), "leave");
@@ -510,7 +510,9 @@ describe("confirming on the spot at a Chinese terminal (0054)", () => {
     assert.equal(await done.here({ ask: async () => "confirm" }), "confirmed");
     assert.match(
       chinese(done.err),
-      new RegExp(`^提案 ${ID}：line\\.rules\\n[^]*\\n要确认的是：提案 ${ID}，line\\.rules`),
+      new RegExp(
+        `^修改 line "team" 的规则\\n[^]*\\n  编号 ${ID}（line\\.rules）\\n要确认的是：修改 line "team" 的规则：`,
+      ),
     );
     const listed = [{ proposal_id: ID, may_confirm: true, expires_at: 1_800_000_900_000 }];
     const until = fake(t, { chinese: true, listed });

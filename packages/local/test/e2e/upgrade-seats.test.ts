@@ -100,6 +100,7 @@ async function old(t: TestContext, sb: Sandbox, src: string) {
 
 /** The seats each release remembers a session by (0045): from 0.2.2 on, those an operator gave. */
 const REMEMBERED: Readonly<Record<string, readonly string[]>> = {
+  "v0.6.0": ["rebound"],
   "v0.5.1": ["rebound"],
   "v0.5.0": ["rebound"],
   "v0.4.2": ["rebound"],
