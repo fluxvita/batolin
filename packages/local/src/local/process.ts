@@ -60,6 +60,7 @@ import {
   configuredAccounts,
   type LocalStatus,
 } from "./admin.ts";
+import { asksOf } from "./asks.ts";
 import {
   BUILTIN_BACKOFF,
   BUILTIN_HOST_LOOKUP,
@@ -1017,6 +1018,31 @@ export class LocalProcess {
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
+            asks: (line, seat) => {
+              const last = store.identities.seat(line, seat)?.instance ?? null;
+              const live = last !== null && last.ended === null ? last : null;
+              const declared =
+                extra.config
+                  ?.view()
+                  .config?.seats.find((d) => d.line === line && d.name === seat) ?? null;
+              const host = live?.host ?? declared?.kind ?? null;
+              return asksOf({
+                declaration: host === null ? null : (this.declarations.get(host) ?? null),
+                // Declared for another host than the session it has now: not started so.
+                start:
+                  declared === null || declared.start === null || declared.kind !== host
+                    ? null
+                    : { ...declared.start, kind: declared.kind },
+                live:
+                  live === null
+                    ? null
+                    : {
+                        reported: store.reportedModes.of(live.seq),
+                        skips: live.skipsConfirmation !== null,
+                        launched: store.identities.launched(live.seq),
+                      },
+              });
+            },
             signalsOf: (instance, accountRef) =>
               this.signals?.view(instance, accountRef) ?? {
                 question: null,

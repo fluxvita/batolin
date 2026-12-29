@@ -20,6 +20,7 @@ import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
 import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
+import type { Asks, AsksOf } from "./asks.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
@@ -138,6 +139,13 @@ export interface SeatStatus {
    */
   attach?: { argv: string[]; env: Record<string, string> } | null;
   /**
+   * Operators of this device only, and never over a hub (decision 0065): whether the session asks a
+   * person before it runs commands, and the permission mode its host tells of; null for not known,
+   * and for a seat on another device.
+   */
+  asks?: Asks | null;
+  mode?: string | null;
+  /**
    * The opaque identifier of the account the instance runs in, and its display name (4.13,
    * accounts.json), null when it is in none taken in (or on another device). Added as the
    * object goes to its caller; to every caller here (this user's), never its path.
@@ -226,6 +234,8 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
+  /** Whether the seat's session asks before it runs commands (asks.ts). */
+  asks?: (line: string, seat: string) => AsksOf;
   /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
   sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
@@ -1095,6 +1105,8 @@ export class Status {
           session_name: _n,
           account: _a,
           attach: _e,
+          asks: _q,
+          mode: _m,
           account_ref: _r,
           account_label: _l,
           ...rest
@@ -1106,13 +1118,17 @@ export class Status {
       if (!("instance" in o)) return o;
       const instance = instanceOf(o);
       const ref = accountPart(o);
+      // Of a seat of this device, by what is known here: never what another device sent.
+      const here = this.seatNames(o.line).includes(o.seat);
+      const asked = (here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null };
       if (instance === null) {
-        return { ...o, session_name: null, account: null, attach: null, ...ref };
+        return { ...o, session_name: null, account: null, attach: null, ...asked, ...ref };
       }
       return {
         ...o,
         session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
         attach: this.attachOf(instance),
+        ...asked,
         account:
           instance.host === null || instance.hostEnv === null
             ? null
@@ -1142,10 +1158,14 @@ export class Status {
 
   /**
    * `object` as this device reports it: whole at each change of state too, for the hub keeps the
-   * last report alone, and what one leaves out is unknown on the other devices.
+   * last report alone, and what one leaves out is unknown on the other devices. Not which seats run
+   * commands without asking: whoever reads that on the hub would know which to turn to (0065).
    */
   private asReported(object: StatusObject): StatusObject {
-    return this.shownTo({ kind: "operator", line: object.line })(object);
+    const o = this.shownTo({ kind: "operator", line: object.line })(object);
+    if (!("instance" in o)) return o;
+    const { asks: _q, mode: _m, ...rest } = o as SeatStatus;
+    return rest;
   }
 
   /** The current object, computed in turn with the seat's other computations. */

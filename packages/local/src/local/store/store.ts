@@ -22,6 +22,7 @@ import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { notDelivered } from "./not-delivered.ts";
 import { PresenceRow } from "./presence.ts";
+import { ReportedModes } from "./reported-modes.ts";
 import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
 import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -184,6 +185,8 @@ export class Store {
   readonly windowListens: WindowListens;
   /** When the local process was last there (4.14 `away`). */
   readonly presence: PresenceRow;
+  /** The permission mode each session last said it is in (decision 0065). */
+  readonly reportedModes: ReportedModes;
   /** Which sessions have begun a turn (#1154). */
   readonly begun: Begun;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
@@ -240,6 +243,7 @@ export class Store {
     this.windowListens = new WindowListens(db);
     this.presence = new PresenceRow(db);
     this.begun = new Begun(db, this.identities);
+    this.reportedModes = new ReportedModes(db, this.identities);
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);
