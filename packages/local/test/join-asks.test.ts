@@ -7,10 +7,13 @@ import { describe, it, type TestContext } from "node:test";
 import type { Ask } from "../src/cloud/admission-wait.ts";
 import { LanJoinError } from "../src/cloud/lan-join.ts";
 import {
+  ASKED_LATELY_MS,
   type AskingSession,
   JoinAsks,
   type JoinAsksOptions,
   type JoinView,
+  PAGE_AGAIN_MS,
+  PAGE_CLOSED_MS,
   PAGE_IDLE_MS,
   PAGE_WAIT_MS,
 } from "../src/local/join-asks.ts";
@@ -67,6 +70,9 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
         };
         ask = mine;
         return mine;
+      },
+      carried: () => {
+        if (ask !== null) ask = { ...ask, carried: true };
       },
       answer: async (yes) => {
         again.push(yes);
@@ -247,7 +253,7 @@ describe("the page", () => {
       assert.deepEqual([got.status, got.error?.code], [403, "not_listed"], op);
     }
     await page({ op: "answer", answer: "only", invite: text(2) });
-    assert.deepEqual(r.agreed, [{ invite: text(), seat: false, session: null }]);
+    assert.deepEqual(r.agreed, [{ invite: text(), seat: false, session: SESSION.key }]);
   });
 
   // Fails if looking does anything, or anything but an answer there is counts as yes.
@@ -262,7 +268,7 @@ describe("the page", () => {
       invite: text(),
       ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"] },
       ...{ wake: true, session: { name: "work", directory: "/w", asks: true } },
-      ...{ hindrance: null, replaces: null, declined: false, ask: null },
+      ...{ hindrance: null, replaces: null, declined: false, ask: null, carries: false },
     });
     for (const answer of [undefined, "", "yes", true, ["session"]]) {
       assert.equal((await page({ op: "answer", answer })).ok, false);
@@ -419,6 +425,54 @@ describe("the page", () => {
     r.set({ away: true });
     r.pass(60_000);
     assert.equal(r.asks.look(text()).shown, shown);
+  });
+
+  // Fails if a session that asks how things stand brings up a page each time; or the page comes up
+  // while it is open, for another session, or more than once a minute.
+  it("closed and wanted again: only when it is asked for", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    await page({ op: "answer", answer: "only" });
+    assert.equal((await r.asks.ask(text(), SESSION, true)).page, true);
+    assert.equal(r.opened.length, 1);
+    await page({ op: "closed" });
+    await r.asks.ask(text(), SESSION);
+    assert.equal(r.opened.length, 1);
+    const other = { ...SESSION, key: "claude s2" };
+    await assert.rejects(r.asks.ask(text(), other, true), { code: "not_allowed" });
+    await assert.rejects(r.asks.ask(text(), null, true), { code: "not_allowed" });
+    assert.equal((await r.asks.ask(text(), SESSION, true)).page, true);
+    assert.equal(r.opened.length, 2);
+    const again = await r.browser();
+    assert.equal((await again({ op: "look" })).page.ask.checkCode, "EV2F6-9YDAX");
+    await again({ op: "closed" });
+    await assert.rejects(r.asks.ask(text(), SESSION, true), { code: "limit_reached" });
+    r.pass(PAGE_AGAIN_MS);
+    await r.asks.ask(text(), SESSION, true);
+    assert.equal(r.opened.length, 3);
+    // Nobody said that it was closed: known by its not being looked at.
+    await (await r.browser())({ op: "look" });
+    r.pass(PAGE_CLOSED_MS);
+    await r.asks.ask(text(), SESSION, true);
+    assert.equal(r.opened.length, 4);
+  });
+
+  // Fails if the person is sent back to a session that knows already, or is not to one that does not.
+  it("let in: whether the session knows", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    r.set({ state: "admitted" });
+    r.pass(ASKED_LATELY_MS - 1);
+    assert.equal(r.asks.look(text()).carries, true);
+    r.pass(1);
+    assert.equal(r.asks.look(text()).carries, false);
+    await r.asks.ask(text(), { ...SESSION, key: "claude s2" });
+    assert.equal(r.asks.look(text()).carries, false);
+    await r.asks.ask(text(), SESSION);
+    r.pass(3600_000);
+    assert.equal(r.asks.look(text()).carries, true);
   });
 
   // Fails if any session that runs the same command is told that it may take the seat.

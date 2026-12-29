@@ -86,9 +86,10 @@ export class JoinParts {
   }
 
   private async ask(ctx: RequestContext): Promise<unknown> {
-    const { invite } = ctx.request.frame;
+    const { invite, show = false } = ctx.request.frame;
+    if (typeof show !== "boolean") throw new ProtocolError("bad_request", "show is true or false");
     if (ctx.caller.kind === "operator") return this.asks.ask(invite, "person");
-    return this.asks.ask(invite, await this.asking(ctx));
+    return this.asks.ask(invite, await this.asking(ctx), show);
   }
 
   private async answer(ctx: RequestContext): Promise<unknown> {

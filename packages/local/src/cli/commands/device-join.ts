@@ -96,9 +96,10 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       "[--passphrase-file <path>] [--timeout <seconds>]\n" +
       "       batolin device join --lan [<address>[:<port>]] --pair <code|-> [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]\n" +
-      "       batolin device join --invite <invitation>",
+      "       batolin device join --invite <invitation> [--show]",
     options: {
       invite: { type: "string" },
+      show: { type: "boolean" },
       name: { type: "string" },
       "join-key": { type: "string" },
       timeout: { type: "string" },
@@ -110,10 +111,11 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
-      if (typeof values["invite"] === "string") {
+      if (typeof values["invite"] === "string" || values["show"] === true) {
         // The one form a session runs too: it takes no passphrase and confirms nothing (5.11).
-        const alone = positionals.length === 0 && Object.keys(values).length === 1;
-        return joinInvited(ctx, values["invite"], alone, deps);
+        const { invite, show = false, ...others } = values;
+        const alone = positionals.length === 0 && Object.keys(others).length === 0;
+        return joinInvited(ctx, String(invite ?? ""), alone, show === true, deps);
       }
       const emit = await emitsBroken(ctx);
       // What is asked and refused goes to the terminal by standard error, the result by the other.

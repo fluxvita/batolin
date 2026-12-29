@@ -5,6 +5,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { JoinAnswer, JoinFailure, JoinView } from "../local/join-asks.ts";
 import { quoted } from "../names.ts";
+import { personTime } from "./person-time.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type JoinPageWords, joinPageWords } from "./words/join-page.ts";
 
@@ -20,6 +21,8 @@ export interface JoinButton {
 export interface JoinPage {
   language: Language;
   title: string;
+  /** How far it is, from the click to being in; empty where it has ended otherwise. */
+  steps: { label: string; at: "done" | "now" | "next" }[];
   /** Said before all else, to be seen first. */
   first: string[];
   /** Nothing to beware of: `first` does not look like a warning. */
@@ -32,8 +35,8 @@ export interface JoinPage {
   /** The check code, to be read out. */
   code: string | null;
   after: string[];
-  /** After those: a command to copy, and what the button for that is called. */
-  command: { text: string; copy: string } | null;
+  /** Not needed to go on, and shown when it is asked for. */
+  aside: { heading: string; text: string } | null;
   /** None of them is chosen beforehand, and none stands out. */
   buttons: JoinButton[];
   /** Whether it may still change by itself. */
@@ -52,16 +55,20 @@ const seatsOf = (seats: JoinView["seats"]) =>
 export function joinPageOf(
   view: JoinView,
   language: Language,
-  { failure, terminal = false }: { failure?: JoinFailure | undefined; terminal?: boolean } = {},
+  {
+    failure,
+    terminal = false,
+    now: at = Date.now(),
+  }: { failure?: JoinFailure | undefined; terminal?: boolean; now?: number } = {},
 ): JoinPage {
   const say = joinPageWords(language);
   const { from, line, ask } = view;
   const page: JoinPage = {
     ...{ language, title: say("title", { from }), first: [], sections: [], session: null },
-    ...{ sure: null, code: null, after: [], command: null, buttons: [], live: false },
-    ...{ calm: false, shown: view.shown },
+    ...{ sure: null, code: null, after: [], aside: null, buttons: [], live: false },
+    ...{ calm: false, steps: steps(0, 0, view, say), shown: view.shown },
   };
-  const not = { ...page, title: say("title_not", { from }) };
+  const not = { ...page, steps: [], title: say("title_not", { from }) };
   if (view.declined) return { ...not, calm: true, first: [say("declined")] };
   if (ask === null) return offered(page, view, say, failure);
   switch (ask.state) {
@@ -69,19 +76,27 @@ export function joinPageOf(
       return {
         ...page,
         title: say("title_waiting", { from }),
+        // Read out and waited for at the same time: when it was read out, nobody here knows.
+        steps: steps(1, 2, view, say),
         ...(ask.before === undefined
           ? {}
           : { first: [say("code_changed", { old: ask.before, from })] }),
         code: say("code", { code: ask.checkCode }),
         after: [
           say("read_code", { from }),
+          ...(terminal ? [] : [say("by_itself")]),
+          say("waiting", {
+            from,
+            n: Math.max(0, Math.floor((at - ask.asked) / 60_000)),
+            time: personTime(ask.until / 1000),
+          }),
           ...(ask.away === true ? [say("away", { from })] : []),
           ...(ask.seat ? [] : [say("seat_later", { line, prefix: view.prefix })]),
-          ...(terminal ? [] : [say("may_close", { from })]),
         ],
-        command: terminal
-          ? null
-          : { text: `batolin device join --invite ${view.invite}`, copy: say("copy") },
+        aside:
+          terminal || view.session === null
+            ? null
+            : { heading: say("if_closed"), text: say("closed") },
         live: true,
       };
     case "differs": {
@@ -94,6 +109,7 @@ export function joinPageOf(
       }
       return {
         ...page,
+        steps: steps(2, 2, view, say),
         first: [
           say("differs", { from, changes: ours(changes.join(language === "zh" ? "；" : "; ")) }),
         ],
@@ -103,10 +119,12 @@ export function joinPageOf(
     }
     case "admitted": {
       const { line, prefix } = ask.now ?? view;
-      const later = ask.seat ? [] : [say("seat_later", { line, prefix })];
+      const next = ask.seat
+        ? say(view.carries ? "carries" : "tell_it")
+        : say("seat_later", { line, prefix });
       return {
-        ...{ ...page, title: say("title_in"), calm: true },
-        ...{ first: [say("admitted")], after: later },
+        ...{ ...page, title: say("title_in"), steps: steps(4, 4, view, say), calm: true },
+        ...{ first: [next], live: ask.seat },
       };
     }
     case "refused": {
@@ -125,6 +143,17 @@ export function joinPageOf(
   }
 }
 
+/** The steps, those from `from` to `to` under way. */
+function steps(from: number, to: number, view: JoinView, say: JoinPageWords): JoinPage["steps"] {
+  const labels = [
+    ...[say("step_join"), say("step_read"), say("step_let_in", { from: view.from })],
+    say("step_in"),
+  ];
+  return labels.map((label, i) => ({
+    ...{ label, at: i < from ? "done" : i <= to ? "now" : "next" },
+  }));
+}
+
 /** The invitation, before the person answered. */
 function offered(
   page: JoinPage,
@@ -134,6 +163,7 @@ function offered(
 ): JoinPage {
   const { from, name, line, hindrance, session } = view;
   if (hindrance !== null) {
+    page.steps = [];
     const first = [stands(view, say)];
     if (hindrance === "this_hub") {
       return { ...page, title: say("title_there", { from }), calm: true, first };
@@ -143,7 +173,10 @@ function offered(
   }
   // These two are ends: with this invitation it will not work any more.
   if (failure === "hub_changed" || failure === "invite_cancelled") {
-    return { ...page, title: say("title_not", { from }), first: [say(failure, { from })] };
+    return {
+      ...{ ...page, steps: [], title: say("title_not", { from }) },
+      first: [say(failure, { from })],
+    };
   }
   const seats = inARow(seatsOf(view.seats), page.language);
   const desk =

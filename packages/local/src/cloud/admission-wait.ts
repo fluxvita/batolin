@@ -75,8 +75,10 @@ export interface Ask {
   invitation: Invitation;
   /** Whether the person lets the session that asked take the seat. */
   seat: boolean;
-  /** With `seat`: which session that is (join-asks.ts's key); it alone is told so. */
+  /** The session the page named (join-asks.ts's key); with `seat`, it alone is told so. */
   session: string | null;
+  /** Let in, and that session goes on by itself: nobody has to tell it. */
+  carried?: true;
   /** When the person agreed, and until when it is waited for (Unix ms). */
   asked: number;
   until: number;
@@ -317,6 +319,12 @@ export class AdmissionWait {
     const mine = this.working.then(work, work);
     this.working = mine.catch(() => {});
     return mine;
+  }
+
+  /** The session that is to take the seat knows that it is let in. */
+  carried(): void {
+    const k = this.kept;
+    if (k?.state === "admitted" && k.carried !== true) this.write({ ...k, carried: true });
   }
 
   /** A session has taken the seat, or nothing more is to be told of it. */
@@ -602,6 +610,7 @@ function readKept(text: string): Kept | null {
   const certificate = k.pin?.certificate;
   return STATES.includes(k.state) &&
     typeof k.seat === "boolean" &&
+    (k.carried === undefined || k.carried === true) &&
     (k.session === null ? !k.seat : words(k.session)) &&
     [k.asked, k.until, k.interval].every(time) &&
     k.until <= waitsUntil(readInvite(k.invite), k.asked) &&

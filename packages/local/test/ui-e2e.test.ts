@@ -7317,6 +7317,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           return mine;
         },
         answer: async () => ask,
+        carried: () => {},
       },
       lines: () => ["default"],
       takesPart: () => false,
@@ -7368,11 +7369,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         /EV2F6-9YDAX/,
       );
       assert.equal((ask as Ask | null)?.seat, true);
-      const whole = `batolin device join --invite ${invite}`;
-      assert.equal(
-        await cdp.eval("document.querySelector('.join-command code').textContent"),
-        whole,
-      );
+      // Left open as the person had it, through what is drawn anew.
+      await cdp.clickReal(".join summary");
+      ask = { ...(ask as unknown as Ask), asked: Date.now() - 125_000 };
+      await cdp.waitFor('document.querySelector("main").textContent.includes("已经等了 2 分钟")');
+      assert.equal(await cdp.eval("document.querySelector('.join details').open"), true);
+      assert.equal(await cdp.eval("document.querySelectorAll('.join-steps li').length"), 4);
       assert.equal(await cdp.eval("document.title"), "等 lin 放行");
       await cdp.screenshot("join-2-waiting");
       // Let in while the page is open: it says so by itself.
