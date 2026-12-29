@@ -43,6 +43,7 @@ import {
   nextPaletteIndex,
   rebuildAllLineThreads,
 } from "../src/ui/page/app.js";
+import { createAvatarMedallion, getSeatAvatar } from "../src/ui/page/avatars.js";
 import {
   call,
   STORAGE_KEY,
@@ -55,6 +56,7 @@ import {
   initCanvasPanZoom,
   pruneStaleSelectedNodes,
 } from "../src/ui/page/canvas-camera.js";
+import { isSeatOffline, SEAT_STATE_TEXT, seatStateLabel } from "../src/ui/page/canvas-shared.js";
 import {
   accountEnvPayload,
   buildPersonPublishParams,
@@ -116,6 +118,7 @@ import {
   syncBoardThreadsDrawerLayout,
 } from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import { seatVisualState } from "../src/ui/page/constellation-interior.js";
 import {
   applyInlineMentionCompletion,
   BINARY_ATTACHMENT_UNSUPPORTED_NOTE,
@@ -213,7 +216,7 @@ import {
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
-import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
+import { renderTerritoryCanvas, summarizeGroupPermission } from "../src/ui/page/overview.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
@@ -16608,6 +16611,38 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(shellHtml.includes('id="board-threads-resizer"'), true);
       assert.equal(shellHtml.includes('id="board-threads-expand"'), true);
       assert.equal(shellHtml.includes("Back to board"), true);
+
+      // Issue #1119: narrow threads drawer status pills wrap cleanly with intrinsic width (never `flex: 1 1 0` + `nowrap`)
+      // and empty `renderThread` wraps `New thread`, `h2`, and `hint` inside `.thread-head` column instead of horizontal siblings
+      const appCss = Buffer.from(uiAssets().get("app.css")?.body ?? "").toString("utf8");
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-status-pills\s*\{[^}]*flex-wrap:\s*wrap;/,
+        "threads drawer status pills must allow wrapping at narrow widths",
+      );
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-st-pill\s*\{[^}]*flex:\s*0\s+0\s+auto;/,
+        "threads drawer status pills must keep intrinsic label+count width without shrinking onto neighbors",
+      );
+
+      renderThread(
+        { head: dom.el("thread-head") as never, body: dom.el("thread-body") as never, rail: null },
+        {
+          threads: new Map(),
+          line: "solo-desk",
+          states: new Map(),
+          rules: { star: { hub: "lead" } },
+          selected: null,
+        } as never,
+      );
+      assert.equal(
+        dom.el("thread-head").children.length,
+        1,
+        "empty thread state must mount a single .thread-head column container inside .thread-headwrap",
+      );
+      assert.equal(dom.el("thread-head").children[0]?.className, "thread-head");
+      assert.equal(dom.el("thread-head").children[0]?.children[0]?.textContent, "New thread");
     } finally {
       dom.restore();
     }
@@ -19335,6 +19370,210 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
         await forYouCtrl.refreshInbox();
         assert.equal(fyTurnBtns().length, 0);
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("unknown seat state is never mislabeled as offline (spec §4.7 / §4.14)", () => {
+    it("distinguishes live/unreported unknown seats from holder_offline/offline across labels, stars, avatars, and Seat Details", () => {
+      assert.equal(SEAT_STATE_TEXT["unknown"], "unknown");
+
+      const liveJoined = {
+        seat: "ui",
+        state: "unknown",
+        host: "antigravity",
+        instance: "inst-ui-1",
+        user: "alice",
+        remote_reason: null,
+      };
+      const localUnreported = {
+        seat: "dev",
+        state: "unknown",
+        host: "claude-code",
+        instance: null,
+        user: "alice",
+        remote_reason: null,
+      };
+      const remoteNotReported = {
+        seat: "remote-a",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "not_reported",
+      };
+      const remoteHolderOffline = {
+        seat: "remote-b",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "holder_offline",
+      };
+      const remoteOffline = {
+        seat: "remote-c",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "offline",
+      };
+
+      assert.equal(isSeatOffline(liveJoined, "unknown"), false);
+      assert.equal(isSeatOffline(localUnreported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteNotReported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteHolderOffline, "unknown"), true);
+      assert.equal(isSeatOffline(remoteOffline, "unknown"), true);
+      assert.equal(isSeatOffline({ state: "offline" }, "offline"), true);
+
+      assert.equal(seatStateLabel(liveJoined, "unknown"), "joined");
+      assert.equal(seatStateLabel(localUnreported, "unknown"), "unknown");
+      assert.equal(seatStateLabel(remoteNotReported, "unknown"), "not reported");
+      assert.equal(seatStateLabel(remoteHolderOffline, "unknown"), "offline");
+      assert.equal(seatStateLabel(remoteOffline, "unknown"), "offline");
+
+      // Island interior treats live joined unknown seat as bright idle, not dimmed waiting
+      assert.equal(seatVisualState(liveJoined), "idle");
+      assert.equal(seatVisualState(remoteHolderOffline), "waiting");
+      assert.equal(seatVisualState(localUnreported), "waiting");
+
+      // Avatar keeps full color & brightness for state:"unknown" while dimming/sleeping state:"offline"
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-rail",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-hint",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-send",
+      ]);
+      try {
+        const cfg = { ...getSeatAvatar("ui"), eyewear: "sunglasses" as const };
+        const docRef = (
+          globalThis as unknown as { document: Parameters<typeof createAvatarMedallion>[0] }
+        ).document;
+        const liveAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "unknown" });
+        const offAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "offline" });
+        const serializeAttrs = (node: unknown): string => {
+          const n = node as { attrs?: Record<string, string>; childNodes?: unknown[] };
+          const pairs = n.attrs
+            ? Object.entries(n.attrs)
+                .map(([k, v]) => `${k}=${v}`)
+                .join(" ")
+            : "";
+          return `${pairs};${(n.childNodes ?? []).map(serializeAttrs).join(";")}`;
+        };
+        const liveStr = serializeAttrs(liveAv);
+        const offStr = serializeAttrs(offAv);
+        assert.equal(liveStr.includes("opacity=0.35"), false, "unknown avatar must not dim");
+        assert.equal(
+          liveStr.includes("translate(0 9)"),
+          false,
+          "unknown avatar must not duck asleep",
+        );
+        assert.equal(offStr.includes("opacity=0.35"), true, "offline avatar should dim");
+        assert.equal(offStr.includes("translate(0 9)"), true, "offline avatar should duck asleep");
+
+        // Seat Drawer state pill shows honest label ("joined" / "unknown" / "offline")
+        const objects = new Map<string, Record<string, unknown>>([
+          ["ui", liveJoined],
+          ["dev", localUnreported],
+          ["remote-b", remoteHolderOffline],
+        ]);
+        const page = {
+          connected: true,
+          me: "alice",
+          localDevice: "macbook",
+          line: "batolin",
+          queueLine: null as string | null,
+          queueSeat: null as string | null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null as string | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          status: { objects },
+          messages: new Map(),
+          threads: new Map(),
+          allLines: new Map(),
+          rules: null,
+          rulesText: "",
+          localRawStatus: { adapters: [{ host: "antigravity", transcript: true }] },
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedByMsg: new Map(),
+          sentBySeat: new Map(),
+          cannotAnswerByLine: new Map(),
+        };
+        const ctrl = createSeatDrawerController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          ask: async () => ({ ok: true, result: [] }),
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: async () => true,
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        ctrl.openSeatDrawer("ui", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "joined");
+        ctrl.openSeatDrawer("dev", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "unknown");
+        ctrl.openSeatDrawer("remote-b", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "offline");
+        ctrl.closeDrawer();
       } finally {
         dom.restore();
       }
@@ -23127,6 +23366,430 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           beforeLiveBurst + 1,
           "coalesced 7d refresh fires once after pause",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("read-only blueprint permission view evaluation", () => {
+    it("evaluates §4.15 seats[].publish deny/allow, array open[].match, mesh default allow, and treats unknown off-computer seats as cross-user (§4.13)", async () => {
+      const { evaluatePermissions, resolveSeatUser } = await import("../src/ui/page/threads.js");
+
+      // 1. §4.15 seats[].publish.deny overrides default mesh allow for local seats
+      const localStates = new Map<string, Record<string, unknown>>([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        ["pm", { seat: "pm", instance: "2", state: "idle" }],
+        ["qa", { seat: "qa", instance: "3", state: "idle" }],
+      ]);
+      const denyRules = {
+        version: 4,
+        seats: [{ match: ["dev-ui"], publish: { deny: ["seat.pm"] } }],
+      };
+      const mat = evaluatePermissions(denyRules, localStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mat.outgoing.get("pm")?.effect, "deny");
+      assert.equal(mat.outgoing.get("qa")?.effect, "allow");
+
+      // 2. §4.13: a seat whose `user` is absent or null and is NOT on this computer is somebody else's
+      const mixedStates = new Map<string, Record<string, unknown>>([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        [
+          "unknown-remote",
+          {
+            seat: "unknown-remote",
+            instance: "2",
+            state: "idle",
+            user: null,
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        [
+          "other-box-unknown",
+          { seat: "other-box-unknown", instance: "3", state: "idle", device_name: "other-mac" },
+        ],
+        [
+          "sam-desk",
+          {
+            seat: "sam-desk",
+            instance: "4",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+      ]);
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("unknown-remote"), "alice", "mac-studio"),
+        "alice",
+      );
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("other-box-unknown"), "alice", "mac-studio"),
+        "alice",
+      );
+      assert.equal(resolveSeatUser(mixedStates.get("dev-ui"), "alice", "mac-studio"), "alice");
+
+      const openRules = {
+        version: 4,
+        open: [
+          {
+            from: { match: ["dev-ui"] },
+            to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+            deliver: "passive",
+          },
+        ],
+      };
+      const mixedMat = evaluatePermissions(openRules, mixedStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.effect, "allow");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.maxDeliver, "passive");
+
+      // 3. Index HTML includes the CSP-safe inline SVG ocean-tide blueprint layer
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="blueprint-tide"'));
+      assert.ok(html.includes('id="bt-edge-rough"'));
+
+      // 4. Read-only rule-change guidance includes `batolin rules push <line>` for shared lines
+      //    and keeps `batolin rules check` argument-free
+      const { formatRuleChangeGuidance } = await import("../src/ui/page/app.js");
+      assert.equal(
+        formatRuleChangeGuidance("solo-desk", "unknown", false),
+        "Rules are read-only here. Edit the rules file for solo-desk, then run: batolin rules check.",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "owner", true),
+        "Rules are read-only here. Edit the rules file for team-line, then run: batolin rules check (and batolin rules push team-line to share it).",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "collaborator", true),
+        "Only the line owner can change rules on team-line.",
+      );
+    });
+
+    it("reports partial group and pool permissions instead of plain Allowed when seats differ", () => {
+      const states = new Map<string, Record<string, unknown>>([
+        ["worker-1", { seat: "worker-1", instance: "1", state: "idle", device_name: "mac-studio" }],
+        ["worker-2", { seat: "worker-2", instance: "2", state: "idle", device_name: "mac-studio" }],
+        ["worker-3", { seat: "worker-3", instance: "3", state: "idle", device_name: "mac-studio" }],
+        ["worker-4", { seat: "worker-4", instance: "4", state: "idle", device_name: "mac-studio" }],
+        ["worker-5", { seat: "worker-5", instance: "5", state: "idle", device_name: "mac-studio" }],
+        [
+          "mixed-target",
+          { seat: "mixed-target", instance: "6", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "open-target",
+          { seat: "open-target", instance: "7", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "denied-target",
+          { seat: "denied-target", instance: "8", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "sam-desk",
+          {
+            seat: "sam-desk",
+            instance: "9",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        [
+          "sam-private",
+          {
+            seat: "sam-private",
+            instance: "10",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+      ]);
+      const workers = ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5"];
+      const rules = {
+        version: 4,
+        seats: [
+          {
+            match: ["worker-3", "worker-4", "worker-5"],
+            publish: { deny: ["seat.mixed-target"] },
+          },
+          {
+            match: [{ prefix: "worker-" }],
+            publish: { deny: ["seat.denied-target"] },
+          },
+        ],
+        open: [
+          {
+            from: { match: ["worker-1", "worker-2"] },
+            to: { user: "lan:sam", match: ["sam-desk"] },
+            deliver: "turn",
+          },
+        ],
+      };
+
+      // 1. Direct helper: mixed allow + deny (2 of 5) -> partial, never plain "Allowed"
+      const mixed = summarizeGroupPermission(rules, states, "alice", workers, "mixed-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixed?.effect, "partial");
+      assert.equal(mixed?.allowedCount, 2);
+      assert.equal(mixed?.deniedCount, 3);
+      assert.equal(mixed?.total, 5);
+      assert.equal(mixed?.summary, "2 of 5 seats may");
+      assert.ok(!mixed?.summary.includes("Allowed"));
+
+      // 2. Direct helper: mixed cross-user allow + isolated (2 of 5) -> partial
+      const mixedCross = summarizeGroupPermission(rules, states, "alice", workers, "sam-desk", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixedCross?.effect, "partial");
+      assert.equal(mixedCross?.allowedCount, 2);
+      assert.equal(mixedCross?.isolatedCount, 3);
+      assert.equal(mixedCross?.total, 5);
+      assert.equal(mixedCross?.summary, "2 of 5 seats may");
+
+      // 3. Direct helper: all allowed (5 of 5) -> allow
+      const allOpen = summarizeGroupPermission(rules, states, "alice", workers, "open-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allOpen?.effect, "allow");
+      assert.equal(allOpen?.allowedCount, 5);
+      assert.equal(allOpen?.total, 5);
+      assert.equal(allOpen?.summary, "Allowed (turn)");
+
+      // 4. Direct helper: none allowed (all denied / all isolated)
+      const allDenied = summarizeGroupPermission(rules, states, "alice", workers, "denied-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allDenied?.effect, "deny");
+      assert.equal(allDenied?.allowedCount, 0);
+      assert.equal(allDenied?.total, 5);
+
+      const allIsolated = summarizeGroupPermission(rules, states, "alice", workers, "sam-private", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allIsolated?.effect, "isolated");
+      assert.equal(allIsolated?.allowedCount, 0);
+      assert.equal(allIsolated?.total, 5);
+
+      // 5. Direct helper: excludes target seat itself and deduplicates members
+      const deduped = summarizeGroupPermission(
+        rules,
+        states,
+        "alice",
+        ["worker-1", "worker-1", "worker-3", "mixed-target"],
+        "mixed-target",
+        { localDevice: "mac-studio" },
+      );
+      assert.equal(deduped?.effect, "partial");
+      assert.equal(deduped?.allowedCount, 1);
+      assert.equal(deduped?.total, 2);
+      assert.equal(deduped?.summary, "1 of 2 seats may");
+
+      // 6. Rendered Blueprint SVG with selected 5-seat pool shows partial state on edge, pill,
+      //    corner badge, and node (plus hover tooltips), never plain "Allowed"
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const baseCtx = {
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: states,
+          line: "team",
+          rules,
+          messages: new Map<string, never>(),
+          threads: new Map<string, never>(),
+          seenPairs: new Set<string>(),
+          localDevice: "mac-studio",
+          me: "alice",
+          localAccounts: [],
+          lens: "perm" as const,
+          permDryTarget: "",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set<string>(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set<string>(),
+          collabVisibility: new Map<string, "blackbox" | "transparent">(),
+          nodeOffsets: new Map<string, { dx: number; dy: number }>(),
+          primarySeats: new Set<string>(),
+          wildcardDevices: new Set<string>(),
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onCustomizeAvatar: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectRuleAction: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onCollapseAllPools: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        };
+
+        const initialLay = renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: "open-target",
+          permActorMembers: [],
+        });
+        const workerPool = initialLay.pools.find((p) => p.prefix === "worker-*");
+        assert.ok(workerPool !== undefined, "5 worker-* seats form a pool");
+
+        renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: `pool:${workerPool.key}`,
+          permActorMembers: workers,
+        });
+
+        const host = dom.el("territory-graph");
+        const tooltip = dom.el("canvas-tooltip");
+        const subtreeText = (root: ReturnType<typeof dom.findAll>[number] | undefined) =>
+          root === undefined
+            ? ""
+            : dom
+                .findAll(root, () => true)
+                .map((n) => n.textContent)
+                .join(" ");
+
+        // Mixed target (2 of 5 allowed): edge, pill, corner badge, node all show partial state
+        const mixedEdge = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-perm-to") === "mixed-target",
+        )[0];
+        assert.equal(mixedEdge?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedEdge?.getAttribute("class")?.includes("is-partial"));
+
+        const mixedPill = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-rule-toggle-to") === "mixed-target",
+        )[0];
+        assert.equal(mixedPill?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedPill?.getAttribute("class")?.includes("is-partial"));
+        assert.ok(subtreeText(mixedPill).includes("2/5"));
+        assert.ok(mixedPill?.getAttribute("aria-label")?.includes("2 of 5 seats may"));
+        assert.ok(!mixedPill?.getAttribute("aria-label")?.includes("Allowed"));
+
+        const mixedCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "mixed-target",
+        )[0];
+        assert.equal(mixedCorner?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedCorner?.getAttribute("class")?.includes("is-partial"));
+        assert.ok(subtreeText(mixedCorner).includes("2/5"));
+        assert.ok(mixedCorner?.getAttribute("aria-label")?.includes("2 of 5 seats may"));
+        assert.ok(!mixedCorner?.getAttribute("aria-label")?.includes("Allowed"));
+
+        mixedPill?.listeners["mouseenter"]?.[0]?.({
+          clientX: 90,
+          clientY: 90,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        mixedCorner?.listeners["mouseenter"]?.[0]?.({
+          clientX: 100,
+          clientY: 100,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        const mixedNode = dom.findAll(
+          host,
+          (n) =>
+            n.getAttribute("data-seat") === "mixed-target" &&
+            (n.getAttribute("class") ?? "").includes("t-node"),
+        )[0];
+        assert.ok(mixedNode?.getAttribute("class")?.includes("perm-partial"));
+        assert.ok(!mixedNode?.getAttribute("class")?.includes("perm-allow"));
+        mixedNode?.listeners["mouseenter"]?.[0]?.({
+          clientX: 120,
+          clientY: 120,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        // Unanimous allow target (5 of 5): shows Allowed
+        const openCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "open-target",
+        )[0];
+        assert.equal(openCorner?.getAttribute("data-perm-effect"), "allow");
+        assert.ok(openCorner?.getAttribute("class")?.includes("is-allowed"));
+        assert.ok(openCorner?.getAttribute("aria-label")?.includes("Allowed (turn)"));
+
+        // Unanimous deny target (0 of 5): shows Blocked / deny
+        const deniedCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "denied-target",
+        )[0];
+        assert.equal(deniedCorner?.getAttribute("data-perm-effect"), "deny");
+        assert.ok(deniedCorner?.getAttribute("class")?.includes("is-blocked"));
+        assert.ok(deniedCorner?.getAttribute("aria-label")?.includes("Blocked"));
+
+        // 7. Device group enclosure selection: 2 of 8 local seats may write to @sam-desk
+        const macEncl = initialLay.enclosures.find((e) => e.name === "mac-studio");
+        assert.ok(macEncl !== undefined, "local mac-studio device enclosure exists");
+        const macMembers = [
+          ...macEncl.seats.map((s) => s.name),
+          ...macEncl.pools.flatMap((pl) => pl.seats.map((s) => String(s["seat"]))),
+        ];
+        assert.equal(macMembers.length, 8);
+        renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: macEncl.key,
+          permActorMembers: macMembers,
+        });
+        const samEdge = dom.findAll(host, (n) => n.getAttribute("data-perm-to") === "sam-desk")[0];
+        assert.equal(samEdge?.getAttribute("data-perm-effect"), "partial");
+        const samPill = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-rule-toggle-to") === "sam-desk",
+        )[0];
+        assert.equal(samPill?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(subtreeText(samPill).includes("2/8"));
+        assert.ok(samPill?.getAttribute("aria-label")?.includes("2 of 8 seats may"));
+        assert.ok(!samPill?.getAttribute("aria-label")?.includes("Allowed"));
       } finally {
         dom.restore();
       }
