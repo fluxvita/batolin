@@ -105,12 +105,21 @@ export class Transcripts {
       throw new ProtocolError(
         "not_available",
         `the ${host} adapter does not read its sessions' records`,
+        { reason: "not_declared" },
       );
     }
     if (instance.sessionId === null) {
       throw new ProtocolError(
         "not_available",
         `${seat}'s instance has no session id known: its record cannot be found`,
+        { reason: "no_session" },
+      );
+    }
+    if (instance.hostEnv === null) {
+      throw new ProtocolError(
+        "not_available",
+        `${seat}'s session is not served by the ${host} adapter: its record cannot be read`,
+        { reason: "not_served" },
       );
     }
     const tid = randomBytes(12).toString("base64url");
@@ -122,7 +131,9 @@ export class Transcripts {
       tail,
     });
     if (!sent) {
-      throw new ProtocolError("not_available", `the ${host} adapter is not online`);
+      throw new ProtocolError("not_available", `the ${host} adapter is not online`, {
+        reason: "offline",
+      });
     }
     this.follows.set(tid, f);
     stream.onClose(() => {
