@@ -4,6 +4,7 @@
 // a LAN hub has no pages, passkeys or device code flow.
 
 import type { Writable } from "node:stream";
+import { shellWords } from "../adapters/claude-code/hook/output.ts";
 import { type Client, RequestError } from "../client.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { UNSEEN } from "../cloud/join.ts";
@@ -75,6 +76,8 @@ function saysOf(
       return by === ""
         ? say("user_reset", { by: ours(say("on_hub")) })
         : say("user_reset_by", { by: ours(by) });
+    case "line.created":
+      return createdSaid(n, say);
     case "line.removed":
       if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
@@ -94,6 +97,23 @@ function saysOf(
     default:
       return inviteSaid(action, n, say, language);
   }
+}
+
+/**
+ * A line put on the hub with no confirm key (0064). The computer's name is as somebody gave it: it is
+ * in the command only where a shell takes it for one word and nothing else.
+ */
+function createdSaid(n: Said, say: ReturnType<typeof noticeWords>): string {
+  const { typed: line, device, notice } = n;
+  const name = notice["device"];
+  const words = ["batolin", "device", "revoke", String(name)];
+  const command =
+    typeof name === "string" && name !== "" && plain(name) === name && !name.startsWith("-")
+      ? shellWords(words)
+      : null;
+  return command === null
+    ? say("line_created_by", { line, device })
+    : say("line_created", { line, device, command });
 }
 
 /** Of invitations (5.11 "邀请"): the other person's account, and the line, as it is typed. */
@@ -131,7 +151,7 @@ function inviteSaid(
 /** Something done on another person's account, or by them, not on this person's own. */
 const ofAnother = (n: Record<string, unknown>) =>
   ofOthers(n) ||
-  /^(?:pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
+  /^(?:line\.created|pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
   (n["action"] === "line.removed" && plain(n["account"]) !== "");
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>

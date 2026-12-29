@@ -17,6 +17,8 @@ export type NoticeEvent =
   | "confirm_key.revoked"
   | "user.reset"
   | "line.removed"
+  /** A line was put on the hub with no confirm key (0064): to every device of the account. */
+  | "line.created"
   | "hub.superseded"
   /** To the administrator: a pairing code was used (0053). */
   | "pair_code.used"
@@ -59,6 +61,8 @@ export interface Notice {
    * collaborator.removed: which line, whose, and as `own` whether they left by themselves.
    */
   removed?: NoticeRemoved;
+  /** line.created: which line; `device_name`, the computer it was done on. */
+  created?: { line: string };
   /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
   pairing?: NoticePairing;
   /** invite.*, collaborator.left: which line, and the other person's account. */
@@ -458,7 +462,8 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
+  const detail =
+    n.key ?? n.approval ?? n.removed ?? n.created ?? n.pairing ?? n.invite ?? n.account ?? n.other;
   if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
@@ -483,6 +488,7 @@ function more(event: unknown, json: unknown): Partial<Notice> {
   if (typeof json !== "string") return {};
   if (event === "line.removed" || event === "collaborator.removed")
     return { removed: JSON.parse(json) as NoticeRemoved };
+  if (event === "line.created") return { created: JSON.parse(json) as { line: string } };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };

@@ -19,6 +19,9 @@ batolin: !! 2026-12-26 10:00: another hub of your network runs, made with your h
 batolin: !! 2026-12-26 10:00: the line “team” is gone from the hub: its owner lan:bob was removed by the hub's administrator
 batolin: !! 2026-12-26 10:00: the account lan:bob was removed from this hub (confirmed on your device “laptop”)
 batolin: !! 2026-12-26 10:00: notice newer.kind
+batolin: !! 2026-12-26 10:00: "notes" was put on the hub, on “laptop”, without a passphrase. If that was not you, revoke that computer at once: batolin device revoke laptop
+batolin: !! 2026-12-26 10:00: "notes" was put on the hub, on “Mina's Mac; rm”, without a passphrase. If that was not you, revoke that computer at once
+batolin: !! 2026-12-26 10:00: "notes" was put on the hub, on “Mina Mac”, without a passphrase. If that was not you, revoke that computer at once: batolin device revoke 'Mina Mac'
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
 batolin: !! notices from the hub:

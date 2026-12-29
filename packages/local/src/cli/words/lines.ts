@@ -39,6 +39,19 @@ export const en = {
   no_arguments: "takes no arguments (add or remove a line)",
   share_at: "To put {line} on {at}, confirm at:",
   sharing: "putting {line} on {at}",
+  put_here:
+    'Put "{line}" on the hub of this computer? Only this computer is on it for now. Inviting somebody, or another computer taking part, is confirmed by you separately',
+  put_there:
+    'Put "{line}" on the hub at {address}? The owner of that hub can read its messages. Only this computer is on it for now. Inviting somebody, or another computer taking part, is confirmed by you separately',
+  not_put: "Not put on the hub: nothing has changed",
+  needs_key: "This one takes a look and your passphrase:",
+  ask_somebody: "To let a colleague in: batolin hub user add <name> --line {line}",
+  put_taken:
+    'Not put on the hub: it has a line called "{line}" already. Begin one with another name: batolin line init <name>',
+  put_rules:
+    "Not put on the hub: it does not take these rules. To see what is wrong: batolin rules check",
+  put_failed:
+    "Not put on the hub, and nothing has changed. Try again in a while; if it goes on, run batolin doctor",
   stays_own: "{line} stays this device's own",
   shared:
     "{line} is on {at}, and this device takes part in it (confirmed); lines/{line}/rules.json is now the draft of its rules",
@@ -123,6 +136,23 @@ export const zh: Chinese<typeof en> = {
   no_arguments: ["cb6627b1", "不带参数（要加或者退出，用 device lines add、remove）"],
   share_at: ["46491a51", "要把 {line} 放到{at}上，到这里确认："],
   sharing: ["33887077", "把 {line} 放到{at}上"],
+  put_here: [
+    "72815cbc",
+    "把「{line}」放到这台电脑的中枢上？现在只有这台电脑在上面。请人、让别的电脑参加，以后各要你另外确认",
+  ],
+  put_there: [
+    "8f70456e",
+    "把「{line}」放到 {address} 的中枢上？中枢的主人读得到上面的消息。现在只有这台电脑在上面。请人、让别的电脑参加，以后各要你另外确认",
+  ],
+  not_put: ["d3948ef3", "没有放上去，什么都没变"],
+  needs_key: ["97bbc1ce", "这一次要你看过再输口令："],
+  ask_somebody: ["fa26e727", "请同事进来：batolin hub user add <名字> --line {line}"],
+  put_taken: [
+    "92bcf723",
+    "没有放上去：中枢上已经有一条叫「{line}」的 line 了。换一个名字新建一条：batolin line init <名字>",
+  ],
+  put_rules: ["fa468062", "没有放上去：中枢不收这份规则。看看哪里不对：batolin rules check"],
+  put_failed: ["a213324d", "没有放上去，什么都没变。过一会儿再试；还是不行，执行 batolin doctor"],
   stays_own: ["6758984d", "{line} 还只在这台电脑上。"],
   shared: [
     "e6c11e27",

@@ -19,6 +19,9 @@ batolin: !! 2026-12-26 10:00: 你的网络里有另一个中枢在运行，是�
 batolin: !! 2026-12-26 10:00: 中枢上已经没有 line “team” 了：它的所有者 lan:bob 被中枢的管理员删掉了
 batolin: !! 2026-12-26 10:00: 账号 lan:bob 从这个中枢上删掉了（在你的电脑 “laptop” 上确认的）
 batolin: !! 2026-12-26 10:00: 通知 newer.kind
+batolin: !! 2026-12-26 10:00: 「notes」放到中枢上了，在 “laptop” 上做的，没有要口令。不是你做的，马上吊销那台：batolin device revoke laptop
+batolin: !! 2026-12-26 10:00: 「notes」放到中枢上了，在 “Mina's Mac; rm” 上做的，没有要口令。不是你做的，马上吊销那台
+batolin: !! 2026-12-26 10:00: 「notes」放到中枢上了，在 “Mina Mac” 上做的，没有要口令。不是你做的，马上吊销那台：batolin device revoke 'Mina Mac'
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
 
 batolin: !! 中枢的通知：

@@ -6,14 +6,19 @@ import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
+import { ownHub, shownAddress } from "../../cloud/own-hub.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { UnsafeFileError } from "../../files.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { isAsLinesStart } from "../../hub/proposals/as-lines-start.ts";
 import { LINES_DIR } from "../../local/line-files.ts";
 import { quoted } from "../../names.ts";
 import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../../rules-text.ts";
+import { yesNoIn } from "../asking.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { inTerminal } from "../confirming.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { shownUpstream } from "../proposal-wait.ts";
 import type { Language } from "../words/catalogue.ts";
@@ -93,6 +98,14 @@ async function wordsAlong(
   };
 }
 
+/** Where the hub is, as it is given to join it; null: it runs on this computer. */
+function hubAt(env: CommandContext["env"]): string | null {
+  const home = resolveHome(env);
+  const { cloud } = theRegistration(home);
+  if (cloud.kind !== "present") return null;
+  return ownHub(home, cloud.file) === null ? shownAddress(cloud.file.origin) : null;
+}
+
 /** `line share`, its waits replaceable by tests. */
 export function lineShareCommand(deps: WaitDeps = {}): Command {
   return {
@@ -164,6 +177,29 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
         ctx.stderr.write(`${l}\n`);
       const words = await wordsAlong(ctx, client, line, language);
       for (const l of words?.said ?? []) ctx.stderr.write(`${l}\n`);
+      // On one's own hub, with the rules a line starts with, that question is all there is (0064).
+      // Whether it is one's own is the hub's to say: on another's the passphrase is asked for too.
+      const withoutKey =
+        upstream === "the hub" &&
+        isAsLinesStart(text) &&
+        values["passphrase-file"] === undefined &&
+        (deps.putIt !== undefined || inTerminal(ctx));
+      if (withoutKey) {
+        const ask = deps.putIt ?? ((q: string) => yesNoIn(language)(ctx, q, true));
+        const where = hubAt(ctx.env);
+        const question =
+          where === null ? say("put_here", { line }) : say("put_there", { line, address: where });
+        if (!(await ask(question))) {
+          ctx.stderr.write(`${say("not_put")}\n`);
+          return EXIT.ok;
+        }
+      }
+      const notDone = (reason: string | null) =>
+        reason === "line_taken"
+          ? say("put_taken", { line })
+          : reason === "bad_request"
+            ? say("put_rules")
+            : say("put_failed");
       const id = await proposeAndWait(
         ctx,
         client,
@@ -171,6 +207,9 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
           command: "batolin line share",
           kind: "line.create",
           params: { name: line, rules: text },
+          withoutKey,
+          needsKey: say("needs_key"),
+          notDone,
           ...(words === null ? {} : { described: words.at }),
           toConfirm: result("share_at", { line, at: shownUpstream(upstream, out) }),
           language,
@@ -179,7 +218,12 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
           values,
         },
         deps,
-      );
+      ).catch((err: unknown) => {
+        // Refused as it was submitted: the name is looked at first.
+        const taken = err instanceof RequestError && err.code === "line_taken";
+        if (!withoutKey || !taken) throw err;
+        throw new RequestError({ code: "line_taken", message: notDone("line_taken") });
+      });
       // Taking part in it now (line.create's joining), once the hub's lines.changed has come and
       // its rules are pulled: the local process has then made the rules file the draft, based on
       // these rules (5.0), so a change can be pushed at once.
@@ -193,6 +237,7 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
             ].join("\n")
           : result("shared_soon", { line, at: shownUpstream(upstream, out) }),
       );
+      if (withoutKey && !ctx.json) ctx.stderr.write(`${say("ask_somebody", { line })}\n`);
       return EXIT.ok;
     },
   };

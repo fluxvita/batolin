@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { defaultRulesText } from "@fluxvita/batolin-protocol/default-rules.ts";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { pulledHere } from "../src/cli/cloud-lines.ts";
 import { cameAlongText, willComeAlong } from "../src/cli/coming-along.ts";
@@ -19,6 +20,7 @@ import { confirmPage } from "../src/cli/confirm-page.ts";
 import { shownUpstream } from "../src/cli/proposal-wait.ts";
 import type { Language } from "../src/cli/words/catalogue.ts";
 import { type Client, RequestError } from "../src/client.ts";
+import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { Sandbox } from "./helpers.ts";
 
@@ -271,6 +273,110 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
     await add.run(p.ctx, { values: {} as never, positionals: ["team"] });
     assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+});
+
+describe("line share on a LAN hub, with the rules a line starts with (0064)", () => {
+  const run = async (
+    t: TestContext,
+    o: {
+      answer?: boolean;
+      rules?: string;
+      reply?: Record<string, unknown>;
+      refused?: string;
+      values?: object;
+      language?: Language;
+    } = {},
+  ) => {
+    const p = pulling(t, 0);
+    writeCloudFile(p.sb.home, {
+      ...{ origin: "https://192.0.2.7:47392", device_id: K1, device_name: "box", mode: "lan" },
+      ...{
+        fingerprint: certificateFingerprint(Buffer.from("ABC")),
+        certificate: "QUJD",
+        network_id: "A".repeat(22),
+        epoch: 1,
+      },
+    } as never);
+    writeFileSync(p.rulesFile("team"), o.rules ?? defaultRulesText(), { mode: 0o600 });
+    const request = p.client.request.bind(p.client);
+    const proposed: Record<string, unknown>[] = [];
+    p.client.request = (async (op: string, params?: Record<string, unknown>) => {
+      if (op !== "cloud.propose") return request(op, params);
+      proposed.push(params ?? {});
+      if (o.refused !== undefined) throw new RequestError({ code: o.refused, message: "raw" });
+      p.join();
+      return { proposal_id: "P".repeat(22), confirm_url: null, ...o.reply };
+    }) as Client["request"];
+    const err: string[] = [];
+    const asked: string[] = [];
+    const ctx = {
+      ...p.ctx,
+      json: false,
+      language: async () => o.language ?? "en",
+      stderr: { write: (text: string) => err.push(text) },
+    } as never;
+    const share = lineShareCommand({
+      sleep: async () => {},
+      putIt: async (q) => {
+        asked.push(q);
+        return o.answer ?? true;
+      },
+    });
+    const values = (o.values ?? {}) as never;
+    let failed: RequestError | null = null;
+    try {
+      assert.equal(await share.run(ctx, { values, positionals: ["team"] }), EXIT.ok);
+    } catch (e) {
+      failed = e as RequestError;
+    }
+    return { proposed, asked, err: err.join(""), failed };
+  };
+  const done = { state: "confirmed" };
+
+  // Fails if it is not asked, or not where the hub is; if the hub is not told that it may be carried
+  // out; or if a no has anything submitted.
+  it("asked once, and nothing else; a no: nothing submitted", async (t) => {
+    const yes = await run(t, { reply: done });
+    assert.equal(yes.failed, null);
+    assert.equal(yes.proposed[0]?.["without_key"], true);
+    assert.equal(yes.asked.length, 1);
+    assert.match(
+      yes.asked[0] ?? "",
+      /^Put "team" on the hub at 192\.0\.2\.7\S*\? The owner of that/,
+    );
+    assert.doesNotMatch(yes.err, /passphrase|batolin confirm/);
+    assert.match(yes.err, /^To let a colleague in: batolin hub user add <name> --line team$/m);
+    const no = await run(t, { answer: false, language: "zh" });
+    assert.deepEqual(no.proposed, []);
+    assert.equal(no.err, "没有放上去，什么都没变\n");
+  });
+
+  // Fails if one with changed rules, or a script's with its passphrase, is asked about it or says
+  // that it may go without a key.
+  it("rules changed, or a passphrase file: as ever", async (t) => {
+    for (const o of [
+      { rules: '{"version": 1}' },
+      { rules: defaultRulesText().replace("Not in this list", "Not there") },
+      { values: { "passphrase-file": "/nowhere" } },
+    ]) {
+      const r = await run(t, { ...o, refused: "offline" });
+      assert.deepEqual(r.asked, []);
+      assert.equal(Object.hasOwn(r.proposed[0] ?? {}, "without_key"), false);
+    }
+  });
+
+  // Fails if why it was not done goes to the person as a code, or in the hub's own words.
+  it("not done: why, in words", async (t) => {
+    const said = async (o: Parameters<typeof run>[1]) => (await run(t, o)).failed;
+    const taken = /^Not put on the hub: it has a line called "team" already\./;
+    assert.match((await said({ refused: "line_taken" }))?.message ?? "", taken);
+    const failed = (reason: string) => said({ reply: { state: "failed", reason } });
+    assert.match((await failed("line_taken"))?.message ?? "", taken);
+    assert.match((await failed("bad_request"))?.message ?? "", /: batolin rules check$/);
+    const other = await failed("not_allowed");
+    assert.match(other?.message ?? "", /^Not put on the hub, and nothing has changed\. Try again/);
+    assert.equal(other?.details["reason"], "not_allowed");
   });
 });
 

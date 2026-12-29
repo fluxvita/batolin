@@ -42,6 +42,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "line.created",
   "hub.superseded",
   "pair_code.used",
   "reset_code.used",
@@ -250,6 +251,14 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "line.created") {
+    const { line, device_name: device } = f;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (typeof device !== "string" || deviceNameProblem(device, "en") !== null) {
+      return `${event} ${seq}: device_name is not a device name`;
+    }
+    return { seq, event, at, device_name: device, method: null, created: { line } };
+  }
   if (event === "hub.superseded") return superseded(f, seq, at);
   if (event === "collaborator.removed") return offLine(f, seq, at);
   if (event === "collaborator.left") {
@@ -564,7 +573,7 @@ export interface HelloNotice {
   device_id?: string;
   key?: string;
   first?: boolean;
-  /** line.removed, collaborator.*: which line. */
+  /** line.removed, line.created, collaborator.*: which line. */
   line?: string;
   /** hub.superseded, hub.followed: where the other hub is. */
   address?: string;
@@ -602,6 +611,7 @@ export function givenNotice(n: Notice): HelloNotice {
           line: n.removed.line,
           ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
         }),
+    ...n.created,
     ...n.account,
     ...n.pairing,
     ...n.invite,

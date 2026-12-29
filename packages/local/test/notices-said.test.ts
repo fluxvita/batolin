@@ -39,6 +39,9 @@ const HUB = [
   { action: "line.removed", at, line: "team", account: "lan:bob" },
   { action: "user.removed", at, account: "lan:bob", lines: null, reason: "laptop" },
   { action: "newer.kind", at },
+  { action: "line.created", at, line: "notes", device: "laptop" },
+  { action: "line.created", at, line: "notes", device: "Mina's Mac; rm" },
+  { action: "line.created", at, line: "notes", device: "Mina Mac" },
 ];
 const INVITES = ["waiting", "accepted", "declined", "expired"].map((what) => ({
   ...{ action: `invite.${what}`, at, account: "lan:bob", line: "ops" },
@@ -92,6 +95,7 @@ test("what to do if it was not you: after what is of one's own account only", ()
     of("reset_code.used", { device: "desk", check_code: "7KQ2M-9XTRB" }),
     of("reset_code.spoilt", { device: "desk", check_code: "7KQ2M-9XTRB" }),
     of("line.removed"),
+    { action: "line.created", at, line: "ops", device: "x'y" },
     of("user.removed", { lines: ["ops"] }),
     of("invite.declined"),
     of("collaborator.left"),
