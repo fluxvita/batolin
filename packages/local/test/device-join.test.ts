@@ -402,7 +402,11 @@ describe("batolin device join", () => {
             assert.ok(o.signal, "local.status asked with the command's signal");
             if (o.signal.aborted) throw new AbortedError("local.status", o.signal.reason);
             const state = states.length > 1 ? states.shift() : states[0];
-            return { cloud: { state, origin: ORIGIN, device_id: null } };
+            const cloud = { state, origin: ORIGIN, device_id: null };
+            return {
+              cloud:
+                state === "not_known" ? { ...cloud, state: "offline", not_known: true } : cloud,
+            };
           },
         }) as unknown as Client,
       emit: (result, text) => {
@@ -470,6 +474,14 @@ describe("batolin device join", () => {
     await assert.rejects(
       cmd.run(revoked.ctx, { values: {}, positionals: [ORIGIN] }),
       (err: unknown) => err instanceof RequestError && err.code === "revoked",
+    );
+    // Nor is a hub waited for that has no such device: said as it is, with what to do.
+    const unknown = context(t, ["connecting", "not_known"]);
+    unknown.ctx.env = ok.ctx.env;
+    await assert.rejects(
+      cmd.run(unknown.ctx, { values: {}, positionals: [ORIGIN] }),
+      (err: unknown) =>
+        err instanceof RequestError && /does not know this computer/.test(err.message),
     );
     // Never connecting: a timeout.
     const slow = context(t, ["connecting"]);

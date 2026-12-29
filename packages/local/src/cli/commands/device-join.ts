@@ -44,6 +44,7 @@ import { readSecretCode, type SecretCode } from "../../hub/lan/secret-code.ts";
 import { inCurly, quoted } from "../../names.ts";
 import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { hubKnowsNot } from "../doctor-lan.ts";
 import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { whyNoKey } from "../no-confirm-key.ts";
@@ -181,7 +182,9 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
           await note(ctx, `batolin: ${say("name_stays", { name: w.named(deviceName) })}`);
         }
       }
-      await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
+      await waiting(ctx, say("connecting"), () =>
+        waitConnected(ctx, timeoutS * 1000, deps, language),
+      );
       emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
         result("registered", { cloud: origin, name: w.shown(deviceName), id: deviceId }),
       );
@@ -226,15 +229,16 @@ async function wordsOf(ctx: CommandContext): Promise<Words> {
 /**
  * Waits until the local process says it is connected to the cloud (local.status's cloud.state,
  * 4.14), starting it if it is not running; `ms` 0 waits without a limit. Throws RequestError: a
- * state after which it never connects (revoked, not_admitted, reregister_required, replaced), or
- * timeout.
+ * state after which it never connects (revoked, not_admitted, reregister_required, replaced), a hub
+ * that has no such device, or timeout.
  */
 async function waitConnected(
   ctx: CommandContext,
   ms: number,
   deps: JoinDeps,
-  say: JoinWords,
+  language: Language,
 ): Promise<void> {
+  const say = joinWords(language);
   const now = deps.now ?? Date.now;
   // 0: no limit (4.13, as batolin wait).
   const deadline = ms === 0 ? Number.POSITIVE_INFINITY : now() + ms;
@@ -242,12 +246,16 @@ async function waitConnected(
   let last = "none";
   for (;;) {
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown };
+      cloud?: { state?: unknown; origin?: unknown; not_known?: unknown };
     };
     const state = typeof status.cloud?.state === "string" ? status.cloud.state : "none";
     if (state === "connected") return;
     const gone = GIVE_UP.find((s) => s === state);
     if (gone !== undefined) throw new RequestError({ code: state, message: say(`then_${gone}`) });
+    if (status.cloud?.not_known === true) {
+      const at = visible(String(status.cloud.origin));
+      throw new RequestError({ code: "not_allowed", message: hubKnowsNot(at, language) });
+    }
     last = state;
     if (now() >= deadline) {
       throw new RequestError({
@@ -521,7 +529,7 @@ async function joinLanCommand(
   if (joined.already) {
     await note(ctx, `batolin: ${say("already_hub", { hub: origin })}`);
   }
-  await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
+  await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, language));
   const own = pair === null || joined.already ? null : await ownDevices(ctx, language);
   const checked = own === null ? null : checkCode(deviceId);
   emit(

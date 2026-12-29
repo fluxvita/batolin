@@ -67,7 +67,10 @@ describe("the page of an invitation", () => {
       [{ hindrance: "other_hub", joined: "https://10.0.0.9:7443" }, /https:\/\/10\.0\.0\.9:7443/],
       [{ hindrance: "this_hub" }, /on lin's hub already/],
       [{ hindrance: "this_line" }, /in already.*batolin join apps:mick-desk/],
-      [{ hindrance: "not_known" }, /Ask them first\. If so, run batolin device reset-key --force/],
+      [
+        { hindrance: "not_known" },
+        /Ask them first\. If so, .* with a pairing code .* run batolin device reset-key --force/,
+      ],
       [{ hindrance: "expired" }, /has expired/],
     ] as const) {
       const p = joinPageOf({ ...VIEW, ...o }, "en");
