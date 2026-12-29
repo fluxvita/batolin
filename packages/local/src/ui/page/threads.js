@@ -17,10 +17,13 @@
 import {
   context,
   floorSubHundredPercent,
+  isForeignSeat,
   isSeat,
   normalizePriority,
   seatQuestion,
 } from "./graph.js";
+
+export { isForeignSeat };
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -256,12 +259,13 @@ export function isWorkingState(state) {
  *
  * @param {Iterable<Envelope>} messages every message seen on the line
  * @param {Map<string, Record<string, unknown>>} states the seats' state objects, by name
- * @param {{ closedIds?: ReadonlySet<string>, forYou?: ForYouThreadState | null }} [opts]
+ * @param {{ closedIds?: ReadonlySet<string>, forYou?: ForYouThreadState | null, me?: string }} [opts]
  * @returns {Map<string, Thread>}
  */
 export function buildThreads(messages, states, opts = {}) {
   const closedIds = opts.closedIds ?? new Set();
   const forYou = opts.forYou ?? null;
+  const me = typeof opts.me === "string" ? opts.me : "";
   const list = Array.isArray(messages) ? messages : [...messages];
   /** @type {Set<string>} */
   const referencedIds = new Set();
@@ -380,6 +384,7 @@ export function buildThreads(messages, states, opts = {}) {
         latestOpenBySeat,
         seatsWithMessageNeeds,
         forYou,
+        me,
       );
       t.status = next.status;
       t.needsReason = next.reason;
@@ -443,6 +448,7 @@ function messageNeedsReason(t, forYou = null) {
  * @param {Map<string, string>} latestOpenBySeat
  * @param {ReadonlySet<string>} seatsWithMessageNeeds
  * @param {ForYouThreadState | null} [forYou]
+ * @param {string} [me]
  * @returns {{ status: ThreadStatus, reason: string | null, source: "seat" | "message" | null }}
  */
 function classifyThread(
@@ -452,6 +458,7 @@ function classifyThread(
   latestOpenBySeat,
   seatsWithMessageNeeds,
   forYou = null,
+  me = "",
 ) {
   // 1. Explicit done (valid kind=done or manual close) wins unconditionally.
   if (t.explicitDone) return { status: "done", reason: null, source: null };
@@ -467,11 +474,12 @@ function classifyThread(
   }
 
   // 3. Hard seat blockers on this thread (blocked permission/question, failed, start_failed).
-  //    Skip attributing a blocked seat to an unrelated dispatch thread when that seat already has
-  //    its own open message-level question/person thread.
+  //    Skip collaborator seats (their host prompt waits on their owner, not this user) and skip
+  //    attributing a blocked seat to an unrelated dispatch thread when that seat already has its
+  //    own open message-level question/person thread.
   for (const seat of t.assignees) {
     const o = states.get(seat);
-    if (o === undefined || !isAbnormalState(o["state"])) continue;
+    if (o === undefined || isForeignSeat(o, me) || !isAbnormalState(o["state"])) continue;
     if (latestOpenBySeat.get(seat) !== t.id) continue;
     if (o["state"] === "blocked" && seatsWithMessageNeeds.has(seat)) continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
@@ -896,7 +904,7 @@ export function seatAttentionKey(seat, o) {
  * @param {string} localDevice
  * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
  * @param {readonly Record<string, unknown>[]} [localAccounts]
- * @param {{ skipPersonMessages?: boolean }} [opts]
+ * @param {{ skipPersonMessages?: boolean, me?: string }} [opts]
  * @returns {AttentionItem[]}
  */
 export function attentionItems(
@@ -907,6 +915,7 @@ export function attentionItems(
   localAccounts = [],
   opts = {},
 ) {
+  const me = typeof opts.me === "string" ? opts.me : "";
   /** @type {AttentionItem[]} */
   const items = [];
   /** @type {Set<string>} */
@@ -963,6 +972,7 @@ export function attentionItems(
 
   for (const o of states.values()) {
     if (!isSeat(o)) continue;
+    if (isForeignSeat(o, me)) continue;
     const seat = String(o["seat"]);
     const where =
       typeof o["device_name"] === "string" && o["device_name"] !== ""
