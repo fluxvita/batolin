@@ -243,6 +243,8 @@ import {
   normalizeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
 import {
+  aggregateBucketsByLocalDay,
+  computeSeatBusyShare,
   createDrawerStatsBlock,
   createOpsStatsController,
   formatDrawerSeatStatsSummary,
@@ -257,6 +259,7 @@ import {
   STATS_LIVE_PAUSE_MS,
   STATS_MAX_AGE_MS,
   STATS_UNSUPPORTED_NOTE,
+  statsStepMsForWindow,
 } from "../src/ui/page/stats-view.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
@@ -22234,6 +22237,417 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           beforeLiveBurst + 1,
           "coalesced 7d refresh fires once after pause",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("renders Stats v2 dashboard charts, distinguishes 0 vs null, groups 7d by local midnight, computes open-time busy share, labels answered_partial, and falls back when older daemon rejects step_ms (#897)", async () => {
+      // 1. step_ms granularity per window
+      assert.equal(statsStepMsForWindow("1h"), 300_000);
+      assert.equal(statsStepMsForWindow("24h"), 3_600_000);
+      assert.equal(statsStepMsForWindow("7d"), 3_600_000);
+
+      // 2. computeSeatBusyShare uses open time (turn + blocked + idle), never whole span, and "—" when openMs === 0
+      const activeBusy = computeSeatBusyShare({
+        turn_ms: 1_500_000,
+        blocked_ms: 300_000,
+        idle_ms: 1_800_000,
+        closed_ms: 1_800_000,
+        off_ms: 3_600_000,
+        unknown_ms: 600_000,
+      });
+      assert.equal(activeBusy.pct, 50);
+      assert.equal(activeBusy.label, "50%");
+
+      const closedBusy = computeSeatBusyShare({
+        turn_ms: 0,
+        blocked_ms: 0,
+        idle_ms: 0,
+        closed_ms: 7_200_000,
+        off_ms: 3_600_000,
+        unknown_ms: 0,
+      });
+      assert.equal(closedBusy.pct, null);
+      assert.equal(closedBusy.label, "—");
+
+      // 3. Local-midnight daily aggregation (never UTC midnight): 22:00 & 23:00 on Day 1, 00:00 & 01:00 on Day 2, wholly-off Day 3
+      const d1h22 = new Date(2026, 11, 27, 22, 0, 0, 0).getTime();
+      const d1h23 = new Date(2026, 11, 27, 23, 0, 0, 0).getTime();
+      const d2h00 = new Date(2026, 11, 28, 0, 0, 0, 0).getTime();
+      const d2h01 = new Date(2026, 11, 28, 1, 0, 0, 0).getTime();
+      const d3h09 = new Date(2026, 11, 29, 9, 0, 0, 0).getTime();
+      const localBuckets = [
+        {
+          at: new Date(d1h22).toISOString(),
+          atMs: d1h22,
+          received: 5,
+          sent: 3,
+          not_delivered: 0,
+          free: { n: 5, half: 1_500, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d1h23).toISOString(),
+          atMs: d1h23,
+          received: 4,
+          sent: 2,
+          not_delivered: 1,
+          free: { n: 4, half: 1_600, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d2h00).toISOString(),
+          atMs: d2h00,
+          received: 2,
+          sent: 1,
+          not_delivered: 0,
+          free: { n: 2, half: 1_550, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d2h01).toISOString(),
+          atMs: d2h01,
+          received: null,
+          sent: null,
+          not_delivered: null,
+          free: { n: 0, half: null, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 3_600_000,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d3h09).toISOString(),
+          atMs: d3h09,
+          received: null,
+          sent: null,
+          not_delivered: null,
+          free: { n: 0, half: null, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 3_600_000,
+          isPartialBoundary: false,
+        },
+      ];
+      const byDay = aggregateBucketsByLocalDay(localBuckets, 3_600_000);
+      assert.equal(byDay.length, 3);
+      assert.equal(byDay[0]?.dayKey, "2026-12-27");
+      assert.equal(byDay[0]?.received, 9);
+      assert.equal(byDay[0]?.sent, 5);
+      assert.equal(byDay[0]?.not_delivered, 1);
+      assert.equal(byDay[1]?.dayKey, "2026-12-28");
+      assert.equal(byDay[1]?.received, 2);
+      assert.equal(byDay[1]?.unknownSteps, 1);
+      assert.equal(byDay[2]?.dayKey, "2026-12-29");
+      assert.equal(byDay[2]?.received, null, "wholly-off day must remain null, never 0");
+      assert.equal(byDay[2]?.sent, null);
+
+      // 4. Full v2 response renders KPI strip, Activity (0 vs null), Dual-Track Latency, Seat Time Breakdown, Sparklines, and answered_partial
+      const v2Raw = {
+        line: "team",
+        from: "2026-12-28T07:00:00.000Z",
+        to: "2026-12-28T13:00:00.000Z",
+        gather_ms: 1_500,
+        step_ms: 3_600_000,
+        answered_partial: true,
+        buckets: [
+          {
+            at: "2026-12-28T07:00:00.000Z",
+            received: 12,
+            sent: 9,
+            not_delivered: 1,
+            free: { n: 10, half: 1_600, most: 2_300 },
+            turn: { n: 3, half: 42_000, most: null },
+            off_ms: 0,
+          },
+          {
+            at: "2026-12-28T08:00:00.000Z",
+            received: 0,
+            sent: 0,
+            not_delivered: 0,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: 0,
+          },
+          {
+            at: "2026-12-28T09:00:00.000Z",
+            received: null,
+            sent: null,
+            not_delivered: null,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: 3_600_000,
+          },
+          {
+            at: "2026-12-28T10:00:00.000Z",
+            received: 6,
+            sent: 5,
+            not_delivered: 0,
+            free: { n: 5, half: 1_700, most: null },
+            turn: { n: 1, half: 36_000, most: null },
+            off_ms: 1_200_000,
+          },
+          {
+            at: "2026-12-28T11:00:00.000Z",
+            received: 8,
+            sent: 7,
+            not_delivered: 0,
+            free: { n: 8, half: 1_550, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: null,
+          },
+        ],
+        seats: [
+          {
+            seat: "dev",
+            received: 26,
+            sent: 21,
+            free: { n: 23, half: 1_600, most: 2_300 },
+            turn: { n: 4, half: 40_000, most: null },
+            otherwise: { not_open: 0, failed: 0, limited: 0 },
+            urgent: 0,
+            along: 0,
+            unclear: 0,
+            answered: { n: 12, half: 180_000, most: 420_000 },
+            received_by: [12, 0, null, 6, 8],
+            sent_by: [9, 0, null, 5, 7],
+            spent: {
+              turn_ms: 1_500_000,
+              blocked_ms: 300_000,
+              idle_ms: 1_800_000,
+              closed_ms: 1_800_000,
+              off_ms: 3_600_000,
+              unknown_ms: 600_000,
+            },
+          },
+          {
+            seat: "dormant",
+            received: 0,
+            sent: 0,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            otherwise: { not_open: 0, failed: 0, limited: 0 },
+            urgent: 0,
+            along: 0,
+            unclear: 0,
+            answered: { n: 0, half: null, most: null },
+            received_by: [0, 0, null, 0, 0],
+            sent_by: [0, 0, null, 0, 0],
+            spent: {
+              turn_ms: 0,
+              blocked_ms: 0,
+              idle_ms: 0,
+              closed_ms: 7_200_000,
+              off_ms: 3_600_000,
+              unknown_ms: 0,
+            },
+          },
+        ],
+        pairs: [
+          {
+            from: { kind: "others", name: "leaked-peer" },
+            to: { kind: "seat", name: "dev" },
+            n: 10,
+          },
+        ],
+        pairs_more: 0,
+        not_delivered: { rejected: 1, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+      };
+
+      const v2 = normalizeLogStats(v2Raw);
+      assert.ok(v2 !== null);
+      assert.equal(v2.answered_partial, true);
+      assert.equal(v2.buckets?.length, 5);
+      assert.equal(v2.buckets?.[1]?.received, 0);
+      assert.equal(v2.buckets?.[2]?.received, null);
+      assert.equal(v2.buckets?.[4]?.off_ms, null);
+      assert.equal(v2.pairs[0]?.from.name, null);
+
+      const drawerSum = formatDrawerSeatStatsSummary(v2, "dev");
+      assert.ok(drawerSum?.answeredText.includes("(partial)"));
+
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-windows", "stats-body"]);
+      try {
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "24h",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: v2,
+          },
+        );
+        const body = dom.el("stats-body");
+        const allNodes = dom.findAll(body, () => true);
+        const allText = allNodes.map((n) => n.textContent).join(" ");
+
+        // Strict CSP: zero inline styles anywhere inside rendered dashboard
+        for (const node of allNodes) {
+          assert.equal(
+            Object.keys(node.style).length,
+            0,
+            `CSP violation: inline style set on ${node.tag}.${node.className}`,
+          );
+          assert.equal(node.getAttribute("style"), null);
+        }
+
+        // KPI strip & answered_partial called out beside Answered in
+        assert.ok(allNodes.some((n) => n.className === "stats-kpi-grid"));
+        assert.ok(allText.includes("partial"));
+        assert.ok(allText.includes("more answers than are counted"));
+
+        // Activity chart distinguishes `value`, `zero`, and `unknown` buckets
+        const actSvg = allNodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-activity-svg"),
+        );
+        assert.ok(actSvg !== undefined);
+        assert.ok(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "value").length >= 1,
+        );
+        assert.equal(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "zero").length,
+          1,
+          "explicit 0 bucket draws distinct zero marker",
+        );
+        assert.equal(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "unknown").length,
+          1,
+          "null/off bucket draws distinct hatched unknown column",
+        );
+
+        // Dual-track latency SVG keeps While free and Waited for a turn separate
+        const latSvg = allNodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-latency-svg"),
+        );
+        assert.ok(latSvg !== undefined);
+        assert.ok(
+          dom.findAll(latSvg, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-lat-line is-free"),
+          ).length >= 1,
+        );
+        assert.ok(
+          dom.findAll(latSvg, (n) => (n.getAttribute("class") ?? "").includes("stats-gather-line"))
+            .length === 1,
+        );
+
+        // Seat time breakdown (`spent`): dev = 50% busy of open time, dormant = "—" (not 0%), all 6 segments present
+        const devSpent = allNodes.find((n) => n.getAttribute("data-stats-spent-seat") === "dev");
+        const dormantSpent = allNodes.find(
+          (n) => n.getAttribute("data-stats-spent-seat") === "dormant",
+        );
+        assert.ok(devSpent !== undefined);
+        assert.ok(dormantSpent !== undefined);
+        assert.equal(
+          dom.findAll(devSpent, (n) => n.getAttribute("data-busy-share") === "50").length,
+          1,
+        );
+        const dormantBusyEl = dom.findAll(
+          dormantSpent,
+          (n) => n.getAttribute("data-busy-share") === "",
+        )[0];
+        assert.equal(dormantBusyEl?.textContent, "—");
+        for (const kind of ["turn", "blocked", "idle", "closed", "off", "unknown"]) {
+          assert.ok(
+            dom.findAll(devSpent, (n) => n.getAttribute("data-spent-kind") === kind).length === 1,
+            `expected spent segment ${kind}`,
+          );
+        }
+        assert.ok(allText.includes("cannot tell working from waiting for a person"));
+
+        // Per-seat sparkline breaks across null gap into 2 separate polylines (never drops to 0)
+        const devRow = allNodes.find((n) => n.getAttribute("data-stats-seat") === "dev");
+        assert.ok(devRow !== undefined);
+        const spark = dom.findAll(devRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-spark-svg"),
+        )[0];
+        assert.ok(spark !== undefined);
+        assert.equal(dom.findAll(spark, (n) => n.getAttribute("data-spark-gap") === "1").length, 1);
+        assert.equal(
+          dom.findAll(spark, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-spark-line is-recv"),
+          ).length,
+          2,
+          "sparkline must break into 2 runs around null gap instead of dropping to 0",
+        );
+
+        // Privacy boundary intact
+        assert.ok(allText.includes("other people's seats"));
+        assert.equal(allText.includes("leaked-peer"), false);
+
+        // 5. Controller falls back cleanly when an older daemon rejects `step_ms` with `bad_request`
+        const calls: Record<string, unknown>[] = [];
+        const strictOldAsk = async (_op: string, params: Record<string, unknown> = {}) => {
+          calls.push(params);
+          if ("step_ms" in params) {
+            return {
+              ok: false,
+              status: 400,
+              error: { code: "bad_request", message: "unknown field step_ms" },
+            };
+          }
+          return {
+            ok: true,
+            result: {
+              line: "legacy",
+              from: String(params["from"]),
+              to: "2026-12-28T13:00:00.000Z",
+              gather_ms: 1_500,
+              seats: [
+                {
+                  seat: "dev",
+                  received: 4,
+                  sent: 3,
+                  free: { n: 4, half: 1_500, most: null },
+                  turn: { n: 0, half: null, most: null },
+                  otherwise: { not_open: 0, failed: 0, limited: 0 },
+                  urgent: 0,
+                  along: 0,
+                  unclear: 0,
+                  answered: { n: 3, half: 120_000, most: null },
+                },
+              ],
+              pairs: [],
+              pairs_more: 0,
+              not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+            },
+          };
+        };
+        const opsCtrl = createOpsStatsController({
+          doc: dom.doc as never,
+          page: { line: "legacy", view: "dev", connected: true },
+          el: (id) => dom.el(id) as never,
+          ask: strictOldAsk as never,
+          now: () => Date.parse("2026-12-28T13:00:00.000Z"),
+        });
+        await opsCtrl.refresh();
+        assert.equal(
+          calls.length,
+          2,
+          "first call sends step_ms, bad_request triggers retry without step_ms",
+        );
+        assert.equal(calls[0]?.["step_ms"], 3_600_000);
+        assert.equal("step_ms" in (calls[1] ?? {}), false);
+        assert.ok(
+          dom
+            .findAll(dom.el("stats-body"), () => true)
+            .map((n) => n.textContent)
+            .join(" ")
+            .includes("@dev"),
+        );
+
+        // Subsequent window switch skips `step_ms` immediately (cached rejection)
+        opsCtrl.setWindow("1h");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(calls.length, 3);
+        assert.equal("step_ms" in (calls[2] ?? {}), false);
       } finally {
         dom.restore();
       }

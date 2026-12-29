@@ -2569,7 +2569,16 @@ const backend: UiBackend = {
           } else if (tp === "not_sent") notDelivered.not_sent += 1;
           else if (tp === "failed") notDelivered.failed += 1;
         }
-        const out: Stats = {
+        const rawStepMs = params["step_ms"];
+        const stepMs =
+          typeof rawStepMs === "number" &&
+          Number.isFinite(rawStepMs) &&
+          rawStepMs >= 60_000 &&
+          rawStepMs <= 3_600_000
+            ? Math.round(rawStepMs)
+            : null;
+        const requestedSpanMs = Math.max(60_000, nowMs - askedFrom);
+        const out: Record<string, unknown> = {
           line: l.name,
           from: new Date(fromMs).toISOString(),
           to: new Date(nowMs).toISOString(),
@@ -2579,7 +2588,153 @@ const backend: UiBackend = {
           pairs_more: sortedPairs.slice(5).reduce((sum, p) => sum + p.n, 0),
           not_delivered: notDelivered,
         };
-        return out;
+
+        // 0.7.0 v2 bucketed telemetry (only emitted when `step_ms` is requested; exact shape from #897).
+        if (stepMs !== null) {
+          const firstStart = Math.floor(fromMs / stepMs) * stepMs;
+          const rawCount = Math.max(1, Math.floor((nowMs - firstStart) / stepMs) + 1);
+          const count = Math.min(200, rawCount);
+          const startAt = nowMs - (count - 1) * stepMs;
+          const alignedStart = Math.floor(startAt / stepMs) * stepMs;
+          const totalSeatRecv = seats.reduce((sum, s) => sum + s.received, 0);
+          const totalSeatSent = seats.reduce((sum, s) => sum + s.sent, 0);
+          const offIdx = count >= 8 ? Math.floor(count * 0.35) : -1;
+          const offIdx2 = count >= 18 ? offIdx + 1 : -1;
+          const partialOffIdx = count >= 10 ? Math.floor(count * 0.62) : -1;
+          const zeroIdx = count >= 6 ? Math.floor(count * 0.18) : -1;
+          const lostIdx = count >= 6 ? Math.floor(count * 0.78) : -1;
+
+          const buckets: Record<string, unknown>[] = [];
+          const perSeatRecv = new Map<string, (number | null)[]>(seats.map((s) => [s.seat, []]));
+          const perSeatSent = new Map<string, (number | null)[]>(seats.map((s) => [s.seat, []]));
+
+          for (let i = 0; i < count; i++) {
+            const atMs = alignedStart + i * stepMs;
+            const at = new Date(atMs).toISOString();
+            const isFullOff = i === offIdx || i === offIdx2;
+            const isZero = !isFullOff && (i === zeroIdx || (count >= 20 && i % 7 === 0));
+            const isPartialOff = !isFullOff && i === partialOffIdx;
+
+            if (isFullOff) {
+              buckets.push({
+                at,
+                received: null,
+                sent: null,
+                not_delivered: null,
+                free: { n: 0, half: null, most: null },
+                turn: { n: 0, half: null, most: null },
+                off_ms: stepMs,
+              });
+              for (const s of seats) {
+                perSeatRecv.get(s.seat)?.push(null);
+                perSeatSent.get(s.seat)?.push(null);
+              }
+              continue;
+            }
+
+            if (isZero || totalSeatRecv + totalSeatSent === 0) {
+              buckets.push({
+                at,
+                received: 0,
+                sent: 0,
+                not_delivered: 0,
+                free: { n: 0, half: null, most: null },
+                turn: { n: 0, half: null, most: null },
+                off_ms: isPartialOff ? Math.round(stepMs * 0.35) : 0,
+              });
+              for (const s of seats) {
+                perSeatRecv.get(s.seat)?.push(0);
+                perSeatSent.get(s.seat)?.push(0);
+              }
+              continue;
+            }
+
+            const wave = Math.max(1, Math.round(2 + 3.2 * (0.5 + 0.5 * Math.sin(i * 0.75))));
+            let bRecv = 0;
+            let bSent = 0;
+            seats.forEach((s, idx) => {
+              const weight =
+                s.received + s.sent > 0 ? Math.max(1, Math.round((wave + idx) / 2)) : 0;
+              const sr = s.received > 0 ? weight : 0;
+              const ss = s.sent > 0 ? Math.max(0, weight - (i % 2)) : 0;
+              bRecv += sr;
+              bSent += ss;
+              perSeatRecv.get(s.seat)?.push(sr);
+              perSeatSent.get(s.seat)?.push(ss);
+            });
+            const freeN = Math.max(1, bRecv - Math.floor(bRecv / 4));
+            const turnN = i % 3 === 0 ? Math.max(1, Math.floor(bRecv / 3)) : 0;
+            const ndHere =
+              i === lostIdx ? Math.max(1, notDelivered.rejected + notDelivered.expired) : 0;
+            buckets.push({
+              at,
+              received: bRecv,
+              sent: bSent,
+              not_delivered: ndHere,
+              free: {
+                n: freeN,
+                half: 1_520 + ((i * 110) % 420),
+                most: freeN >= 10 ? 2_180 + ((i * 140) % 520) : null,
+              },
+              turn:
+                turnN > 0
+                  ? {
+                      n: turnN,
+                      half: 36_000 + ((i * 6_500) % 24_000),
+                      most: turnN >= 10 ? 96_000 : null,
+                    }
+                  : { n: 0, half: null, most: null },
+              off_ms: isPartialOff ? Math.round(stepMs * 0.38) : 0,
+            });
+          }
+
+          const spanTotal = Math.max(stepMs, nowMs - fromMs);
+          const offTotal =
+            (offIdx >= 0 ? stepMs : 0) +
+            (offIdx2 >= 0 ? stepMs : 0) +
+            (partialOffIdx >= 0 ? Math.round(stepMs * 0.38) : 0);
+
+          out["step_ms"] = stepMs;
+          out["answered_partial"] = requestedSpanMs >= 2 * 24 * 3_600_000;
+          out["buckets"] = buckets;
+          out["seats"] = seats.map((s, idx) => {
+            const obj = l.objects.get(s.seat);
+            const isStopped = obj?.["state"] === "stopped";
+            const rem = Math.max(0, spanTotal - offTotal);
+            const spent = isStopped
+              ? {
+                  turn_ms: 0,
+                  blocked_ms: 0,
+                  idle_ms: 0,
+                  closed_ms: Math.round(rem * 0.85),
+                  off_ms: offTotal,
+                  unknown_ms: Math.max(0, rem - Math.round(rem * 0.85)),
+                }
+              : (() => {
+                  const turnMs = Math.round(rem * Math.max(0.18, 0.42 - idx * 0.06));
+                  const blockedMs = Math.round(rem * (idx % 2 === 0 ? 0.09 : 0.04));
+                  const closedMs = Math.round(rem * 0.08);
+                  const unknownMs = Math.round(rem * 0.03);
+                  const idleMs = Math.max(0, rem - turnMs - blockedMs - closedMs - unknownMs);
+                  return {
+                    turn_ms: turnMs,
+                    blocked_ms: blockedMs,
+                    idle_ms: idleMs,
+                    closed_ms: closedMs,
+                    off_ms: offTotal,
+                    unknown_ms: unknownMs,
+                  };
+                })();
+            return {
+              ...s,
+              received_by: perSeatRecv.get(s.seat) ?? [],
+              sent_by: perSeatSent.get(s.seat) ?? [],
+              spent,
+            };
+          });
+        }
+
+        return out as unknown as Stats;
       }
       case "seat.start": {
         const name = String(params["seat"] ?? "");
