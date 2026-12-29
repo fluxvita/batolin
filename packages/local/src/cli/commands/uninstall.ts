@@ -24,6 +24,7 @@ import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
+import { forgetJoinAsk } from "../../cloud/admission-wait.ts";
 import type { CloudFile } from "../../cloud/cloud-file.ts";
 import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
 import { abortableSleep } from "../../cloud/join.ts";
@@ -607,6 +608,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       );
 
       // 4. The data directory: not deleted under a local process still running.
+      // Nobody is let in for a batolin that is gone: what was asked for is given up. That no confirm
+      // key was set yet (confirm-key-none.json) stays with the registration it is of.
+      forgetJoinAsk(home);
       if (!keep && !result.stop.ok) {
         keep = true;
         say("the data directory is kept: the local process has not stopped");

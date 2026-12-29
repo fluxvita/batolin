@@ -54,6 +54,35 @@ export function isSeat(o) {
 }
 
 /**
+ * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2):
+ * - When `o.user` is a non-empty string and `me` is known (non-empty and not `"you"`):
+ *   returns `o.user !== me` (explicit ownership always wins, even while a device is offline).
+ * - On 0.6.x cloud shared lines where `user` is omitted (or `user: null` on a remote seat),
+ *   a remote seat (`"remote_reason" in o`) whose `device_name` is missing/null belongs to
+ *   another person whenever the hub answered (`remote_reason` is not `"offline"` /
+ *   `"hub_offline"`), because the cloud names all of the current user's own devices and
+ *   withholds `device_name` for collaborators.
+ * @param {StateObject | null | undefined} o
+ * @param {string} [me]
+ * @returns {boolean}
+ */
+export function isForeignSeat(o, me = "") {
+  if (o === null || o === undefined) return false;
+  const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
+  const self = typeof me === "string" ? me.trim() : "";
+  if (owner !== "" && self !== "" && self !== "you") {
+    return owner !== self;
+  }
+  const device = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
+  const isRemote = "remote_reason" in o;
+  if (isRemote && device === "") {
+    const reason = o["remote_reason"];
+    return reason !== "offline" && reason !== "hub_offline";
+  }
+  return false;
+}
+
+/**
  * Whether `seatObj` is a seat of this computer (spec §4.13, §4.14): no `remote_reason`,
  * `device_name` not `null`, and either no `device_name` or `device_name === localDevice`.
  * @param {Record<string, unknown> | null | undefined} seatObj
@@ -1790,12 +1819,15 @@ export function groupTranscriptTurns(entries, opts = {}) {
 
 /**
  * The things waiting for a person on this line: blocked seats, then failed ones.
+ * Collaborator seats on shared lines are excluded because they wait on their own owner.
  * @param {Iterable<StateObject>} objects
+ * @param {string} [me]
  */
-export function inbox(objects) {
+export function inbox(objects, me = "") {
   const rows = [];
   for (const o of objects) {
     if (!isSeat(o)) continue;
+    if (isForeignSeat(o, me)) continue;
     if (o["state"] !== "blocked" && o["state"] !== "failed" && o["state"] !== "start_failed")
       continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
@@ -3226,8 +3258,9 @@ export function splitIslandMetaBits(metaBits) {
  *   blockedCount: number,
  *   waitCount: number,
  * }} item
+ * @param {string} [me]
  */
-function islandPebbleRadius(item) {
+function islandPebbleRadius(item, me = "") {
   const base = pebbleRadiusForSeats(item.seats.length);
   const hasDistinctTitle = Boolean(
     item.displayName && item.displayName !== "" && item.displayName !== item.line,
@@ -3249,6 +3282,7 @@ function islandPebbleRadius(item) {
   const hasBadge =
     item.blockedCount > 0 ||
     item.seats.some((s) => {
+      if (isForeignSeat(s, me)) return false;
       const st = stateClass(s["state"]);
       return st === "failed" || st === "start_failed" || st === "blocked";
     });
@@ -3416,6 +3450,7 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   offsets?: ReadonlyMap<string, { dx: number, dy: number }>,
  *   savedPositions?: ReadonlyMap<string, { x: number, y: number }>,
  *   showAddGhost?: boolean,
+ *   me?: string,
  * }} opts
  * @returns {{ width: number, height: number, centerX: number, centerY: number, bounds: CosmosBounds,
  *   islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
@@ -3430,7 +3465,7 @@ export function constellationLayout(opts) {
   const wingClearance = 22;
 
   // 1. Seat-scaled base radii + side wing reserves (devices on the left, account quotas on the right)
-  const radii = opts.islands.map((item) => islandPebbleRadius(item));
+  const radii = opts.islands.map((item) => islandPebbleRadius(item, opts.me ?? ""));
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   const rawW = Math.max(960, Math.round(opts.width));

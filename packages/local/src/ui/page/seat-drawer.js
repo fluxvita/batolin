@@ -81,6 +81,7 @@ import {
   groupTranscriptTurns,
   hostCapabilities,
   isAskQuestionTool,
+  isForeignSeat,
   isSeat,
   normalizeTranscript,
   parseAskQuestionPayload,
@@ -1338,7 +1339,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1848,7 +1849,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -3233,11 +3234,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3605,7 +3602,7 @@ export function createSeatDrawerController(deps) {
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -4549,7 +4546,12 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me);
+    const hasExplicitForeignUser =
+      typeof o?.["user"] === "string" &&
+      o["user"] !== "" &&
+      page.me !== "" &&
+      o["user"] !== page.me;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4703,7 +4705,7 @@ export function createSeatDrawerController(deps) {
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || isForeign || o === undefined) {
+      if (gone || hasExplicitForeignUser || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
