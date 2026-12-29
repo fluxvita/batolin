@@ -1,0 +1,219 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="468" viewBox="0 0 1120 468" role="img" aria-label="Batolin 极简制图线对比图：上下两段无框时序对照。上方展示没有 Batolin 时手动切窗口复制、盯梢与休眠中断；下方展示使用 Batolin 后 @dev 经席位队列流向 @review 并自动唤醒回传，仅在需要拍板时在 For you 亮起一处暖琥珀提示。">
+  <defs>
+    
+    <linearGradient id="bg-cmp-zh-dark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#08090b"/>
+      <stop offset="48%" stop-color="#060708"/>
+      <stop offset="100%" stop-color="#050607"/>
+    </linearGradient>
+    <radialGradient id="ml-cmp-zh-dark" cx="12%" cy="0%" r="64%">
+      <stop offset="0%" stop-color="#5c7eae" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#060708" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mr-cmp-zh-dark" cx="88%" cy="2%" r="60%">
+      <stop offset="0%" stop-color="#e0b872" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#060708" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip-cmp-zh-dark">
+      <rect x="0.5" y="0.5" width="1119" height="467" rx="10"/>
+    </clipPath>
+
+    <!-- Exact fading architectural steel-blue drafting hairline gradients (userSpaceOnUse) -->
+    <linearGradient id="h-top-cmp-zh-dark" gradientUnits="userSpaceOnUse" x1="16" y1="0" x2="1104" y2="0">
+      <stop offset="0%" stop-color="#a4b8d2" stop-opacity="0"/>
+      <stop offset="9%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#a4b8d2" stop-opacity="0.30"/>
+      <stop offset="91%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#a4b8d2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="v-rail-cmp-zh-dark" gradientUnits="userSpaceOnUse" x1="0" y1="74" x2="0" y2="454">
+      <stop offset="0%" stop-color="#a4b8d2" stop-opacity="0.30"/>
+      <stop offset="52%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="86%" stop-color="#a4b8d2" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#a4b8d2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="h-sec-l-cmp-zh-dark" gradientUnits="userSpaceOnUse" x1="56" y1="0" x2="306" y2="0">
+      <stop offset="0%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="26%" stop-color="#a4b8d2" stop-opacity="0.30"/>
+      <stop offset="78%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#a4b8d2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="h-sec-r-cmp-zh-dark" gradientUnits="userSpaceOnUse" x1="814" y1="0" x2="1064" y2="0">
+      <stop offset="0%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="26%" stop-color="#a4b8d2" stop-opacity="0.30"/>
+      <stop offset="78%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#a4b8d2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="h-mid-cmp-zh-dark" gradientUnits="userSpaceOnUse" x1="36" y1="0" x2="1084" y2="0">
+      <stop offset="0%" stop-color="#a4b8d2" stop-opacity="0"/>
+      <stop offset="8%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="50%" stop-color="#a4b8d2" stop-opacity="0.30"/>
+      <stop offset="92%" stop-color="#a4b8d2" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#a4b8d2" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="arr-cmp-zh-dark" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 1.2 1.4 L 6.6 4 L 1.2 6.6" fill="none" stroke="#a4b8d2" stroke-opacity="0.72" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-amb-cmp-zh-dark" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 1.2 1.4 L 6.6 4 L 1.2 6.6" fill="none" stroke="#f2b33d" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-mint-cmp-zh-dark" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 1.2 1.4 L 6.6 4 L 1.2 6.6" fill="none" stroke="#52c794" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-ter-cmp-zh-dark" viewBox="0 0 8 8" refX="6.8" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 1.2 1.4 L 6.6 4 L 1.2 6.6" fill="none" stroke="#e28362" stroke-opacity="0.75" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    
+    
+    <clipPath id="ico-sq-cmp-zh-dark"><path d="M 1024.00 512.00 L 1022.86 688.00 L 1019.45 753.51 L 1013.74 801.93 L 1005.70 841.21 L 995.26 874.33 L 982.35 902.76 L 966.84 927.34 L 948.58 948.58 L 927.34 966.84 L 902.76 982.35 L 874.33 995.26 L 841.21 1005.70 L 801.93 1013.74 L 753.51 1019.45 L 688.00 1022.86 L 512.00 1024.00 L 336.00 1022.86 L 270.49 1019.45 L 222.07 1013.74 L 182.79 1005.70 L 149.67 995.26 L 121.24 982.35 L 96.66 966.84 L 75.42 948.58 L 57.16 927.34 L 41.65 902.76 L 28.74 874.33 L 18.30 841.21 L 10.26 801.93 L 4.55 753.51 L 1.14 688.00 L 0.00 512.00 L 1.14 336.00 L 4.55 270.49 L 10.26 222.07 L 18.30 182.79 L 28.74 149.67 L 41.65 121.24 L 57.16 96.66 L 75.42 75.42 L 96.66 57.16 L 121.24 41.65 L 149.67 28.74 L 182.79 18.30 L 222.07 10.26 L 270.49 4.55 L 336.00 1.14 L 512.00 0.00 L 688.00 1.14 L 753.51 4.55 L 801.93 10.26 L 841.21 18.30 L 874.33 28.74 L 902.76 41.65 L 927.34 57.16 L 948.58 75.42 L 966.84 96.66 L 982.35 121.24 L 995.26 149.67 L 1005.70 182.79 L 1013.74 222.07 L 1019.45 270.49 L 1022.86 336.00 Z"/></clipPath>
+    <clipPath id="ico-sh-cmp-zh-dark"><path d="M 987.5 1087.9 L 968.8 1076.7 L 950.5 1064.9 L 932.7 1052.5 L 915.2 1039.6 L 898.1 1026.1 L 881.5 1012.0 L 865.4 997.4 L 849.8 982.2 L 834.6 966.6 L 820.0 950.5 L 805.9 933.9 L 792.4 916.8 L 779.5 899.3 L 767.1 881.5 L 755.3 863.2 L 744.1 844.5 L 733.5 825.5 L 723.6 806.1 L 714.3 786.5 L 705.6 766.5 L 697.6 746.2 L 690.3 725.8 L 683.6 705.0 L 677.7 684.1 L 672.4 663.0 L 667.8 641.7 L 663.9 620.3 L 660.7 598.8 L 658.2 577.2 L 656.4 555.5 L 655.4 533.8 L 655.0 512.0 L 655.4 490.2 L 656.4 468.5 L 658.2 446.8 L 660.7 425.2 L 663.9 403.7 L 667.8 382.3 L 672.4 361.0 L 677.7 339.9 L 683.6 319.0 L 690.3 298.2 L 697.6 277.8 L 705.6 257.5 L 714.3 237.5 L 723.6 217.9 L 733.5 198.5 L 744.1 179.5 L 755.3 160.8 L 767.1 142.5 L 779.5 124.7 L 792.4 107.2 L 805.9 90.1 L 820.0 73.5 L 834.6 57.4 L 849.8 41.8 L 865.4 26.6 L 881.5 12.0 L 898.1 -2.1 L 915.2 -15.6 L 932.7 -28.5 L 950.5 -40.9 L 968.8 -52.7 L 987.5 -63.9 L 1180 1140 L 1180 -116 Z"/></clipPath>
+    <linearGradient id="ico-gb-cmp-zh-dark" x1="0.65" y1="0.72" x2="1.0" y2="1.0"><stop offset="0%" stop-color="#F0AA46"/><stop offset="100%" stop-color="#CE7A24"/></linearGradient>
+    <linearGradient id="ico-g0-cmp-zh-dark" x1="0.08" y1="0.15" x2="0.92" y2="0.88"><stop offset="0%" stop-color="#DC7645"/><stop offset="100%" stop-color="#AE4D2B"/></linearGradient>
+    <linearGradient id="ico-g1-cmp-zh-dark" x1="0.1" y1="0.08" x2="0.88" y2="0.92"><stop offset="0%" stop-color="#B29E88"/><stop offset="100%" stop-color="#5B6472"/></linearGradient>
+    <linearGradient id="ico-g2-cmp-zh-dark" x1="0.12" y1="0.12" x2="0.9" y2="0.88"><stop offset="0%" stop-color="#607086"/><stop offset="100%" stop-color="#323F52"/></linearGradient>
+    <linearGradient id="ico-g3-cmp-zh-dark" x1="0.15" y1="0.15" x2="0.88" y2="0.88"><stop offset="0%" stop-color="#323D4E"/><stop offset="100%" stop-color="#191E28"/></linearGradient>
+    <linearGradient id="ico-gs-cmp-zh-dark" x1="0.80" y1="0.14" x2="0.96" y2="0.86"><stop offset="0%" stop-color="#FFF5D8"/><stop offset="50%" stop-color="#F7E5B4"/><stop offset="100%" stop-color="#EBC97C"/></linearGradient>
+    
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+      .brand { font-size: 13.5px; font-weight: 650; letter-spacing: -0.02em; fill: #f2f2ee; }
+      .crumb { font-size: 13px; font-weight: 500; fill: #9da2ae; }
+      .meta-r { font-size: 11.5px; font-weight: 500; fill: #9da2ae; }
+      .row-k-bad { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #e28362; }
+      .row-k-ok { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; fill: #f2f2ee; }
+      .row-sub { font-size: 11.5px; font-weight: 450; fill: #9da2ae; }
+      .sec-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.015em; fill: #f2f2ee; }
+      .sec-sub { font-size: 11.8px; font-weight: 450; fill: #c8cbd2; }
+      .tag-bad { font-size: 10.5px; font-weight: 550; fill: #e28362; }
+      .tag-ok { font-size: 10.5px; font-weight: 500; fill: #9da2ae; }
+      .tag-amb { font-size: 10.5px; font-weight: 650; fill: #f2b33d; }
+      .loop-txt { font-size: 10px; font-weight: 600; fill: #52c794; }
+      .axis-lbl { font-size: 10.5px; font-weight: 550; fill: #7c8290; }
+    </style>
+  </defs>
+
+  
+  <g clip-path="url(#clip-cmp-zh-dark)">
+    <rect x="0" y="0" width="1120" height="468" fill="url(#bg-cmp-zh-dark)"/>
+    <rect x="0" y="0" width="1120" height="468" fill="url(#ml-cmp-zh-dark)"/>
+    <rect x="0" y="0" width="1120" height="468" fill="url(#mr-cmp-zh-dark)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1119" height="467" rx="10" fill="none" stroke="rgba(255, 255, 255, 0.12)" stroke-width="1"/>
+
+  <!-- Signature SaveSlot Editorial Drafting Rails: fading topbar rule + fading left/right stage rails -->
+  <line x1="16" y1="74" x2="1104" y2="74" stroke="url(#h-top-cmp-zh-dark)" stroke-width="1" shape-rendering="crispEdges"/>
+  <line x1="36" y1="74" x2="36" y2="454" stroke="url(#v-rail-cmp-zh-dark)" stroke-width="1" shape-rendering="crispEdges"/>
+  <line x1="1084" y1="74" x2="1084" y2="454" stroke="url(#v-rail-cmp-zh-dark)" stroke-width="1" shape-rendering="crispEdges"/>
+  <!-- 7x7 '+' Crosshair Datum Ticks at rail intersections -->
+  <g stroke="rgba(242, 179, 61, 0.88)" stroke-width="1" shape-rendering="crispEdges"><line x1="32.5" y1="74.0" x2="39.5" y2="74.0"/><line x1="36.0" y1="70.5" x2="36.0" y2="77.5"/></g>
+  <g stroke="rgba(242, 179, 61, 0.88)" stroke-width="1" shape-rendering="crispEdges"><line x1="1080.5" y1="74.0" x2="1087.5" y2="74.0"/><line x1="1084.0" y1="70.5" x2="1084.0" y2="77.5"/></g>
+    
+
+  <!-- Quiet SaveSlot-style Topbar Header -->
+  <g transform="translate(36,26)">
+    <g transform="scale(0.021484375)">
+    <g clip-path="url(#ico-sq-cmp-zh-dark)">
+      <rect width="1024" height="1024" fill="#F4EFE6"/>
+      <g clip-path="url(#ico-sh-cmp-zh-dark)">
+        <rect width="1024" height="1024" fill="url(#ico-gb-cmp-zh-dark)"/>
+        <circle cx="1015" cy="472" r="448" fill="url(#ico-g0-cmp-zh-dark)"/>
+        <circle cx="1075" cy="268" r="402" fill="url(#ico-g1-cmp-zh-dark)"/>
+        <circle cx="1142" cy="172" r="326" fill="url(#ico-g2-cmp-zh-dark)"/>
+        <circle cx="1186" cy="78" r="246" fill="url(#ico-g3-cmp-zh-dark)"/>
+        <path d="M 1068.8 914.0 L 1052.1 903.0 L 1035.8 891.4 L 1020.1 879.1 L 1004.9 866.1 L 990.2 852.5 L 976.2 838.3 L 962.7 823.5 L 949.9 808.1 L 937.7 792.3 L 926.3 775.9 L 915.5 759.1 L 905.4 741.8 L 896.1 724.1 L 887.5 706.1 L 879.7 687.6 L 872.7 668.9 L 866.5 649.9 L 861.1 630.7 L 856.5 611.2 L 852.7 591.6 L 849.8 571.8 L 847.7 551.9 L 846.4 532.0 L 846.0 512.0 L 846.4 492.0 L 847.7 472.1 L 849.8 452.2 L 852.7 432.4 L 856.5 412.8 L 861.1 393.3 L 866.5 374.1 L 872.7 355.1 L 879.7 336.4 L 887.5 317.9 L 896.1 299.9 L 905.4 282.2 L 915.5 264.9 L 926.3 248.1 L 937.7 231.7 L 949.9 215.9 L 962.7 200.5 L 976.2 185.7 L 990.2 171.5 L 1004.9 157.9 L 1020.1 144.9 L 1035.8 132.6 L 1052.1 121.0 L 1068.8 110.0" fill="none" stroke="url(#ico-gs-cmp-zh-dark)" stroke-width="28" stroke-linecap="butt"/>
+      </g>
+      <path d="M 1024.00 512.00 L 1022.86 688.00 L 1019.45 753.51 L 1013.74 801.93 L 1005.70 841.21 L 995.26 874.33 L 982.35 902.76 L 966.84 927.34 L 948.58 948.58 L 927.34 966.84 L 902.76 982.35 L 874.33 995.26 L 841.21 1005.70 L 801.93 1013.74 L 753.51 1019.45 L 688.00 1022.86 L 512.00 1024.00 L 336.00 1022.86 L 270.49 1019.45 L 222.07 1013.74 L 182.79 1005.70 L 149.67 995.26 L 121.24 982.35 L 96.66 966.84 L 75.42 948.58 L 57.16 927.34 L 41.65 902.76 L 28.74 874.33 L 18.30 841.21 L 10.26 801.93 L 4.55 753.51 L 1.14 688.00 L 0.00 512.00 L 1.14 336.00 L 4.55 270.49 L 10.26 222.07 L 18.30 182.79 L 28.74 149.67 L 41.65 121.24 L 57.16 96.66 L 75.42 75.42 L 96.66 57.16 L 121.24 41.65 L 149.67 28.74 L 182.79 18.30 L 222.07 10.26 L 270.49 4.55 L 336.00 1.14 L 512.00 0.00 L 688.00 1.14 L 753.51 4.55 L 801.93 10.26 L 841.21 18.30 L 874.33 28.74 L 902.76 41.65 L 927.34 57.16 L 948.58 75.42 L 966.84 96.66 L 982.35 121.24 L 995.26 149.67 L 1005.70 182.79 L 1013.74 222.07 L 1019.45 270.49 L 1022.86 336.00 Z" fill="none" stroke="#1E1C1A" stroke-opacity="0.14" stroke-width="22"/>
+    </g>
+    </g>
+    <text x="30" y="15.5" class="sans brand">batolin</text>
+    <text x="86" y="15.5" class="sans crumb">/</text>
+    <text x="100" y="15.5" class="sans crumb">交接对比 — 手动切窗口 vs. 按名字交接</text>
+  </g>
+  <g transform="translate(1084,41)">
+    <circle cx="-174" cy="-3.5" r="3" fill="#f2b33d"/>
+    <text x="0" y="0" text-anchor="end" class="mono meta-r">一条 line · 仅需你时轻提醒</text>
+  </g>
+
+  <!-- Mid Fading Drafting Divider + Left/Right '+' Crosshair Ticks -->
+  <line x1="36" y1="244" x2="1084" y2="244" stroke="url(#h-mid-cmp-zh-dark)" stroke-width="1" shape-rendering="crispEdges"/>
+  <g stroke="rgba(242, 179, 61, 0.88)" stroke-width="1" shape-rendering="crispEdges"><line x1="32.5" y1="244.0" x2="39.5" y2="244.0"/><line x1="36.0" y1="240.5" x2="36.0" y2="247.5"/></g>
+  <g stroke="rgba(242, 179, 61, 0.88)" stroke-width="1" shape-rendering="crispEdges"><line x1="1080.5" y1="244.0" x2="1087.5" y2="244.0"/><line x1="1084.0" y1="240.5" x2="1084.0" y2="247.5"/></g>
+  <g stroke="rgba(242, 179, 61, 0.88)" stroke-width="1" shape-rendering="crispEdges"><line x1="243.0" y1="244.0" x2="249.0" y2="244.0"/><line x1="246.0" y1="241.0" x2="246.0" y2="247.0"/></g>
+
+  <!-- Bottom Fading Drafting Axis Line -->
+  <line x1="246" y1="421" x2="1064" y2="421" stroke="url(#h-mid-cmp-zh-dark)" stroke-width="1" shape-rendering="crispEdges"/>
+  <line x1="348.0" y1="418" x2="348.0" y2="424" stroke="#a4b8d2" stroke-opacity="0.55" stroke-width="1"/><text x="348.0" y="440" text-anchor="middle" class="mono axis-lbl">T1 · 派活</text><line x1="450" y1="108" x2="450" y2="226" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="450" y1="264" x2="450" y2="386" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="552.0" y1="418" x2="552.0" y2="424" stroke="#a4b8d2" stroke-opacity="0.55" stroke-width="1"/><text x="552.0" y="440" text-anchor="middle" class="mono axis-lbl">T2 · 忙时 / 休眠</text><line x1="654" y1="108" x2="654" y2="226" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="654" y1="264" x2="654" y2="386" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="756.0" y1="418" x2="756.0" y2="424" stroke="#a4b8d2" stroke-opacity="0.55" stroke-width="1"/><text x="756.0" y="440" text-anchor="middle" class="mono axis-lbl">T3 · 回传</text><line x1="858" y1="108" x2="858" y2="226" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="858" y1="264" x2="858" y2="386" stroke="rgba(255, 255, 255, 0.08)" stroke-width="1"/><line x1="960.0" y1="418" x2="960.0" y2="424" stroke="#a4b8d2" stroke-opacity="0.55" stroke-width="1"/><text x="960.0" y="440" text-anchor="middle" class="mono axis-lbl">T4 · 需要你时</text>
+
+  <!-- Row 1 Left Kicker (Frameless) -->
+  <text x="56" y="138" class="mono row-k-bad">没有 BATOLIN</text>
+  <text x="56" y="160" class="sans row-sub">人肉充当剪贴板</text>
+  
+  <g>
+    <circle cx="264" cy="134" r="2.8" fill="none" stroke="#e28362" stroke-width="1.3"/>
+    <text x="274" y="138" class="sans sec-title">窗口 A</text>
+    <text x="264" y="164" class="sans sec-sub">手动复制改动与提示</text>
+    <text x="264" y="190" class="mono tag-bad">× 反复搬运</text>
+  </g><line x1="424" y1="134" x2="456" y2="134" stroke="#e28362" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3" marker-end="url(#arr-ter-cmp-zh-dark)"/>
+  <g>
+    <circle cx="468" cy="134" r="2.8" fill="none" stroke="#e28362" stroke-width="1.3"/>
+    <text x="478" y="138" class="sans sec-title">窗口 B</text>
+    <text x="468" y="164" class="sans sec-sub">粘贴等待 · 来回盯梢</text>
+    <text x="468" y="190" class="mono tag-bad">× 打断专注</text>
+  </g><line x1="628" y1="134" x2="660" y2="134" stroke="#e28362" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3" marker-end="url(#arr-ter-cmp-zh-dark)"/>
+  <g>
+    <circle cx="672" cy="134" r="2.8" fill="none" stroke="#e28362" stroke-width="1.3"/>
+    <text x="682" y="138" class="sans sec-title">忙或合盖</text>
+    <text x="672" y="164" class="sans sec-sub">交接中断或遗忘</text>
+    <text x="672" y="190" class="mono tag-bad">× 缺少排队</text>
+  </g><line x1="832" y1="134" x2="864" y2="134" stroke="#e28362" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3 3" marker-end="url(#arr-ter-cmp-zh-dark)"/>
+  <g>
+    <circle cx="876" cy="134" r="2.8" fill="none" stroke="#e28362" stroke-width="1.3"/>
+    <text x="886" y="138" class="sans sec-title">多个终端</text>
+    <text x="876" y="164" class="sans sec-sub">再把结论贴回窗口 A</text>
+    <text x="876" y="190" class="mono tag-bad">× 上下文割裂</text>
+  </g>
+
+  <!-- Row 2 Left Kicker (Frameless) -->
+  <text x="56" y="296" class="mono row-k-ok">使用 BATOLIN</text>
+  <text x="56" y="318" class="sans row-sub">按名派活 · 自动排队</text>
+  
+  <line x1="264" y1="292" x2="672" y2="292" stroke="#a4b8d2" stroke-opacity="0.42" stroke-width="1.25"/>
+  <line x1="672" y1="292" x2="870" y2="292" stroke="#f2b33d" stroke-opacity="0.78" stroke-width="1.45" marker-end="url(#arr-amb-cmp-zh-dark)"/>
+    
+  <g>
+    <circle cx="264" cy="292" r="4.5" fill="#060708" stroke="#e28362" stroke-width="1.5"/>
+    <text x="264" y="319" class="sans sec-title">@dev</text>
+    <text x="264" y="343" class="sans sec-sub">按名字发给 review</text>
+    <text x="264" y="366" class="mono tag-ok">--notify · 先忙别的</text>
+  </g>
+  <g>
+    <circle cx="468" cy="292" r="4.5" fill="#060708" stroke="#8a96a8" stroke-width="1.5"/>
+    <text x="468" y="319" class="sans sec-title">席位队列</text>
+    <text x="468" y="343" class="sans sec-sub">等轮末（默认 ≤2 分钟）</text>
+    <text x="468" y="366" class="mono tag-ok">离线按需拉起</text>
+  </g>
+  <g>
+    <circle cx="672" cy="292" r="4.5" fill="#060708" stroke="#52c794" stroke-width="1.5"/>
+    <text x="672" y="319" class="sans sec-title">@review</text>
+    <text x="672" y="343" class="sans sec-sub">直接回传给 @dev</text>
+    <text x="672" y="366" class="mono tag-ok">@dev 自动醒来续接</text>
+  </g>
+  <g>
+    <rect x="866" y="272" width="194" height="106" rx="6" fill="rgba(242, 179, 61, 0.09)" stroke="rgba(242, 179, 61, 0.42)" stroke-width="1"/>
+    <g stroke="#f2b33d" stroke-width="1" shape-rendering="crispEdges"><line x1="863.0" y1="272.0" x2="869.0" y2="272.0"/><line x1="866.0" y1="269.0" x2="866.0" y2="275.0"/></g>
+    <g stroke="#f2b33d" stroke-width="1" shape-rendering="crispEdges"><line x1="1057.0" y1="272.0" x2="1063.0" y2="272.0"/><line x1="1060.0" y1="269.0" x2="1060.0" y2="275.0"/></g>
+    <g stroke="#f2b33d" stroke-width="1" shape-rendering="crispEdges"><line x1="863.0" y1="378.0" x2="869.0" y2="378.0"/><line x1="866.0" y1="375.0" x2="866.0" y2="381.0"/></g>
+    <g stroke="#f2b33d" stroke-width="1" shape-rendering="crispEdges"><line x1="1057.0" y1="378.0" x2="1063.0" y2="378.0"/><line x1="1060.0" y1="375.0" x2="1060.0" y2="381.0"/></g>
+    <circle cx="882" cy="292" r="6" fill="none" stroke="#f2b33d" stroke-opacity="0.38" stroke-width="1"/>
+    <circle cx="882" cy="292" r="2.8" fill="#f2b33d"/>
+    <text x="896" y="296.5" class="sans sec-title">For you</text>
+    <text x="880" y="325" class="sans sec-sub">仅一次轻提醒</text>
+    <text x="880" y="352" class="mono tag-amb">需要你拍板才出现</text>
+  </g>
+  
+  <path d="M 672 376 V 398 H 548" fill="none" stroke="#52c794" stroke-opacity="0.72" stroke-width="1.15" stroke-dasharray="3 3"/>
+  <path d="M 388 398 H 264 V 381" fill="none" stroke="#52c794" stroke-opacity="0.72" stroke-width="1.15" stroke-dasharray="3 3" marker-end="url(#arr-mint-cmp-zh-dark)"/>
+  <text x="468" y="401" text-anchor="middle" class="mono loop-txt">对方回复后自动唤醒 @dev</text>
+    
+</svg>

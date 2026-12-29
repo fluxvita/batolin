@@ -19,11 +19,12 @@ import {
   floorSubHundredPercent,
   isForeignSeat,
   isSeat,
+  isSeatOnThisComputer,
   normalizePriority,
   seatQuestion,
 } from "./graph.js";
 
-export { isForeignSeat };
+export { isForeignSeat, isSeatOnThisComputer };
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -2517,24 +2518,78 @@ function deliverRank(d) {
  *   isolatedCount: number,
  *   manageCount: number,
  * }} PermissionMatrix
+ */
+
+/**
+ * Matches a seat name against a Batolin `NameEntry` (`string`, `{ exact }`, `{ prefix }`, or wildcard).
+ * @param {unknown} entry
+ * @param {string} seatName
+ */
+export function matchesRulesNameEntry(entry, seatName) {
+  if (typeof entry === "string") {
+    if (entry === "*") return true;
+    if (entry.endsWith("*")) return seatName.startsWith(entry.slice(0, -1));
+    return entry === seatName;
+  }
+  if (entry !== null && typeof entry === "object") {
+    const o = /** @type {{ exact?: unknown, prefix?: unknown }} */ (entry);
+    if (typeof o.exact === "string") return o.exact === seatName;
+    if (typeof o.prefix === "string") return seatName.startsWith(o.prefix);
+  }
+  return false;
+}
+
+/**
+ * Matches a seat target against a Batolin publish pattern (`seat.<name>`, `seat.*`, or raw seat name).
+ * @param {unknown} pat
+ * @param {string} targetSeat
+ */
+function matchesSeatTargetPattern(pat, targetSeat) {
+  if (typeof pat !== "string" || pat === "") return false;
+  if (pat === "seat.*" || pat === "*") return true;
+  if (pat.startsWith("seat.")) return pat.slice(5) === targetSeat;
+  return matchSeatPattern(pat, targetSeat);
+}
+
+/**
+ * Resolves the user identifier a seat state object belongs to (spec §4.13, §4.14 `user`).
+ * Neither `user: null` nor an absent `user` (from an older local process) may be taken for `me`
+ * unless the seat is on this computer.
+ * @param {Record<string, unknown> | null | undefined} seatObj
+ * @param {string} me
+ * @param {string | null | undefined} [localDevice]
+ * @returns {string}
+ */
+export function resolveSeatUser(seatObj, me, localDevice = null) {
+  if (seatObj === null || seatObj === undefined) return `\0unknown`;
+  const u = seatObj["user"];
+  if (typeof u === "string" && u !== "") return u;
+  if (isSeatOnThisComputer(seatObj, localDevice)) return me;
+  return `\0unknown:${String(seatObj["seat"] ?? "")}`;
+}
+
+/**
  * @param {Record<string, unknown> | null} rules
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
  * @param {string} actor `"__person__"` for human operator or a seat name
+ * @param {{ localDevice?: string | null }} [opts]
  * @returns {PermissionMatrix}
  */
-export function evaluatePermissions(rules, states, me, actor) {
+export function evaluatePermissions(rules, states, me, actor, opts = {}) {
   const isPerson = actor === "__person__";
   const allSeats = [...states.values()].filter(isSeat);
   const star = /** @type {{ hub?: unknown } | undefined} */ (rules?.["star"]);
   const hubName = typeof star?.hub === "string" && star.hub !== "" ? star.hub : null;
-  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) => {
-    const u = o?.["user"];
-    return typeof u === "string" && u !== "" ? u : me;
-  };
+  const localDevice = opts.localDevice ?? null;
+  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) =>
+    resolveSeatUser(o, me, localDevice);
   const actorObj = isPerson ? undefined : states.get(actor);
   const actorUser = isPerson ? me : userOf(actorObj);
 
+  const rawSeats = Array.isArray(rules?.["seats"])
+    ? /** @type {Record<string, unknown>[]} */ (rules["seats"])
+    : [];
   const rawGrants = Array.isArray(rules?.["grants"])
     ? /** @type {Record<string, unknown>[]} */ (rules["grants"])
     : [];
@@ -2568,8 +2623,48 @@ export function evaluatePermissions(rules, states, me, actor) {
     const boundary = fromUser === toUser ? "same_user" : "cross_user";
     const canManage = checksManage(from, to);
 
-    // 1. Explicit deny always wins
+    // 1. Explicit deny always wins (§4.15 `seats[].publish` + legacy `deny`/`grants`)
     if (from !== "__person__") {
+      /** @type {string[]} */
+      const matchedAllows = [];
+      let hasExplicitAllow = false;
+      for (const sr of rawSeats) {
+        const matchList = Array.isArray(sr["match"]) ? sr["match"] : [];
+        if (!matchList.some((e) => matchesRulesNameEntry(e, from))) continue;
+        const pub =
+          sr["publish"] !== null && typeof sr["publish"] === "object"
+            ? /** @type {{ allow?: unknown, deny?: unknown }} */ (sr["publish"])
+            : null;
+        if (pub === null) continue;
+        if (Array.isArray(pub.allow)) {
+          hasExplicitAllow = true;
+          for (const a of pub.allow) {
+            if (typeof a === "string") matchedAllows.push(a);
+          }
+        }
+        if (Array.isArray(pub.deny) && pub.deny.some((p) => matchesSeatTargetPattern(p, to))) {
+          return {
+            target: to,
+            effect: "deny",
+            maxDeliver: null,
+            canManage,
+            boundary,
+            ruleSource: "seats.publish.deny",
+            bypassWarning: false,
+          };
+        }
+      }
+      if (hasExplicitAllow && !matchedAllows.some((p) => matchesSeatTargetPattern(p, to))) {
+        return {
+          target: to,
+          effect: "deny",
+          maxDeliver: null,
+          canManage,
+          boundary,
+          ruleSource: "seats.publish.allow",
+          bypassWarning: false,
+        };
+      }
       for (const d of rawDenies) {
         if (d["from"] === from && typeof d["to"] === "string" && matchSeatPattern(d["to"], to)) {
           return {
@@ -2610,27 +2705,28 @@ export function evaluatePermissions(rules, states, me, actor) {
     if (boundary === "cross_user") {
       /** @type {"passive" | "turn" | "now" | null} */
       let bestDeliver = null;
+      const sideMatches = (
+        /** @type {{ user?: unknown, match?: unknown } | undefined} */ side,
+        /** @type {string} */ user,
+        /** @type {string} */ seatName,
+      ) => {
+        if (side === undefined || side === null) return false;
+        const sUser = typeof side.user === "string" && side.user !== "" ? side.user : me;
+        if (sUser !== user) return false;
+        if (Array.isArray(side.match)) {
+          return side.match.some((e) => matchesRulesNameEntry(e, seatName));
+        }
+        if (typeof side.match === "string") return matchSeatPattern(side.match, seatName);
+        return true;
+      };
       for (const op of rawOpen) {
         const f = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["from"]);
         const t = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["to"]);
-        const fUser = typeof f?.user === "string" ? f.user : null;
-        const tUser = typeof t?.user === "string" ? t.user : null;
-        const fPat = typeof f?.match === "string" ? f.match : "*";
-        const tPat = typeof t?.match === "string" ? t.match : "*";
         const deliv =
           op["deliver"] === "now" ? "now" : op["deliver"] === "passive" ? "passive" : "turn";
         const forward =
-          fUser === fromUser &&
-          tUser === toUser &&
-          (from === "__person__" ? false : matchSeatPattern(fPat, from)) &&
-          matchSeatPattern(tPat, to);
-        // Reply return channel along an open airlock
-        const reverse =
-          fUser === toUser &&
-          tUser === fromUser &&
-          matchSeatPattern(fPat, to) &&
-          (from === "__person__" ? false : matchSeatPattern(tPat, from));
-        if (forward || reverse) {
+          from !== "__person__" && sideMatches(f, fromUser, from) && sideMatches(t, toUser, to);
+        if (forward) {
           if (deliverRank(deliv) > deliverRank(bestDeliver)) bestDeliver = deliv;
         }
       }
@@ -2726,14 +2822,27 @@ export function evaluatePermissions(rules, states, me, actor) {
       }
     }
 
-    // Default deny / ungranted mesh or sibling-to-sibling in star mode
+    // Default mesh allow (same user, no star hub, not denied by seats[].publish)
+    if (hubName === null) {
+      return {
+        target: to,
+        effect: "allow",
+        maxDeliver: "turn",
+        canManage,
+        boundary,
+        ruleSource: "default mesh allow",
+        bypassWarning: false,
+      };
+    }
+
+    // Sibling-to-sibling in star mode
     return {
       target: to,
       effect: "isolated",
       maxDeliver: null,
       canManage,
       boundary,
-      ruleSource: hubName !== null ? `Star-isolated (route via @${hubName})` : "No grant route",
+      ruleSource: `Star-isolated (route via @${hubName})`,
       bypassWarning: false,
     };
   };
@@ -2794,10 +2903,11 @@ export function evaluatePermissions(rules, states, me, actor) {
  * @param {string} fromActor `"__person__"` or seat name
  * @param {string} toSeat
  * @param {"passive" | "turn" | "now"} deliver
+ * @param {{ localDevice?: string | null }} [opts]
  * @returns {{ verdict: "allow" | "warn" | "deny", headline: string, detail: string, ruleSource: string }}
  */
-export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
-  const mat = evaluatePermissions(rules, states, me, fromActor);
+export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver, opts = {}) {
+  const mat = evaluatePermissions(rules, states, me, fromActor, opts);
   const rel = mat.outgoing.get(toSeat);
   const fromLabel = fromActor === "__person__" ? "you" : `@${fromActor}`;
   if (rel === undefined) {
