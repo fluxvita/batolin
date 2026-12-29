@@ -2917,7 +2917,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
@@ -3015,7 +3015,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        '!document.getElementById("territory-viewport").hidden && document.getElementById("new-seat-btn") !== null',
       );
       await cdp.clickReal("#new-seat-btn");
       await cdp.waitFor(
@@ -3335,6 +3339,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // 2. Hover canvas zoom button (`#zoom-fit-btn`) and bottom-edge timeline toggle (`#tl-toggle-size`):
       //    bottom-edge control flips above (`.is-above`) within viewport bounds.
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('!document.getElementById("territory-viewport").hidden');
       const zoomPt = await cdp.eval<{ x: number; y: number }>(`(() => {
         const btn = document.getElementById("zoom-fit-btn");
         const r = btn.getBoundingClientRect();
@@ -4009,8 +4015,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         mobile: false,
       });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-avatar-slot") !== null',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelector("#territory-graph .t-avatar-slot") !== null');
 
       // 1. Header line picker menu opens opaque (opacity === 1) and closes cleanly on Escape
       await cdp.click("#line-picker-btn");
@@ -4183,7 +4191,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         mobile: false,
       });
       await cdp.waitFor(
-        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
+        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
@@ -4832,8 +4840,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 1');
       await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor(
         '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 3',
@@ -5068,7 +5078,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -5173,7 +5183,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -5683,7 +5693,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -5842,7 +5852,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.getElementById("tl-body").hidden === true');
       await cdp.load();
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("line-picker-label")?.textContent ?? ""'),
+        "All lines",
+        "reloading lands on All lines overview by default",
       );
       assert.equal(
         await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
@@ -5852,10 +5867,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // 2. Overview islands are keyboard-focusable, reveal Jump/Edit on focus-within, say "needs you" / "need you",
       //    and activate Jump and line entry via Enter.
-      await cdp.click("#overview-toggle-btn");
-      await cdp.waitFor(
-        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
-      );
       // What needs you is counted from the messages, which are read after the island is there.
       await cdp.waitFor(
         '/needs? you/.test(document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\')?.getAttribute("aria-label") ?? "")',
@@ -6040,7 +6051,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Reload tab and confirm custom width persists from sessionStorage.
       await cdp.load();
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.click("#board-threads-btn");
@@ -6182,7 +6193,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
@@ -6837,7 +6848,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
