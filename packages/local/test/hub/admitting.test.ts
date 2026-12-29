@@ -199,6 +199,9 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
     for (const a of h.all.slice(1)) {
       assert.deepEqual(await h.poll(a), { error: "access_denied", why: "another_admitted" });
     }
+    const { proposal_id } = result(other);
+    const voided = result(await h.ch.ask("proposal.show", { proposal_id }));
+    assert.deepEqual([voided["state"], voided["reason"]], ["cancelled", "superseded"]);
     assert.equal((await h.decide(h.admin, other))["ok"], false);
     assert.equal(h.made().accounts, 1);
   });
