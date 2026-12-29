@@ -135,8 +135,9 @@ function offered(
   const { from, name, line, hindrance, session } = view;
   if (hindrance !== null) {
     const first = [stands(view, say)];
-    // On that hub already: neither let in now, nor kept out.
-    if (hindrance === "this_hub") return { ...page, calm: true, first };
+    if (hindrance === "this_hub") {
+      return { ...page, title: say("title_there", { from }), calm: true, first };
+    }
     if (hindrance === "this_line") return { ...page, title: say("title_in"), calm: true, first };
     return { ...page, title: say("title_not", { from }), first };
   }

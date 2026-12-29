@@ -8,6 +8,7 @@ export const en = {
   title: "Join {from}'s hub?",
   title_waiting: "Waiting for {from} to let you in",
   title_in: "You are in",
+  title_there: "You are on {from}'s hub already",
   title_not: "You have not joined {from}'s hub",
   unchecked:
     "The text you were sent says that this is {from}'s hub. batolin cannot check that. Ask them first: did you send me this?",
@@ -42,7 +43,7 @@ export const en = {
     "The check code has changed, and {old} is no longer good. Read the new one to {from}",
   away: "{from}'s hub cannot be reached for now, and batolin goes on trying. You have to be on the same network, and their computer has to be on",
 
-  admitted: "You are in. Go back to that session and tell it so",
+  admitted: "Go back to that session and tell it that you are in",
   not_them: "{from} said that this is not you. Call them, and have them send a new text",
   invite_cancelled:
     "{from} took this invitation back. If you still want to join, have them send a new text",
@@ -92,6 +93,7 @@ export const zh: Chinese<typeof en> = {
   title: ["d35c82fd", "加入 {from} 的中枢？"],
   title_waiting: ["d9cb8d2a", "等 {from} 放行"],
   title_in: ["0c6dac04", "你进来了"],
+  title_there: ["1ba4ce78", "你已经在 {from} 的中枢上了"],
   title_not: ["5a5fe52e", "没有加入 {from} 的中枢"],
   unchecked: [
     "03da4938",
@@ -136,7 +138,7 @@ export const zh: Chinese<typeof en> = {
     "现在连不上 {from} 的中枢，会接着试。你们要在同一个网络里，对方的电脑也要开着",
   ],
 
-  admitted: ["9a5d5e1b", "进去了。回到那个会话说一声「放行了」"],
+  admitted: ["9e60e3f3", "回到那个会话说一声「放行了」"],
   not_them: ["3d30e0d4", "{from} 说这不是你。打电话问一声，请 TA 重新发一段"],
   invite_cancelled: ["93b69061", "{from} 撤回了这份邀请。还要加入的，请 TA 重新发一段"],
   another_admitted: [
