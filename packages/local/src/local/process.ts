@@ -52,7 +52,7 @@ import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
 import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
-import { Adapters } from "./adapters.ts";
+import { Adapters, type OpenSession } from "./adapters.ts";
 import {
   accountRefOf,
   accountStatuses,
@@ -111,6 +111,7 @@ import {
   type ReporterPort,
   type SubsPort,
 } from "./hubs.ts";
+import { JoinParts, type JoinPartsOptions } from "./join-parts.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineDescribe } from "./line-describe.ts";
@@ -210,6 +211,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly personNotices: PersonNotices | null;
+  /** An invitation a session hands over, and its person's answer (0063); null without a store. */
+  private readonly joining: JoinParts | null;
   private readonly seatDescribe: SeatDescribe | null;
   private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
@@ -862,6 +865,19 @@ export class LocalProcess {
             store,
             link: () => this.cloud,
             budget: () => queries.pageBudget(),
+          });
+    this.joining =
+      store === null
+        ? null
+        : new JoinParts({
+            home: paths.home,
+            lines: () => this.knownLines(store),
+            sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
+            openSessions: async () =>
+              ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
+            skips: (line, seat) => this.states?.view(line, seat)?.skipsConfirmation === true,
+            log: (line) => log.write(line),
+            ...(extra.joining ?? {}),
           });
     this.delivery =
       store === null || messages === null
@@ -1588,6 +1604,7 @@ export class LocalProcess {
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
           ...(this.personNotices?.handlers() ?? []),
+          ...(this.joining?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
           ...(store === null
@@ -2063,6 +2080,7 @@ export class LocalProcess {
     this.clearValues?.start();
     this.recorded?.start();
     this.cloud?.start();
+    this.joining?.start();
     this.builtin?.start();
   }
 
@@ -2430,6 +2448,7 @@ export class LocalProcess {
     // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
     void this.builtin?.stop();
     this.cloud?.stop();
+    this.joining?.stop();
     this.launcher?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
@@ -2559,6 +2578,8 @@ export interface Registry {
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
   waitingInvites: WaitingInvites;
+  /** The hub and the browser an invitation is answered with, in place of real ones (tests). */
+  joining: Pick<JoinPartsOptions, "hub" | "open">;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */

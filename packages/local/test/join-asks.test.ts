@@ -192,8 +192,21 @@ describe("a session asks", () => {
     const later = r.asks.ask(text(), SESSION);
     await assert.rejects(later, { code: "limit_reached" });
     // From the person's terminal it is answered at any time, and opens nothing.
-    assert.equal((await r.asks.ask(text(), null)).state, "asked");
+    assert.equal((await r.asks.ask(text(), "person")).state, "asked");
     assert.equal(r.opened.length, 1);
+  });
+
+  // Fails if a session that is not known is offered on the page as if it were, or takes the place of
+  // the one before unseen.
+  it("not known which session: none is offered", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    r.pass(ADMISSION_PAGE_MS);
+    await r.asks.ask(text(), null);
+    const page = await r.browser();
+    assert.equal((await page({ op: "look" })).page.session, null);
+    assert.equal((await page({ op: "answer", answer: "session" })).ok, false);
+    assert.deepEqual(r.agreed, []);
   });
 
   // Fails if a text that is no invitation gets a page, or its words come back.

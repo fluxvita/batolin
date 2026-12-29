@@ -139,14 +139,17 @@ export class JoinAsks {
     this.timers = o.timers ?? realTimers;
   }
 
-  /** join.ask from `session`; null: the person themself, in a terminal, for whom no page opens. */
-  async ask(invite: unknown, session: AskingSession | null): Promise<AskReply> {
+  /**
+   * join.ask from `session`; null: from one that is not known, which is not offered. `person`: the
+   * person themself, in a terminal, for whom no page opens.
+   */
+  async ask(invite: unknown, session: AskingSession | null | "person"): Promise<AskReply> {
     const { text, invitation } = this.read(invite);
-    if (session === null) return this.reply(invitation);
+    if (session === "person") return this.reply(invitation);
     const known = this.reply(invitation);
     if (known.state !== "asked") return known;
     const page = this.page;
-    if (page?.id === invitation.id && page.session?.key === session.key && this.isOpen(page)) {
+    if (page?.id === invitation.id && page.session?.key === session?.key && this.isOpen(page)) {
       return known;
     }
     const since = this.now() - this.lastPage;
@@ -158,7 +161,9 @@ export class JoinAsks {
       );
     }
     this.lastPage = this.now();
-    this.askers.set(invitation.id, session);
+    // The last one that asked is the one on the page: none, when it is not known.
+    if (session === null) this.askers.delete(invitation.id);
+    else this.askers.set(invitation.id, session);
     await this.openPage(text, invitation, session);
     return this.reply(invitation);
   }
@@ -309,7 +314,11 @@ export class JoinAsks {
       : this.now() - page.seen < PAGE_IDLE_MS;
   }
 
-  private async openPage(invite: string, i: Invitation, session: AskingSession): Promise<void> {
+  private async openPage(
+    invite: string,
+    i: Invitation,
+    session: AskingSession | null,
+  ): Promise<void> {
     await this.close();
     const page: Page = {
       ...{ invite, id: i.id, session, opened: this.now(), seen: null },
