@@ -19,6 +19,7 @@ import { nextStep, readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
+import { refuseGoingBack } from "./go-back.ts";
 import { lockHolder } from "./holder.ts";
 import {
   CERT_FILE,
@@ -641,6 +642,8 @@ export interface FirstStart {
 export function initializeHub(home: string, o: FirstStart): { dir: string; networkId: string } {
   const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
   if (readHub(dir) !== null) throw new Error(`${dir} has a hub already`);
+  // The one there was is put aside, not gone (4.13).
+  refuseGoingBack(home);
   const networkId = newNetworkId();
   try {
     initHub(dir, { networkId, port: o.port, listen: o.listen });

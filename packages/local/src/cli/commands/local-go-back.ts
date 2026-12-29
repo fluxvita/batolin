@@ -1,0 +1,182 @@
+// `batolin local go-back [--yes]` and `--undo` (4.13, decision 0066): back to the hub there was
+// before an upgrade changed its storage, for the version before to go on with. What is gone, and
+// what stays closed, is said and asked first; then the hub and the local process are stopped, the
+// hub put aside, and the commands to run next are named: this version cannot restore it for the one
+// before. Where no storage changed its form there is nothing to do but to install that version.
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { AFTER_UPGRADE, COPY_KEPT_MS } from "../../before-upgrade.ts";
+import { RequestError } from "../../client.ts";
+import { prepareHome, resolveHome } from "../../home.ts";
+import { stopHub } from "../../hub/lan/control.ts";
+import {
+  BEFORE_THIS,
+  commandsAfter,
+  goingBack,
+  NoWayBack,
+  type Plan,
+  prepareGoBack,
+  putBack,
+  undoGoBack,
+} from "../../hub/lan/go-back.ts";
+import { stopLocalProcess } from "../../local/stop.ts";
+import { yesNoIn } from "../asking.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { inTerminal } from "../confirming.ts";
+import { short } from "../names.ts";
+import { localTime } from "../person-time.ts";
+import { visible } from "../picker.ts";
+import { note } from "../window-lines.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
+import { goingBackWords } from "../words/going-back.ts";
+import { operatorHubDir } from "./hub.ts";
+
+const DAY_MS = 24 * 3600_000;
+
+/** Replaced by tests. */
+export const goBackHooks = { stopHub, stopLocalProcess };
+
+/** What a person is told before they are asked; what does not apply is not said. */
+export function goesBack(plan: Plan, language: Language): string[] {
+  const say = goingBackWords(language);
+  const { since, about } = plan;
+  const names = (l: readonly string[]) => ours(inARow(l.map(visible), language));
+  const devices = (l: readonly string[]) =>
+    ours(
+      inARow(
+        l.map((d) => short(d, language)),
+        language,
+      ),
+    );
+  const off = since.collaborators.map((c) => `${c.account} (${c.line})`);
+  const still = [
+    ...(since.revoke.length === 0
+      ? []
+      : [say("revoked", { devices: devices(since.revoke.map((d) => d.name)) })]),
+    ...(since.removedUsers.length === 0
+      ? []
+      : [say("accounts_gone", { people: names(since.removedUsers) })]),
+    ...(off.length === 0 ? [] : [say("off_line", { people: names(off) })]),
+    ...(since.lines.length === 0 ? [] : [say("lines_gone", { lines: names(since.lines) })]),
+    ...(since.closed.length === 0 ? [] : [say("closed", { lines: names(since.closed) })]),
+  ];
+  const { accounts, devices: came } = since.since;
+  return [
+    say("goes", { from: about.from ?? BEFORE_THIS, time: localTime(about.at) }),
+    say("hub_messages"),
+    ...(accounts.length === 0 ? [] : [say("again", { people: names(accounts) })]),
+    ...(came.length === 0 ? [] : [say("computers", { devices: devices(came) })]),
+    ...(still.length === 0 ? [] : [say("still"), ...still.map((l) => `  ${l}`)]),
+    ...(since.keys.length === 0 ? [] : [say("reset", { people: names(since.keys) })]),
+  ];
+}
+
+export const localGoBack: Command = {
+  name: "local go-back",
+  chinese: true,
+  summary: "go back to the data from before an upgrade, to install the version before again",
+  usage: "batolin local go-back [--yes]\n" + "       batolin local go-back --undo",
+  options: { yes: { type: "boolean" }, undo: { type: "boolean" } },
+  async run(ctx, { values, positionals }) {
+    // What is asked and refused goes to the terminal by standard error, the result by the other.
+    const [language, outLanguage] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const [say, out] = [goingBackWords(language), goingBackWords(outLanguage)];
+    if (positionals.length > 0) throw new UsageError(say("no_arguments"));
+    const [yes, undo] = [values["yes"] === true, values["undo"] === true];
+    if (yes && undo) throw new UsageError(say("one_or_other"));
+    const dir = await operatorHubDir(ctx, "batolin local go-back");
+    const home = prepareHome(resolveHome(ctx.env)).path;
+    if (undo) {
+      // One that was started all the same would have the files in use.
+      await stopAll(home, dir, language);
+      if (!undoGoBack(home)) {
+        throw new RequestError({ code: "not_found", message: say("nothing_to_undo") });
+      }
+      ctx.emit({ state: "undone" }, () => out("undone"));
+      return EXIT.ok;
+    }
+    const going = goingBack(home);
+    if (going !== null) {
+      const from = going.from ?? BEFORE_THIS;
+      ctx.emit({ state: "under_way", from, commands: going.commands }, () =>
+        [out("under_way", { from }), ...going.commands.map((c) => `  ${c}`)].join("\n"),
+      );
+      return EXIT.ok;
+    }
+    let plan: Plan;
+    try {
+      plan = prepareGoBack(home);
+    } catch (err) {
+      if (!(err instanceof NoWayBack)) throw err;
+      if (err.why === "unreadable") {
+        throw new RequestError({ code: "internal", message: say("unreadable") });
+      }
+      // With no hub here nothing has changed its form (0.7.0): the version before reads it.
+      if (!existsSync(join(dir, "hub.json"))) {
+        const from = BEFORE_THIS;
+        ctx.emit({ state: "not_needed", from }, () => out("not_needed", { from }));
+        return EXIT.ok;
+      }
+      const days = String(COPY_KEPT_MS / DAY_MS);
+      throw new RequestError({ code: "not_found", message: say("no_copy", { days }) });
+    }
+    for (const line of goesBack(plan, language)) await note(ctx, line);
+    if (!(await agreed(ctx, plan, yes, language))) {
+      await note(ctx, `batolin: ${say("nothing_changed")}`);
+      return EXIT.ok;
+    }
+    await stopAll(home, dir, language);
+    // As it is now that nothing changes it any more: somebody may have been put out since.
+    plan = prepareGoBack(home);
+    const commands = commandsAfter(plan);
+    const at = new Date();
+    putBack(home, commands, at);
+    const from = plan.about.from ?? BEFORE_THIS;
+    const until = new Date(at.getTime() + COPY_KEPT_MS).toISOString();
+    const aside = join(home, AFTER_UPGRADE);
+    ctx.emit({ state: "going_back", from, commands, until, aside }, () =>
+      [
+        out("done"),
+        ...commands.map((c) => `  ${c}`),
+        out("change_mind", { date: localTime(until) }),
+        out("aside", { dir: visible(aside), from }),
+      ].join("\n"),
+    );
+    return EXIT.ok;
+  },
+};
+
+/** Asked twice where every other computer has to join again: --yes is not an answer to that. */
+async function agreed(
+  ctx: CommandContext,
+  plan: Plan,
+  yes: boolean,
+  language: Language,
+): Promise<boolean> {
+  const say = goingBackWords(language);
+  const terminal = inTerminal(ctx);
+  const ask = yesNoIn(language);
+  if (plan.stale) {
+    if (!terminal) throw new UsageError(say("stale_terminal"));
+    if (!(await ask(ctx, say("stale", { n: plan.devices })))) return false;
+  }
+  if (yes) return true;
+  if (!terminal) throw new UsageError(say("not_terminal"));
+  return ask(ctx, say("question"));
+}
+
+async function stopAll(home: string, dir: string, language: Language): Promise<void> {
+  const say = goingBackWords(language);
+  const refused = (message: string) => new RequestError({ code: "internal", message });
+  if (existsSync(dir)) {
+    const hub = await goBackHooks.stopHub(dir);
+    if (hub.state === "timeout" || hub.state === "unsure") {
+      throw refused(say("hub_stays", { pid: String(hub.pid) }));
+    }
+  }
+  const local = await goBackHooks.stopLocalProcess(home);
+  if (!local.stopped && local.reason === "timeout") {
+    throw refused(say("local_stays", { pid: String(local.pid) }));
+  }
+}

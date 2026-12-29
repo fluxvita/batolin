@@ -102,6 +102,23 @@ function open(path: string, readOnly: boolean): DatabaseSync {
   return db;
 }
 
+/** The version before this one: what a computer whose data is as it was goes back to. */
+export const BEFORE_THIS = "0.6.1";
+
+/** `word` as a shell takes it. */
+const typed = (word: string) =>
+  /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
+
+/** What is to be run next, in turn. */
+export function commandsAfter(plan: Plan): string[] {
+  const { path, options } = plan.restore;
+  return [
+    `npm install --global @fluxvita/batolin@${plan.about.from ?? BEFORE_THIS}`,
+    "batolin start",
+    ["batolin hub restore", ...[path, ...options].map(typed)].join(" "),
+  ];
+}
+
 /** What is on record of a going back that is not over. */
 export interface GoingBack {
   from: string | null;
@@ -151,6 +168,17 @@ export function goingBack(home: string): GoingBack | null {
       : [],
   };
 }
+
+/** This version does not start, nor make a hub, in the middle of going back to the one before. */
+export function refuseGoingBack(home: string): void {
+  const g = goingBack(home);
+  if (g === null) return;
+  throw new GoingBackError(
+    `going back to ${g.from ?? "the version before"}: this version of batolin does not start meanwhile. Go on with: ${g.commands.join("; ")}. Not going back after all: batolin local go-back --undo`,
+  );
+}
+
+export class GoingBackError extends Error {}
 
 /** The hub there was before going back, in its place again. False: there is nothing to undo. */
 export function undoGoBack(home: string): boolean {

@@ -42,6 +42,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, unsafeText, writeHookEntry } from "../hook-entry.ts";
+import { refuseGoingBack } from "../hub/lan/go-back.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
@@ -3047,6 +3048,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     return null;
   }
   const log = new LocalLog(paths.log);
+  try {
+    refuseGoingBack(paths.home);
+  } catch (err) {
+    releaseLock(paths);
+    log.write(`refusing to start: ${(err as Error).message}`);
+    throw err;
+  }
   let serving: boolean;
   try {
     // Throws for a socket that is not ours: that is a refusal to start, never a reason to

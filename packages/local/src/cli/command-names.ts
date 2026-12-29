@@ -67,6 +67,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "line use",
   "listen",
   "local status",
+  "local go-back",
   "local stop",
   "log",
   "mcp",
