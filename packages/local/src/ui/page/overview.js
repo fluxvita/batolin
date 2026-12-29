@@ -94,6 +94,177 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  */
 const TOOLTIP_STATE = new WeakMap();
 
+/** @type {Record<"passive" | "turn" | "now", number>} */
+const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
+
+/**
+ * @typedef {{
+ *   target: string,
+ *   effect: "allow" | "partial" | "deny" | "isolated",
+ *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   canManage: boolean,
+ *   boundary: "same_user" | "cross_user",
+ *   ruleSource: string,
+ *   bypassWarning: boolean,
+ *   allowedCount: number,
+ *   deniedCount: number,
+ *   isolatedCount: number,
+ *   total: number,
+ *   summary: string,
+ * }} GroupPermissionRelation
+ */
+
+/**
+ * Formats a permission relation for tooltips so mixed group/pool permissions explicitly report
+ * counts (e.g. `"2 of 5 seats may"`) instead of plain `"Allowed"`.
+ * @param {{
+ *   effect: "allow" | "partial" | "deny" | "isolated",
+ *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   allowedCount?: number,
+ *   total?: number,
+ * } | null} rel
+ * @returns {string}
+ */
+function formatPermRelationSummary(rel) {
+  if (rel === null) return "Isolated";
+  if (rel.effect === "partial") {
+    return `${rel.allowedCount ?? 0} of ${rel.total ?? 0} seats may`;
+  }
+  if (rel.effect === "allow") {
+    return `Allowed (${rel.maxDeliver ?? "turn"})`;
+  }
+  if (rel.effect === "deny") return "Denied";
+  return "Isolated";
+}
+
+/**
+ * Aggregates outgoing write permissions from a selected device group or pool (`actorSeats`) to
+ * `toName`. Distinguishes unanimous allow (`"allow"`) from mixed seat permissions (`"partial"`,
+ * e.g. `"2 of 5 seats may"`) so the read-only rules view never labels a mixed group plain
+ * `"Allowed"`.
+ *
+ * @param {Record<string, unknown> | null} rules
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {string} me
+ * @param {readonly string[]} actorSeats
+ * @param {string} toName
+ * @param {{
+ *   localDevice?: string | null,
+ *   matrices?: Map<string, ReturnType<typeof evaluatePermissions>>,
+ * }} [opts]
+ * @returns {GroupPermissionRelation | null}
+ */
+export function summarizeGroupPermission(rules, objects, me, actorSeats, toName, opts = {}) {
+  const actors = [...new Set(actorSeats)].filter((s) => s !== toName);
+  if (actors.length === 0) return null;
+
+  const matrices = opts.matrices;
+  /** @type {import("./threads.js").PermissionRelation[]} */
+  const rels = [];
+  for (const src of actors) {
+    let m = matrices?.get(src);
+    if (m === undefined) {
+      m = evaluatePermissions(rules, objects, me, src, { localDevice: opts.localDevice ?? null });
+      matrices?.set(src, m);
+    }
+    const r = m.outgoing.get(toName);
+    if (r !== undefined) rels.push(r);
+  }
+  if (rels.length === 0) return null;
+
+  let allowedCount = 0;
+  let deniedCount = 0;
+  let isolatedCount = 0;
+  /** @type {"passive" | "turn" | "now" | null} */
+  let minDeliver = null;
+  let allCanManage = true;
+  /** @type {"same_user" | "cross_user"} */
+  let boundary = "same_user";
+  /** @type {string[]} */
+  const sources = [];
+  for (const r of rels) {
+    if (r.boundary === "cross_user") boundary = "cross_user";
+    if (!r.canManage) allCanManage = false;
+    if (r.ruleSource && !sources.includes(r.ruleSource)) sources.push(r.ruleSource);
+    if (r.effect === "allow") {
+      allowedCount++;
+      if (
+        r.maxDeliver !== null &&
+        (minDeliver === null || DELIVER_RANK[r.maxDeliver] < DELIVER_RANK[minDeliver])
+      ) {
+        minDeliver = r.maxDeliver;
+      }
+    } else if (r.effect === "deny") {
+      deniedCount++;
+    } else {
+      isolatedCount++;
+    }
+  }
+
+  const total = rels.length;
+  if (allowedCount === total) {
+    const maxDeliver = minDeliver ?? "turn";
+    return {
+      target: toName,
+      effect: "allow",
+      maxDeliver,
+      canManage: allCanManage,
+      boundary,
+      ruleSource: sources.length === 1 ? (sources[0] ?? "group rule") : "group rules",
+      bypassWarning: false,
+      allowedCount,
+      deniedCount,
+      isolatedCount,
+      total,
+      summary: `Allowed (${maxDeliver})`,
+    };
+  }
+  if (allowedCount > 0) {
+    /** @type {string[]} */
+    const blockedParts = [];
+    if (deniedCount > 0) blockedParts.push(`${deniedCount} denied`);
+    if (isolatedCount > 0) blockedParts.push(`${isolatedCount} isolated`);
+    return {
+      target: toName,
+      effect: "partial",
+      maxDeliver: null,
+      canManage: false,
+      boundary,
+      ruleSource: blockedParts.length > 0 ? blockedParts.join(", ") : "mixed seat rules",
+      bypassWarning: false,
+      allowedCount,
+      deniedCount,
+      isolatedCount,
+      total,
+      summary: `${allowedCount} of ${total} seats may`,
+    };
+  }
+
+  const effect = deniedCount > 0 ? "deny" : "isolated";
+  const ruleSource =
+    deniedCount > 0 && isolatedCount > 0
+      ? `${deniedCount} denied, ${isolatedCount} isolated`
+      : sources.length === 1
+        ? (sources[0] ?? "group rule")
+        : effect === "deny"
+          ? "denied for all seats"
+          : "isolated";
+  return {
+    target: toName,
+    effect,
+    maxDeliver: null,
+    canManage: allCanManage,
+    boundary,
+    ruleSource,
+    bypassWarning: false,
+    allowedCount,
+    deniedCount,
+    isolatedCount,
+    total,
+    summary: effect === "deny" ? "Denied" : "Isolated",
+  };
+}
+
 /**
  * Renders the 4D Territory Spatial Canvas.
  * @param {{
@@ -507,11 +678,13 @@ export function renderTerritoryCanvas(ctx) {
     viewportEl.dataset["tipWired"] = "1";
     viewportEl.addEventListener("mouseleave", hideTip);
   }
-  const permMatrix = isPerm
-    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
-        localDevice: ctx.localDevice,
-      })
-    : null;
+  const isSinglePermActor = ctx.permActor === "__person__" || ctx.objects.has(ctx.permActor);
+  const permMatrix =
+    isPerm && isSinglePermActor
+      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
+          localDevice: ctx.localDevice,
+        })
+      : null;
 
   ctx.clearFocusBtn.hidden =
     ctx.highlightedThread === null && ctx.highlightAccount === null && !ctx.activeOnly;
@@ -766,7 +939,11 @@ export function renderTerritoryCanvas(ctx) {
           }
         }
       } else if (permEdgeRefs.length > 0) {
-        const fromBox = nextLay.anchors.get(live().permActor);
+        const permKey = live().permActor;
+        const fromBox =
+          nextLay.anchors.get(permKey) ??
+          nextLay.enclosures.find((e) => e.key === permKey) ??
+          nextLay.pools.find((p) => `pool:${p.key}` === permKey);
         if (fromBox !== undefined) {
           const fcx = fromBox.x + fromBox.w / 2;
           const fcy = fromBox.y + fromBox.h / 2;
@@ -1523,39 +1700,37 @@ export function renderTerritoryCanvas(ctx) {
     const showPeerRuleHints =
       isPerm && editActorSeats.length > 0 && typeof ctx.onInspectRuleAction === "function";
 
-    const editRelForTarget = (/** @type {string} */ toName) => {
+    /** @type {Map<string, ReturnType<typeof evaluatePermissions>>} */
+    const groupPermMatrices = new Map();
+    /** @type {Map<string, GroupPermissionRelation | null>} */
+    const groupRelCache = new Map();
+
+    /** @param {string} toName @returns {GroupPermissionRelation | null} */
+    const editRelForTarget = (toName) => {
       if (
         editActorSeats.length === 1 &&
         permMatrix !== null &&
         ctx.permActor === editActorSeats[0]
       ) {
-        return permMatrix.outgoing.get(toName) ?? null;
+        const r = permMatrix.outgoing.get(toName);
+        if (r === undefined) return null;
+        return {
+          ...r,
+          allowedCount: r.effect === "allow" ? 1 : 0,
+          deniedCount: r.effect === "deny" ? 1 : 0,
+          isolatedCount: r.effect === "isolated" ? 1 : 0,
+          total: 1,
+          summary: formatPermRelationSummary(r),
+        };
       }
       if (editActorSeats.length === 0) return null;
-      let anyAllow = false;
-      let anyDeny = false;
-      let anyIso = false;
-      let ruleSource = "";
-      for (const src of editActorSeats) {
-        const m = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, src, {
-          localDevice: ctx.localDevice,
-        });
-        const r = m.outgoing.get(toName);
-        if (!r) continue;
-        ruleSource = r.ruleSource;
-        if (r.effect === "allow") anyAllow = true;
-        else if (r.effect === "deny") anyDeny = true;
-        else anyIso = true;
-      }
-      return {
-        target: toName,
-        effect: anyAllow ? "allow" : anyDeny ? "deny" : anyIso ? "isolated" : "isolated",
-        maxDeliver: anyAllow ? "turn" : null,
-        canManage: false,
-        boundary: "same_user",
-        ruleSource: ruleSource || "group rule",
-        bypassWarning: false,
-      };
+      if (groupRelCache.has(toName)) return groupRelCache.get(toName) ?? null;
+      const rel = summarizeGroupPermission(ctx.rules, ctx.objects, ctx.me, editActorSeats, toName, {
+        localDevice: ctx.localDevice,
+        matrices: groupPermMatrices,
+      });
+      groupRelCache.set(toName, rel);
+      return rel;
     };
 
     if (isPerm && (permMatrix !== null || editActorSeats.length > 0)) {
@@ -1578,6 +1753,7 @@ export function renderTerritoryCanvas(ctx) {
               ? editRelForTarget(toName)
               : (permMatrix?.outgoing.get(toName) ?? null);
           if (rel === null) continue;
+          const isPartial = rel.effect === "partial";
           const isBlocked = rel.effect === "deny" || rel.effect === "isolated";
           if (editActorSeats.length === 0 && rel.effect === "isolated") continue;
           const toBox = lay.anchors.get(toName);
@@ -1597,8 +1773,9 @@ export function renderTerritoryCanvas(ctx) {
           const cy = Math.round((sy + ey) / 2 + (horiz ? bend : 0));
           const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${cx} ${cy} ${Math.round(ex)} ${Math.round(ey)}`;
 
-          const tierCls =
-            rel.effect === "deny"
+          const tierCls = isPartial
+            ? "is-partial"
+            : rel.effect === "deny"
               ? "is-deny"
               : rel.effect === "isolated"
                 ? "is-isolated"
@@ -1607,8 +1784,9 @@ export function renderTerritoryCanvas(ctx) {
                   : rel.maxDeliver === "turn"
                     ? "is-turn"
                     : "is-now";
-          const marker =
-            rel.effect === "deny" || rel.effect === "isolated"
+          const marker = isPartial
+            ? "url(#arr-gold)"
+            : rel.effect === "deny" || rel.effect === "isolated"
               ? "url(#arr-bad)"
               : rel.maxDeliver === "passive"
                 ? "url(#arr-gold)"
@@ -1623,6 +1801,7 @@ export function renderTerritoryCanvas(ctx) {
             class: edgeCls,
             pathLength: 100,
             "data-perm-to": toName,
+            "data-perm-effect": rel.effect,
             "marker-end": marker,
           });
           if (ctx.permAnimateDraw) {
@@ -1634,11 +1813,27 @@ export function renderTerritoryCanvas(ctx) {
           const invT = 1 - tPos;
           const mx = Math.round(invT * invT * sx + 2 * invT * tPos * cx + tPos * tPos * ex);
           const my = Math.round(invT * invT * sy + 2 * invT * tPos * cy + tPos * tPos * ey);
-          const bw = 24;
+          const partialRatio =
+            isPartial && "allowedCount" in rel ? `${rel.allowedCount}/${rel.total}` : "";
+          const bw = isPartial ? Math.max(34, partialRatio.length * 6.5 + 14) : 24;
           const bh = 22;
+          const actorLbl =
+            editActorSeats.length > 1
+              ? `${editActorSeats.length} seats`
+              : editActorSeats.length === 1
+                ? `@${editActorSeats[0]}`
+                : ctx.permActor === "__person__"
+                  ? "you"
+                  : `@${ctx.permActor}`;
+          const permTipHead = `${actorLbl} → @${toName} · ${formatPermRelationSummary(rel)}`;
+          const permTipSub = ctx.permReadOnly
+            ? `${rel.ruleSource} · only the line owner can change rules`
+            : `${rel.ruleSource} · click for how to change rules`;
           const bg = svgEl(doc, "g", {
             class: `t-perm-badge ${tierCls} is-editable${ctx.permAnimateDraw ? " is-drawing" : ""}`,
             "data-rule-toggle-to": toName,
+            "data-perm-effect": rel.effect,
+            "aria-label": permTipHead,
           });
           if (ctx.permAnimateDraw) {
             bg.style.setProperty("--stagger", `${(idx - 1) * 20 + 60}ms`);
@@ -1653,19 +1848,19 @@ export function renderTerritoryCanvas(ctx) {
               rx: 11,
             }),
           );
-          const icName = isBlocked ? "ban" : "arrow-right";
-          appendSvgIcon(doc, bg, icName, mx - 6, my - 6, 12, "t-perm-ic");
-
-          const actorLbl =
-            editActorSeats.length > 1
-              ? `${editActorSeats.length} seats`
-              : ctx.permActor === "__person__"
-                ? "you"
-                : `@${ctx.permActor}`;
-          const permTipHead = `${actorLbl} → @${toName}`;
-          const permTipSub = ctx.permReadOnly
-            ? `${rel.ruleSource} · only the line owner can change rules`
-            : `${rel.ruleSource} · click for how to change rules`;
+          if (isPartial) {
+            const rt = svgEl(doc, "text", {
+              x: mx,
+              y: my + 3.2,
+              "text-anchor": "middle",
+              class: "t-perm-ratio",
+            });
+            rt.textContent = partialRatio;
+            bg.append(rt);
+          } else {
+            const icName = isBlocked ? "ban" : "arrow-right";
+            appendSvgIcon(doc, bg, icName, mx - 6, my - 6, 12, "t-perm-ic");
+          }
           bg.addEventListener("mouseenter", (e) => showTip(e, permTipHead, permTipSub));
           bg.addEventListener("mousemove", (e) => showTip(e, permTipHead, permTipSub));
           bg.addEventListener("mouseleave", hideTip);
@@ -2043,12 +2238,18 @@ export function renderTerritoryCanvas(ctx) {
       // Permission Lens role classes
       let permCls = "";
       let showManageRing = false;
-      if (isPerm && permMatrix !== null) {
-        if (ctx.permActor === n.name) permCls = "perm-actor";
-        else {
-          const rel = permMatrix.outgoing.get(n.name);
-          if (rel === undefined || rel.effect === "isolated") permCls = "perm-isolated";
+      if (isPerm && (permMatrix !== null || editActorSeats.length > 0)) {
+        const isGroupSelection = editActorSeats.length > 0 && ctx.permActor !== editActorSeats[0];
+        if (ctx.permActor === n.name || (isGroupSelection && editActorSeats.includes(n.name))) {
+          permCls = "perm-actor";
+        } else {
+          const rel =
+            editActorSeats.length > 0
+              ? editRelForTarget(n.name)
+              : (permMatrix?.outgoing.get(n.name) ?? null);
+          if (rel === null || rel.effect === "isolated") permCls = "perm-isolated";
           else if (rel.effect === "deny") permCls = "perm-deny";
+          else if (rel.effect === "partial") permCls = "perm-partial";
           else if (rel.canManage) {
             permCls = "perm-manage";
             showManageRing = true;
@@ -2819,30 +3020,59 @@ export function renderTerritoryCanvas(ctx) {
       // Read-only rule status badge on peer seat corner in Blueprint Rules View
       if (showPeerRuleHints && !editActorSeats.includes(n.name)) {
         const peerRel = editRelForTarget(n.name);
+        const peerPartial = peerRel !== null && peerRel.effect === "partial";
         const peerBlocked =
           peerRel === null || peerRel.effect === "deny" || peerRel.effect === "isolated";
-        const rbx = n.x + n.w - 4;
-        const rby = n.y + 4;
-        const rbg = svgEl(doc, "g", {
-          class: `t-seat-rule-btn ${peerBlocked ? "is-blocked" : "is-allowed"}`,
-          "data-seat-rule-hint": n.name,
-        });
-        rbg.append(svgEl(doc, "circle", { cx: rbx, cy: rby, r: 9, class: "t-rule-btn-bg" }));
-        appendSvgIcon(
-          doc,
-          rbg,
-          peerBlocked ? "ban" : "arrow-right",
-          rbx - 5.5,
-          rby - 5.5,
-          11,
-          "t-rule-btn-ic",
-        );
-        const rTipHead = peerBlocked
-          ? `Blocked · → @${n.name}`
-          : `Allowed (${peerRel?.maxDeliver ?? "turn"}) · → @${n.name}`;
+        const peerStateCls = peerPartial ? "is-partial" : peerBlocked ? "is-blocked" : "is-allowed";
+        const rTipHead = peerPartial
+          ? `${peerRel.allowedCount} of ${peerRel.total} seats may · → @${n.name}`
+          : peerBlocked
+            ? `Blocked · → @${n.name}`
+            : `Allowed (${peerRel?.maxDeliver ?? "turn"}) · → @${n.name}`;
         const rTipSub = ctx.permReadOnly
           ? `${peerRel?.ruleSource ?? "No direct route"} · only the line owner can change rules`
           : `${peerRel?.ruleSource ?? "No direct route"} · click for how to change rules`;
+        const rbx = n.x + n.w - 4;
+        const rby = n.y + 4;
+        const rbg = svgEl(doc, "g", {
+          class: `t-seat-rule-btn ${peerStateCls}`,
+          "data-seat-rule-hint": n.name,
+          "data-perm-effect": peerRel?.effect ?? "isolated",
+          "aria-label": rTipHead,
+        });
+        if (peerPartial) {
+          const ratioTxt = `${peerRel.allowedCount}/${peerRel.total}`;
+          const rw = Math.max(26, ratioTxt.length * 6 + 10);
+          rbg.append(
+            svgEl(doc, "rect", {
+              x: rbx - rw / 2,
+              y: rby - 9,
+              width: rw,
+              height: 18,
+              rx: 9,
+              class: "t-rule-btn-bg",
+            }),
+          );
+          const rt = svgEl(doc, "text", {
+            x: rbx,
+            y: rby + 3.2,
+            "text-anchor": "middle",
+            class: "t-rule-btn-ratio",
+          });
+          rt.textContent = ratioTxt;
+          rbg.append(rt);
+        } else {
+          rbg.append(svgEl(doc, "circle", { cx: rbx, cy: rby, r: 9, class: "t-rule-btn-bg" }));
+          appendSvgIcon(
+            doc,
+            rbg,
+            peerBlocked ? "ban" : "arrow-right",
+            rbx - 5.5,
+            rby - 5.5,
+            11,
+            "t-rule-btn-ic",
+          );
+        }
         rbg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         rbg.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -2863,13 +3093,20 @@ export function renderTerritoryCanvas(ctx) {
 
       let nodeTipHead = "";
       let nodeTipSub = "";
-      if (isPerm && permMatrix !== null) {
-        if (ctx.permActor === n.name) {
+      if (isPerm && (permMatrix !== null || editActorSeats.length > 0)) {
+        const isGroupSelection = editActorSeats.length > 0 && ctx.permActor !== editActorSeats[0];
+        if (ctx.permActor === n.name && permMatrix !== null) {
           nodeTipHead = `Permission actor · @${n.name}`;
           nodeTipSub = `Allow ${permMatrix.allowCount} · deny ${permMatrix.denyCount} · isolated ${permMatrix.isolatedCount}`;
+        } else if (isGroupSelection && editActorSeats.includes(n.name)) {
+          nodeTipHead = `Selected group seat · @${n.name}`;
+          nodeTipSub = `Part of ${editActorSeats.length} selected seats · click to inspect @${n.name} alone`;
         } else {
-          const rel = permMatrix.outgoing.get(n.name);
-          nodeTipHead = `@${n.name} · ${rel?.effect === "allow" ? `allow (${rel.maxDeliver})` : rel?.effect === "deny" ? "denied" : "isolated"}`;
+          const rel =
+            editActorSeats.length > 0
+              ? editRelForTarget(n.name)
+              : (permMatrix?.outgoing.get(n.name) ?? null);
+          nodeTipHead = `@${n.name} · ${formatPermRelationSummary(rel)}`;
           nodeTipSub = `${rel?.ruleSource ?? "No direct route"} · click to inspect @${n.name}`;
         }
       } else {

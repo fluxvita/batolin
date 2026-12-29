@@ -3842,9 +3842,20 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: 4 4;
   fill: none;
 }
+.t-perm-edge.is-partial {
+  stroke: #d97706;
+  stroke-width: 1.9;
+  stroke-dasharray: 6 4;
+  fill: none;
+}
 .t-perm-badge.is-isolated rect {
   fill: rgba(255, 255, 255, 0.94);
   stroke: rgba(148, 163, 184, 0.6);
+  stroke-width: 1.2;
+}
+.t-perm-badge.is-partial rect {
+  fill: #fffbeb;
+  stroke: rgba(217, 119, 6, 0.62);
   stroke-width: 1.2;
 }
 .t-perm-badge.is-editable {
@@ -3893,6 +3904,10 @@ button.skydive-pill:not(:disabled):active {
   fill: #fff1f2;
   stroke: rgba(225, 29, 72, 0.55);
 }
+.t-seat-rule-btn.is-partial .t-rule-btn-bg {
+  fill: #fffbeb;
+  stroke: rgba(217, 119, 6, 0.65);
+}
 .t-seat-rule-btn.is-allowed:hover .t-rule-btn-bg {
   fill: #fff1f2;
   stroke: #e11d48;
@@ -3900,6 +3915,15 @@ button.skydive-pill:not(:disabled):active {
 .t-seat-rule-btn.is-blocked:hover .t-rule-btn-bg {
   fill: #ecfdf5;
   stroke: #059669;
+}
+.t-seat-rule-btn.is-partial:hover .t-rule-btn-bg {
+  fill: #fef3c7;
+  stroke: #d97706;
+}
+.t-seat-rule-btn .t-rule-btn-ratio {
+  font: 700 8.5px var(--mono);
+  fill: #b45309;
+  pointer-events: none;
 }
 .t-seat-rule-btn .t-rule-btn-ic {
   stroke: #475569;
@@ -4331,6 +4355,11 @@ html[data-canvas-lens="perm"] #canvas-ambient {
   stroke: rgba(16, 185, 129, 0.65);
   stroke-width: 1.5;
 }
+.t-node.perm-partial .t-node-box {
+  stroke: rgba(217, 119, 6, 0.72);
+  stroke-width: 1.65;
+  stroke-dasharray: 4 3;
+}
 .t-node.perm-manage .t-node-box {
   stroke: rgba(245, 158, 11, 0.72);
   stroke-width: 1.6;
@@ -4383,6 +4412,11 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-now {
 html[data-canvas-lens="perm"] .t-perm-edge.is-deny {
   stroke: #e11d48;
   stroke-width: 2;
+}
+html[data-canvas-lens="perm"] .t-perm-edge.is-partial {
+  stroke: #d97706;
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
 }
 html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   stroke: rgba(100, 116, 139, 0.45);
@@ -11413,6 +11447,7 @@ body.is-entry-mode #timeline-dock {
   animation: permEdgeDraw 0.28s var(--ease) var(--stagger, 0ms) forwards;
 }
 .t-perm-edge.is-passive.is-drawing,
+.t-perm-edge.is-partial.is-drawing,
 .t-perm-edge.is-deny.is-drawing {
   animation: permEdgeFade 0.24s var(--ease) var(--stagger, 0ms) forwards;
 }
@@ -14576,6 +14611,9 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .t-perm-badge.is-passive text {
   fill: var(--gold-ink);
 }
+.t-perm-badge.is-partial text {
+  fill: #b45309;
+}
 .t-perm-badge.is-deny text {
   fill: var(--bad);
 }
@@ -14639,6 +14677,12 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   fill: #ffffff;
   stroke: var(--ok-dot);
   stroke-width: 2;
+}
+.t-node.is-hub.perm-partial .t-hub-core {
+  fill: #fffdf5;
+  stroke: #d97706;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
 }
 .t-node.is-hub.perm-manage .t-hub-core {
   fill: #ffffff;
