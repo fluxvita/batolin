@@ -3509,7 +3509,7 @@ const backend: UiBackend = {
         onEvent({ event: "synced" });
       }, 10);
       return {
-        result: null,
+        result: params["line_breaks"] === true ? { line_breaks: true } : null,
         ended,
         close() {
           endIt({ reason: "closed" });

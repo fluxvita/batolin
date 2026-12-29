@@ -129,6 +129,8 @@ export function formatRelativeShort(iso, nowMs = Date.now()) {
  *   className?: string,
  *   collapsible?: boolean,
  *   expanded?: boolean,
+ *   truncated?: boolean,
+ *   truncatedNote?: string,
  *   onToggleExpand?: (expanded: boolean) => void,
  *   collapseChars?: number,
  *   collapseLines?: number,
@@ -146,7 +148,19 @@ export function renderPlainText(doc, rawText, options = {}) {
   });
   root.appendChild(content);
 
-  if (source === "") return root;
+  if (source === "") {
+    if (options.truncated === true) {
+      root.appendChild(
+        textElement(
+          doc,
+          "p",
+          options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
+          { className: "md-truncated-note" },
+        ),
+      );
+    }
+    return root;
+  }
 
   const lines = source.split("\n");
   const maxChars = options.collapseChars ?? 1050;
@@ -155,19 +169,39 @@ export function renderPlainText(doc, rawText, options = {}) {
     options.collapsible === true && (source.length > maxChars || lines.length > maxLines);
   if (shouldClamp) {
     const startExpanded = options.expanded === true;
+    const moreLines = Math.max(0, lines.length - maxLines);
+    const expandLabel =
+      options.truncated === true
+        ? moreLines > 0
+          ? `Show ${moreLines} more received ${moreLines === 1 ? "line" : "lines"} (rest cut off)`
+          : "Show more received text (rest cut off)"
+        : moreLines > 0
+          ? `Show ${moreLines} more ${moreLines === 1 ? "line" : "lines"} (${lines.length} total)`
+          : "Show more";
     if (!startExpanded) content.classList.add("is-clamped");
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "md-expand-btn";
-    toggle.textContent = startExpanded ? "Collapse" : "Show more";
+    toggle.textContent = startExpanded ? "Collapse" : expandLabel;
     toggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const nextExpanded = content.classList.contains("is-clamped");
       content.classList.toggle("is-clamped", !nextExpanded);
-      toggle.textContent = nextExpanded ? "Collapse" : "Show more";
+      toggle.textContent = nextExpanded ? "Collapse" : expandLabel;
       options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
+  }
+
+  if (options.truncated === true) {
+    root.appendChild(
+      textElement(
+        doc,
+        "p",
+        options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
+        { className: "md-truncated-note" },
+      ),
+    );
   }
 
   return root;
@@ -198,19 +232,29 @@ function copyWithFeedback(text, btn, onCopy) {
   }, 1100);
 }
 
-/** Hard upper bounds for Markdown tables so hostile `|` payloads cannot trigger DOM DoS. */
+/** Hard upper bounds for Markdown tables and nesting so hostile payloads fall back to plain text. */
 export const MD_TABLE_MAX_COLS = 16;
 export const MD_TABLE_MAX_ROWS = 50;
 export const MD_TABLE_MAX_CELLS = 500;
+export const MD_MAX_NESTING_DEPTH = 6;
+
+const UNSEEN_SINGLE_RE =
+  /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Zl}\p{Zp}\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]/u;
+const UNSEEN_MULTI_RE =
+  /(?!\n|\t|\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Zl}\p{Zp}\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]/u;
 
 /**
- * Returns `true` when `str` contains any C0/C1 control character (including LF, CR, TAB), DEL,
- * line/paragraph separator, or bidirectional formatting character.
+ * Returns `true` when `str` contains any C0/C1 control character, DEL, line/paragraph separator,
+ * direction-changing character, or invisible default-ignorable code point (allowing LF and TAB
+ * when `multiline: true`, and emoji/Persian joiners & variation selectors).
  * @param {string} str
+ * @param {{ multiline?: boolean }} [opts]
  * @returns {boolean}
  */
-function hasControlOrDirectionChar(str) {
-  return visible(str) !== str;
+export function hasUnseenChar(str, opts = {}) {
+  const multiline = opts.multiline === true;
+  if (visible(str, { multiline }) !== str) return true;
+  return (multiline ? UNSEEN_MULTI_RE : UNSEEN_SINGLE_RE).test(str);
 }
 
 /**
@@ -279,6 +323,8 @@ function isTableSepLine(line) {
  *   collapsible?: boolean,
  *   expanded?: boolean,
  *   compactClamp?: boolean,
+ *   truncated?: boolean,
+ *   truncatedNote?: string,
  *   onToggleExpand?: (expanded: boolean) => void,
  *   collapseChars?: number,
  *   collapseLines?: number,
@@ -290,25 +336,31 @@ function isTableSepLine(line) {
 
 /**
  * Appends inline Markdown nodes using pure DOM calls only (zero HTML parsing, every character
- * routed through `visible()`). `file://` and `conversation://` become copy-only chips showing the
- * exact decoded address copied (never a session-chosen label, and never offered when control
- * characters are present). Safe `https://` links always display their punycode host beside the
- * label and route through `onExternalLink` (0048 confirmation dialog); unopenable links keep their
- * address in plain text after the label.
+ * routed through `visible()`). Images (`![alt](url)`) are never rendered or fetched.
+ * `file://` and `conversation://` become copy-only chips showing the exact decoded address copied
+ * (never a session-chosen label, and never offered when control or invisible characters are
+ * present). Safe `https://` links always display their punycode host beside the label and route
+ * through `onExternalLink` (0048 confirmation dialog); unopenable links keep their address in
+ * plain text after the label.
  * @param {Document} doc
  * @param {Node} parent
  * @param {string} line
  * @param {RenderMarkdownOptions} [opts]
+ * @param {number} [depth]
  */
-function appendInlineMarkdown(doc, parent, line, opts = {}) {
+function appendInlineMarkdown(doc, parent, line, opts = {}, depth = 0) {
+  if (depth >= MD_MAX_NESTING_DEPTH) {
+    parent.appendChild(doc.createTextNode(visible(line)));
+    return;
+  }
   const tokenRe =
-    /`([^`\n]+)`|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(file:\/\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(conversation:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])/gi;
+    /`([^`\n]+)`|(!\[[^\]\n]*\]\((?:[^()\s]|\([^()\s]*\))+\))|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(file:\/\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(conversation:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?"'\]])/gi;
   let last = 0;
 
   /** @param {string} href @param {string | null} label */
   const appendFileCapsule = (href, label) => {
     const localPath = decodeFileHref(href);
-    if (localPath === "" || hasControlOrDirectionChar(localPath)) {
+    if (localPath === "" || hasUnseenChar(localPath)) {
       parent.appendChild(doc.createTextNode(formatUnopenableLink(label, localPath || href)));
       return;
     }
@@ -328,7 +380,7 @@ function appendInlineMarkdown(doc, parent, line, opts = {}) {
   /** @param {string} href @param {string | null} label */
   const appendConvCapsule = (href, label) => {
     const decoded = decodeConversationHref(href);
-    if (decoded === "" || hasControlOrDirectionChar(decoded)) {
+    if (decoded === "" || hasUnseenChar(decoded)) {
       parent.appendChild(doc.createTextNode(formatUnopenableLink(label, decoded || href)));
       return;
     }
@@ -382,9 +434,12 @@ function appendInlineMarkdown(doc, parent, line, opts = {}) {
       code.className = "md-inline-code";
       code.textContent = visible(m[1]);
       parent.appendChild(code);
-    } else if (m[2] !== undefined && m[3] !== undefined) {
-      const label = m[2];
-      const href = m[3];
+    } else if (m[2] !== undefined) {
+      // Images are never rendered or fetched (spec §4.13).
+      parent.appendChild(doc.createTextNode(visible(m[2])));
+    } else if (m[3] !== undefined && m[4] !== undefined) {
+      const label = m[3];
+      const href = m[4];
       if (/^file:\/\//i.test(href)) {
         appendFileCapsule(href, label);
       } else if (/^conversation:\/\//i.test(href)) {
@@ -394,24 +449,24 @@ function appendInlineMarkdown(doc, parent, line, opts = {}) {
       } else {
         parent.appendChild(doc.createTextNode(formatUnopenableLink(label, href)));
       }
-    } else if (m[4] !== undefined) {
-      const strong = doc.createElement("strong");
-      appendInlineMarkdown(doc, strong, m[4], opts);
-      parent.appendChild(strong);
     } else if (m[5] !== undefined) {
-      const del = doc.createElement("del");
-      appendInlineMarkdown(doc, del, m[5], opts);
-      parent.appendChild(del);
+      const strong = doc.createElement("strong");
+      appendInlineMarkdown(doc, strong, m[5], opts, depth + 1);
+      parent.appendChild(strong);
     } else if (m[6] !== undefined) {
-      const em = doc.createElement("em");
-      appendInlineMarkdown(doc, em, m[6], opts);
-      parent.appendChild(em);
+      const del = doc.createElement("del");
+      appendInlineMarkdown(doc, del, m[6], opts, depth + 1);
+      parent.appendChild(del);
     } else if (m[7] !== undefined) {
-      appendFileCapsule(m[7], null);
+      const em = doc.createElement("em");
+      appendInlineMarkdown(doc, em, m[7], opts, depth + 1);
+      parent.appendChild(em);
     } else if (m[8] !== undefined) {
-      appendConvCapsule(m[8], null);
+      appendFileCapsule(m[8], null);
     } else if (m[9] !== undefined) {
-      appendExternalLink(m[9], m[9]);
+      appendConvCapsule(m[9], null);
+    } else if (m[10] !== undefined) {
+      appendExternalLink(m[10], m[10]);
     }
     last = idx + m[0].length;
   }
@@ -472,24 +527,28 @@ export function renderMarkdown(doc, rawText, options = {}) {
       }
       if (i < lines.length) i += 1;
       const codeStr = codeLines.join("\n");
+      const displayedCode = visible(codeStr, { multiline: true });
+      const canCopyCode = !hasUnseenChar(codeStr, { multiline: true });
       const wrap = doc.createElement("div");
       wrap.className = "md-code-wrap";
       const bar = doc.createElement("div");
       bar.className = "md-code-bar";
       bar.appendChild(textElement(doc, "span", lang || "code", { className: "md-code-lang" }));
-      const cpBtn = doc.createElement("button");
-      cpBtn.type = "button";
-      cpBtn.className = "md-code-copy";
-      cpBtn.textContent = "Copy";
-      cpBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        copyWithFeedback(codeStr, cpBtn, options.onCopy);
-      });
-      bar.appendChild(cpBtn);
+      if (canCopyCode) {
+        const cpBtn = doc.createElement("button");
+        cpBtn.type = "button";
+        cpBtn.className = "md-code-copy";
+        cpBtn.textContent = "Copy";
+        cpBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          copyWithFeedback(displayedCode, cpBtn, options.onCopy);
+        });
+        bar.appendChild(cpBtn);
+      }
       const pre = doc.createElement("pre");
       pre.className = "md-code";
       const codeEl = doc.createElement("code");
-      codeEl.textContent = visible(codeStr, { multiline: true });
+      codeEl.textContent = displayedCode;
       pre.appendChild(codeEl);
       wrap.append(bar, pre);
       content.appendChild(wrap);
@@ -585,39 +644,79 @@ export function renderMarkdown(doc, rawText, options = {}) {
       continue;
     }
 
-    // 5. Blockquote
+    // 5. Blockquote (nesting depth capped; deeper blocks render as plain text without dropping content)
     if (/^>\s?/.test(trimmed)) {
-      const bq = doc.createElement("blockquote");
-      bq.className = "md-quote";
+      /** @type {string[]} */
+      const rawQuoteLines = [];
       /** @type {string[]} */
       const qLines = [];
+      let exceededQuoteDepth = false;
       while (i < lines.length && /^>\s?/.test((lines[i] ?? "").trim())) {
-        qLines.push((lines[i] ?? "").trim().replace(/^>\s?/, ""));
+        const curRaw = lines[i] ?? "";
+        const curTrim = curRaw.trim();
+        rawQuoteLines.push(curRaw);
+        const leadMarkers = curTrim.match(/^(?:>\s*)+/)?.[0] ?? ">";
+        const quoteDepth = (leadMarkers.match(/>/g) ?? []).length;
+        if (quoteDepth > MD_MAX_NESTING_DEPTH) exceededQuoteDepth = true;
+        qLines.push(curTrim.replace(/^>\s?/, ""));
         i += 1;
       }
+      if (exceededQuoteDepth) {
+        content.appendChild(
+          textElement(doc, "p", rawQuoteLines.join("\n"), {
+            multiline: true,
+            className: "md-p",
+          }),
+        );
+        continue;
+      }
+      const bq = doc.createElement("blockquote");
+      bq.className = "md-quote";
       qLines.forEach((ql, idx) => {
         if (idx > 0) bq.appendChild(doc.createElement("br"));
-        appendInlineMarkdown(doc, bq, ql, options);
+        appendInlineMarkdown(doc, bq, ql, options, 1);
       });
       content.appendChild(bq);
       continue;
     }
 
-    // 6. Unordered or ordered list
-    const ulMatch = /^\s*[-*•]\s+(.+)$/.exec(line);
-    const olMatch = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    // 6. Unordered or ordered list (nesting depth capped; over-indented blocks fall back to plain text)
+    const ulMatch = /^(\s*)[-*•]\s+(.+)$/.exec(line);
+    const olMatch = /^(\s*)\d+[.)]\s+(.+)$/.exec(line);
     if (ulMatch !== null || olMatch !== null) {
       const ordered = olMatch !== null;
-      const listEl = doc.createElement(ordered ? "ol" : "ul");
-      listEl.className = ordered ? "md-ol" : "md-ul";
+      /** @type {string[]} */
+      const rawListLines = [];
+      /** @type {string[]} */
+      const itemTexts = [];
+      let exceededListDepth = false;
       while (i < lines.length) {
         const cur = lines[i] ?? "";
-        const mItem = ordered ? /^\s*\d+[.)]\s+(.+)$/.exec(cur) : /^\s*[-*•]\s+(.+)$/.exec(cur);
+        const mItem = ordered ? /^(\s*)\d+[.)]\s+(.+)$/.exec(cur) : /^(\s*)[-*•]\s+(.+)$/.exec(cur);
         if (mItem === null) break;
-        const li = doc.createElement("li");
-        appendInlineMarkdown(doc, li, mItem[1] ?? "", options);
-        listEl.appendChild(li);
+        rawListLines.push(cur);
+        const indent = mItem[1] ?? "";
+        let cols = 0;
+        for (const ch of indent) cols += ch === "\t" ? 2 : 1;
+        if (Math.floor(cols / 2) + 1 > MD_MAX_NESTING_DEPTH) exceededListDepth = true;
+        itemTexts.push(mItem[2] ?? "");
         i += 1;
+      }
+      if (exceededListDepth) {
+        content.appendChild(
+          textElement(doc, "p", rawListLines.join("\n"), {
+            multiline: true,
+            className: "md-p",
+          }),
+        );
+        continue;
+      }
+      const listEl = doc.createElement(ordered ? "ol" : "ul");
+      listEl.className = ordered ? "md-ol" : "md-ul";
+      for (const itemText of itemTexts) {
+        const li = doc.createElement("li");
+        appendInlineMarkdown(doc, li, itemText, options, 1);
+        listEl.appendChild(li);
       }
       content.appendChild(listEl);
       continue;
@@ -667,8 +766,15 @@ export function renderMarkdown(doc, rawText, options = {}) {
     options.collapsible === true && (source.length > maxChars || lines.length > maxLines);
   if (shouldClamp) {
     const startExpanded = options.expanded === true;
+    const moreLines = Math.max(0, lines.length - maxLines);
     const expandLabel =
-      lines.length > 3 ? `Show full reply (${lines.length} lines)` : "Show full reply";
+      options.truncated === true
+        ? moreLines > 0
+          ? `Show ${moreLines} more received ${moreLines === 1 ? "line" : "lines"} (rest cut off)`
+          : "Show more received text (rest cut off)"
+        : moreLines > 0
+          ? `Show ${moreLines} more ${moreLines === 1 ? "line" : "lines"} (${lines.length} total)`
+          : `Show full reply (${source.length} chars)`;
     if (!startExpanded) {
       content.classList.add("is-clamped");
       if (options.compactClamp === true) content.classList.add("is-compact-clamp");
@@ -688,6 +794,17 @@ export function renderMarkdown(doc, rawText, options = {}) {
       options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
+  }
+
+  if (options.truncated === true) {
+    root.appendChild(
+      textElement(
+        doc,
+        "p",
+        options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
+        { className: "md-truncated-note" },
+      ),
+    );
   }
 
   return root;

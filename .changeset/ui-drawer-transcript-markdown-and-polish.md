@@ -2,4 +2,4 @@
 "@fluxvita/batolin": minor
 ---
 
-In a seat's details, replies now format headings, lists, tables, and code blocks with a copy button, fold long replies until you open them, and keep questions from the agent visible so clicking an option fills the message box without sending it. File and session links appear as compact copy buttons, external links still ask before opening, and intermediate work stays tucked away when a full reply is ready. A slim jump rail on the right steps between turns, and the tabs, close button, and Send button stay cleanly laid out without wrapping or clipping.
+Assistant replies in the seat drawer transcript now render structured Markdown (headings, emphasis, inline and fenced code, lists, quotes, tables, copy-only file paths, and confirmed external links with visible host names) when the local process supports multi-line transcripts, while keeping plain text on older processes, falling back automatically if a large stream drops before syncing, folding long replies with expand controls, and noting when older entries were cut off before reaching the page.

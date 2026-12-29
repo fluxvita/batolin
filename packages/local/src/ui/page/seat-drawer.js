@@ -105,6 +105,7 @@ import { ANOTHER_COMPUTER, isElsewhereUnnamed, isSeatHere } from "./not-delivere
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import {
+  hasUnseenChar,
   quoted,
   renderMarkdown,
   renderPlainText,
@@ -210,6 +211,14 @@ export function createSeatDrawerController(deps) {
   let txBroken = null;
   /** Since when (ms); kept while it is not, whatever the reason has become. */
   let txBrokenAt = 0;
+  /** Whether the page should request `line_breaks: true` on `seat.transcript.follow` (4.13/4.14). */
+  let txWantLineBreaks = true;
+  /** Whether the active transcript stream confirmed `{ line_breaks: true }` in its `following` result. */
+  let txLineBreaksActive = false;
+  /** Whether the current `seat.transcript.follow` stream has delivered `synced`. */
+  let txStreamSynced = false;
+  /** Consecutive `lost` events received before `synced` while requesting `line_breaks: true`. */
+  let txLostBeforeSynced = 0;
   /** Since when the page has no connection (null: it has one). */
   /** @type {number | null} */
   let lostAt = null;
@@ -2475,11 +2484,15 @@ export function createSeatDrawerController(deps) {
     collapsedLiveEntries.clear();
     renderedFoldSteps.clear();
     expandedReplyKeys.clear();
-    askSelectionsByCard.clear();
+    askSelectionsBySeg.clear();
     lastRenderWasLive = false;
     transcriptReplaySynced = false;
     txRenderGen += 1;
     txAgain = null;
+    txWantLineBreaks = true;
+    txLineBreaksActive = false;
+    txStreamSynced = false;
+    txLostBeforeSynced = 0;
     txRetryMs = TX_RETRY_MIN_MS;
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
@@ -2580,12 +2593,18 @@ export function createSeatDrawerController(deps) {
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
     txAgain = [];
+    txLineBreaksActive = false;
+    txStreamSynced = false;
     page.transcriptSeat = seat;
     page.transcriptId = page.nextId++;
     deps.sendWs({
       follow: "seat.transcript.follow",
       id: page.transcriptId,
-      params: { seat, tail: TX_KEPT },
+      params: {
+        seat,
+        tail: TX_KEPT,
+        ...(txWantLineBreaks ? { line_breaks: true } : {}),
+      },
       line,
     });
   }
@@ -2629,6 +2648,31 @@ export function createSeatDrawerController(deps) {
     flushTranscriptRender();
   }
 
+  /** Records a `lost` before `synced` while requesting `line_breaks`: retry once, then drop `line_breaks`. */
+  function noteLostBeforeSynced() {
+    if (!txWantLineBreaks || txStreamSynced) return;
+    if (txLostBeforeSynced >= 1) {
+      txWantLineBreaks = false;
+      txLineBreaksActive = false;
+    } else {
+      txLostBeforeSynced += 1;
+    }
+  }
+
+  /** The followed conversation stream was accepted (`following` frame from server.ts). */
+  /** @param {{ result?: unknown }} m */
+  function transcriptFollowing(m) {
+    const res =
+      m?.result !== null && typeof m?.result === "object"
+        ? /** @type {Record<string, unknown>} */ (m.result)
+        : null;
+    const nextActive = res?.["line_breaks"] === true;
+    if (txLineBreaksActive !== nextActive) {
+      txLineBreaksActive = nextActive;
+      if (page.transcriptEntries.length > 0) renderSeatTranscript();
+    }
+  }
+
   /** The followed conversation's stream ended (server.ts `ended`). */
   /** @param {{ error?: unknown, reason?: unknown }} m */
   function transcriptEnded(m) {
@@ -2637,6 +2681,20 @@ export function createSeatDrawerController(deps) {
       m.error !== null && typeof m.error === "object"
         ? /** @type {{ code: string, message?: string, reason?: string }} */ (m.error)
         : null;
+    if (error?.code === "bad_request" && txWantLineBreaks && !txStreamSynced) {
+      // Older local process rejected `line_breaks`: drop it and reopen immediately in plain-text mode.
+      txWantLineBreaks = false;
+      txLineBreaksActive = false;
+      txLostBeforeSynced = 0;
+      const curSeat = page.queueSeat;
+      const curLine = drawerLine();
+      if (txBroken !== null) {
+        resumeSeatTranscript();
+      } else if (curSeat !== null && curLine !== null && curLine !== "") {
+        followSeatTranscript(curSeat, curLine, { preserveLineBreaksChoice: true });
+      }
+      return;
+    }
     if (
       error !== null &&
       (txBroken === null || error.code === "not_local" || error.code === "not_available")
@@ -2663,6 +2721,7 @@ export function createSeatDrawerController(deps) {
     if (txPendingRender) flushTranscriptRender();
     else cancelTranscriptRender();
     const code = error?.code ?? String(m.reason ?? "");
+    if (code === "lost") noteLostBeforeSynced();
     transcriptBroke(
       code === "no_instance"
         ? TX_BROKEN.noSession
@@ -2683,6 +2742,8 @@ export function createSeatDrawerController(deps) {
       if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
       if (txAgain === null) scheduleTranscriptEntryRender();
     } else if (ev["event"] === "synced") {
+      txStreamSynced = true;
+      txLostBeforeSynced = 0;
       const again = txAgain;
       if (again !== null) {
         txAgain = null;
@@ -2693,7 +2754,9 @@ export function createSeatDrawerController(deps) {
       sayTranscriptBroken(null);
       flushTranscriptRender({ forceScrollBottom: again === null, replaySynced: true });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
-      // Entries were dropped on the way: read again.
+      // Entries were dropped on the way: reopen once with `line_breaks`, then without if `lost`
+      // happens again before `synced` (spec §4.13).
+      noteLostBeforeSynced();
       if (txPendingRender) flushTranscriptRender();
       else cancelTranscriptRender();
       deps.sendWs({ unfollow: page.transcriptId });
@@ -2733,12 +2796,25 @@ export function createSeatDrawerController(deps) {
     return page.replyBlockedCauses.get(`${line ?? ""}\0${seat}`) ?? null;
   }
 
-  /** @param {string} seat @param {string | null} [line] */
-  function followSeatTranscript(seat, line = drawerLine()) {
+  /**
+   * @param {string} seat
+   * @param {string | null} [line]
+   * @param {{ preserveLineBreaksChoice?: boolean }} [opts]
+   */
+  function followSeatTranscript(seat, line = drawerLine(), opts = {}) {
+    const keepChoice = opts.preserveLineBreaksChoice === true;
+    const prevWant = txWantLineBreaks;
+    const prevLost = txLostBeforeSynced;
     stopSeatTranscript();
+    if (keepChoice) {
+      txWantLineBreaks = prevWant;
+      txLostBeforeSynced = prevLost;
+    }
     if (!page.connected || line === null || line === "") return;
     const o = drawerObject(line, seat);
     if (!seatSupportsTranscript(o)) return;
+    txLineBreaksActive = false;
+    txStreamSynced = false;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -2746,7 +2822,11 @@ export function createSeatDrawerController(deps) {
     deps.sendWs({
       follow: "seat.transcript.follow",
       id: page.transcriptId,
-      params: { seat, tail: 80 },
+      params: {
+        seat,
+        tail: 80,
+        ...(txWantLineBreaks ? { line_breaks: true } : {}),
+      },
       line,
     });
   }
@@ -3335,7 +3415,6 @@ export function createSeatDrawerController(deps) {
   function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
-    const railEl = document.getElementById("drawer-tx-rail");
     const notice = el("drawer-tx-notice");
     const badge = el("drawer-tx-badge");
     const scopeEl = el("drawer-tx-scope");
@@ -3472,7 +3551,7 @@ export function createSeatDrawerController(deps) {
     const waitingFor = typeof o?.["waiting_for"] === "string" ? o["waiting_for"].trim() : "";
     const firstEntry = rawEntries[0] ?? null;
     const lastEntry = rawEntries[rawEntries.length - 1] ?? null;
-    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}`;
+    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${txLineBreaksActive ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}|${lastEntry?.truncated ? 1 : 0}`;
     const sameEndpoints = firstEntry === lastFirstEntry && lastEntry === lastTailEntry;
     if (renderOpts.replaySynced === true) {
       transcriptReplaySynced = true;
@@ -3563,263 +3642,6 @@ export function createSeatDrawerController(deps) {
       tool_result: "Output",
       progress: "Agent",
       unknown: "Skipped",
-    };
-
-    const canFillComposerFromAsk = () => {
-      const curLine = drawerLine();
-      if (curLine === null) return false;
-      const key = seatKey(curLine, seat);
-      const cur = draftsBySeat.get(key) ?? "";
-      const prevFill = lastAskFilledBySeat.get(key);
-      return cur.trim() === "" || (prevFill !== undefined && cur === prevFill);
-    };
-
-    /**
-     * Fills `#drawer-compose-input` with the user's selected option(s) from a structured
-     * `ask_question` card without ever sending automatically (Decision 0042) and without
-     * overwriting an existing user draft.
-     * @param {import("./graph.js").AskQuestionItem[]} questions
-     * @param {Map<number, Set<string>>} selMap
-     */
-    const fillComposerFromAsk = (questions, selMap) => {
-      if (isForeign || page.queueSeat !== seat) return false;
-      const curLine = drawerLine();
-      if (curLine === null) return false;
-      if (!canFillComposerFromAsk()) {
-        deps.showReceipt("Kept your current draft in the message box");
-        return false;
-      }
-      const key = seatKey(curLine, seat);
-      /** @type {string[]} */
-      const linesOut = [];
-      for (let qi = 0; qi < questions.length; qi++) {
-        const picks = selMap.get(qi);
-        if (picks === undefined || picks.size === 0) continue;
-        const joined = [...picks].join(", ");
-        linesOut.push(questions.length > 1 ? `${qi + 1}. ${joined}` : joined);
-      }
-      const nextText = linesOut.join("\n");
-      if (nextText === "") lastAskFilledBySeat.delete(key);
-      else lastAskFilledBySeat.set(key, nextText);
-      setComposeDraft(nextText);
-      const inp = /** @type {HTMLTextAreaElement | null} */ (
-        document.getElementById("drawer-compose-input")
-      );
-      if (inp !== null && !inp.disabled && typeof inp.focus === "function") inp.focus();
-      return true;
-    };
-
-    /**
-     * Builds a Drafting-Line structured question card for `ask_question` / `AskUserQuestion`.
-     * @param {import("./graph.js").TranscriptAskSegment} seg
-     */
-    const buildAskQuestionCard = (seg) => {
-      const parsed = parseAskQuestionPayload(seg.entry.text);
-      const timeStr = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
-
-      if (seg.status !== "pending") {
-        const isAnswered = seg.status === "answered";
-        const det = document.createElement("details");
-        det.className = `tx-ask-card ${isAnswered ? "is-answered" : "is-unanswered"}`;
-        det.setAttribute("data-ask-id", seg.id);
-        const sum = document.createElement("summary");
-        sum.className = "tx-ask-answered-sum";
-        sum.append(
-          t("span", isAnswered ? "Answered" : "No answer seen", {
-            className: `tx-ask-badge ${isAnswered ? "is-answered" : "is-unanswered"} mono`,
-          }),
-        );
-        const firstQ = parsed?.[0]?.question ?? seg.entry.text.trim();
-        const snip = firstQ.length > 72 ? `${firstQ.slice(0, 71)}…` : firstQ;
-        sum.append(t("span", snip || "Question", { className: "tx-ask-answered-q" }));
-        if (timeStr !== "") sum.append(t("span", timeStr, { className: "tx-at" }));
-        det.append(sum);
-
-        const body = document.createElement("div");
-        body.className = "tx-ask-answered-body";
-        if (parsed !== null) {
-          parsed.forEach((q, qi) => {
-            const qBox = document.createElement("div");
-            qBox.className = "tx-ask-q";
-            const qHead = document.createElement("div");
-            qHead.className = "tx-ask-q-head";
-            if (parsed.length > 1) {
-              qHead.append(
-                t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }),
-              );
-            }
-            if (q.header !== "") {
-              qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
-            }
-            if (qHead.childNodes.length > 0) qBox.append(qHead);
-            qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
-            if (q.options.length > 0) {
-              const ul = document.createElement("ul");
-              ul.className = "tx-ask-opts is-readonly";
-              q.options.forEach((opt, oi) => {
-                const li = document.createElement("li");
-                li.className = "tx-ask-opt-ro";
-                li.append(
-                  t("span", `${oi + 1}.`, { className: "tx-ask-opt-num mono" }),
-                  t("span", opt.label),
-                );
-                if (opt.recommended) {
-                  li.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
-                }
-                ul.append(li);
-              });
-              qBox.append(ul);
-            }
-            body.append(qBox);
-          });
-        } else {
-          body.append(renderPlainText(document, seg.entry.text, { className: "tx-ask-fallback" }));
-        }
-        if (isAnswered && seg.answerText !== null && seg.answerText !== "") {
-          const ans = document.createElement("div");
-          ans.className = "tx-ask-answer-row";
-          ans.append(
-            t("span", "Response", { className: "tx-ask-idx mono" }),
-            t("span", seg.answerText, { className: "tx-ask-answer-txt", multiline: true }),
-          );
-          body.append(ans);
-        }
-        det.append(body);
-        return det;
-      }
-
-      const card = document.createElement("div");
-      card.className = "tx-ask-card is-pending";
-      card.setAttribute("data-ask-id", seg.id);
-      const top = document.createElement("div");
-      top.className = "tx-ask-top";
-      top.append(
-        t(
-          "span",
-          parsed !== null && parsed.length > 1 ? `QUESTIONS · ${parsed.length}` : "QUESTION",
-          { className: "tx-ask-badge mono" },
-        ),
-      );
-      if (timeStr !== "") top.append(t("span", timeStr, { className: "tx-at" }));
-      card.append(top);
-
-      if (parsed === null) {
-        card.append(renderPlainText(document, seg.entry.text, { className: "tx-ask-fallback" }));
-        return card;
-      }
-
-      let selMap = askSelectionsByCard.get(seg.id);
-      if (selMap === undefined) {
-        selMap = new Map();
-        askSelectionsByCard.set(seg.id, selMap);
-      }
-
-      parsed.forEach((q, qi) => {
-        const qBox = document.createElement("div");
-        qBox.className = "tx-ask-q";
-        const qHead = document.createElement("div");
-        qHead.className = "tx-ask-q-head";
-        if (parsed.length > 1) {
-          qHead.append(t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }));
-        }
-        if (q.header !== "") {
-          qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
-        }
-        if (q.multiSelect) {
-          qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
-        }
-        if (qHead.childNodes.length > 0) qBox.append(qHead);
-        qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
-
-        if (q.options.length > 0) {
-          const optsWrap = document.createElement("div");
-          optsWrap.className = "tx-ask-opts";
-          /** @type {HTMLButtonElement[]} */
-          const optBtns = [];
-          const pickedSet = selMap.get(qi) ?? new Set();
-
-          const syncBtnStates = () => {
-            const curSet = selMap.get(qi);
-            optBtns.forEach((b) => {
-              const lbl = b.dataset["askOption"] ?? "";
-              const on = curSet?.has(lbl) === true;
-              b.classList?.toggle("is-picked", on);
-              b.setAttribute("aria-pressed", String(on));
-            });
-          };
-
-          q.options.forEach((opt, oi) => {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = `tx-ask-opt${pickedSet.has(opt.label) ? " is-picked" : ""}`;
-            btn.dataset["askOption"] = opt.label;
-            btn.setAttribute("data-ask-q", String(qi));
-            btn.setAttribute("data-ask-opt", String(oi));
-            btn.setAttribute("aria-pressed", String(pickedSet.has(opt.label)));
-            btn.disabled = isForeign;
-
-            btn.append(t("span", String(oi + 1), { className: "tx-ask-opt-num mono" }));
-            const main = document.createElement("span");
-            main.className = "tx-ask-opt-main";
-            const line1 = document.createElement("span");
-            line1.className = "tx-ask-opt-top";
-            line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
-            if (opt.recommended) {
-              line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
-            }
-            main.append(line1);
-            if (opt.description !== "") {
-              main.append(t("span", opt.description, { className: "tx-ask-opt-desc" }));
-            }
-            btn.append(main);
-            btn.addEventListener("click", () => {
-              if (isForeign) return;
-              if (!canFillComposerFromAsk()) {
-                deps.showReceipt("Kept your current draft in the message box");
-                return;
-              }
-              let cur = selMap.get(qi);
-              if (cur === undefined) {
-                cur = new Set();
-                selMap.set(qi, cur);
-              }
-              if (q.multiSelect) {
-                if (cur.has(opt.label)) cur.delete(opt.label);
-                else cur.add(opt.label);
-              } else if (cur.has(opt.label)) {
-                cur.clear();
-              } else {
-                cur.clear();
-                cur.add(opt.label);
-              }
-              syncBtnStates();
-              fillComposerFromAsk(parsed, selMap);
-            });
-            optBtns.push(btn);
-            optsWrap.append(btn);
-          });
-          qBox.append(optsWrap);
-        }
-        card.append(qBox);
-      });
-
-      if (!isForeign) {
-        const footRow = document.createElement("div");
-        footRow.className = "tx-ask-foot-row";
-        footRow.append(t("p", PERMISSION_WAIT_NOTE, { className: "tx-ask-foot" }));
-        if (canEnterSession) {
-          const enterBtn = document.createElement("button");
-          enterBtn.type = "button";
-          enterBtn.className = "btn-gold sm tx-ask-enter-btn";
-          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
-          enterBtn.addEventListener("click", () => {
-            void enterSeatAction(seat, line ?? "", enterBtn);
-          });
-          footRow.append(enterBtn);
-        }
-        card.append(footRow);
-      }
-      return card;
     };
 
     /**
@@ -4132,7 +3954,11 @@ export function createSeatDrawerController(deps) {
         });
         head.append(qBtn);
       }
-      if (isAgent && (extraCls.includes("is-final") || extraCls.includes("is-promoted"))) {
+      if (
+        isAgent &&
+        (extraCls.includes("is-final") || extraCls.includes("is-promoted")) &&
+        !hasUnseenChar(entry.text, { multiline: true })
+      ) {
         const cpBtn = document.createElement("button");
         cpBtn.type = "button";
         cpBtn.className = "tx-copy-btn";
@@ -4141,11 +3967,12 @@ export function createSeatDrawerController(deps) {
         cpBtn.append(iconEl(document, "copy", { size: 11 }));
         cpBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          deps.copyText(entry.text, cpBtn);
+          deps.copyText(visible(entry.text, { multiline: true }), cpBtn);
         });
         head.append(cpBtn);
       }
-      if (entry.kind === "assistant" && !extraCls.includes("is-nested")) {
+      const isTruncated = entry.truncated === true;
+      if (entry.kind === "assistant" && !extraCls.includes("is-nested") && txLineBreaksActive) {
         const isLatestTurn = entryOpts.isLatestTurn === true;
         const replyKey = `${line ?? ""}|${seat}|${entry.at}|${entry.text.length}|${entry.text.slice(0, 48)}`;
         row.append(
@@ -4155,6 +3982,7 @@ export function createSeatDrawerController(deps) {
             collapsible: true,
             expanded: expandedReplyKeys.has(replyKey),
             compactClamp: !isLatestTurn,
+            truncated: isTruncated,
             collapseLines: isLatestTurn ? 24 : 10,
             collapseChars: isLatestTurn ? 1800 : 520,
             onToggleExpand: (nextExpanded) => {
@@ -4181,9 +4009,35 @@ export function createSeatDrawerController(deps) {
           }),
         );
       } else if (entry.kind === "assistant") {
-        row.append(head, renderPlainText(document, entry.text, { className: "tx-body" }));
+        const isLatestTurn = entryOpts.isLatestTurn === true;
+        const replyKey = `${line ?? ""}|${seat}|${entry.at}|${entry.text.length}|${entry.text.slice(0, 48)}`;
+        row.append(
+          head,
+          renderPlainText(document, entry.text, {
+            className: "tx-body",
+            collapsible: !extraCls.includes("is-nested"),
+            expanded: expandedReplyKeys.has(replyKey),
+            truncated: isTruncated,
+            collapseLines: isLatestTurn ? 24 : 10,
+            collapseChars: isLatestTurn ? 1800 : 520,
+            onToggleExpand: (nextExpanded) => {
+              if (nextExpanded) expandedReplyKeys.add(replyKey);
+              else expandedReplyKeys.delete(replyKey);
+              if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
+                list.dispatchEvent(new Event("scroll"));
+              }
+            },
+          }),
+        );
       } else {
         row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
+        if (isTruncated) {
+          row.append(
+            t("p", "The rest of this entry was cut off before it reached the page.", {
+              className: "md-truncated-note",
+            }),
+          );
+        }
       }
       return row;
     };
@@ -4326,7 +4180,7 @@ export function createSeatDrawerController(deps) {
           railAnchors.push({
             key: turn.id,
             el: turnLi,
-            preview: stripMarkdownPlain(
+            preview: (txLineBreaksActive ? stripMarkdownPlain : visible)(
               turn.prompt?.text ||
                 turn.finalReply?.text ||
                 turn.promotedReply?.text ||
@@ -4408,7 +4262,7 @@ export function createSeatDrawerController(deps) {
           railAnchors.push({
             key: turn.id,
             el: turnLi,
-            preview: stripMarkdownPlain(
+            preview: (txLineBreaksActive ? stripMarkdownPlain : visible)(
               turn.prompt?.text || turn.finalReply?.text || turn.promotedReply?.text || "",
             ),
             time: formatTranscriptTime(
@@ -5146,6 +5000,7 @@ export function createSeatDrawerController(deps) {
     stopSeatTranscript,
     connected,
     disconnected,
+    transcriptFollowing,
     transcriptEnded,
     transcriptEvent,
     enterSeatAction,

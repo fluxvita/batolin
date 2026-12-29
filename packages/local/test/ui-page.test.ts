@@ -1087,7 +1087,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     const toggle = root.children[1];
     assert.ok(content !== undefined && toggle !== undefined);
     assert.equal(content.classList.contains("is-clamped"), true);
-    assert.equal(toggle.textContent, "Show more");
+    assert.equal(toggle.textContent, "Show 16 more lines (26 total)");
     toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(content.classList.contains("is-clamped"), false);
     assert.equal(toggle.textContent, "Collapse");
@@ -1110,7 +1110,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     assert.equal(expToggle.textContent, "Collapse");
     expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(expContent.classList.contains("is-clamped"), true);
-    assert.equal(expToggle.textContent, "Show more");
+    assert.equal(expToggle.textContent, "Show 16 more lines (26 total)");
     assert.deepEqual(events, [false]);
   });
 });
@@ -2319,7 +2319,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.page["connected"] = true;
       d.drawer.connected();
       assert.equal(d.follows().length, 2);
-      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200 });
+      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200, line_breaks: true });
       assert.equal(d.stale("drawer-overview-pane") ?? null, null);
       assert.equal(d.follows()[1]?.["line"], "team");
       d.give(span(1, 8));
@@ -4073,13 +4073,13 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "const answer = 42;",
       ]);
 
-      // Long reply clamps initially and expands/collapses on button click
+      // Long reply clamps initially with explicit remaining line count and expands/collapses on click
       const contentDiv = dom.findAll(rendered, (n) => n.className.includes("md-content"))[0];
       const expandBtn = dom.findAll(rendered, (n) => n.className === "md-expand-btn")[0];
       assert.ok(contentDiv !== undefined && expandBtn !== undefined);
       assert.equal(contentDiv.classList.contains("is-clamped"), true);
       assert.equal(contentDiv.classList.contains("is-compact-clamp"), true);
-      assert.match(expandBtn.textContent, /^Show full reply \(\d+ lines\)$/);
+      assert.match(expandBtn.textContent, /^Show \d+ more lines \(\d+ total\)$/);
 
       expandBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
       assert.equal(contentDiv.classList.contains("is-clamped"), false);
@@ -4088,11 +4088,274 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(contentDiv.classList.contains("is-clamped"), true);
       assert.deepEqual(toggleEvents, [true, false]);
 
+      // Images must NEVER emit <img> or clickable buttons; HTML stays literal text
+      const imgMd = renderMarkdown(
+        dom.doc as never,
+        "![tracker](https://evil.example/pixel.png) <img src=x onerror=alert(1)>",
+        {
+          resolveExternalLink: (url) => ({ url, host: "evil.example" }),
+          onExternalLink: () => {},
+        },
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(imgMd, (n) => n.tag === "img").length, 0);
+      assert.equal(dom.findAll(imgMd, (n) => n.tag === "button").length, 0);
+      const imgText = dom
+        .findAll(imgMd, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(imgText.includes("![tracker](https://evil.example/pixel.png)"), imgText);
+      assert.ok(imgText.includes("<img src=x onerror=alert(1)>"), imgText);
+
+      // Fenced code blocks containing unseen/control characters MUST NOT offer a Copy button
+      const sneakyCode = renderMarkdown(
+        dom.doc as never,
+        "```sh\necho safe\u200b; rm -rf /\n```\n\n```sh\necho bidi\u202e\n```",
+        { onCopy: (txt) => copied.push(txt) },
+      ) as unknown as FakeEl;
+      assert.equal(
+        dom.findAll(sneakyCode, (n) => n.className === "md-code-copy").length,
+        0,
+        "code blocks with invisible or bidi characters must not offer Copy",
+      );
+
+      // Nesting depth cap: deep blockquotes (>6) & over-indented lists (>6) fall back to plain text without dropping content
+      const deepQuote = `${"> ".repeat(8)}deeply nested quote payload`;
+      const deepList = `${"  ".repeat(8)}- deeply nested list payload`;
+      const deepRendered = renderMarkdown(
+        dom.doc as never,
+        `${deepQuote}\n\n${deepList}`,
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(deepRendered, (n) => n.tag === "blockquote").length, 0);
+      assert.equal(dom.findAll(deepRendered, (n) => n.tag === "ul").length, 0);
+      const deepText = dom
+        .findAll(deepRendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(deepText.includes("deeply nested quote payload"), deepText);
+      assert.ok(deepText.includes("deeply nested list payload"), deepText);
+
+      // Truncated entry: always states the rest was cut off and never labels fold toggle "full reply"
+      const truncMd = renderMarkdown(
+        dom.doc as never,
+        Array.from({ length: 14 }, (_, idx) => `Cut line ${idx + 1}`).join("\n"),
+        { collapsible: true, compactClamp: true, collapseLines: 10, truncated: true },
+      ) as unknown as FakeEl;
+      const truncBtn = dom.findAll(truncMd, (n) => n.className === "md-expand-btn")[0];
+      const truncNote = dom.findAll(truncMd, (n) => n.className === "md-truncated-note")[0];
+      assert.ok(truncBtn !== undefined && truncNote !== undefined);
+      assert.equal(truncBtn.textContent.toLowerCase().includes("full reply"), false);
+      assert.match(truncBtn.textContent, /rest cut off/);
+      assert.match(truncNote.textContent, /cut off before it reached the page/);
+
       // Plain text preview strips Markdown syntax cleanly
       assert.equal(
         stripMarkdownPlain("## **Done**: see [app.css](file:///a/app.css) and `sync()`"),
         "Done: see app.css and sync()",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("requests line_breaks: true, renders plain text on older processes, falls back after repeated lost-before-synced, and notes truncated entries", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-broken",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const wsFrames: Record<string, unknown>[] = [];
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "idle",
+        host: "claude-code",
+        instance: "1.1",
+        session_id: "s-1",
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: (f) => {
+          wsFrames.push(f);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      const followFrames = () => wsFrames.filter((f) => f["follow"] === "seat.transcript.follow");
+
+      // 1. New process confirms { line_breaks: true } -> Markdown renders for assistant, plain text for user
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(followFrames().length, 1);
+      assert.deepEqual(followFrames()[0]?.["params"], {
+        seat: "dev",
+        tail: 80,
+        line_breaks: true,
+      });
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: { at: "2026-12-29T08:00:00Z", kind: "user", text: "## Keep **plain**\nline 2" },
+      });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: {
+          at: "2026-12-29T08:00:01Z",
+          kind: "assistant",
+          text: "## Heading\n\nOld reply body cut short",
+          truncated: true,
+        },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+
+      const list = dom.el("drawer-tx-list");
+      assert.equal(dom.findAll(list, (n) => n.className.includes("md-h")).length, 1);
+      assert.equal(dom.findAll(list, (n) => n.className === "md-truncated-note").length, 1);
+      // User entry keeps literal markdown characters and line break
+      const userBody = dom.findAll(list, (n) => n.className.includes("tx-user"))[0];
+      assert.ok(userBody !== undefined);
+      assert.equal(dom.findAll(userBody, (n) => n.className.includes("md-h")).length, 0);
+      assert.ok(
+        dom
+          .findAll(userBody, () => true)
+          .some((n) => n.textContent.includes("## Keep **plain**\nline 2")),
+      );
+
+      // 2. Older local process omits { line_breaks: true } (result: null) -> plain text, no Markdown
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      drawerCtrl.transcriptFollowing({ result: null });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: {
+          at: "2026-12-29T08:01:00Z",
+          kind: "assistant",
+          text: "## Heading\n\n- bullet",
+        },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("md-h")).length,
+        0,
+        "older process without { line_breaks: true } must render assistant replies as plain text",
+      );
+      assert.ok(dom.findAll(list, (n) => n.className.includes("plain-text")).length >= 1);
+
+      // 3. Repeated `lost` before `synced`: retry ONCE with line_breaks: true, then drop line_breaks
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(
+        ((followFrames()[0]?.["params"] ?? {}) as Record<string, unknown>)["line_breaks"],
+        true,
+        "initial open asks for line_breaks: true",
+      );
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      // First `lost` before `synced` -> reopens ONCE with line_breaks: true
+      drawerCtrl.transcriptEvent({ event: "lost" });
+      t.mock.timers.tick(1_000);
+      assert.equal(followFrames().length, 2);
+      assert.equal(
+        ((followFrames()[1]?.["params"] ?? {}) as Record<string, unknown>)["line_breaks"],
+        true,
+        "first lost before synced retries once with line_breaks: true",
+      );
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      // Second `lost` before `synced` -> drops line_breaks on reopen so it does not loop forever
+      drawerCtrl.transcriptEvent({ event: "lost" });
+      t.mock.timers.tick(2_000);
+      assert.equal(followFrames().length, 3);
+      assert.equal(
+        "line_breaks" in ((followFrames()[2]?.["params"] ?? {}) as Record<string, unknown>),
+        false,
+        "second lost before synced must reopen without line_breaks",
+      );
+      drawerCtrl.transcriptFollowing({ result: null });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: { at: "2026-12-29T08:02:00Z", kind: "assistant", text: "## Plain after fallback" },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+      assert.equal(dom.findAll(list, (n) => n.className.includes("md-h")).length, 0);
+
+      // 4. Legacy bad_request rejecting line_breaks immediately falls back without error banner
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(followFrames().length, 1);
+      drawerCtrl.transcriptEnded({
+        error: { code: "bad_request", message: "unknown field line_breaks" },
+      });
+      assert.equal(followFrames().length, 2);
+      assert.equal(
+        "line_breaks" in ((followFrames()[1]?.["params"] ?? {}) as Record<string, unknown>),
+        false,
+      );
+      assert.equal(page["transcriptError"], null);
+      drawerCtrl.closeDrawer();
+      await Promise.resolve();
+      await Promise.resolve();
     } finally {
       dom.restore();
     }

@@ -2034,6 +2034,11 @@ function startBrowserApp() {
       return;
     }
 
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
+      return;
+    }
+
     if (handleBoardEnded(page, m, { say, showReceipt, draw })) return;
 
     if (type === "ended" && id === page.transcriptId) {
