@@ -165,6 +165,7 @@ import {
   formatSeatHeading,
   isProtectedRebindSeat,
   normalizeTranscript,
+  parseAskQuestionPayload,
   resumeTranscript,
   seatDisplayInfo,
   splitIslandMetaBits,
@@ -3897,6 +3898,487 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
         "pre-toggle collapse on fallback must stay closed after returning to live",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("surfaces ask_question cards with Decision 0055 Enter session notice, distinguishes No answer seen vs Answered, and never overwrites an existing draft", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const publishedCalls: unknown[] = [];
+      const enterCalls: unknown[] = [];
+      const receipts: string[] = [];
+      const pendingPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Which target branch should receive the fix?",
+            options: ["(Recommended) main", "release-0.4"],
+            is_multi_select: false,
+          },
+        ],
+      });
+      const earlierPayload = JSON.stringify({
+        questions: [{ question: "Earlier unanswered prompt?", options: ["Yes", "No"] }],
+      });
+      const answeredPayload = JSON.stringify({
+        questions: [{ question: "Include CSS polish?", options: ["Yes", "No"] }],
+      });
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "msg.publish") {
+            publishedCalls.push(params);
+            return { ok: true as const, result: { id: `msg-ask-${publishedCalls.length}` } };
+          }
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: (m: string) => receipts.push(m),
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-compose-hint").hidden, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      page["transcriptEntries"] = [
+        // Turn 1: earlier turn with NO matching tool_result -> "No answer seen" (not "Answered")
+        { at: "2026-12-28T08:50:00Z", kind: "user", tool: null, text: "Check earlier." },
+        {
+          at: "2026-12-28T08:50:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: earlierPayload,
+        },
+        { at: "2026-12-28T08:50:02Z", kind: "tool_result", tool: null, text: "other tool stdout" },
+        // Turn 2: explicitly answered by matching tool_result -> "Answered"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: answeredPayload,
+        },
+        { at: "2026-12-28T09:00:05Z", kind: "tool_result", tool: "ask_question", text: "Yes" },
+        { at: "2026-12-28T09:00:08Z", kind: "assistant", tool: null, text: "Cleaned up styles." },
+        // Turn 3: active pending question
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Prepare PR." },
+        { at: "2026-12-28T09:01:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:01:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: pendingPayload,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const unansweredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered"),
+      );
+      assert.equal(unansweredCards.length, 1);
+      const unansweredText = dom
+        .findAll(unansweredCards[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansweredText.includes("No answer seen"), unansweredText);
+      assert.equal(unansweredText.includes("Answered"), false);
+      assert.equal(unansweredText.includes("other tool stdout"), false);
+
+      const answeredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered"),
+      );
+      assert.equal(answeredCards.length, 1);
+
+      const pendingCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(pendingCard !== undefined);
+
+      // Decision 0055: card states that sending here does not answer the session prompt and offers Enter session
+      const pendingText = dom
+        .findAll(pendingCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        pendingText.includes(PERMISSION_WAIT_NOTE),
+        `card must include Decision 0055 warning: ${pendingText}`,
+      );
+      assert.equal(
+        pendingText.includes("nothing is sent until you press Send"),
+        false,
+        "must not imply sending answers the interactive session prompt",
+      );
+      const enterBtn = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "must offer Enter session button on pending ask card");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
+
+      // Clicking options fills when empty and updates while draft still matches card's own text, never auto-sending
+      const optBtns = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(optBtns.length, 2);
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      optBtns[1]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "release-0.4");
+      assert.deepEqual(publishedCalls, []);
+
+      // Existing or manually edited user draft must NEVER be overwritten by clicking an option
+      drawerCtrl.setSeatDraft("line-a", "dev", "My custom message draft");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(
+        dom.el("drawer-compose-input").value,
+        "My custom message draft",
+        "clicking an ask_question option must never overwrite an existing user draft",
+      );
+      assert.ok(receipts.some((r) => r.includes("Kept your current draft")));
+
+      // After Send, picked options on the card must clear so clicking an option again re-fills the box
+      drawerCtrl.setSeatDraft("line-a", "dev", "");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(optBtns[0]?.attrs["aria-pressed"], "true");
+
+      await drawerCtrl.sendSeatMessage();
+      assert.equal(publishedCalls.length, 1);
+      assert.equal(dom.el("drawer-compose-input").value, "");
+
+      const postSendCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(postSendCard !== undefined);
+      const postSendOpts = dom.findAll(
+        postSendCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(postSendOpts.length, 2);
+      assert.equal(postSendOpts[0]?.className.includes("is-picked"), false);
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), false);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "false");
+
+      // Clicking the same option again after Send must select it and refill, not un-pick & empty
+      postSendOpts[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), true);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "true");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders truncated unparseable ask_question fallback with status, Decision 0055 warning, Enter session, and answer text", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-seat-name",
+      "drawer-seat-sub",
+      "drawer-state",
+      "drawer-host",
+      "drawer-enter",
+      "drawer-start",
+      "drawer-restart",
+      "drawer-stop",
+      "drawer-remove",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-tx-count",
+      "drawer-pane-overview",
+      "drawer-pane-transcript",
+      "drawer-tx-notice",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-f-chat",
+      "drawer-tx-f-tools",
+      "drawer-tx-f-all",
+      "drawer-waiting-sec",
+      "drawer-waiting-body",
+      "drawer-reply-blocked-sec",
+      "drawer-reply-blocked-body",
+      "drawer-queue-sec",
+      "drawer-queue-summary",
+      "drawer-queue-list",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-composer",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-at",
+      "drawer-compose-hint",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-warn",
+      "drawer-compose-perm-note",
+      "drawer-compose-now-note",
+      "drawer-sent-list",
+      "drawer-fanout-bar",
+      "drawer-attach-tray",
+      "drawer-ref-popover",
+    ]);
+    try {
+      const truncatedUnanswered = `{"questions":[{"question":"Rotate staging token before cutover?","options":["${"Long staging option ".repeat(110)}`;
+      const truncatedAnswered = `{"questions":[{"question":"Keep existing database migrations?","options":["${"Long migration option ".repeat(110)}`;
+      const truncatedPending = `{"questions":[{"question":"Choose deployment window for release?","options":["${"Long deployment window option ".repeat(100)}`;
+      assert.ok(truncatedUnanswered.length > 2048);
+      assert.ok(truncatedAnswered.length > 2048);
+      assert.ok(truncatedPending.length > 2048);
+      assert.equal(parseAskQuestionPayload(truncatedUnanswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedAnswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedPending), null);
+
+      const enterCalls: unknown[] = [];
+      const devObj = {
+        name: "dev",
+        kind: "seat",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      page["transcriptEntries"] = [
+        // Turn 1: truncated payload with no matching result -> "No answer seen"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Check staging token." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedUnanswered,
+        },
+        { at: "2026-12-28T09:00:02Z", kind: "tool_result", tool: null, text: "unrelated stdout" },
+        // Turn 2: truncated payload with matching ask_question result -> "Answered" + Answer text
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Check migrations." },
+        {
+          at: "2026-12-28T09:01:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedAnswered,
+        },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_result",
+          tool: "ask_question",
+          text: "Keep existing migrations",
+        },
+        // Turn 3: latest pending truncated payload -> "Waiting in session" + 0055 warning + Enter session
+        { at: "2026-12-28T09:02:00Z", kind: "user", tool: null, text: "Pick window." },
+        {
+          at: "2026-12-28T09:02:01Z",
+          kind: "tool_call",
+          tool: "AskUserQuestion",
+          text: truncatedPending,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+
+      const unansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(unansFallback.length, 1);
+      const unansText = dom
+        .findAll(unansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansText.includes("No answer seen"), unansText);
+      assert.equal(unansText.includes("Answered"), false);
+      assert.ok(unansText.includes("Rotate staging token"), unansText);
+      assert.equal(
+        dom.findAll(unansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const ansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(ansFallback.length, 1);
+      const ansText = dom
+        .findAll(ansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(ansText.includes("Answered"), ansText);
+      assert.ok(ansText.includes("Keep existing migrations"), ansText);
+      assert.equal(
+        dom.findAll(ansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const pendingFallback = dom.findAll(
+        list,
+        (n) =>
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-pending") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(pendingFallback.length, 1);
+      const pendEl = pendingFallback[0] as FakeEl;
+      const pendText = dom
+        .findAll(pendEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(pendText.includes("Waiting in session"), pendText);
+      assert.ok(pendText.includes("Choose deployment window"), pendText);
+      assert.ok(pendText.includes(PERMISSION_WAIT_NOTE), pendText);
+      assert.equal(
+        dom.findAll(pendEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+        "truncated fallback must render plain text without option buttons",
+      );
+      const enterBtn = dom.findAll(
+        pendEl,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "pending truncated fallback must offer Enter session");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
     } finally {
       dom.restore();
     }
@@ -11991,6 +12473,205 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             `must preserve ask message at index ${askIdx}`,
           );
         }
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("settles #btd-context-strip and #composer before renderThread so non-scrolling threads never flash the jump rail (#1138)", () => {
+      const dom = installFakeDom([
+        "board-threads-drawer",
+        "board-threads-count",
+        "tasks-status-pills",
+        "tasks-coverage",
+        "tasks",
+        "thread-head",
+        "thread-body",
+        "thread-jump-rail",
+        "rel-map",
+        "rel-list",
+        "participants",
+        "btd-context-strip",
+        "btd-people-row",
+        "btd-refs-details",
+        "btd-refs-badge",
+        "composer-to",
+        "composer-to-btn",
+        "composer-to-label",
+        "composer-note",
+        "composer-guard",
+      ]);
+      try {
+        const bodyEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const refsDetails = dom.el("btd-refs-details");
+        const guardEl = dom.el("composer-guard");
+
+        // Model the real `.btd-detail-pane` flex column: `#thread-body.clientHeight` shrinks when
+        // `#btd-refs-details` or `#composer-guard` is visible and grows once both are hidden.
+        let threadContentHeight = 360;
+        Object.defineProperty(bodyEl, "scrollHeight", {
+          configurable: true,
+          get: () => threadContentHeight,
+        });
+        Object.defineProperty(bodyEl, "clientHeight", {
+          configurable: true,
+          get: () => 460 - (refsDetails.hidden ? 40 : 113) - (guardEl.hidden ? 32 : 76),
+        });
+
+        // Spy on every write to `railEl.hidden` (including transient flashes inside one render).
+        let hiddenVal = true;
+        const hiddenWrites: boolean[] = [];
+        Object.defineProperty(railEl, "hidden", {
+          configurable: true,
+          get: () => hiddenVal,
+          set: (v: boolean) => {
+            hiddenVal = Boolean(v);
+            hiddenWrites.push(hiddenVal);
+          },
+        });
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "blocked-seat",
+            {
+              seat: "blocked-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-blocked",
+              user: "alice",
+              reply_blocked: "socket_failed",
+            },
+          ],
+          [
+            "other-seat",
+            {
+              seat: "other-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-other",
+              user: "alice",
+            },
+          ],
+          [
+            "clean-seat",
+            {
+              seat: "clean-seat",
+              host: "claude-code",
+              state: "idle",
+              instance: "inst-clean",
+              user: "alice",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            "t-refs",
+            {
+              id: "t-refs",
+              ts: "2026-12-29T01:00:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.blocked-seat",
+              reply_to: null,
+              refs: [],
+              body: "Parent thread with refs and reply-blocked seat",
+            },
+          ],
+          [
+            "t-child",
+            {
+              id: "t-child",
+              ts: "2026-12-29T01:01:00.000Z",
+              from: { kind: "seat", name: "blocked-seat" },
+              subject: "seat.other-seat",
+              reply_to: null,
+              refs: ["t-refs"],
+              body: "Child ref thread",
+            },
+          ],
+          [
+            "t-short-1",
+            {
+              id: "t-short-1",
+              ts: "2026-12-29T01:02:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.clean-seat",
+              reply_to: null,
+              refs: [],
+              body: "Short 2-message thread prompt",
+            },
+          ],
+          [
+            "t-short-2",
+            {
+              id: "t-short-2",
+              ts: "2026-12-29T01:03:00.000Z",
+              from: { kind: "seat", name: "clean-seat" },
+              subject: "person.alice",
+              reply_to: "t-short-1",
+              refs: [],
+              body: "Short reply fitting comfortably without scrolling",
+            },
+          ],
+        ]);
+        const page = {
+          line: "my-fleet",
+          me: "alice",
+          localDevice: "macbook",
+          localRawStatus: { adapters: [] },
+          status: { objects },
+          messages,
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          rejectedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          knownDeviceNames: new Map(),
+          replyBlockedCauses: new Map(),
+          rules: null,
+          selectedThread: "t-refs" as string | null,
+          selectedExplicit: true,
+          collabStatus: "all",
+          collabSearch: "",
+          boardThreadsOpen: true,
+          boardThreadsMobilePane: "detail",
+          highlightedThread: "t-refs" as string | null,
+        };
+        const ctrl = createCollabViewController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          effectiveHiddenAlertKeys: () => new Set(),
+          enterSeatAction: async () => {},
+          clearSeat: async () => {},
+          openSeatDrawer: () => {},
+          closeThreadLocally: () => {},
+          draw: () => ctrl.renderCollabView(Date.now()),
+        });
+
+        // 1. Render parent thread with refs + reply_blocked guard -> shrinks `#thread-body` to 271px
+        ctrl.renderCollabView(Date.now());
+        assert.equal(refsDetails.hidden, false);
+        assert.equal(guardEl.hidden, false);
+
+        // 2. Switch to 2-message non-scrolling thread (`scrollHeight=360 <= clientHeight=388`)
+        //    `refsDetails` and `guardEl` must settle BEFORE `renderThread` measures overflow, so
+        //    `railEl.hidden` stays `true` without ever transiently flipping `false`!
+        hiddenWrites.length = 0;
+        bodyEl.scrollTop = 120;
+        ctrl.selectThread("t-short-1", true);
+        assert.equal(bodyEl.scrollTop, 0, "scrollTop resets before rendering the new thread");
+        assert.equal(refsDetails.hidden, true);
+        assert.equal(guardEl.hidden, true);
+        assert.equal(railEl.hidden, true);
+        assert.equal(
+          hiddenWrites.includes(false),
+          false,
+          `jump rail must never flash visible during render: ${JSON.stringify(hiddenWrites)}`,
+        );
+
+        // 3. When the 2-message thread genuinely overflows (`520 > 388 + 4`), rail shows at once
+        threadContentHeight = 520;
+        ctrl.renderCollabView(Date.now());
+        assert.equal(railEl.hidden, false);
       } finally {
         dom.restore();
       }
@@ -20952,11 +21633,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(cxModeText, "Sandbox: read-only");
 
         // Case C: Wire adapter omitting `transcript` whose `seat.transcript.follow` ends with `not_available`
-        // ("the wire-no-tx adapter does not read its sessions' records") collapses cleanly too!
+        // (`reason: "not_declared"`) collapses cleanly too!
         drawer.openSeatDrawer("acp-wire");
         drawer.transcriptEnded({
           error: {
             code: "not_available",
+            reason: "not_declared",
             message: "the wire-no-tx adapter does not read its sessions' records",
           },
         });
@@ -20966,6 +21648,217 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(noTxNote.hidden, false);
         drawer.closeDrawer();
         await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("untracked marker-only seat transcript notice without retry loop", () => {
+    it("shows a calm static notice without poisoning host transcript support or retrying, and follows once tracked", async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-seat-avatar",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        dom.el("drawer-overview-pane").append(dom.el("drawer-health-sec"));
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "pm",
+            {
+              seat: "pm",
+              host: "antigravity",
+              state: "unknown",
+              user: "alice",
+              instance: "1.1",
+              session_id: "31c28f38-0549-400f-8bad-6d6ac85c272d",
+            },
+          ],
+          [
+            "arch",
+            {
+              seat: "arch",
+              host: "antigravity",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "922855cf-836e-4e27-950a-0bb5b59c4c14",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "saveslot2-0-product",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: {
+            adapters: [
+              {
+                host: "antigravity",
+                accounts: "single",
+                instances: "per_batch",
+                permission_modes: [],
+                transcript: true,
+              },
+            ],
+          },
+        };
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawer.openSeatDrawer("pm");
+        const followFrames = () => frames.filter((f) => f["follow"] === "seat.transcript.follow");
+        assert.equal(followFrames().length, 1);
+
+        drawer.transcriptEnded({
+          error: {
+            code: "not_available",
+            reason: "not_served",
+            message: "wording independent of the page",
+          },
+        });
+
+        // 1. Does NOT collapse/poison `antigravity` as a no-transcript host
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        assert.equal(dom.el("drawer-tabs").hidden, false);
+
+        // 2. Renders calm honest notice by structured `reason`, hides broken banner, and schedules ZERO retries
+        const readNotice = () =>
+          dom
+            .findAll(dom.el("drawer-tx-notice"), () => true)
+            .map((n) => n.textContent)
+            .join("");
+        assert.equal(dom.el("drawer-tx-broken").hidden, true);
+        assert.equal(dom.el("drawer-tx-notice").hidden, false);
+        assert.match(readNotice(), /not tracked by its host adapter/i);
+        assert.doesNotMatch(readNotice(), /Trying again/i);
+
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "must never spin in a retry loop while untracked");
+
+        // `offline` and `no_session` reasons render their distinct messages without poisoning the host or retrying
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "offline", message: "offline" },
+        });
+        assert.match(readNotice(), /not online right now/i);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "no_session", message: "none" },
+        });
+        assert.match(readNotice(), /no session ID on record/i);
+
+        // Unknown or missing `reason` (even with English wording): says the conversation cannot be read here, and does NOT retry
+        for (const err of [
+          { code: "not_available", reason: "future_reason", message: "any text" },
+          {
+            code: "not_available",
+            message: "the antigravity adapter does not read its sessions' records",
+          },
+        ]) {
+          drawer.transcriptEnded({ error: err });
+          assert.equal(readNotice(), "This conversation cannot be read here.");
+          assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        }
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "unknown not_available reason must never retry");
+
+        // Back to `not_served`: once the session becomes tracked (`state` -> `idle`), it follows once automatically
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_served", message: "unserved" },
+        });
+        objects.set("pm", {
+          ...objects.get("pm"),
+          state: "idle",
+        });
+        drawer.renderSeatDrawer();
+        assert.equal(
+          followFrames().length,
+          2,
+          "follows automatically once adapter serves the session",
+        );
+
+        // 4. Another Antigravity seat still opens `seat.transcript.follow` normally, and `not_declared` collapses by reason
+        drawer.openSeatDrawer("arch");
+        assert.equal(followFrames().length, 3);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_declared", message: "any wording" },
+        });
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        drawer.closeDrawer();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
       } finally {
         dom.restore();
       }
@@ -22651,6 +23544,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+  });
+
+  describe("default All lines landing view", () => {
+    it("serves #constellation-view visible and #territory-viewport hidden by default in index HTML", () => {
+      const assets = uiAssets();
+      const html = Buffer.from(assets.get("")?.body ?? "").toString("utf8");
+      assert.match(html, /<div id="constellation-view" class="constellation-view">/);
+      assert.match(html, /<div id="territory-viewport" class="territory-viewport"[^>]*\bhidden>/);
     });
   });
 });

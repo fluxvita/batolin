@@ -401,7 +401,11 @@ export async function computer(
         emit: (r: unknown) => results.push(r),
         readStdin: async () => "",
       } as unknown as CommandContext;
-      const command = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+      const command = deviceApproveCommand({
+        ask: async () => true,
+        whose: async () => "mine",
+        passphrase: async () => PASS,
+      });
       await command.run(ctx, { values: {} as never, positionals: [userCode] });
       return results[0] as Record<string, unknown>;
     },

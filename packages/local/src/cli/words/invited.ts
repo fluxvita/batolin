@@ -21,8 +21,6 @@ export const en = {
     "not accepted: the rules of {line} changed since {who} invited you, and what they chose does not fit them any more. Ask them to invite you again",
   gone: "not accepted: that invitation to {line} is not there any more. batolin invite ls shows what there is",
   joined: "you take part in the line {line}, with this computer.",
-  takes_part:
-    "you take part in {line}, with this computer. A session joins it with a name that begins with {prefix}: batolin join {line}:{prefix}<name>",
   to_start: "For batolin to start one itself: btl seat add {line}:{prefix}<name>",
   not_here:
     "you take part in the line {line}, but this computer does not yet: it has a line {line} of its own. To have it take part, with the seats on it: batolin device lines add {line}. {user} then sees them, by name and state. What is on it: batolin line show {line}",
@@ -59,10 +57,6 @@ export const zh: Chinese<typeof en> = {
   ],
   gone: ["029216b9", "没有接受：line {line} 的那份邀请已经不在了。有哪些，用 batolin invite ls 看"],
   joined: ["5d875823", "你参加了 line {line}，这台电脑也参加了。"],
-  takes_part: [
-    "b9e88283",
-    "你参加了 line {line}，这台电脑也参加了。会话加入时，名字要以 {prefix} 开头：batolin join {line}:{prefix}<name>",
-  ],
   to_start: ["8a416415", "要让 batolin 自己启动一个会话：btl seat add {line}:{prefix}<name>"],
   not_here: [
     "9c5a4737",

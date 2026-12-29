@@ -187,7 +187,8 @@ export class Cleanup {
   }): ExpiredStage {
     if (d.stage !== "queued") return d.stage as ExpiredStage;
     const caps = this.o.store.identities.seat(d.line, d.seat)?.instance?.capabilities;
-    return waitingMode(caps, d.ceiling) === "hold" ? "hold" : "queued";
+    const begun = this.o.store.begun.has(d.line, d.seat);
+    return waitingMode(caps, d.ceiling, begun) === "hold" ? "hold" : "queued";
   }
 
   /** Removes finished messages past history_messages per subject or history_days. */
