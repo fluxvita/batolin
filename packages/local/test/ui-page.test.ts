@@ -22451,4 +22451,79 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
   });
+
+  describe("blueprint edit mode and direct communication rule mutation", () => {
+    it("toggles same-owner publish.deny and cross-user open[] cleanly and validates against protocol rules", async () => {
+      const { validateRules } = await import("@fluxvita/batolin-protocol/rules.ts");
+      const { evaluatePermissions, mutateRulesCommunication } = await import(
+        "../src/ui/page/threads.js"
+      );
+
+      // 1. Same-owner block writes seats[].publish.deny without synthesizing allow (preserves person.*)
+      const blocked = mutateRulesCommunication("", {
+        fromSeats: ["dev-ui"],
+        toSeats: ["pm"],
+        action: "block",
+      });
+      assert.equal(blocked.changed, true);
+      const v1 = validateRules(blocked.text, "demo", "rules.json");
+      assert.deepEqual(
+        v1.problems.filter((p) => p.severity === "error"),
+        [],
+      );
+      const states = new Map([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        ["pm", { seat: "pm", instance: "2", state: "idle" }],
+      ]);
+      const matBlocked = evaluatePermissions(JSON.parse(blocked.text), states, "me", "dev-ui");
+      assert.equal(matBlocked.outgoing.get("pm")?.effect, "deny");
+
+      // 2. Restore removes the deny and returns to default mesh allow
+      const restored = mutateRulesCommunication(blocked.text, {
+        fromSeats: ["dev-ui"],
+        toSeats: ["pm"],
+        action: "restore",
+      });
+      assert.equal(restored.changed, true);
+      const v2 = validateRules(restored.text, "demo", "rules.json");
+      assert.deepEqual(
+        v2.problems.filter((p) => p.severity === "error"),
+        [],
+      );
+      const matRestored = evaluatePermissions(JSON.parse(restored.text), states, "me", "dev-ui");
+      assert.equal(matRestored.outgoing.get("pm")?.effect, "allow");
+
+      // 3. Cross-user bidirectional open[] restore and block validate cleanly
+      const owners = new Map<string, string | null>([
+        ["dev-api", null],
+        ["jasper-desk", "lan:jasper"],
+      ]);
+      const opened = mutateRulesCommunication("", {
+        fromSeats: ["dev-api"],
+        toSeats: ["jasper-desk"],
+        action: "restore",
+        bidirectional: true,
+        seatOwners: owners,
+      });
+      assert.equal(opened.changed, true);
+      const v3 = validateRules(opened.text, "demo", "rules.json");
+      assert.deepEqual(
+        v3.problems.filter((p) => p.severity === "error"),
+        [],
+      );
+      const closed = mutateRulesCommunication(opened.text, {
+        fromSeats: ["dev-api"],
+        toSeats: ["jasper-desk"],
+        action: "block",
+        bidirectional: true,
+        seatOwners: owners,
+      });
+      assert.equal(closed.changed, true);
+      const v4 = validateRules(closed.text, "demo", "rules.json");
+      assert.deepEqual(
+        v4.problems.filter((p) => p.severity === "error"),
+        [],
+      );
+    });
+  });
 });

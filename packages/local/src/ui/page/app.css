@@ -3822,6 +3822,188 @@ button.skydive-pill:not(:disabled):active {
   font-weight: 700;
   box-shadow: none;
 }
+.lens-switch.is-single-edit {
+  gap: 2px;
+  padding: 2px;
+}
+.lens-btn.is-edit-toggle.is-on {
+  background: linear-gradient(120deg, #f6c74e 0%, #e5a119 100%);
+  color: #111318;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 2px 6px rgba(229, 161, 25, 0.34);
+}
+.lens-btn.is-edit-sub {
+  color: var(--ink-2);
+}
+.lens-btn.is-edit-sub.is-active,
+.lens-btn.is-edit-sub:hover {
+  background: rgba(17, 19, 24, 0.08);
+  color: var(--ink);
+}
+.rules-widen-confirm {
+  position: fixed;
+  top: 96px;
+  right: 16px;
+  z-index: 70;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow:
+    var(--el-3),
+    0 0 0 1px rgba(229, 161, 25, 0.34);
+  font-size: 12px;
+  color: var(--ink);
+}
+.rules-widen-confirm[hidden] {
+  display: none;
+}
+.rwc-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t-perm-edge {
+  pointer-events: stroke;
+}
+.t-perm-edge.is-isolated {
+  stroke: rgba(148, 163, 184, 0.55);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+  fill: none;
+}
+.t-perm-badge.is-isolated rect {
+  fill: rgba(255, 255, 255, 0.94);
+  stroke: rgba(148, 163, 184, 0.6);
+  stroke-width: 1.2;
+}
+.t-perm-badge.is-editable {
+  cursor: pointer;
+  pointer-events: all;
+}
+.t-perm-badge.is-editable rect {
+  transition:
+    fill 0.14s var(--ease),
+    stroke 0.14s var(--ease);
+}
+.t-encl-group.perm-actor .t-encl,
+.t-pool.perm-actor rect {
+  stroke: #e5a119;
+  stroke-width: 2;
+}
+.t-perm-badge.is-editable:hover rect {
+  filter: brightness(0.95);
+}
+.t-perm-badge.is-isolated .t-perm-ic {
+  stroke: #64748b;
+  color: #64748b;
+}
+.t-perm-badge.is-deny .t-perm-ic {
+  stroke: #dc2626;
+  color: #dc2626;
+}
+.t-perm-badge.is-turn .t-perm-ic,
+.t-perm-badge.is-now .t-perm-ic,
+.t-perm-badge.is-passive .t-perm-ic {
+  stroke: #0284c7;
+  color: #0284c7;
+}
+.t-seat-rule-btn {
+  cursor: pointer;
+}
+.t-seat-rule-btn .t-rule-btn-bg {
+  fill: #ffffff;
+  stroke: rgba(17, 19, 24, 0.16);
+  stroke-width: 1.2;
+  transition:
+    fill 0.14s var(--ease),
+    stroke 0.14s var(--ease);
+}
+.t-seat-rule-btn.is-blocked .t-rule-btn-bg {
+  fill: #fff1f2;
+  stroke: rgba(225, 29, 72, 0.55);
+}
+.t-seat-rule-btn.is-allowed:hover .t-rule-btn-bg {
+  fill: #fff1f2;
+  stroke: #e11d48;
+}
+.t-seat-rule-btn.is-blocked:hover .t-rule-btn-bg {
+  fill: #ecfdf5;
+  stroke: #059669;
+}
+.t-seat-rule-btn .t-rule-btn-ic {
+  stroke: #475569;
+  color: #475569;
+  pointer-events: none;
+}
+.t-seat-rule-btn.is-blocked .t-rule-btn-ic,
+.t-seat-rule-btn.is-allowed:hover .t-rule-btn-ic {
+  stroke: #e11d48;
+  color: #e11d48;
+}
+.t-seat-rule-btn.is-blocked:hover .t-rule-btn-ic {
+  stroke: #059669;
+  color: #059669;
+}
+
+/* Soft light-blueprint wash + fine architectural drafting grid with smooth fade */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: linear-gradient(155deg, rgba(224, 240, 255, 0.72) 0%, rgba(212, 232, 253, 0.68) 100%);
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-canvas-lens="perm"] body::before {
+  opacity: 1;
+}
+#canvas-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transform: scale(1.012);
+  background-color: rgba(219, 237, 254, 0.42);
+  background-image:
+    radial-gradient(
+      60% 56% at 50% 42%,
+      rgba(239, 246, 255, 0.48) 0%,
+      rgba(191, 219, 254, 0.32) 100%
+    ),
+    linear-gradient(to right, rgba(37, 99, 235, 0.075) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.075) 1px, transparent 1px),
+    linear-gradient(to right, rgba(37, 99, 235, 0.15) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.15) 1px, transparent 1px);
+  background-size:
+    100% 100%,
+    22px 22px,
+    22px 22px,
+    110px 110px,
+    110px 110px;
+  transition:
+    opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#canvas-ambient {
+  transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-canvas-lens="perm"] #canvas-stage::before {
+  opacity: 1;
+  transform: scale(1);
+}
+html[data-canvas-lens="perm"] #canvas-ambient {
+  opacity: 0.25;
+}
 
 .perm-inspector {
   flex: 0 0 auto;
@@ -4003,6 +4185,18 @@ button.skydive-pill:not(:disabled):active {
   stroke: var(--gold);
   stroke-width: 1.5;
   stroke-dasharray: 2 3;
+}
+html[data-canvas-lens="perm"] .t-perm-edge.is-turn,
+html[data-canvas-lens="perm"] .t-perm-edge.is-now {
+  stroke: #0284c7;
+  stroke-width: 2;
+}
+html[data-canvas-lens="perm"] .t-perm-edge.is-deny {
+  stroke: #e11d48;
+  stroke-width: 2;
+}
+html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
+  stroke: rgba(100, 116, 139, 0.45);
 }
 
 .t-perm-badge rect {

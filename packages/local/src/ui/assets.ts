@@ -134,11 +134,12 @@ const SHELL = `<!doctype html>
 <div id="perm-inspector" class="perm-inspector" hidden></div>
 </div>
 <div class="canvas-float-tr">
-<div id="lens-switch" class="lens-switch" role="tablist" aria-label="Canvas lens switch">
-<span id="lens-slider" class="seg-slider" aria-hidden="true"></span>
-<button type="button" id="lens-flow-btn" class="lens-btn is-on" title="State and flow lens" aria-label="State"><span class="btn-ic" data-icon="pulse"></span></button>
-<button type="button" id="lens-perm-btn" class="lens-btn" title="Permission rules lens (P)" aria-label="Permissions"><span class="btn-ic" data-icon="shield"></span></button>
+<div id="lens-switch" class="lens-switch is-single-edit" role="group" aria-label="Edit communication rules">
+<button type="button" id="lens-perm-btn" class="lens-btn is-edit-toggle" title="Edit communication rules (P)" aria-label="Edit communication rules" aria-pressed="false"><span class="btn-ic" data-icon="tool"></span></button>
+<button type="button" id="rules-dir-btn" class="lens-btn is-edit-sub" title="One-way (click to switch to mutual)" aria-label="Toggle one-way or mutual" hidden><span class="btn-ic" data-icon="arrow-right"></span></button>
+<button type="button" id="rules-undo-btn" class="lens-btn is-edit-sub" title="Undo last rule change" aria-label="Undo rule change" hidden><span class="btn-ic" data-icon="restore"></span></button>
 </div>
+<div id="rules-widen-confirm" class="rules-widen-confirm" role="alertdialog" aria-label="Confirm permission widening" hidden></div>
 <div class="canvas-meta" id="canvas-meta"></div>
 <div class="canvas-controls">
 <button type="button" id="ctrl-rules" class="ctrl-btn is-on" title="Show / hide rule edges (L)"><span class="btn-ic" data-icon="layers"></span></button>

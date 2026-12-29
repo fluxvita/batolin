@@ -119,6 +119,9 @@ const TOOLTIP_STATE = new WeakMap();
  *   localAccounts?: readonly Record<string, unknown>[],
  *   lens: "flow" | "perm",
  *   permActor: string,
+ *   permActorMembers?: readonly string[],
+ *   permBidirectional?: boolean,
+ *   permReadOnly?: boolean,
  *   permAnimateDraw?: boolean,
  *   permDryTarget?: string,
  *   permDryVerdict?: "allow" | "warn" | "deny" | null,
@@ -146,6 +149,8 @@ const TOOLTIP_STATE = new WeakMap();
  *   onAddAgent?: (opts: { device?: string | null, remote?: boolean }) => void,
  *   onImportSeats?: () => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
+ *   onSelectPermGroup?: (groupKey: string, members: string[]) => void,
+ *   onToggleRuleEdge?: (fromSeats: string[], toSeats: string[], action: "block" | "restore") => void,
  *   onInspectAirlock: (gate: { fromUser: string, toUser: string, maxDeliver: string, seats: string[] }) => void,
  *   onToggleNodeSelect: (key: string) => void,
  *   onPortConnect: (fromSeat: string, toSeat: string) => void,
@@ -270,6 +275,9 @@ export function renderTerritoryCanvas(ctx) {
       c.localDevice,
       c.lens,
       c.permActor,
+      (c.permActorMembers ?? []).join(","),
+      c.permBidirectional ? 1 : 0,
+      c.permReadOnly ? 1 : 0,
       c.permAnimateDraw ? 1 : 0,
       c.permDryTarget ?? "",
       c.permDryVerdict ?? "",
@@ -1263,7 +1271,11 @@ export function renderTerritoryCanvas(ctx) {
 
     // 3. Hardware Enclosures (Draggable translucent hardware bays)
     for (const enc of lay.enclosures) {
-      const eg = svgEl(doc, "g", { class: "t-encl-group", "data-encl": enc.name });
+      const isEncActor = isPerm && ctx.permActor === enc.key;
+      const eg = svgEl(doc, "g", {
+        class: `t-encl-group${isEncActor ? " perm-actor" : ""}`,
+        "data-encl": enc.name,
+      });
       const cls = `t-encl${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`;
       const rectEl = svgEl(doc, "rect", {
         x: enc.x,
@@ -1393,7 +1405,14 @@ export function renderTerritoryCanvas(ctx) {
         offsetKey: enc.key,
         multiSelectable: false,
         leadBox: enc,
-        onClick: () => {},
+        onClick: () => {
+          if (!isPerm) return;
+          const members = [
+            ...enc.seats.map((s) => s.name),
+            ...enc.pools.flatMap((pl) => pl.seats.map((s) => String(s["seat"]))),
+          ];
+          if (members.length > 0) live().onSelectPermGroup?.(enc.key, members);
+        },
       });
       enclGroupRefs.set(enc.key, {
         el: eg,
@@ -1491,18 +1510,77 @@ export function renderTerritoryCanvas(ctx) {
     }
     svg.append(rulesLayer);
 
-    // 5. Flow Layer (Flow mode) OR Permission Governance X-Ray Layer (Permission Lens!)
+    // 5. Flow Layer (Flow mode) OR Direct Canvas Communication Edit Layer (Blueprint Edit Mode)
     const flowLayer = svgEl(doc, "g", { class: "t-layer-flow" });
     const pillLayer = svgEl(doc, "g", { class: "t-layer-pills" });
 
-    if (isPerm && permMatrix !== null) {
-      const fromBox = lay.anchors.get(ctx.permActor);
+    const editActorSeats =
+      isPerm && Array.isArray(ctx.permActorMembers) && ctx.permActorMembers.length > 0
+        ? [...ctx.permActorMembers]
+        : isPerm && ctx.permActor !== "__person__" && ctx.objects.has(ctx.permActor)
+          ? [ctx.permActor]
+          : [];
+    const canEditRules =
+      isPerm &&
+      !ctx.permReadOnly &&
+      editActorSeats.length > 0 &&
+      typeof ctx.onToggleRuleEdge === "function";
+
+    const editRelForTarget = (/** @type {string} */ toName) => {
+      if (
+        editActorSeats.length === 1 &&
+        permMatrix !== null &&
+        ctx.permActor === editActorSeats[0]
+      ) {
+        return permMatrix.outgoing.get(toName) ?? null;
+      }
+      if (editActorSeats.length === 0) return null;
+      let anyAllow = false;
+      let anyDeny = false;
+      let anyIso = false;
+      let ruleSource = "";
+      for (const src of editActorSeats) {
+        const m = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, src);
+        const r = m.outgoing.get(toName);
+        if (!r) continue;
+        ruleSource = r.ruleSource;
+        if (r.effect === "allow") anyAllow = true;
+        else if (r.effect === "deny") anyDeny = true;
+        else anyIso = true;
+      }
+      return {
+        target: toName,
+        effect: anyAllow ? "allow" : anyDeny ? "deny" : anyIso ? "isolated" : "isolated",
+        maxDeliver: anyAllow ? "turn" : null,
+        canManage: false,
+        boundary: "same_user",
+        ruleSource: ruleSource || "group rule",
+        bypassWarning: false,
+      };
+    };
+
+    if (isPerm && (permMatrix !== null || editActorSeats.length > 0)) {
+      const fromBox =
+        lay.anchors.get(ctx.permActor) ??
+        lay.enclosures.find((e) => e.key === ctx.permActor) ??
+        lay.pools.find((p) => `pool:${p.key}` === ctx.permActor);
       if (fromBox !== undefined) {
         const fcx = fromBox.x + fromBox.w / 2;
         const fcy = fromBox.y + fromBox.h / 2;
+        const targetNames = [...ctx.objects.values()]
+          .filter((o) => "instance" in o)
+          .map((o) => String(o["seat"]))
+          .filter((nm) => !editActorSeats.includes(nm) && nm !== ctx.permActor)
+          .sort((a, b) => a.localeCompare(b));
         let idx = 0;
-        for (const [toName, rel] of permMatrix.outgoing) {
-          if (rel.effect === "isolated") continue;
+        for (const toName of targetNames) {
+          const rel =
+            editActorSeats.length > 0
+              ? editRelForTarget(toName)
+              : (permMatrix?.outgoing.get(toName) ?? null);
+          if (rel === null) continue;
+          const isBlocked = rel.effect === "deny" || rel.effect === "isolated";
+          if (!canEditRules && rel.effect === "isolated") continue;
           const toBox = lay.anchors.get(toName);
           if (toBox === undefined || toBox === fromBox) continue;
           const tcx = toBox.x + toBox.w / 2;
@@ -1510,13 +1588,12 @@ export function renderTerritoryCanvas(ctx) {
           const dx = tcx - fcx;
           const dy = tcy - fcy;
 
-          // Route cleanly from perimeter anchor points with gentle alternating curvature
           const horiz = Math.abs(dx) >= Math.abs(dy);
           const sx = horiz ? (dx >= 0 ? fromBox.x + fromBox.w : fromBox.x) : fcx;
           const sy = horiz ? fcy : dy >= 0 ? fromBox.y + fromBox.h : fromBox.y;
           const ex = horiz ? (dx >= 0 ? toBox.x : toBox.x + toBox.w) : tcx;
           const ey = horiz ? tcy : dy >= 0 ? toBox.y : toBox.y + toBox.h;
-          const bend = (idx++ % 2 === 0 ? -1 : 1) * 22;
+          const bend = (idx++ % 2 === 0 ? -1 : 1) * 24;
           const cx = Math.round((sx + ex) / 2 + (horiz ? 0 : bend));
           const cy = Math.round((sy + ey) / 2 + (horiz ? bend : 0));
           const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${cx} ${cy} ${Math.round(ex)} ${Math.round(ey)}`;
@@ -1524,30 +1601,22 @@ export function renderTerritoryCanvas(ctx) {
           const tierCls =
             rel.effect === "deny"
               ? "is-deny"
-              : rel.maxDeliver === "passive"
-                ? "is-passive"
-                : rel.maxDeliver === "turn"
-                  ? "is-turn"
-                  : "is-now";
+              : rel.effect === "isolated"
+                ? "is-isolated"
+                : rel.maxDeliver === "passive"
+                  ? "is-passive"
+                  : rel.maxDeliver === "turn"
+                    ? "is-turn"
+                    : "is-now";
           const marker =
-            rel.effect === "deny"
+            rel.effect === "deny" || rel.effect === "isolated"
               ? "url(#arr-bad)"
               : rel.maxDeliver === "passive"
                 ? "url(#arr-gold)"
                 : rel.maxDeliver === "turn"
                   ? "url(#arr-ok)"
                   : "url(#arr-blue)";
-          const isDryProbe =
-            ctx.permDryTarget !== undefined &&
-            ctx.permDryTarget === toName &&
-            ctx.permDryVerdict !== undefined &&
-            ctx.permDryVerdict !== null;
-          const edgeCls = [
-            "t-perm-edge",
-            tierCls,
-            ctx.permAnimateDraw ? "is-drawing" : "",
-            isDryProbe ? `is-dry-probe probe-${ctx.permDryVerdict}` : "",
-          ]
+          const edgeCls = ["t-perm-edge", tierCls, ctx.permAnimateDraw ? "is-drawing" : ""]
             .filter(Boolean)
             .join(" ");
           const edgeEl = svgEl(doc, "path", {
@@ -1558,38 +1627,68 @@ export function renderTerritoryCanvas(ctx) {
             "marker-end": marker,
           });
           if (ctx.permAnimateDraw) {
-            edgeEl.style.setProperty("--stagger", `${(idx - 1) * 24}ms`);
+            edgeEl.style.setProperty("--stagger", `${(idx - 1) * 20}ms`);
           }
           flowLayer.append(edgeEl);
 
-          // Crisp governance tier badge staggered cleanly along the channel so sibling labels never stack!
-          const tPos = horiz ? 0.44 + ((idx - 1) % 3) * 0.13 : 0.48;
+          const tPos = horiz ? 0.44 + ((idx - 1) % 3) * 0.12 : 0.5;
           const invT = 1 - tPos;
           const mx = Math.round(invT * invT * sx + 2 * invT * tPos * cx + tPos * tPos * ex);
           const my = Math.round(invT * invT * sy + 2 * invT * tPos * cy + tPos * tPos * ey);
-          const label =
-            rel.effect === "deny"
-              ? "✕ DENY"
-              : rel.canManage
-                ? `${rel.maxDeliver ?? "allow"} · ⚡`
-                : (rel.maxDeliver ?? "allow");
-          const bw = Math.max(38, label.length * 6.4 + 12);
+          const bw = 24;
+          const bh = 22;
           const bg = svgEl(doc, "g", {
-            class: `t-perm-badge ${tierCls}${ctx.permAnimateDraw ? " is-drawing" : ""}`,
+            class: `t-perm-badge ${tierCls} is-editable${ctx.permAnimateDraw ? " is-drawing" : ""}`,
+            "data-rule-toggle-to": toName,
           });
           if (ctx.permAnimateDraw) {
-            bg.style.setProperty("--stagger", `${(idx - 1) * 24 + 90}ms`);
+            bg.style.setProperty("--stagger", `${(idx - 1) * 20 + 60}ms`);
           }
           bg.append(
-            svgEl(doc, "rect", { x: mx - bw / 2, y: my - 9, width: bw, height: 18, rx: 9 }),
+            svgEl(doc, "circle", { cx: mx, cy: my, r: 16, fill: "transparent" }),
+            svgEl(doc, "rect", {
+              x: mx - bw / 2,
+              y: my - bh / 2,
+              width: bw,
+              height: bh,
+              rx: 11,
+            }),
           );
-          const bt = svgEl(doc, "text", { x: mx, y: my + 3, "text-anchor": "middle" });
-          bt.textContent = label;
-          bg.append(bt);
-          const permTipHead = `${ctx.permActor === "__person__" ? "you" : `@${ctx.permActor}`} → @${toName}`;
-          bg.addEventListener("mouseenter", (e) => showTip(e, permTipHead, rel.ruleSource));
-          bg.addEventListener("mousemove", (e) => showTip(e, permTipHead, rel.ruleSource));
+          const icName = isBlocked ? "ban" : ctx.permBidirectional ? "arrows-lr" : "arrow-right";
+          appendSvgIcon(doc, bg, icName, mx - 6, my - 6, 12, "t-perm-ic");
+
+          const actorLbl =
+            editActorSeats.length > 1
+              ? `${editActorSeats.length} seats`
+              : ctx.permActor === "__person__"
+                ? "you"
+                : `@${ctx.permActor}`;
+          const dirSym = ctx.permBidirectional ? "⇄" : "→";
+          const permTipHead = `${actorLbl} ${dirSym} @${toName}`;
+          const permTipSub = ctx.permReadOnly
+            ? "Read-only collaborator view · only the line owner can edit rules"
+            : isBlocked
+              ? "Blocked · click to restore"
+              : "Allowed · click to block";
+          bg.addEventListener("mouseenter", (e) => showTip(e, permTipHead, permTipSub));
+          bg.addEventListener("mousemove", (e) => showTip(e, permTipHead, permTipSub));
           bg.addEventListener("mouseleave", hideTip);
+          if (editActorSeats.length > 0 && typeof ctx.onToggleRuleEdge === "function") {
+            const onToggle = (/** @type {Event} */ ev) => {
+              ev.stopPropagation();
+              hideTip();
+              live().onToggleRuleEdge?.(
+                [...editActorSeats],
+                [toName],
+                isBlocked ? "restore" : "block",
+              );
+            };
+            bg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+            bg.addEventListener("click", onToggle);
+            edgeEl.style.cursor = "pointer";
+            edgeEl.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+            edgeEl.addEventListener("click", onToggle);
+          }
           pillLayer.append(bg);
           permEdgeRefs.push({
             toName,
@@ -1808,8 +1907,9 @@ export function renderTerritoryCanvas(ctx) {
       const isDim = isPerm ? false : hiSeats !== null && !anyHi;
       const poolKey = `pool:${p.key}`;
       const isMulti = ctx.selectedNodes.has(poolKey);
+      const isPoolActor = isPerm && ctx.permActor === poolKey;
       const pg = svgEl(doc, "g", {
-        class: `t-pool${isDim ? " is-dim" : ""}${isMulti ? " is-multi-sel" : ""}`,
+        class: `t-pool${isDim ? " is-dim" : ""}${isMulti ? " is-multi-sel" : ""}${isPoolActor ? " perm-actor" : ""}`,
         "data-pool-key": p.key,
         "data-drag-key": poolKey,
       });
@@ -1867,6 +1967,11 @@ export function renderTerritoryCanvas(ctx) {
         leadBox: p,
         onClick: (upEv) => {
           hideTip();
+          if (isPerm) {
+            const members = p.seats.map((s) => String(s["seat"]));
+            if (members.length > 0) live().onSelectPermGroup?.(poolKey, members);
+            return;
+          }
           if (upEv.shiftKey) live().onToggleNodeSelect(poolKey);
           else live().onTogglePool(p.key);
         },
@@ -2718,6 +2823,56 @@ export function renderTerritoryCanvas(ctx) {
           else live().onSelectSeat(n.name);
         },
       });
+
+      // Direct 1-click icon toggle on peer seat corner in Blueprint Edit Mode
+      if (canEditRules && !editActorSeats.includes(n.name)) {
+        const peerRel = editRelForTarget(n.name);
+        const peerBlocked =
+          peerRel === null || peerRel.effect === "deny" || peerRel.effect === "isolated";
+        const rbx = n.x + n.w - 4;
+        const rby = n.y + 4;
+        const rbg = svgEl(doc, "g", {
+          class: `t-seat-rule-btn ${peerBlocked ? "is-blocked" : "is-allowed"}`,
+          "data-seat-rule-toggle": n.name,
+        });
+        rbg.append(svgEl(doc, "circle", { cx: rbx, cy: rby, r: 9, class: "t-rule-btn-bg" }));
+        appendSvgIcon(
+          doc,
+          rbg,
+          peerBlocked ? "restore" : "ban",
+          rbx - 5.5,
+          rby - 5.5,
+          11,
+          "t-rule-btn-ic",
+        );
+        const dirSym = ctx.permBidirectional ? "⇄" : "→";
+        const rTipHead = peerBlocked
+          ? `Restore ${dirSym} @${n.name}`
+          : `Block ${dirSym} @${n.name}`;
+        const rTipSub = peerBlocked
+          ? "Click to confirm restoring communication"
+          : "Click to block immediately (auto-saved)";
+        rbg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        rbg.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          hideTip();
+          live().onToggleRuleEdge?.(
+            [...editActorSeats],
+            [n.name],
+            peerBlocked ? "restore" : "block",
+          );
+        });
+        rbg.addEventListener("mouseenter", (ev) => {
+          ev.stopPropagation();
+          showTip(ev, rTipHead, rTipSub);
+        });
+        rbg.addEventListener("mousemove", (ev) => {
+          ev.stopPropagation();
+          showTip(ev, rTipHead, rTipSub);
+        });
+        rbg.addEventListener("mouseleave", hideTip);
+        ng.append(rbg);
+      }
 
       let nodeTipHead = "";
       let nodeTipSub = "";
