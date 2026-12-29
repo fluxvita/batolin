@@ -2074,6 +2074,8 @@ export function matchesRuleNameList(rawMatch, name) {
     if (typeof item === "string") {
       if (item === name) return true;
     } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      const exact = /** @type {{ exact?: unknown }} */ (item).exact;
+      if (typeof exact === "string" && exact === name) return true;
       const prefix = /** @type {{ prefix?: unknown }} */ (item).prefix;
       if (typeof prefix === "string" && prefix !== "" && name.startsWith(prefix)) return true;
     }
@@ -2111,7 +2113,7 @@ function formatRuleNameList(rawMatch) {
  * @returns {string}
  */
 export function resolveSeatUser(seatObj, me, localDevice = null) {
-  if (seatObj === null || seatObj === undefined) return me;
+  if (seatObj === null || seatObj === undefined) return `\0unknown`;
   const u = seatObj["user"];
   if (typeof u === "string" && u !== "") return u;
   if (isSeatOnThisComputer(seatObj, localDevice)) return me;
@@ -2690,6 +2692,28 @@ function deliverRank(d) {
  *   isolatedCount: number,
  *   manageCount: number,
  * }} PermissionMatrix
+ */
+
+/**
+ * Matches a seat name against a Batolin `NameEntry` (`string`, `{ exact }`, `{ prefix }`, or wildcard).
+ * @param {unknown} entry
+ * @param {string} seatName
+ */
+export function matchesRulesNameEntry(entry, seatName) {
+  if (typeof entry === "string") {
+    if (entry === "*") return true;
+    if (entry.endsWith("*")) return seatName.startsWith(entry.slice(0, -1));
+    return entry === seatName;
+  }
+  if (entry !== null && typeof entry === "object") {
+    const o = /** @type {{ exact?: unknown, prefix?: unknown }} */ (entry);
+    if (typeof o.exact === "string") return o.exact === seatName;
+    if (typeof o.prefix === "string") return seatName.startsWith(o.prefix);
+  }
+  return false;
+}
+
+/**
  * @param {Record<string, unknown> | null} rules
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
@@ -2843,7 +2867,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
     const boundary = fromUser === toUser ? "same_user" : "cross_user";
     const canManage = checksManage(from, to);
 
-    // 1. Explicit deny always wins
+    // 1. Explicit deny always wins (§4.15 `seats[].publish` / `grants[].publish` + legacy `deny`/`grants`)
     if (from !== "__person__") {
       for (const d of rawDenies) {
         if (d["from"] === from && typeof d["to"] === "string" && matchSeatPattern(d["to"], to)) {
@@ -3075,7 +3099,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
 
     // 6. §4.15 default same-user publish allow (`seat.*` permitted when not restricted by `star` or `publish`)
     const pubCheck = checkSenderPublishRules(from, fromUser, to);
-    const maxDeliv = applyRecipientCaps(to, toUser, "now");
+    const maxDeliv = applyRecipientCaps(to, toUser, "turn");
     return {
       target: to,
       effect: "allow",

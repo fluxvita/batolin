@@ -121,6 +121,20 @@ function opened(jws: string, jwk: Record<string, unknown>) {
   return { header: json(h), payload: json(p) };
 }
 
+describe("cloud.control: line.leave (0063)", () => {
+  // Fails if a session can have its user leave a line, all their computers with it: the command
+  // refuses it too, but a session need not go by the command.
+  it("a session: refused here, the hub not asked", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    r.replies.push({});
+    const frame = { operation: "line.leave", params: { line: "ops" } };
+    await assert.rejects(r.call("cloud.control", frame, SEAT), refusedWith("not_allowed"));
+    assert.deepEqual(r.sent, []);
+    await r.call("cloud.control", frame);
+    assert.deepEqual(r.sent, [{ op: "line.leave", params: { line: "ops" } }]);
+  });
+});
+
 describe("cloud.propose", () => {
   // Fails if the submission is not signed with the device key as 5.10 says (typ, the public
   // key in the header, ES256), its payload is not {kind, params, aud, iat, exp, jti} with aud

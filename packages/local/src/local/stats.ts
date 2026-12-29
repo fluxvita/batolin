@@ -43,6 +43,34 @@ export interface SeatStats {
   unclear: number;
   /** From the hand-over to the seat's first answer: the work, not the delivery. */
   answered: Times;
+  /** With steps: its counts in each, as `buckets` has them; and what it was over the whole span. */
+  received_by?: (number | null)[];
+  sent_by?: (number | null)[];
+  spent?: Spent;
+}
+
+/** What a seat was, for how long, in ms: together the whole span. */
+export interface Spent {
+  /** In a turn; also where its host cannot tell work from waiting for a person. */
+  turn_ms: number;
+  blocked_ms: number;
+  idle_ms: number;
+  /** No session. */
+  closed_ms: number;
+  /** batolin was not there (4.14 `away`). */
+  off_ms: number;
+  unknown_ms: number;
+}
+
+/** One step of the span. Null is not known, and not none. */
+export interface Bucket {
+  at: string;
+  received: number | null;
+  sent: number | null;
+  not_delivered: number | null;
+  free: Times;
+  turn: Times;
+  off_ms: number | null;
 }
 
 /** Who wrote, or to whom: a seat, or what `kind` says. */
@@ -63,7 +91,16 @@ export interface Stats {
   pairs_more: number;
   /** `dropped`: a person took it out of the queue; not one of `expired`. */
   not_delivered: Record<"rejected" | "expired" | "dropped" | "not_sent" | "failed", number>;
+  /** Some of the messages are no longer kept: there were more answers than `answered` counts. */
+  answered_partial?: true;
+  step_ms?: number;
+  buckets?: Bucket[];
 }
+
+/** The steps the span may be cut in, and how many of them at most (4.14). */
+export const STEP_MIN_MS = 60_000;
+export const STEP_MAX_MS = 60 * 60_000;
+export const STEPS_MAX = 200;
 
 export interface StatsOptions {
   store: Store;
@@ -130,12 +167,18 @@ const STATES: Readonly<Record<string, Seen["state"]>> = {
   ...{ working: "turn", blocked: "turn", running: "turn" },
 };
 
-export async function statsOf(o: StatsOptions, line: string, from: number): Promise<Stats> {
+export async function statsOf(
+  o: StatsOptions,
+  line: string,
+  from: number,
+  step?: number,
+): Promise<Stats> {
   const { store } = o;
-  const to = (o.now ?? Date.now)();
+  const to = Math.max(from, (o.now ?? Date.now)());
+  const steps = step === undefined ? null : new Steps(from, to, step);
   const since = new Date(from).toISOString();
-  const log = await store.statsLog(line, since);
   const here = new Set(o.seatNames(line));
+  const log = await store.statsLog(line, since, steps === null ? [] : [...here]);
   const parties = o.parties(line);
   // By who this computer's person is, never by a seat: there may be none here, or one not known yet
   // whose it is. A name that nobody is known to have is another's.
@@ -148,6 +191,8 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
   const failed = new Set<string>();
   const of = (seat: string | null, id: string | null) => `${seat}\u0000${id}`;
   for (const e of log.states) {
+    // A source's, which may have the name of a seat.
+    if (e.reason === "connected" || e.reason === "disconnected") continue;
     const state = e.type === "state" ? (STATES[e.reason ?? ""] ?? "none") : "none";
     const list = seen.get(e.seat) ?? [];
     list.push({ at: Date.parse(e.ts), state, as: e.reason ?? "" });
@@ -159,7 +204,7 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
 
   const seats = new Map<
     string,
-    SeatStats & { ms: Record<"free" | "turn" | "answered", number[]> }
+    SeatStats & { ms: Record<"free" | "turn" | "answered", number[]>; by: Counts }
   >();
   const seatOf = (seat: string) => {
     let s = seats.get(seat);
@@ -169,6 +214,7 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
         ...{ seat, received: 0, sent: 0, free: none, turn: none, answered: none },
         otherwise: { not_open: 0, failed: 0, limited: 0 },
         ...{ urgent: 0, along: 0, unclear: 0, ms: { free: [], turn: [], answered: [] } },
+        by: { received: steps?.zeros() ?? [], sent: steps?.zeros() ?? [] },
       };
       seats.set(seat, s);
     }
@@ -185,6 +231,7 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
     const s = seatOf(h.seat);
     s.received++;
     const handed = Date.parse(h.ts);
+    steps?.count(s.by.received, handed);
     if (h.answered !== null) s.ms.answered.push(Math.max(0, Date.parse(h.answered) - handed));
     if (h.urgent) s.urgent++;
     else if (h.mode === "passive" || h.mode === "hold") s.along++;
@@ -198,7 +245,10 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
       const why = queued === null ? null : waitedFor(seen.get(h.seat) ?? [], queued, handed);
       if (why === null || queued === null) s.unclear++;
       else if (why === "not_open") s.otherwise.not_open++;
-      else s.ms[why].push(Math.max(0, handed - queued));
+      else {
+        s.ms[why].push(Math.max(0, handed - queued));
+        steps?.waited(why, handed, Math.max(0, handed - queued));
+      }
     }
   }
 
@@ -207,7 +257,12 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
     isOthers(name) ? { kind: "others", name: null } : { kind: "seat", name };
   for (const a of log.accepted) {
     if (a.from.kind === "system") continue;
-    if (a.from.kind === "seat" && here.has(a.from.name)) seatOf(a.from.name).sent += a.n;
+    const n = a.at.length;
+    if (a.from.kind === "seat" && here.has(a.from.name)) {
+      const s = seatOf(a.from.name);
+      s.sent += n;
+      if (steps !== null) for (const ts of a.at) steps.count(s.by.sent, Date.parse(ts));
+    }
     const by: Party =
       a.from.kind === "seat"
         ? nameOf(a.from.name)
@@ -221,30 +276,220 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
           : { kind: "subject", name: a.subject };
     const k = JSON.stringify([by, whom]);
     const pair = pairs.get(k) ?? { from: by, to: whom, n: 0 };
-    pair.n += a.n;
+    pair.n += n;
     pairs.set(k, pair);
   }
   const most = [...pairs.values()].sort((a, b) => b.n - a.n);
   const rest = most.slice(PAIRS_MAX);
+  const lost = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
+  for (const l of log.lost) lost[l.what]++;
+  const off = new Absences(log.away, log.awayKnownFrom, from, to);
+  const buckets = steps?.buckets(
+    [...seats.values()].map((s) => s.by),
+    log.lost.map((l) => Date.parse(l.ts)),
+    off,
+  );
+  const known = (counts: number[]) =>
+    counts.map((n, i) => (buckets?.[i]?.received === null ? null : n));
   return {
     ...{ line, from: since, to: new Date(to).toISOString(), gather_ms: o.gatherMs },
     seats: [...seats.values()]
       .sort((a, b) => b.received + b.sent - (a.received + a.sent) || (a.seat < b.seat ? -1 : 1))
-      .map(({ ms, ...s }) => ({
+      .map(({ ms, by, ...s }) => ({
         ...s,
         free: timesOf(ms.free),
         turn: timesOf(ms.turn),
         answered: timesOf(ms.answered),
+        ...(steps === null
+          ? {}
+          : {
+              ...{ received_by: known(by.received), sent_by: known(by.sent) },
+              spent: spentOf(
+                log.states.filter((e) => e.seat === s.seat),
+                log.starts.map((ts) => Date.parse(ts)),
+                off,
+                from,
+                to,
+              ),
+            }),
       })),
     pairs: most.slice(0, PAIRS_MAX),
     pairs_more: rest.reduce((n, p) => n + p.n, 0),
-    not_delivered: log.notDelivered,
+    not_delivered: lost,
+    ...(log.gone ? { answered_partial: true as const } : {}),
+    ...(step === undefined || buckets === undefined ? {} : { step_ms: step, buckets }),
   };
+}
+
+interface Counts {
+  received: number[];
+  sent: number[];
+}
+
+/** The span cut at whole steps of UTC: its first and its last may be less than whole. */
+class Steps {
+  private readonly from: number;
+  private readonly to: number;
+  private readonly step: number;
+  private readonly first: number;
+  private readonly n: number;
+  private readonly ms: Record<"free" | "turn", number[][]>;
+
+  constructor(from: number, to: number, step: number) {
+    this.from = from;
+    this.to = to;
+    this.step = step;
+    this.first = Math.floor(from / step) * step;
+    this.n = Math.max(1, Math.ceil((to - this.first) / step));
+    if (this.n > STEPS_MAX)
+      throw new ProtocolError(
+        "bad_request",
+        `step_ms: ${this.n} steps from then until now, at most ${STEPS_MAX}`,
+      );
+    const none = () => Array.from({ length: this.n }, (): number[] => []);
+    this.ms = { free: none(), turn: none() };
+  }
+
+  zeros(): number[] {
+    return new Array<number>(this.n).fill(0);
+  }
+
+  /** A time to come, by a clock set back since, is in the last. */
+  private of(at: number): number {
+    return Math.min(this.n - 1, Math.max(0, Math.floor((at - this.first) / this.step)));
+  }
+
+  count(counts: number[], at: number): void {
+    const i = this.of(at);
+    counts[i] = (counts[i] ?? 0) + 1;
+  }
+
+  waited(why: "free" | "turn", at: number, ms: number): void {
+    this.ms[why][this.of(at)]?.push(ms);
+  }
+
+  buckets(seats: readonly Counts[], lostAt: readonly number[], off: Absences): Bucket[] {
+    const lost = this.zeros();
+    for (const at of lostAt) this.count(lost, at);
+    const sum = (what: keyof Counts, i: number) => seats.reduce((n, s) => n + (s[what][i] ?? 0), 0);
+    return lost.map((given_up, i) => {
+      const at = this.first + i * this.step;
+      const [start, end] = [Math.max(this.from, at), Math.min(this.to, at + this.step)];
+      const off_ms = off.known(start) ? off.within(start, end) : null;
+      const [received, sent] = [sum("received", i), sum("sent", i)];
+      // Not there all the while, and nothing written: what there was is not known. What was last
+      // noted may be from a little before it left, so that something may be written after it.
+      const away = off_ms !== null && end > start && off_ms === end - start;
+      const nothing = away && received + sent + given_up === 0;
+      return {
+        at: new Date(at).toISOString(),
+        ...(nothing
+          ? { received: null, sent: null, not_delivered: null }
+          : { received, sent, not_delivered: given_up }),
+        free: timesOf(this.ms.free[i] ?? []),
+        turn: timesOf(this.ms.turn[i] ?? []),
+        off_ms,
+      };
+    });
+  }
+}
+
+/** When batolin was not there: `away` entries, which overlap where a clock was set back. */
+class Absences {
+  /** Apart, and in order; `before`: how much of them there was until it. */
+  private readonly all: { from: number; to: number; before: number }[] = [];
+  /** Nothing is known of an absence before this. */
+  readonly knownFrom: number;
+
+  constructor(away: StatsLog["away"], knownFrom: number | null, from: number, to: number) {
+    this.knownFrom = knownFrom ?? Number.POSITIVE_INFINITY;
+    const cut = away
+      .map((a) => ({
+        from: Math.max(from, this.knownFrom, Date.parse(a.from)),
+        to: Math.min(to, Date.parse(a.to)),
+      }))
+      .filter((a) => a.to > a.from)
+      .sort((a, b) => a.from - b.from);
+    for (const a of cut) {
+      const last = this.all.at(-1);
+      if (last !== undefined && a.from <= last.to) last.to = Math.max(last.to, a.to);
+      else
+        this.all.push({ ...a, before: last === undefined ? 0 : last.before + last.to - last.from });
+    }
+  }
+
+  known(at: number): boolean {
+    return at >= this.knownFrom;
+  }
+
+  within(from: number, to: number): number {
+    return to <= from ? 0 : this.until(to) - this.until(from);
+  }
+
+  private until(at: number): number {
+    let [low, high] = [0, this.all.length];
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if ((this.all[mid] as { from: number }).from < at) low = mid + 1;
+      else high = mid;
+    }
+    const a = this.all[low - 1];
+    return a === undefined ? 0 : a.before + Math.min(at, a.to) - a.from;
+  }
+}
+
+/** What each state is told as. Not here: `starting`, `unknown`, and what is none of 4.7's. */
+const SPENT: Readonly<Record<string, keyof Spent>> = {
+  ...{ working: "turn_ms", running: "turn_ms", blocked: "blocked_ms", idle: "idle_ms" },
+  ...{ stopped: "closed_ms", failed: "closed_ms" },
+};
+
+/** A session come anew (claimed, started) is not known until its state is told. */
+function spentAs(e: StatsLog["states"][number]): keyof Spent {
+  if (e.type === "exited") return "closed_ms";
+  return e.type === "state" ? (SPENT[e.reason ?? ""] ?? "unknown_ms") : "unknown_ms";
+}
+
+/** One seat's states over the span. Never idle where that is not known (4.14). */
+function spentOf(
+  states: StatsLog["states"],
+  starts: readonly number[],
+  off: Absences,
+  from: number,
+  to: number,
+): Spent {
+  const spent: Spent = {
+    ...{ turn_ms: 0, blocked_ms: 0, idle_ms: 0, closed_ms: 0, off_ms: 0, unknown_ms: 0 },
+  };
+  const told = states
+    .filter((e) => e.reason !== "connected" && e.reason !== "disconnected")
+    .map((e) => ({ at: Date.parse(e.ts), as: spentAs(e) }));
+  const all: { at: number; as: keyof Spent }[] = [];
+  // After a start of batolin nothing is known of a session until it is told of again: what it was
+  // before may be over. That a seat had none is kept.
+  for (const s of [...starts.map((at) => ({ at, as: null })), ...told].sort((a, b) => a.at - b.at))
+    if (s.as !== null) all.push({ at: s.at, as: s.as });
+    else if (all.at(-1)?.as !== "closed_ms") all.push({ at: s.at, as: "unknown_ms" });
+  // Whether batolin was there is not known before that began to be noted, so neither is the seat.
+  const known = Math.min(to, Math.max(from, off.knownFrom));
+  spent.unknown_ms += known - from;
+  const add = (as: keyof Spent, a: number, b: number) => {
+    const [start, end] = [Math.max(known, a), Math.min(to, b)];
+    if (end <= start) return;
+    const away = off.within(start, end);
+    spent.off_ms += away;
+    spent[as] += end - start - away;
+  };
+  add("unknown_ms", known, all[0]?.at ?? to);
+  all.forEach((s, i) => {
+    add(s.as, s.at, all[i + 1]?.at ?? to);
+  });
+  return spent;
 }
 
 /** `log.stats` (4.14): an operator's; `from`: since when, no further back than the log is kept. */
 export function statsHandlers(
-  o: StatsOptions & { keptMs: () => number },
+  o: StatsOptions & { keptMs: () => number; beforehand?: () => void },
 ): [string, (ctx: RequestContext) => unknown][] {
   return [
     [
@@ -255,12 +500,22 @@ export function statsHandlers(
         const given = request.frame["from"];
         const from = typeof given === "string" ? Date.parse(given) : Number.NaN;
         if (Number.isNaN(from)) throw new ProtocolError("bad_request", "from must be a time");
+        const step = request.frame["step_ms"];
+        if (step !== undefined && !isStep(step))
+          throw new ProtocolError(
+            "bad_request",
+            `step_ms must be a whole number from ${STEP_MIN_MS} to ${STEP_MAX_MS}`,
+          );
+        o.beforehand?.();
         const oldest = (o.now ?? Date.now)() - o.keptMs();
-        return statsOf(o, (caller as { line: string }).line, Math.max(from, oldest));
+        return statsOf(o, (caller as { line: string }).line, Math.max(from, oldest), step);
       },
     ],
   ];
 }
+
+const isStep = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= STEP_MIN_MS && v <= STEP_MAX_MS;
 
 /** A line's part of the log, as statsOf goes through it (Store.statsLog). */
 export interface StatsLog {
@@ -279,7 +534,16 @@ export interface StatsLog {
     answered: string | null;
   }[];
   states: { ts: string; seat: string; type: string; reason: string | null }[];
+  /** When the local process was started, from the oldest of `states` on. */
+  starts: string[];
   held: { type: string; seat: string | null; messageId: string | null }[];
-  accepted: { from: StoredMessage["from"]; subject: string; n: number }[];
-  notDelivered: Stats["not_delivered"];
+  /** `at`: when each was accepted. */
+  accepted: { from: StoredMessage["from"]; subject: string; at: string[] }[];
+  /** What was given up, and when. */
+  lost: { ts: string; what: keyof Stats["not_delivered"] }[];
+  /** Some of the messages handed over or accepted are no longer kept. */
+  gone: boolean;
+  /** When batolin was not there (4.14 `away`), and since when that is noted; null: not yet. */
+  away: { from: string; to: string }[];
+  awayKnownFrom: number | null;
 }
