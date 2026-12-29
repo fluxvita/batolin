@@ -143,7 +143,7 @@ export const en = {
   leave_done: "You have left {line}. {owner} is told",
   leave_ask: "Leave {line}?",
   leave_all:
-    "All your computers leave it, your seats there are gone, and you are back only if {owner} invites you again.",
+    "All your computers leave it, nobody there can reach your seats any more, and you are back only if {owner} invites you again. Your sessions stay, and work on your own computers as before.",
   leave_here: "For this computer alone: batolin device lines remove {line}",
   leave_yes: "not in a terminal: --yes says that you leave it",
   not_left: "Not left: nothing has changed",
@@ -387,7 +387,10 @@ export const zh: Chinese<typeof en> = {
   left_done: ["9f52591d", "你已退出 line {line}"],
   leave_done: ["38a17b3d", "离开了 {line}。{owner} 会知道"],
   leave_ask: ["d3dec068", "离开 {line}？"],
-  leave_all: ["3ab0bdab", "你所有的电脑一起离开，那里的席位都没了，要 {owner} 重新请你才回得来。"],
+  leave_all: [
+    "39504a0a",
+    "你所有的电脑一起离开，那边的人再也找不到你的席位，要 {owner} 重新请你才回得来。你的会话都还在，在自己的电脑上照常用。",
+  ],
   leave_here: ["71fcec52", "只是这台电脑不参加，用 batolin device lines remove {line}"],
   leave_yes: ["de68a0d8", "不在终端里：带上 --yes，表示确实要退出"],
   not_left: ["55e4667b", "没有退出，什么都没有变"],
