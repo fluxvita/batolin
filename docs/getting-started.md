@@ -734,7 +734,7 @@ btl local stop
 btl start
 ```
 
-To start it from the terminal app you usually work in, turn that app on in System Settings, under Privacy & Security, Local Network, and then run the same two commands in it. The app is in that list only once it has tried to reach the local network. What runs already keeps what it began with, so both commands are needed. The hub's computer needs none of this to be reached by others. Whether batolin keeps Terminal's leave after Terminal is closed has not been tried. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
+That may not last: should batolin be started again by a command or a hook in some other app, it goes by that one. For good, and to start it from the terminal app you usually work in, turn that app on in System Settings, under Privacy & Security, Local Network, and then run the same two commands in it. The app is in that list only once it has tried to reach the local network. What runs already keeps what it began with, so both commands are needed. The hub's computer needs none of this to be reached by others. Whether batolin keeps Terminal's leave after Terminal is closed has not been tried. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
 
 ### 8.13 Back the hub up, and bring it back
 
