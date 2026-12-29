@@ -10,7 +10,9 @@
 
 import { RequestError } from "../client.ts";
 import { retireConfirmKey } from "../confirm-key.ts";
+import { forgetNoConfirmKey } from "../confirm-key-none.ts";
 import { readDeviceKey, replaceDeviceKey } from "../device-key.ts";
+import { forgetJoinAsk } from "./admission-wait.ts";
 import { type CloudFile, removeCloudFile } from "./cloud-file.ts";
 import { theRegistration } from "./registrations.ts";
 
@@ -99,6 +101,9 @@ export async function resetKey(o: ResetOptions): Promise<Reset> {
   // and a public key is registered only once, so it could never be registered again. Retired
   // (renamed, kept): the next join makes a new one under a new passphrase.
   const retired = retireConfirmKey(dir);
+  // Both are of the old device: what it asked for is given up, whoever lets it in.
+  forgetNoConfirmKey(dir);
+  forgetJoinAsk(o.home);
   return {
     device_id: key.thumbprint,
     previous: before.kind === "present" ? before.key.thumbprint : null,
