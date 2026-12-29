@@ -8,7 +8,9 @@ import { ownHub, shownAddress } from "../../cloud/own-hub.ts";
 import { theRegistration } from "../../cloud/registrations.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
+import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import type { ListedUser } from "../../hub/lan/pairing.ts";
+import { colleagueText, type HubAt, withCode } from "../colleague-text.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
@@ -22,18 +24,26 @@ import { personWords } from "../words/person.ts";
 import { expiresIn } from "./collaborators.ts";
 import { fromOldHub, invitationAsked, listed } from "./invites.ts";
 
-/** The hub's address as another computer gives it; null when only this one's own is known. */
-function addressOf(ctx: CommandContext): string | null {
+/** Where the hub is for another computer; no address when only this one's own is known. */
+function hubAt(ctx: CommandContext): HubAt {
   const home = prepareHome(resolveHome(ctx.env)).path;
   const { cloud } = theRegistration(home);
-  if (cloud.kind !== "present") return null;
+  if (cloud.kind !== "present") return { host: null, port: DEFAULT_PORT, address: null };
   const own = ownHub(home, cloud.file);
-  if (own === null) return shownAddress(cloud.file.origin);
+  if (own === null) {
+    const { hostname, port } = new URL(cloud.file.origin);
+    return {
+      host: hostname.replace(/^\[|\]$/g, ""),
+      port: Number(port || 443),
+      address: shownAddress(cloud.file.origin),
+    };
+  }
   // On the hub's own computer cloud.json has 127.0.0.1, which is nobody else's way to it.
   const { address } = own.file.listen;
-  if (address === null || address === "127.0.0.1") return null;
+  const { port } = own.file;
+  if (address === null || address === "127.0.0.1") return { host: null, port, address: null };
   const host = address.includes(":") ? `[${address}]` : address;
-  return shownAddress(`https://${host}:${own.file.port}`);
+  return { host: address, port, address: shownAddress(`https://${host}:${port}`) };
 }
 
 /** What the administrator reads with the code: it is shown this once. */
@@ -275,7 +285,7 @@ export const hubUserAdd: Command = {
       lost: say("lost_add", { name }),
     });
     if (typeof pair_code === "number") return pair_code;
-    const address = addressOf(ctx);
+    const { address } = hubAt(ctx);
     const still = await stillInvited(ctx, name, out);
     ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address }, () =>
       [pairCodeText(name, pair_code, address, out), ...still].join("\n"),
@@ -316,7 +326,7 @@ async function addAndInvite(
   values: Record<string, unknown>,
 ): Promise<number> {
   const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
-  const [say, result] = [personWords(language), personWords(out)];
+  const say = personWords(language);
   if (!isName(line)) throw new UsageError(say("line_form"));
   const expires_in = expiresIn(values["expires"] as string | undefined, language);
   await lanDevice(ctx, "batolin hub user add", language);
@@ -357,14 +367,13 @@ async function addAndInvite(
     },
   });
   if (typeof pair_code === "number") return pair_code;
-  const address = addressOf(ctx);
+  const colleague = { name, line, prefix, at: hubAt(ctx), open };
+  const text = colleagueText(colleague, out);
+  const { address } = colleague.at;
   const until = personTime(Date.now() / 1000 + expires_in);
-  ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address, invited: line }, () =>
-    [
-      pairCodeText(name, pair_code, address, out),
-      result("invited_too", { line, time: until }),
-      ...(open === null ? [] : [result("told_then_ask")]),
-    ].join("\n"),
+  const account = `lan:${name}`;
+  ctx.emit({ state: "added", account, pair_code, address, invited: line, text }, () =>
+    withCode(colleague, pair_code, text, until, out),
   );
   return EXIT.ok;
 }

@@ -789,11 +789,13 @@ It asks which of your seats may exchange messages with theirs, all of theirs, an
 - Not waking a session only means later, not safer.
 - It can, as a rule, write to your other seats on the same line, and ask them to do it. Keep sessions that may do much on another line.
 
-After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+After that it shows two things, apart from each other:
+1. A **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+2. **A text to send to bob**, by any chat: the code is not in it. They hand it to their Claude Code, which installs batolin, connects it, gives them the one command to run themselves (9.2), waits until they have joined, and takes the seat `bob-desk`.
 
 ### 9.2 They join, and accept (on desk)
 
-With batolin installed and `btl start` done:
+bob's agent, given the text of 9.1, has installed batolin, and gives them this line for a terminal of their own. Without an agent: install batolin, run `btl start`, then
 
 ```sh
 btl device join --lan 192.168.1.20 --pair -
@@ -803,11 +805,13 @@ Or they run `btl start --several` and choose "Somebody gave me a pairing code": 
 
 It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
 
+Last it shows the **check code** of that computer, and whom to read it to: in person or by phone, not by chat.
+
 A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.
 
 ### 9.3 Check that the computer is theirs (on box)
 
-You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (`btl device list` there). Then:
+You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (shown when they joined, and by `btl device list` there). Then:
 
 ```sh
 btl invite open team --to bob
@@ -817,7 +821,7 @@ The page shows the code of each computer of theirs that you have not checked yet
 
 Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
 
-Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
+Now they have a session take a seat, if their agent has not done so already, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
 An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
 

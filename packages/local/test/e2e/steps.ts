@@ -94,6 +94,11 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
+/** The check code a computer shows last, once it has joined with a pairing code: in bold there. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: what the terminal is told to do
+const OWN_CODE = /Its check code: (?:\x1b\[1m)?([0-9A-Z]{5}-[0-9A-Z]{5})(?:\x1b\[22m)?\n/;
+export const ownCheckCode = (stdout: string): string => OWN_CODE.exec(stdout)?.[1] ?? "none";
+
 /** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
 const approved = (on: Device, name: string, userCode: string, shown: string) =>
   on.ok(["device", "approve", userCode], {
