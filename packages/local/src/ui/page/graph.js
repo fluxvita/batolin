@@ -3810,6 +3810,30 @@ export function mergeCloseVertices(poly, minDist = SOFT_COSMOS_CONFIG.MERGE_DIST
 }
 
 /**
+ * Symmetric Power-Voronoi half-plane cut distance from `r1`'s center toward `r2` at distance `d`.
+ * Guarantees `cut(r1, r2) + cut(r2, r1) <= d - effGap` for every `d > 0`, so neighboring pebbles
+ * never geometrically overlap even when compressed at an edge or dragged across one another, while
+ * protecting smaller pebbles from engulfment whenever `d >= 0.45 * (r1 + r2)`.
+ * @param {number} d
+ * @param {number} r1
+ * @param {number} r2
+ * @param {number} gap
+ * @returns {number}
+ */
+function pebbleHalfPlaneCut(d, r1, r2, gap) {
+  const min1 = r1 * 0.45;
+  const min2 = r2 * 0.45;
+  const rawCut = (d * d + r1 * r1 - r2 * r2) / (2 * d);
+  if (d >= min1 + min2) {
+    const clamped = Math.max(min1, Math.min(d - min2, rawCut));
+    return Math.max(0, clamped - gap * 0.5);
+  }
+  const share = r1 / Math.max(1e-3, r1 + r2);
+  const effGap = Math.min(gap, d * 0.25);
+  return Math.max(0, d * share - effGap * 0.5);
+}
+
+/**
  * Computes the bounded Power-Voronoi clipped convex polygon for `nodes[index]`.
  * @param {number} index
  * @param {readonly { x: number, y: number, r: number }[]} nodes
@@ -3837,9 +3861,7 @@ export function computePowerVoronoiPebble(index, nodes, bounds, cfg = SOFT_COSMO
     const d = Math.max(1e-3, rawD);
     const nx = rawD > 1e-3 ? dx / d : index < j ? 1 : -1;
     const ny = rawD > 1e-3 ? dy / d : 0;
-    let cut = (d * d + r1 * r1 - r2 * r2) / (2 * d);
-    cut = Math.max(r1 * 0.45, Math.min(d - r2 * 0.45, cut)) - gap * 0.5;
-    cut = Math.max(r1 * 0.34, cut);
+    const cut = pebbleHalfPlaneCut(d, r1, r2, gap);
     const next = clipPolygonHalfPlane(poly, me.x, me.y, nx, ny, cut);
     if (next.length >= 3) poly = next;
   }
@@ -3930,8 +3952,7 @@ export function analyzeCoastlineExposure(index, nodes, bounds, cfg = SOFT_COSMOS
     const safeD = Math.max(1e-3, d);
     const nx = d > 1e-3 ? dx / safeD : index < j ? 1 : -1;
     const ny = d > 1e-3 ? dy / safeD : 0;
-    let cut = (safeD * safeD + me.r * me.r - other.r * other.r) / (2 * safeD);
-    cut = Math.max(me.r * 0.45, Math.min(safeD - other.r * 0.45, cut)) - gap * 0.5;
+    const cut = pebbleHalfPlaneCut(safeD, me.r, other.r, gap);
     planes.push({ nx, ny, limit: cut - 4 });
   }
 
@@ -4050,6 +4071,37 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
 }
 
 /**
+ * Returns true when any pair of cosmos pebbles is compressed noticeably below the resting
+ * separation target (for example after narrowing the viewport or restoring edge-clamped positions).
+ * @param {readonly { x: number, y: number, r: number }[]} nodes
+ * @param {{ left: number, right: number, top: number, bottom: number }} bounds
+ * @param {typeof SOFT_COSMOS_CONFIG} [cfg]
+ * @returns {boolean}
+ */
+export function hasOverlappingCosmosPebbles(nodes, bounds, cfg = SOFT_COSMOS_CONFIG) {
+  const n = nodes.length;
+  if (n < 2) return false;
+  const spanX = Math.max(1, bounds.right - bounds.left);
+  const spanY = Math.max(1, bounds.bottom - bounds.top);
+  const boxArea = spanX * spanY;
+  let diskArea = 0;
+  for (let i = 0; i < n; i++) {
+    const r = /** @type {{ r: number }} */ (nodes[i]).r;
+    diskArea += Math.PI * r * r;
+  }
+  const crowding = diskArea > boxArea * 0.56 ? Math.sqrt((boxArea * 0.56) / diskArea) : 1;
+  const minFactor = Math.max(0.52, cfg.PACK_FACTOR * crowding) * 0.94;
+  for (let i = 0; i < n; i++) {
+    const a = /** @type {{ x: number, y: number, r: number }} */ (nodes[i]);
+    for (let j = i + 1; j < n; j++) {
+      const b = /** @type {{ x: number, y: number, r: number }} */ (nodes[j]);
+      if (Math.hypot(b.x - a.x, b.y - a.y) < (a.r + b.r) * minFactor) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Advances the spring-damped soft-body physics simulation by one clamped frame step `dt`.
  * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
  *
@@ -4098,19 +4150,67 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
     const r = /** @type {{ r: number }} */ (nodes[i]).r;
     diskArea += Math.PI * r * r;
   }
-  const crowding = diskArea > boxArea * 0.36 ? Math.sqrt((boxArea * 0.36) / diskArea) : 1;
-  const packFactor = Math.max(0.42, basePack * crowding);
+  const crowding = diskArea > boxArea * 0.56 ? Math.sqrt((boxArea * 0.56) / diskArea) : 1;
+  const packFactor = Math.max(0.52, basePack * crowding);
   const effDampRate = crowding < 1 ? cfg.DAMPING_RATE + (1 - crowding) * 6 : cfg.DAMPING_RATE;
   const damp = Math.exp(-effDampRate * dt);
   const effRepulsionK = cfg.REPULSION_K * (crowding < 1 ? Math.max(0.45, crowding) : 1);
   /** @param {{ pinned?: boolean, pinOrder?: number }} node */
   const pinRank = (node) => (node.pinned ? Math.max(0, node.pinOrder ?? 0) : -1);
 
+  const wallContact = nodes.map((nd) => {
+    const padX = Math.min(nd.r + 4, spanX * 0.45);
+    const padY = Math.min(nd.r + 4, spanY * 0.45);
+    return {
+      left: nd.x <= bounds.left + padX + 1.5,
+      right: nd.x >= bounds.right - padX - 1.5,
+      top: nd.y <= bounds.top + padY + 1.5,
+      bottom: nd.y >= bounds.bottom - padY - 1.5,
+    };
+  });
+
   // Every index below n is there, which an array's type does not say.
   /** @type {{ [i: number]: any }} */
   const fx = new Array(n).fill(0);
   /** @type {{ [i: number]: any }} */
   const fy = new Array(n).fill(0);
+
+  /**
+   * When a node is pushed into a boundary wall it already touches, redirect the blocked normal
+   * push into a tangential slip along the free wall axis so edge pebbles glide around neighbors
+   * instead of crushing flat against the border.
+   * @param {number} idx
+   * @param {number} otherIdx
+   * @param {number} pushX
+   * @param {number} pushY
+   * @returns {boolean} true if any push component was blocked by a boundary wall
+   */
+  const applyBoundedPush = (idx, otherIdx, pushX, pushY) => {
+    const w = /** @type {{ left: boolean, right: boolean, top: boolean, bottom: boolean }} */ (
+      wallContact[idx]
+    );
+    const blockedX = (pushX < 0 && w.left) || (pushX > 0 && w.right);
+    const blockedY = (pushY < 0 && w.top) || (pushY > 0 && w.bottom);
+    fx[idx] += pushX;
+    fy[idx] += pushY;
+    if (blockedX && !blockedY) {
+      const nd = /** @type {{ y: number }} */ (nodes[idx]);
+      const other = /** @type {{ y: number }} */ (nodes[otherIdx]);
+      let dirY =
+        Math.abs(nd.y - other.y) >= 1 ? (nd.y >= other.y ? 1 : -1) : center.y >= nd.y ? 1 : -1;
+      if ((dirY > 0 && w.bottom) || (dirY < 0 && w.top)) dirY = -dirY;
+      fy[idx] += dirY * Math.abs(pushX) * 0.85;
+    }
+    if (blockedY && !blockedX) {
+      const nd = /** @type {{ x: number }} */ (nodes[idx]);
+      const other = /** @type {{ x: number }} */ (nodes[otherIdx]);
+      let dirX =
+        Math.abs(nd.x - other.x) >= 1 ? (nd.x >= other.x ? 1 : -1) : center.x >= nd.x ? 1 : -1;
+      if ((dirX > 0 && w.right) || (dirX < 0 && w.left)) dirX = -dirX;
+      fx[idx] += dirX * Math.abs(pushY) * 0.85;
+    }
+    return blockedX || blockedY;
+  };
 
   for (let i = 0; i < n; i++) {
     const a =
@@ -4139,13 +4239,15 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
         const push = (target - d) * effRepulsionK;
         const aFixed = i === draggedIdx || (j !== draggedIdx && pinRank(a) > pinRank(b));
         const bFixed = j === draggedIdx || (i !== draggedIdx && pinRank(b) > pinRank(a));
-        if (!aFixed) {
-          fx[i] -= nx * push;
-          fy[i] -= ny * push;
+        const aBlocked = !aFixed ? applyBoundedPush(i, j, -nx * push, -ny * push) : false;
+        const bBlocked = !bFixed ? applyBoundedPush(j, i, nx * push, ny * push) : false;
+        // If one pebble is pinned flat against a boundary wall with no room behind it, relieve
+        // overlap by gently recoiling the non-dragged pinning neighbor inward away from the wall.
+        if (bBlocked && aFixed && i !== draggedIdx && d < target * 0.96) {
+          applyBoundedPush(i, j, -nx * push * 0.65, -ny * push * 0.65);
         }
-        if (!bFixed) {
-          fx[j] += nx * push;
-          fy[j] += ny * push;
+        if (aBlocked && bFixed && j !== draggedIdx && d < target * 0.96) {
+          applyBoundedPush(j, i, nx * push * 0.65, ny * push * 0.65);
         }
       } else if (
         breatheExtra === 0 &&
