@@ -50,6 +50,25 @@ body.join {
   border-radius: 6px;
   font-weight: 600;
 }
+.join .join-said {
+  font-weight: 600;
+}
+.join .join-command {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 6px 6px 12px;
+  background: var(--bg-well);
+  border-radius: 8px;
+}
+.join .join-command code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 13px / 1.6 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .join .join-code {
   margin: 20px 0;
   font: 600 28px / 1.4 var(--mono);
@@ -65,7 +84,8 @@ body.join {
   gap: 8px;
   margin-top: 24px;
 }
-.join .join-buttons button {
+.join .join-buttons button,
+.join .join-command button {
   padding: 11px 16px;
   background: #ffffff;
   color: var(--ink);
@@ -74,10 +94,12 @@ body.join {
   font: 600 14px / 1.4 var(--sans);
   cursor: pointer;
 }
-.join .join-buttons button:hover:not(:disabled) {
+.join .join-buttons button:hover:not(:disabled),
+.join .join-command button:hover {
   background: var(--bg-well);
 }
-.join .join-buttons button:focus-visible {
+.join .join-buttons button:focus-visible,
+.join .join-command button:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }

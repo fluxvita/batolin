@@ -8,7 +8,8 @@ import { startSession } from "./boot.js";
  * @typedef {{ language: string, title: string, first: string[],
  *   sections: { heading: string, items: string[] }[], session: string | null,
  *   sure: string | null, code: string | null, after: string[], buttons: Button[],
- *   live: boolean }} Page
+ *   command: { text: string, copy: string } | null, calm: boolean, live: boolean,
+ *   shown: string }} Page
  */
 
 /** How often a page that may change by itself is looked at again. */
@@ -55,6 +56,28 @@ async function ask(body) {
   return value.page;
 }
 
+/**
+ * A command, cut short to the eye only: selected or copied, it is whole.
+ * @param {{ text: string, copy: string }} command
+ */
+function commandRow({ text, copy }) {
+  const row = el("div", "", "join-command");
+  const code = el("code", text);
+  const button = /** @type {HTMLButtonElement} */ (el("button", copy));
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = `${copy} ✓`;
+    } catch {
+      // Not allowed by the browser: left selected, to be copied by hand.
+      getSelection()?.selectAllChildren(code);
+    }
+  });
+  row.append(code, button);
+  return row;
+}
+
 /** @param {Page} page */
 function show(page) {
   const now = JSON.stringify(page);
@@ -63,7 +86,10 @@ function show(page) {
   shown = now;
   document.documentElement.lang = page.language === "zh" ? "zh-CN" : "en";
   document.title = page.title;
-  const parts = [el("h1", page.title), ...page.first.map((t) => el("p", t, "join-first"))];
+  const parts = [
+    el("h1", page.title),
+    ...page.first.map((t) => el("p", t, page.calm ? "join-said" : "join-first")),
+  ];
   if (page.code !== null) parts.push(el("p", page.code, "join-code"));
   for (const s of page.sections) {
     const list = document.createElement("ul");
@@ -83,6 +109,7 @@ function show(page) {
     parts.push(label);
   }
   parts.push(...page.after.map((t) => el("p", t)));
+  if (page.command !== null) parts.push(commandRow(page.command));
   const row = el("div", "", "join-buttons");
   for (const b of page.buttons) {
     const button = /** @type {HTMLButtonElement} */ (el("button", b.label));
@@ -97,7 +124,10 @@ function show(page) {
     }
     button.addEventListener("click", () => {
       const op = "yes" in answer ? "again" : "answer";
-      void send({ op, ...answer, ...(sure === null ? {} : { sure: sure.checked }) }, row);
+      void send(
+        { op, ...answer, shown: page.shown, ...(sure === null ? {} : { sure: sure.checked }) },
+        row,
+      );
     });
     row.append(button);
   }

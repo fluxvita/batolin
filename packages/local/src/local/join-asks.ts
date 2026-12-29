@@ -6,6 +6,7 @@
 // there are, and nothing else: whoever gets hold of it can do nothing with batolin but that. That a
 // person clicks and not a program of the same user is a guardrail (8.1, premise 1).
 
+import { createHash } from "node:crypto";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { AdmissionWait, Ask } from "../cloud/admission-wait.ts";
 import { LanJoinError } from "../cloud/lan-join.ts";
@@ -55,6 +56,8 @@ export type Hindrance =
 
 /** What the page, or the person's terminal, shows. */
 export interface JoinView {
+  /** The invitation as it was given. */
+  invite: string;
   from: string;
   name: string;
   line: string;
@@ -70,7 +73,11 @@ export interface JoinView {
   /** The person said no; the hub was told nothing. */
   declined: boolean;
   /** How the request stands once they said yes; null before. */
-  ask: Omit<Ask, "invitation"> | null;
+  ask: Omit<Ask, "invitation" | "session"> | null;
+  /** What an answer is to: given back with it, so that it counts for what was read and no more. */
+  shown: string;
+  /** The answer was to something else than there is now: nothing was done, and it is asked again. */
+  changed?: true;
 }
 
 /** join.ask's reply (4.14). */
@@ -80,6 +87,7 @@ export interface AskReply {
   line: string;
   /** Unix ms. */
   expires: number;
+  /** Whether the person lets the session that asks take the seat; null: they have not said yet. */
   seat: boolean | null;
   /** Of `refused`; null: the hub did not say why. */
   reason?: string | null;
@@ -150,8 +158,9 @@ export class JoinAsks {
    */
   async ask(invite: unknown, session: AskingSession | null | "person"): Promise<AskReply> {
     const { text, invitation } = this.read(invite);
-    if (session === "person") return this.reply(invitation);
-    const known = this.reply(invitation);
+    if (session === "person") return this.reply(invitation, null);
+    const key = session?.key ?? null;
+    const known = this.reply(invitation, key);
     if (known.state !== "asked") return known;
     const page = this.page;
     if (page?.id === invitation.id && page.session?.key === session?.key && this.isOpen(page)) {
@@ -170,30 +179,36 @@ export class JoinAsks {
     if (session === null) this.askers.delete(invitation.id);
     else this.askers.set(invitation.id, session);
     await this.openPage(text, invitation, session);
-    return this.reply(invitation);
+    return this.reply(invitation, key);
   }
 
   /** What the person is shown in their terminal: as the page has it. */
   look(invite: unknown): JoinView {
-    const { invitation } = this.read(invite);
-    return this.view(invitation, this.askers.get(invitation.id) ?? null);
+    const { text, invitation } = this.read(invite);
+    return this.view(text, invitation);
   }
 
   /**
    * The person's answer, on the page or in a terminal. `sure`: they said that they know that the
-   * session does not ask before it runs a command.
+   * session does not ask before it runs a command. `shown`: of what they were looking at; another
+   * session may have asked since, and the answer is not to that one.
    */
-  async answer(invite: unknown, answer: unknown, sure: boolean): Promise<JoinView> {
+  async answer(
+    invite: unknown,
+    answer: unknown,
+    { sure, shown }: { sure: boolean; shown: unknown },
+  ): Promise<JoinView> {
     const { text, invitation } = this.read(invite);
-    const session = this.askers.get(invitation.id) ?? null;
     if (!ANSWERS.includes(answer)) throw new ProtocolError("bad_request", "no such answer");
     // Two clicks are one: the second sees what became of the first.
     if (this.answering !== null) await this.answering.catch(() => {});
-    const before = this.view(invitation, session);
+    const session = this.askers.get(invitation.id) ?? null;
+    const before = this.view(text, invitation);
+    if (!sameAs(before, shown)) return { ...before, changed: true };
     if (before.ask !== null) return before;
     if (answer === "no") {
       this.declined.set(invitation.id, this.now());
-      return this.view(invitation, session);
+      return this.view(text, invitation);
     }
     if (before.hindrance !== null) {
       throw new ProtocolError("not_allowed", `not here: ${before.hindrance}`, {
@@ -207,19 +222,22 @@ export class JoinAsks {
       }
     }
     this.declined.delete(invitation.id);
-    const o = { seat: answer === "session", deviceName: this.o.deviceName() };
-    await this.one(this.o.wait.agree(text, o));
-    return this.view(invitation, session);
+    const seat = answer === "session";
+    const taker = seat ? (session?.key ?? null) : null;
+    const deviceName = this.o.deviceName();
+    await this.one(this.o.wait.agree(text, { seat, session: taker, deviceName }));
+    return this.view(text, invitation);
   }
 
-  /** The person's answer to what the hub's owner changed. */
-  async again(invite: unknown, yes: unknown): Promise<JoinView> {
-    const { invitation } = this.read(invite);
+  /** The person's answer to what the hub's owner changed; `shown` as in `answer`. */
+  async again(invite: unknown, yes: unknown, shown: unknown): Promise<JoinView> {
+    const { text, invitation } = this.read(invite);
     if (typeof yes !== "boolean") throw new ProtocolError("bad_request", "yes is true or false");
     if (this.answering !== null) await this.answering.catch(() => {});
-    const session = this.askers.get(invitation.id) ?? null;
-    if (this.current(invitation)?.state === "differs") await this.one(this.o.wait.answer(yes));
-    return this.view(invitation, session);
+    const before = this.view(text, invitation);
+    if (!sameAs(before, shown)) return { ...before, changed: true };
+    if (before.ask?.state === "differs") await this.one(this.o.wait.answer(yes));
+    return this.view(text, invitation);
   }
 
   async close(): Promise<void> {
@@ -265,10 +283,13 @@ export class JoinAsks {
     return this.declined.has(invitation.id);
   }
 
-  private reply(invitation: Invitation): AskReply {
+  /** `key`: the session that asks; null: not known which, or the person. */
+  private reply(invitation: Invitation, key: string | null): AskReply {
     const { name, line, expires } = invitation;
     const ask = this.current(invitation);
-    const base = { name, line, expires: ask?.until ?? expires, seat: ask?.seat ?? null };
+    // Yes to the one they said it of alone: any session can run the same command.
+    const seat = ask === null ? null : ask.seat && key !== null && ask.session === key;
+    const base = { name, line, expires: ask?.until ?? expires, seat };
     if (ask !== null) {
       // What was changed is the person's to look at: for the session it is waited on still.
       const state = ask.state === "differs" ? "waiting" : ask.state;
@@ -281,16 +302,17 @@ export class JoinAsks {
     return { state: "asked", ...base, page: came };
   }
 
-  private view(invitation: Invitation, session: AskingSession | null): JoinView {
+  private view(invite: string, invitation: Invitation): JoinView {
+    const session = this.askers.get(invitation.id) ?? null;
     const { from, name, line, prefix, open } = invitation;
     const ask = this.current(invitation);
     const other = this.o.wait.current();
     const waits = other !== null && (other.state === "waiting" || other.state === "differs");
     const replaces = ask === null && waits ? other.invitation : null;
     const said = this.saidNo(invitation);
-    const { invitation: _i, ...rest } = ask ?? { invitation };
-    return {
-      ...{ from, name, line, prefix, seats: open.match, wake: open.wake },
+    const { invitation: _i, session: _s, ...rest } = ask ?? { invitation, session: null };
+    const view = {
+      ...{ invite, from, name, line, prefix, seats: open.match, wake: open.wake },
       session:
         session === null
           ? null
@@ -298,8 +320,9 @@ export class JoinAsks {
       ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
-      ask: ask === null ? null : (rest as Omit<Ask, "invitation">),
+      ask: ask === null ? null : (rest as JoinView["ask"]),
     };
+    return { ...view, shown: digest(view, session?.key ?? null) };
   }
 
   private hindrance(i: Invitation): Pick<JoinView, "hindrance" | "joined"> {
@@ -395,9 +418,13 @@ export class JoinAsks {
         case "look":
           return ok(this.look(page.invite));
         case "answer":
-          return ok(await this.answer(page.invite, value["answer"], value["sure"] === true));
+          return ok(
+            await this.answer(page.invite, value["answer"], {
+              ...{ sure: value["sure"] === true, shown: value["shown"] },
+            }),
+          );
         case "again":
-          return ok(await this.again(page.invite, value["yes"]));
+          return ok(await this.again(page.invite, value["yes"], value["shown"]));
         default:
           return refusal(403, "not_listed");
       }
@@ -413,6 +440,22 @@ export class JoinAsks {
       throw err;
     }
   }
+}
+
+/**
+ * Of what a person answers to: which session, what stands in the way, what is given up, and what
+ * the owner changed. Not whether the hub can be reached just now, which nobody answers to.
+ */
+function digest(v: Omit<JoinView, "shown">, key: string | null): string {
+  const { invite, session, hindrance, joined, replaces, declined, ask } = v;
+  const now = ask === null ? null : [ask.state, ask.checkCode, ask.now ?? null];
+  const all = [invite, key, session, hindrance, joined ?? null, replaces, declined, now];
+  return createHash("sha256").update(JSON.stringify(all)).digest("base64url");
+}
+
+function sameAs(now: JoinView, shown: unknown): boolean {
+  if (typeof shown !== "string") throw new ProtocolError("bad_request", "shown is missing");
+  return shown === now.shown;
 }
 
 /** Why a request could not be made, for the page to say in its own words. */

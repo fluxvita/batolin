@@ -67,6 +67,7 @@ function rig(t: TestContext) {
   let nD = 0;
   /** What the token endpoint answers next; the last one goes on. */
   let answers: OAuthReply[] = [pending];
+  const lines = ["default"];
   const ok = (body: Record<string, unknown>): OAuthReply => ({
     ...{ kind: "ok", status: 200, body, serverTime: null },
   });
@@ -103,7 +104,7 @@ function rig(t: TestContext) {
   };
   const make = () =>
     new AdmissionWait({
-      ...{ home, hub, now: () => now, log: (l) => logs.push(l) },
+      ...{ home, hub, lines: () => lines, now: () => now, log: (l) => logs.push(l) },
       timers: {
         setTimeout: (fn, ms) => {
           const one = { at: now + ms, fn };
@@ -121,7 +122,7 @@ function rig(t: TestContext) {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   return {
-    ...{ home, key, posts, withdrawn, logs, settle },
+    ...{ home, key, lines, posts, withdrawn, logs, settle },
     get wait() {
       return wait;
     },
@@ -165,7 +166,9 @@ function rig(t: TestContext) {
       await this.pass(0);
     },
     agree: (i = invitation(), seat = true) =>
-      wait.agree(writeInvite(i), { seat, deviceName: "bogon" }),
+      wait.agree(writeInvite(i), {
+        ...{ seat, session: seat ? "claude s1" : null, deviceName: "bogon" },
+      }),
     admitted: (o: Record<string, unknown> = {}, now_: Record<string, unknown> = {}) => {
       const { name, line, prefix, open } = invitation();
       return ok({
@@ -372,8 +375,6 @@ describe("let in otherwise than agreed", () => {
       ["line", { admitted: { ...one(), line: "other" } }, ["line"]],
       ["open", { admitted: { ...one(), open: { ...open, match: ["lin"] } } }, ["open"]],
       ["devices", { admitted: { ...one(), devices: 2 } }, ["devices"]],
-      ["nothing said", { admitted: undefined }, ["name", "line", "prefix", "open", "devices"]],
-      ["not of the account", { account: "lan:eve" }, ["name", "line", "prefix", "open", "devices"]],
     ] as const) {
       const r = rig(t);
       await r.agree();
@@ -384,6 +385,54 @@ describe("let in otherwise than agreed", () => {
       assert.equal(readCloudFile(r.home).kind, "absent", what);
       assert.deepEqual(r.withdrawn, [], what);
     }
+  });
+
+  // Fails if the person is asked to agree to what cannot be shown them, or this computer stays on the
+  // hub that let it in: the token is had by then.
+  it("not said what it was let in to: off the hub again", async (t) => {
+    for (const now of [
+      { admitted: undefined },
+      { account: "lan:eve" },
+      { admitted: { line: "x" } },
+    ]) {
+      const r = rig(t);
+      await r.agree();
+      r.answer(r.admitted(now));
+      await r.pass(30_000);
+      const ask = r.wait.current();
+      assert.deepEqual([ask?.state, ask?.reason], ["refused", "unclear"]);
+      assert.deepEqual(r.withdrawn, ["t1"]);
+      assert.equal(readCloudFile(r.home).kind, "absent");
+    }
+  });
+
+  // Fails if a line of this computer's own gives way to one of the hub's: named so by the owner, or
+  // made here while it was waited for or before the yes.
+  it("a line of that name is here: not joined, off the hub again", async (t) => {
+    const here = (r: ReturnType<typeof rig>, line: string) => {
+      const ask = r.wait.current();
+      assert.deepEqual([ask?.state, ask?.reason, ask?.now?.line], ["refused", "line_here", line]);
+      assert.deepEqual(r.withdrawn, ["t1"]);
+      assert.equal(readCloudFile(r.home).kind, "absent");
+    };
+    const named = rig(t);
+    await named.agree();
+    named.answer(named.admitted({}, { line: "default" }));
+    await named.pass(30_000);
+    here(named, "default");
+    const meanwhile = rig(t);
+    await meanwhile.agree();
+    meanwhile.lines.push("apps");
+    meanwhile.answer(meanwhile.admitted());
+    await meanwhile.pass(30_000);
+    here(meanwhile, "apps");
+    const late = rig(t);
+    await late.agree();
+    late.answer(late.admitted({}, { line: "other" }));
+    await late.pass(30_000);
+    late.lines.push("other");
+    await late.wait.answer(true);
+    here(late, "other");
   });
 
   // Fails if yes does not join, or no leaves the computer on the hub; also after a restart, when
@@ -546,7 +595,10 @@ describe("join-ask.json", () => {
       JSON.stringify({ ...good, before: "call 555 now" }),
       JSON.stringify({ ...good, state: "refused", ended: T0, reason: { a: 1 } }),
       JSON.stringify({ ...good, state: "refused", ended: T0, reason: "call 555 now" }),
+      JSON.stringify({ ...good, session: null }),
+      JSON.stringify({ ...good, session: 7 }),
       JSON.stringify({ ...good, state: "differs" }),
+      JSON.stringify({ ...good, state: "differs", differs: ["line"], now: null }),
       JSON.stringify({ ...good, state: "differs", differs: "line", now: null }),
       JSON.stringify({ ...good, state: "differs", differs: ["line", "x"], now: null }),
       JSON.stringify({ ...good, state: "differs", differs: ["line"], now: { line: "x y" } }),

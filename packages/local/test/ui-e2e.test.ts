@@ -7303,15 +7303,18 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     });
     let ask: Ask | null = null;
     let url = "";
-    const asks = new JoinAsks({
+    const o: ConstructorParameters<typeof JoinAsks>[0] = {
       wait: {
         current: () => ask,
-        agree: async (text, { seat }) => {
+        agree: async (text, { seat, session }) => {
           const invitation = readInvite(text);
           const until = invitation.expires;
           const code = { checkCode: "EV2F6-9YDAX" };
-          ask = { state: "waiting", invitation, seat, asked: Date.now(), until, ...code };
-          return ask;
+          const mine: Ask = {
+            ...{ state: "waiting", invitation, seat, session, asked: Date.now(), until, ...code },
+          };
+          ask = mine;
+          return mine;
         },
         answer: async () => ask,
       },
@@ -7326,15 +7329,29 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         return () => {};
       },
       log: () => {},
-    });
+    };
     const from = { key: "claude s1", name: "work", directory: "/w/apps", asks: false };
+    const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
+    // As most people see it: not known whether the session asks, and nothing to tick.
+    const plain = new JoinAsks(o);
+    await plain.ask(invite, { ...from, asks: null });
+    const seen = await openPage(url);
+    try {
+      await seen.cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 3');
+      await seen.cdp.send("Emulation.setDeviceMetricsOverride", size);
+      await seen.cdp.screenshot("join-1-offered");
+      assert.equal(await seen.cdp.eval('document.querySelector(".join-sure")'), null);
+    } finally {
+      await closePage(seen.cdp, seen.targetId);
+      await plain.close();
+    }
+    const asks = new JoinAsks(o);
     await asks.ask(invite, from);
     const { cdp, targetId } = await openPage(url);
     try {
       await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 3');
-      const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
       await cdp.send("Emulation.setDeviceMetricsOverride", size);
-      await cdp.screenshot("join-1-offered");
+      await cdp.screenshot("join-1-never-asks");
       const first = ".join-buttons button:first-child";
       assert.equal(await cdp.eval("document.activeElement === document.body"), true);
       const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
@@ -7351,6 +7368,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         /EV2F6-9YDAX/,
       );
       assert.equal((ask as Ask | null)?.seat, true);
+      const whole = `batolin device join --invite ${invite}`;
+      assert.equal(
+        await cdp.eval("document.querySelector('.join-command code').textContent"),
+        whole,
+      );
+      assert.equal(await cdp.eval("document.title"), "等 lin 放行");
       await cdp.screenshot("join-2-waiting");
       // Let in while the page is open: it says so by itself.
       ask = { ...(ask as unknown as Ask), state: "admitted" };

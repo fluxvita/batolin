@@ -138,13 +138,14 @@ async function forPerson(
     const chosen = await choose(ctx, page, language, deps);
     if (chosen === null) return EXIT.error;
     try {
-      view = await request(chosen);
+      view = await request({ ...chosen, shown: view.shown });
       page = joinPageOf(view, language, { terminal: true });
     } catch (err) {
       if (!(err instanceof RequestError)) throw err;
       const failure = JOIN_FAILURES.find((f) => f === err.details["reason"]);
       if (failure === undefined) throw err;
-      page = joinPageOf(await request({}), language, { terminal: true, failure });
+      view = await request({});
+      page = joinPageOf(view, language, { terminal: true, failure });
     }
   }
   ctx.emit(view, () => textOf(page));

@@ -49,22 +49,23 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
   const due: { at: number; fn: () => void }[] = [];
   const opened: string[] = [];
   let removed = 0;
-  const agreed: { invite: string; seat: boolean }[] = [];
+  const agreed: { invite: string; seat: boolean; session: string | null }[] = [];
   const again: boolean[] = [];
   let ask: Ask | null = null;
   let fails: Error | null = null;
   const asks = new JoinAsks({
     wait: {
       current: () => ask,
-      agree: async (invite, { seat }) => {
+      agree: async (invite, { seat, session }) => {
         if (fails !== null) throw fails;
-        agreed.push({ invite, seat });
+        agreed.push({ invite, seat, session });
         const i = readInvite(invite);
-        ask = {
-          ...{ state: "waiting", invitation: i, seat, asked: now, until: i.expires },
+        const mine: Ask = {
+          ...{ state: "waiting", invitation: i, seat, session, asked: now, until: i.expires },
           checkCode: "EV2F6-9YDAX",
         };
-        return ask;
+        ask = mine;
+        return mine;
       },
       answer: async (yes) => {
         again.push(yes);
@@ -103,6 +104,9 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
   return {
     ...{ asks, opened, agreed, again },
     removed: () => removed,
+    /** In the person's terminal: looked at, then answered. */
+    answer: (invite: string, answer: string) =>
+      asks.answer(invite, answer, { sure: false, shown: asks.look(invite).shown }),
     fail: (e: Error | null) => {
       fails = e;
     },
@@ -134,9 +138,15 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
       };
       const token = url.hash.slice("#token=".length);
       const { credential } = (await post("session", { token })).body;
-      return async (value: unknown) => {
-        const r = await post("api", value, { authorization: `Bearer ${credential}` });
-        return { status: r.status, ...(r.body as unknown as Said) };
+      let shown: string | undefined;
+      // As the page does: what it shows is given back with the answer.
+      const first = await post("api", { op: "look" }, { authorization: `Bearer ${credential}` });
+      shown = (first.body as unknown as Said).page.shown;
+      return async (value: object) => {
+        const r = await post("api", { shown, ...value }, { authorization: `Bearer ${credential}` });
+        const said = r.body as unknown as Said;
+        shown = said.page?.shown ?? shown;
+        return { status: r.status, ...said };
       };
     },
   };
@@ -236,7 +246,7 @@ describe("the page", () => {
       assert.deepEqual([got.status, got.error?.code], [403, "not_listed"], op);
     }
     await page({ op: "answer", answer: "only", invite: text(2) });
-    assert.deepEqual(r.agreed, [{ invite: text(), seat: false }]);
+    assert.deepEqual(r.agreed, [{ invite: text(), seat: false, session: null }]);
   });
 
   // Fails if looking does anything, or anything but an answer there is counts as yes.
@@ -245,7 +255,10 @@ describe("the page", () => {
     await r.asks.ask(text(), SESSION);
     const page = await r.browser();
     const seen = await page({ op: "look" });
-    assert.deepEqual(seen.page, {
+    const { shown, ...rest } = seen.page;
+    assert.equal(typeof shown, "string");
+    assert.deepEqual(rest, {
+      invite: text(),
       ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"] },
       ...{ wake: true, session: { name: "work", directory: "/w", asks: true } },
       ...{ hindrance: null, replaces: null, declined: false, ask: null },
@@ -282,7 +295,7 @@ describe("the page", () => {
     assert.equal((await r.asks.ask(text(), SESSION)).state, "declined");
     assert.equal(r.opened.length, 1);
     // The person may change their mind, in their terminal.
-    assert.notEqual((await r.asks.answer(text(), "only", false)).ask, null);
+    assert.notEqual((await r.answer(text(), "only")).ask, null);
     assert.equal((await r.asks.ask(text(), SESSION)).state, "waiting");
   });
 
@@ -320,7 +333,7 @@ describe("the page", () => {
       assert.deepEqual(r.agreed, []);
     }
     const r = rig(t);
-    await r.asks.answer(text(2, { from: "eve", line: "other" }), "only", false);
+    await r.answer(text(2, { from: "eve", line: "other" }), "only");
     await r.asks.ask(text(), SESSION);
     const seen = await (await r.browser())({ op: "look" });
     assert.deepEqual(seen.page.replaces, { from: "eve", line: "other" });
@@ -359,6 +372,55 @@ describe("the page", () => {
     assert.deepEqual(r.again, []);
     assert.equal((await page({ op: "again", yes: true })).page.ask.state, "admitted");
     assert.deepEqual(r.again, [true]);
+  });
+
+  // Fails if a yes given to one session, read in a terminal and answered later, counts for another
+  // that asked meanwhile; or an answer to what the owner changed counts for another change.
+  it("an answer is to what was shown", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const read = r.asks.look(text());
+    r.pass(ADMISSION_PAGE_MS);
+    await r.asks.ask(text(), { ...SESSION, key: "claude s2" });
+    // Even one that looks the same: it is another session.
+    const got = await r.asks.answer(text(), "session", { sure: false, shown: read.shown });
+    assert.deepEqual([got.changed, got.ask, r.agreed], [true, null, []]);
+    await assert.rejects(r.asks.answer(text(), "only", { sure: false, shown: undefined }), {
+      code: "bad_request",
+    });
+    await r.asks.answer(text(), "session", { sure: false, shown: got.shown });
+    assert.equal(r.agreed[0]?.session, "claude s2");
+    const now = { name: "mick", line: "infra", prefix: "mick-", devices: 1 };
+    const { open } = invitation();
+    r.set({ state: "differs", differs: ["line"], now: { ...now, open } });
+    const first = r.asks.look(text());
+    r.set({ now: { ...now, line: "third", open } });
+    assert.equal((await r.asks.again(text(), true, first.shown)).changed, true);
+    assert.deepEqual(r.again, []);
+  });
+
+  // Fails if the person is sent back to read again for what they do not answer to.
+  it("the hub away for a moment is not another thing to answer", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "only");
+    const { shown } = r.asks.look(text());
+    r.set({ away: true });
+    r.pass(60_000);
+    assert.equal(r.asks.look(text()).shown, shown);
+  });
+
+  // Fails if any session that runs the same command is told that it may take the seat.
+  it("the seat: only the session that the person said yes to", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    for (const state of ["waiting", "admitted"] as const) {
+      r.set({ state });
+      assert.equal((await r.asks.ask(text(), SESSION)).seat, true);
+      assert.equal((await r.asks.ask(text(), { ...SESSION, key: "claude s2" })).seat, false);
+      assert.equal((await r.asks.ask(text(), null)).seat, false);
+    }
   });
 
   // Fails if the server of a page that was closed goes on listening, or one looked at is closed.

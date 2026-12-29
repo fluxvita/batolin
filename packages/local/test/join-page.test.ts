@@ -9,6 +9,7 @@ import type { JoinView } from "../src/local/join-asks.ts";
 import { joinAssets } from "../src/ui/join-page/assets.ts";
 
 const VIEW: JoinView = {
+  ...{ invite: "batolin-invite-1.x", shown: "s1" },
   ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"], wake: true },
   session: { name: "work", directory: "/w", asks: true },
   ...{ hindrance: null, replaces: null, declined: false, ask: null },
@@ -93,6 +94,9 @@ describe("the page of an invitation", () => {
     assert.match(p.first[0] as string, /AAAAA-BBBBB is no longer good/);
     assert.match(all(p), /cannot be reached for now/);
     assert.equal(p.live, true);
+    // Whole: it is copied as it is.
+    assert.equal(p.command?.text, "batolin device join --invite batolin-invite-1.x");
+    assert.equal(joinPageOf(ask({}), "en", { terminal: true }).command, null);
     assert.doesNotMatch(all(p), /mick-desk/);
     assert.match(all(joinPageOf(ask({ seat: false }), "en")), /batolin join apps:mick-desk/);
   });
@@ -105,13 +109,40 @@ describe("the page of an invitation", () => {
     };
     const differs = ["name", "line", "prefix", "open"] as const;
     const p = joinPageOf(ask({ state: "differs", differs: [...differs], now }), "en");
-    for (const part of [/called mick2/, /part in infra/, /m-desk/, /lin-\*/]) {
+    for (const part of [
+      /now called mick2/,
+      /line is now "infra"/,
+      /begin with m-/,
+      /with lin-\*/,
+    ]) {
       assert.match(p.first[0] as string, part);
     }
     assert.deepEqual(
       p.buttons.map((b) => b.yes),
       [true, false],
     );
+  });
+
+  // Fails if a change is not said, whatever the list of them says; or there is a way in where none
+  // could be.
+  it("changed: waking and other computers too, and nothing shown is nothing to agree to", () => {
+    const same = { name: "mick", line: "apps", prefix: "mick-", devices: 1 };
+    const open = { match: ["lin-desk"], to: "mick-desk", wake: true };
+    const said = (now: Ask["now"]) =>
+      joinPageOf(ask({ state: "differs", differs: ["name"], now: now ?? null }), "en");
+    const off = said({ ...same, open: { ...open, wake: false } });
+    assert.match(off.first[0] as string, /You no longer wake each other/);
+    assert.match(said({ ...same, devices: 2, open }).first[0] as string, /has another computer/);
+    const on = { ...ask({ state: "differs", now: { ...same, open } }), wake: false };
+    assert.match(joinPageOf(on, "en").first[0] as string, /can now wake each other/);
+    for (const now of [null, { ...same, open }]) {
+      const p = said(now);
+      assert.match(p.first[0] as string, /did not say clearly/);
+      assert.deepEqual(
+        p.buttons.map((b) => b.yes),
+        [false],
+      );
+    }
   });
 
   // Fails if an end has no words, or offers to click.
@@ -125,15 +156,19 @@ describe("the page of an invitation", () => {
       { state: "refused", reason: "another_admitted" },
       { state: "refused", reason: "hub_changed" },
       { state: "refused", reason: "other_hub" },
+      { state: "refused", reason: "line_here" },
+      { state: "refused", reason: "unclear" },
       { state: "refused" },
     ] as const) {
       const p = joinPageOf(ask(o), "zh");
       assert.equal(p.first.length, 1);
+      assert.equal(p.title, o.state === "admitted" ? "你进来了" : "没有加入 lin 的中枢");
+      assert.equal(p.calm, o.state === "admitted");
       assert.deepEqual([p.buttons, p.live], [[], false]);
       seen.add(p.first[0] as string);
     }
     seen.add(joinPageOf({ ...VIEW, declined: true }, "zh").first[0] as string);
-    assert.equal(seen.size, 9);
+    assert.equal(seen.size, 11);
   });
 
   // Fails if a session's name, which it chooses itself, can pass for the page's words.

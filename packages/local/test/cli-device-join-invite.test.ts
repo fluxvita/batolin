@@ -24,6 +24,7 @@ const INVITE = writeInvite({
   expires: Date.now() + ADMISSION_MS / 2,
 });
 const VIEW: JoinView = {
+  ...{ invite: INVITE, shown: "s1" },
   ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"], wake: true },
   session: { name: "work", directory: "/w", asks: null },
   ...{ hindrance: null, replaces: null, declined: false, ask: null },
@@ -149,7 +150,7 @@ describe("device join --invite in the person's terminal", () => {
     assert.equal(r.offered[0]?.labels[2], "Do not join");
     assert.deepEqual(r.asked.at(-1), {
       op: "join.answer",
-      params: { invite: INVITE, answer: "session" },
+      params: { invite: INVITE, answer: "session", shown: "s1" },
     });
     assert.ok(r.out.indexOf("batolin cannot check that") < r.out.indexOf(CODE));
     assert.doesNotMatch(r.out, /close this page/);
@@ -171,6 +172,21 @@ describe("device join --invite in the person's terminal", () => {
       ...{ picks: [0], sure: true },
     });
     assert.equal(sure.asked.at(-1)?.params["sure"], true);
+  });
+
+  // Fails if an answer to what is there no more is taken, or the person is not told to look again.
+  it("another session meanwhile: read again, and answered to that", async () => {
+    let tries = 0;
+    const r = await run(
+      "operator",
+      (_op, p) => {
+        if (!("answer" in p)) return VIEW;
+        return ++tries > 1 ? waits() : { ...VIEW, shown: "s2", changed: true };
+      },
+      { picks: [0, 0] },
+    );
+    assert.match(r.out, /Another session is asking now/);
+    assert.equal(r.asked.at(-1)?.params["shown"], "s2");
   });
 
   // Fails if a hub that cannot be reached ends it, or looks like a request that was made.
@@ -207,8 +223,8 @@ describe("device join --invite in the person's terminal", () => {
       },
     };
     const r = await run("operator", (_op, p) => ("yes" in p ? waits() : differs), { picks: [1] });
-    assert.match(r.out, /You take part in infra/);
+    assert.match(r.out, /The line is now "infra"/);
     assert.equal(r.offered[0]?.at, 1);
-    assert.deepEqual(r.asked.at(-1)?.params, { invite: INVITE, yes: false });
+    assert.deepEqual(r.asked.at(-1)?.params, { invite: INVITE, yes: false, shown: "s1" });
   });
 });
