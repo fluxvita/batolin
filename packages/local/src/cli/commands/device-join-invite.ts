@@ -71,7 +71,7 @@ async function forSession(
       signal: ctx.signal,
     })) as unknown as AskReply;
     if (r.state === "waiting") {
-      ctx.emit(r, () => (r.page === true ? SHOWN : inTheirTerminal(invite)));
+      ctx.emit(r, () => (r.page === true ? SHOWN : notShown(invite)));
       return r.page === true ? EXIT.ok : EXIT.error;
     }
   }
@@ -101,8 +101,8 @@ async function forSession(
 
 const SHOWN =
   "The page is open in your user's browser, with the check code. Tell them. batolin goes on waiting by itself.";
-const inTheirTerminal = (invite: string) =>
-  `No browser could be opened. Ask your user to run this in their own terminal: batolin device join --invite ${invite}`;
+const notShown = (invite: string) =>
+  `The page was not opened again: it is open already, it was opened less than a minute ago, or this is not the session that asked to join. To see the check code, your user can run this in their own terminal: batolin device join --invite ${invite}`;
 const ASKED =
   "A page is open in your user's browser. Tell them: see whose hub it is and what they can do, and choose there. Do not click for them.";
 const WAITING =

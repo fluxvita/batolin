@@ -24,6 +24,7 @@ import { deviceKey } from "../device-key.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 import { isNetworkId } from "../hub/lan/network-id.ts";
 import { observeHub } from "../hub/lan/observe.ts";
+import type { RecordedStart } from "../local/process-start.ts";
 import {
   ADMISSION_MS,
   type AdmissionEnd,
@@ -69,6 +70,18 @@ export type AskState =
   /** Let in otherwise than agreed, and the person did not want that. */
   | "declined";
 
+export interface AskingProcess {
+  pid: number;
+  start: RecordedStart;
+}
+
+export type Desk =
+  /** Seated by batolin, `session` as its host calls it; `wakes`: it was woken to go on. */
+  | { how: "seated"; seat: string; session: string | null; wakes: boolean }
+  /** It runs commands without asking by now, which the person had not been told. */
+  | { how: "skips" }
+  | { how: "not" };
+
 export interface Ask {
   state: AskState;
   /** As it was agreed to. */
@@ -77,6 +90,12 @@ export interface Ask {
   seat: boolean;
   /** The session the page named (join-asks.ts's key); with `seat`, it alone is told so. */
   session: string | null;
+  /** The host's process that session was in as it asked: the same one now has begun a turn. */
+  process?: AskingProcess;
+  /** With `seat`: the person was told that it runs commands without asking, and said they know. */
+  sure?: true;
+  /** Let in, its command waiting no longer: what became of its seat. Tried once and no more. */
+  desk?: Desk;
   /** Let in, and that session goes on by itself: nobody has to tell it. */
   carried?: true;
   /** When the person agreed, and until when it is waited for (Unix ms). */
@@ -165,7 +184,7 @@ export interface AdmissionWaitOptions {
 }
 
 /** What the person said: `session` as in Ask. */
-type Agreed = Pick<Ask, "seat" | "session"> & { deviceName: string };
+type Agreed = Pick<Ask, "seat" | "session" | "process" | "sure"> & { deviceName: string };
 type End = Pick<Ask, "state" | "reason" | "now">;
 
 /** The wait after the hub could not be asked, at most. */
@@ -236,8 +255,10 @@ export class AdmissionWait {
     const say = joinWords("en");
     const had = this.kept;
     if (had !== null && this.pending(had) && readInvite(had.invite).id === invitation.id) {
-      const { seat, session } = o;
-      if (had.seat !== seat || had.session !== session) this.write({ ...had, seat, session });
+      const { deviceName: _n, ...said } = o;
+      const { process: _p, sure: _s, ...rest } = had;
+      const now = { ...rest, ...said };
+      if (!isDeepStrictEqual(now, had)) this.write(now);
       return this.current() as Ask;
     }
     if (registrations(this.o.home).length > 0) {
@@ -283,6 +304,8 @@ export class AdmissionWait {
       invite,
       seat: o.seat,
       session: o.session,
+      ...(o.process === undefined ? {} : { process: o.process }),
+      ...(o.sure === undefined ? {} : { sure: o.sure }),
       asked,
       until,
       checkCode: got.checkCode,
@@ -325,6 +348,11 @@ export class AdmissionWait {
   carried(): void {
     const k = this.kept;
     if (k?.state === "admitted" && k.carried !== true) this.write({ ...k, carried: true });
+  }
+
+  /** What became of the seat of the session that was chosen. */
+  seated(desk: Desk): void {
+    if (this.kept?.state === "admitted") this.write({ ...this.kept, desk });
   }
 
   /** A session has taken the seat, or nothing more is to be told of it. */
@@ -592,6 +620,17 @@ const STATES: readonly AskState[] = [
   ...(["waiting", "differs", "admitted", "refused", "expired", "declined"] as const),
 ];
 
+const isProcess = (p: AskingProcess | null) =>
+  Number.isSafeInteger(p?.pid) &&
+  (typeof p?.start === "number" || typeof p?.start?.wall === "number");
+const isDesk = (d: Desk | null) =>
+  d?.how === "skips" ||
+  d?.how === "not" ||
+  (d?.how === "seated" &&
+    isName(d.seat) &&
+    (d.session === null || typeof d.session === "string") &&
+    typeof d.wakes === "boolean");
+
 /** join-ask.json as it is, or null: a session can change it too, so all that is used is looked at. */
 function readKept(text: string): Kept | null {
   let k: Kept;
@@ -611,6 +650,9 @@ function readKept(text: string): Kept | null {
   return STATES.includes(k.state) &&
     typeof k.seat === "boolean" &&
     (k.carried === undefined || k.carried === true) &&
+    (k.sure === undefined || k.sure === true) &&
+    (k.process === undefined || isProcess(k.process)) &&
+    (k.desk === undefined || isDesk(k.desk)) &&
     (k.session === null ? !k.seat : words(k.session)) &&
     [k.asked, k.until, k.interval].every(time) &&
     k.until <= waitsUntil(readInvite(k.invite), k.asked) &&

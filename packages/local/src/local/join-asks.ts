@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import type { AdmissionWait, Ask } from "../cloud/admission-wait.ts";
+import type { AdmissionWait, Ask, AskingProcess } from "../cloud/admission-wait.ts";
 import { LanJoinError } from "../cloud/lan-join.ts";
 import {
   ADMISSION_MS,
@@ -35,6 +35,8 @@ export interface AskingSession {
   directory: string | null;
   /** Whether it asks its person before it runs a command; null: not known. */
   asks: boolean | null;
+  /** The host's process it is in; null or not there: not known. */
+  process?: AskingProcess | null;
 }
 
 /** The person's answers: join and let the session that asked take the seat, join only, or not. */
@@ -73,7 +75,7 @@ export interface JoinView {
   /** The person said no; the hub was told nothing. */
   declined: boolean;
   /** How the request stands once they said yes; null before. */
-  ask: Omit<Ask, "invitation" | "session" | "carried"> | null;
+  ask: Omit<Ask, "invitation" | "session" | "carried" | "process" | "sure"> | null;
   /** Of a session that is to take the seat: it knows, or will at once; the person tells it nothing. */
   carries: boolean;
   /** What an answer is to: given back with it, so that it counts for what was read and no more. */
@@ -209,6 +211,12 @@ export class JoinAsks {
     return this.reply(invitation, key);
   }
 
+  /** Its command waits for the person or the hub, and will ask again in a moment. */
+  askedLately(session: string): boolean {
+    const at = this.lastAsked.get(session);
+    return at !== undefined && this.now() - at < ASKED_LATELY_MS;
+  }
+
   /** For the session the person's page named alone: another cannot bring it up. */
   private async showAgain(
     text: string,
@@ -216,21 +224,14 @@ export class JoinAsks {
     key: string | null,
     known: AskReply,
   ): Promise<AskReply> {
-    if (key === null || this.current(invitation)?.session !== key) {
-      throw new ProtocolError(
-        "not_allowed",
-        "the page is opened again for the session that brought it up: your user runs the command in their own terminal",
-      );
-    }
     const page = this.page;
-    if (page?.id === invitation.id && this.isLookedAt(page)) return { ...known, page: true };
-    const since = this.now() - this.lastAgain;
-    if (since < PAGE_AGAIN_MS) {
-      const s = Math.ceil((PAGE_AGAIN_MS - since) / 1000);
-      throw new ProtocolError(
-        "limit_reached",
-        `the page was opened again a moment ago: once more in ${s} seconds`,
-      );
+    if (
+      key === null ||
+      this.current(invitation)?.session !== key ||
+      (page?.id === invitation.id && this.isLookedAt(page)) ||
+      this.now() - this.lastAgain < PAGE_AGAIN_MS
+    ) {
+      return { ...known, page: false };
     }
     this.lastAgain = this.now();
     await this.openPage(text, invitation, page?.session ?? null);
@@ -278,7 +279,11 @@ export class JoinAsks {
     }
     this.declined.delete(invitation.id);
     const seat = answer === "session";
-    const asked = { seat, session: session?.key ?? null, deviceName: this.o.deviceName() };
+    const asked = {
+      ...{ seat, session: session?.key ?? null, deviceName: this.o.deviceName() },
+      ...(session?.process == null ? {} : { process: session.process }),
+      ...(seat && session?.asks === false ? { sure: true as const } : {}),
+    };
     await this.one(this.o.wait.agree(text, asked));
     return this.view(text, invitation);
   }
@@ -369,12 +374,13 @@ export class JoinAsks {
       invitation: _i,
       session: named,
       carried,
-      ...rest
+      ...kept
     } = ask ?? {
-      ...{ invitation, session: null, carried: undefined },
+      ...{ invitation, session: null, carried: undefined, process: undefined },
+      ...{ sure: undefined, desk: undefined },
     };
-    const lately = named === null ? undefined : this.lastAsked.get(named);
-    const waits = lately !== undefined && this.now() - lately < ASKED_LATELY_MS;
+    const { process: _p, sure: _s, ...rest } = kept;
+    const goes = carried === true || (named !== null && this.askedLately(named));
     const view = {
       ...{ invite, from, name, line, prefix, seats: open.match, wake: open.wake },
       session:
@@ -385,7 +391,7 @@ export class JoinAsks {
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
       ask: ask === null ? null : (rest as JoinView["ask"]),
-      carries: ask?.seat === true && (carried === true || waits),
+      carries: ask?.seat === true && (goes || (kept.desk?.how === "seated" && kept.desk.wakes)),
     };
     return { ...view, shown: digest(view, session?.key ?? null) };
   }

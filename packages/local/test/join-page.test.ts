@@ -113,7 +113,17 @@ describe("the page of an invitation", () => {
     const first = (v: JoinView) => joinPageOf(v, "en").first[0] as string;
     const admitted = ask({ state: "admitted" });
     assert.match(first({ ...admitted, carries: true }), /nothing else for you to do/);
-    assert.match(first(admitted), /Go back to that session/);
+    // While it is given its seat: neither yet.
+    assert.equal(first(admitted), undefined);
+    const desk = (d: Ask["desk"], carries = false) =>
+      joinPageOf({ ...ask({ state: "admitted", ...(d && { desk: d }) }), carries }, "en").first;
+    assert.match(desk({ how: "not" })[0] as string, /Go back to that session/);
+    assert.match(desk({ how: "skips" }).join("|"), /^You are in, but [^|]*mick-desk$/);
+    const seated = { how: "seated", seat: "mick-desk", session: 'x"', wakes: true } as const;
+    const woken = desk(seated, true);
+    assert.match(woken[0] as string, /gets the messages on "apps" for you, as the seat mick-desk/);
+    assert.match(woken[1] as string, /nothing else for you to do/);
+    assert.match(desk({ ...seated, wakes: false })[1] as string, /Go back to that session/);
     assert.match(first(ask({ state: "admitted", seat: false })), /batolin join apps:mick-desk/);
   });
 
@@ -165,7 +175,7 @@ describe("the page of an invitation", () => {
   it("each end has its words", () => {
     const seen = new Set<string>();
     for (const o of [
-      { state: "admitted" },
+      { state: "admitted", desk: { how: "not" } },
       { state: "expired" },
       { state: "refused", reason: "not_them" },
       { state: "refused", reason: "invite_cancelled" },

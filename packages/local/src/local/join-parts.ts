@@ -16,6 +16,7 @@ import type { OpenSession } from "./adapters.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext } from "./connections.ts";
 import { type AskingSession, JoinAsks, type JoinAsksOptions } from "./join-asks.ts";
+import { JoinDesk, type JoinDeskOptions } from "./join-desk.ts";
 import type { RecordedSession } from "./store/identities.ts";
 
 export interface JoinPartsOptions {
@@ -28,6 +29,8 @@ export interface JoinPartsOptions {
   openSessions: () => Promise<OpenSession[]>;
   /** Whether that seat's session is known to run commands without asking. */
   skips: (line: string, seat: string) => boolean;
+  /** How the session that was chosen is given its seat (join-desk.ts). */
+  desk: Pick<JoinDeskOptions, "ready" | "skips" | "seat" | "tellSession" | "tellPerson">;
   log: (line: string) => void;
   /** Tests only. */
   hub?: AdmissionWaitOptions["hub"];
@@ -37,12 +40,14 @@ export interface JoinPartsOptions {
 export class JoinParts {
   readonly wait: AdmissionWait;
   readonly asks: JoinAsks;
+  private readonly desk: JoinDesk;
   private readonly o: JoinPartsOptions;
 
   constructor(o: JoinPartsOptions) {
     this.o = o;
     this.wait = new AdmissionWait({
       ...{ home: o.home, lines: o.lines, log: o.log },
+      changed: () => this.desk.look(),
       ...(o.hub === undefined ? {} : { hub: o.hub }),
     });
     this.asks = new JoinAsks({
@@ -67,14 +72,22 @@ export class JoinParts {
       open: o.open ?? ((url) => openInBrowser(o.home, url)),
       log: o.log,
     });
+    this.desk = new JoinDesk({
+      ...o.desk,
+      wait: this.wait,
+      askedLately: (session) => this.asks.askedLately(session),
+      log: o.log,
+    });
   }
 
   start(): void {
     this.wait.start();
+    this.desk.look();
   }
 
   stop(): void {
     this.wait.close();
+    this.desk.close();
     void this.asks.close().catch(() => {});
   }
 
@@ -109,7 +122,7 @@ export class JoinParts {
   private async asking(ctx: RequestContext): Promise<AskingSession | null> {
     const session = this.o.sessionOf(ctx);
     if (session?.host == null || session.sessionId === null) return null;
-    const { host, sessionId } = session;
+    const { host, sessionId, hostPid: pid, hostStart: start } = session;
     const listed = (await this.o.openSessions()).find(
       (s) => s.host === host && s.session_id === sessionId,
     );
@@ -121,6 +134,7 @@ export class JoinParts {
       name: listed?.session_name ?? null,
       directory: listed?.cwd ?? null,
       asks: skips ? false : null,
+      process: pid === null || start === null ? null : { pid, start },
     };
   }
 }

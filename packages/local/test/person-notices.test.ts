@@ -237,6 +237,24 @@ describe("notice.dismiss", () => {
     assert.deepEqual(await r.actions(), ["passkey.added"]);
   });
 
+  // Fails if this computer's own word is taken for one of the hub's: numbered among them, it would
+  // stand for one of theirs that never comes, or be acknowledged to it.
+  it("this computer's own: beside the hub's, and not counted with them", async (t) => {
+    const r = await rig(t);
+    const seated = { line: "ops", seat: "bob-desk", session: "work" };
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", seated });
+    assert.equal(r.cloudNotices.contiguous(DEVICE), null);
+    r.cloudNotices.keep(DEVICE, n(1, "passkey.removed"));
+    r.cloudNotices.renumbered(DEVICE, "1".repeat(22));
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", seated });
+    r.cloudNotices.keep(DEVICE, n(1, "passkey.added"));
+    assert.equal(r.cloudNotices.contiguous(DEVICE), 1);
+    const { notices } = await r.page();
+    assert.equal(notices.length, 4);
+    const own = notices.find((one) => one.action === "join_seated");
+    assert.deepEqual({ ...own, ...seated }, own);
+  });
+
   // Fails if one of another account's is marked said, or is an error, as is one unknown.
   it("another account's, or unknown: passed over", async (t) => {
     const r = await rig(t);

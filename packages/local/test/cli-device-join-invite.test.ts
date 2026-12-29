@@ -121,7 +121,11 @@ describe("device join --invite in a session", () => {
     const waiting = { state: "waiting", seat: true };
     for (const [page, said, code] of [
       [true, /open in your user's browser/, EXIT.ok],
-      [false, /in their own terminal: batolin device join --invite/, EXIT.error],
+      [
+        false,
+        /not opened again: .*in their own terminal: batolin device join --invite/,
+        EXIT.error,
+      ],
     ] as const) {
       const r = await run("unclaimed", () => reply({ ...waiting, page }), { args: { show: true } });
       assert.match(r.out, said);

@@ -8,6 +8,7 @@ import { quoted } from "../names.ts";
 import { personTime } from "./person-time.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type JoinPageWords, joinPageWords } from "./words/join-page.ts";
+import { sharedWords } from "./words/shared.ts";
 
 export interface JoinButton {
   /** What clicking it answers: to the invitation, or (`yes`) to what the owner changed. */
@@ -119,12 +120,25 @@ export function joinPageOf(
     }
     case "admitted": {
       const { line, prefix } = ask.now ?? view;
-      const next = ask.seat
-        ? say(view.carries ? "carries" : "tell_it")
-        : say("seat_later", { line, prefix });
+      const { desk } = ask;
+      const next = !ask.seat
+        ? [say("seat_later", { line, prefix })]
+        : desk?.how === "skips"
+          ? [say("skips_now", { line, prefix })]
+          : [
+              ...(desk?.how === "seated"
+                ? [
+                    sharedWords(language)("seated", {
+                      ...{ session: quoted(desk.session ?? "?"), line, seat: desk.seat },
+                    }),
+                  ]
+                : []),
+              // Nothing yet while it is given its seat: not that they need do nothing, unless so.
+              ...(view.carries ? [say("carries")] : desk === undefined ? [] : [say("tell_it")]),
+            ];
       return {
         ...{ ...page, title: say("title_in"), steps: steps(4, 4, view, say), calm: true },
-        ...{ first: [next], live: ask.seat },
+        ...{ first: next, live: ask.seat },
       };
     }
     case "refused": {
