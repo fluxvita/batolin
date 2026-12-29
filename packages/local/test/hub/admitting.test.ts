@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { keepName } from "../../src/hub/lan/removal.ts";
 import { DESK, hub, idOf, type Row } from "./admission-rig.ts";
 import type { FakeDevice } from "./fake-device.ts";
 import { code, result } from "./lan-rig.ts";
@@ -96,10 +97,16 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
     const outside = { ...seat, name: "main-qa" };
     assert.equal((await bob.ask("name.register", outside))["ok"], false, "within the prefix only");
     assert.equal(h.told("joseph", "invite.accepted").length, 1);
+    const known = h.db.prepare("SELECT owner FROM lan_known_devices WHERE device = ?");
+    assert.deepEqual(
+      known.all(h.a.device.id).map((r) => ({ ...r })),
+      [{ owner: h.user("joseph") }],
+      "compared by this owner, for this owner",
+    );
   });
 
-  // Fails if anything in the way leaves a part of it done, ends the join, changes its check code, or
-  // keeps it from being let in the next time.
+  // Fails if anything in the way leaves a part of it done, ends the join, changes its check code,
+  // or keeps it from being let in the next time.
   it("not done: nothing of it stays, the join waits, and the next time does it", async (t) => {
     const h = await waiting(t);
     const first = await h.claim();
@@ -196,7 +203,8 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
     assert.equal(h.made().accounts, 1);
   });
 
-  // Fails if somebody cleared, or whose invitation was cancelled, comes in by a proposal made before.
+  // Fails if somebody cleared, or whose invitation was cancelled, comes in by a proposal made
+  // before.
   it("cleared or cancelled after it was claimed: not let in", async (t) => {
     for (const end of ["join.reject", "admission.cancel"]) {
       const h = await waiting(t);
@@ -206,6 +214,38 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
       const state = done["ok"] === true ? result(done)["state"] : code(done);
       assert.notEqual(state, "confirmed", end);
       assert.deepEqual(h.made(), NOTHING, end);
+    }
+  });
+
+  // Fails if carrying it out takes what was signed at its word: whatever a proposal that is pending
+  // says, the join, the name and what is opened are looked at once more.
+  it("looked at again as it is carried out", async (t) => {
+    const content = "SET content = json_set(content, '$.params.open.to', 'bob-qa')";
+    const cases: [string, string, (h: Awaited<ReturnType<typeof waiting>>) => void][] = [
+      ["the name kept since", "name_taken", (h) => keepName(h.db, "bob", h.now())],
+      [
+        "opened to another name",
+        "not_allowed",
+        (h) => h.db.prepare(`UPDATE proposals ${content} WHERE state = 'pending'`).run(),
+      ],
+      [
+        "the join over",
+        "invite_invalid",
+        (h) => h.db.prepare("UPDATE lan_joins SET voided = 1").run(),
+      ],
+      [
+        "another proposal made of it since",
+        "invite_invalid",
+        (h) => h.db.prepare("UPDATE device_authorizations SET proposal_id = 'another'").run(),
+      ],
+    ];
+    for (const [what, reason, change] of cases) {
+      const h = await waiting(t);
+      const claimed = await h.claim();
+      change(h);
+      const done = await h.confirm(claimed);
+      assert.deepEqual([done["state"], done["reason"]], ["failed", reason], what);
+      assert.deepEqual(h.made(), NOTHING, what);
     }
   });
 

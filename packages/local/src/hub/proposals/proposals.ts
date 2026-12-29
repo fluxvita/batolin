@@ -2132,8 +2132,7 @@ export class Proposals {
         return lan.invites.checkOpen(user, { line, user: them }, this.now());
       }
       case "user.admit":
-        // The hub's own, from the join claimed: whoever submits one has no such join.
-        if (by.device !== null) throw new ControlError("not_allowed", "claimed, never submitted");
+        // The hub's own, from the join claimed: a device may not submit one (DEVICE_KINDS).
         this.lanKinds();
         return p.params;
       default:

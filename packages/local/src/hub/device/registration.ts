@@ -433,11 +433,8 @@ export class Registration {
         );
       }
       const given = this.give(row.device, (db) => {
-        if (again) {
-          // The answer was lost: another token, and the one before is good no more.
-          db.prepare("DELETE FROM access_tokens WHERE device = ?").run(row.device);
-          return;
-        }
+        // The answer was lost: another token, with which the one before is good no more (issueIn).
+        if (again) return;
         const taken = db
           .prepare(
             "UPDATE device_authorizations SET consumed = ? WHERE device_code_hash = ? AND consumed IS NULL",

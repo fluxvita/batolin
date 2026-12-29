@@ -722,8 +722,8 @@ export class Joining implements LanOps {
   }
 
   /**
-   * join.claim of a join with an invitation (0063), by the administrator, as often as they like: the
-   * proposal made of it before is void, and what they compared for it with it.
+   * join.claim of a join with an invitation (0063), by the administrator, as often as they like:
+   * the proposal made of it before is void, and what they compared for it with it.
    */
   private claimInvited(
     c: DeviceConnection,

@@ -13,7 +13,7 @@ import { addLanUser, LAN, lanAdmin } from "./account-rows.ts";
 import { admission, endAdmission, mustBeNew } from "./admissions.ts";
 import { markKnown } from "./openings.ts";
 
-/** user.admit's parameters as the content holds them: all of it the hub's, made as it is claimed. */
+/** user.admit's parameters as the content holds them: all the hub's, made as it is claimed. */
 export interface UserAdmitParams {
   /** The join's index (join.list), and the invitation it came with. */
   join: number;
@@ -29,7 +29,7 @@ export interface UserAdmitParams {
   device: string;
   check_code: string;
   source: string;
-  /** On which of the administrator's computers the invitation was asked for, and whether by a session. */
+  /** On which of the administrator's computers it was asked for, and whether by a session. */
   asked: { device_name: string; by_session: boolean };
   /** Who else waits with this invitation, as it was when this was claimed. */
   others: { device_name: string; check_code: string; address: string; created: string }[];
