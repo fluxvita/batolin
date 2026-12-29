@@ -263,15 +263,16 @@ describe("line leave on a LAN hub: at once, no passphrase (0063)", () => {
   const leave = (r: ReturnType<typeof lan>, values: OptionValues = {}) =>
     run(lineLeaveCommand(instant), r.ctx, ["ops"], values);
 
-  // Fails if it is not said that all their computers leave, that their sessions stay, and who alone
-  // can let them back in; if Enter alone leaves; or if a yes asks for a passphrase or a proposal.
+  // Fails if it is not said that all their computers leave, what is dropped and what stays, and who
+  // alone can let them back in; if Enter alone leaves; or if a yes asks for a passphrase or a
+  // proposal.
   it("asked once; Enter alone stays", async (t) => {
     const stays = lan(t, { typed: "\r" });
     assert.equal(await leave(stays), EXIT.ok);
     assert.match(stays.screen(), /Leave ops\?/);
     assert.match(
       stays.screen(),
-      /All your computers leave it, .* only if lan:alice invites you again\. Your sessions stay/,
+      /All your computers leave it, .* only if lan:alice invites you again\. Messages .* are dropped\. Your sessions stay/,
     );
     assert.match(stays.screen(), /batolin device lines remove ops/);
     assert.deepEqual(stays.ops(), ["collaborator.list"]);
