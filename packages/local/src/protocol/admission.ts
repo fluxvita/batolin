@@ -229,14 +229,14 @@ export const admitCheckCode = (i: AdmitCheckInputs): string => crockford50(admit
 
 // The requests on the control channel, and what the endpoints say besides (5.11).
 
-/** `admission.create`; `by_session` is the local process's to say, never the command's. */
+/** `admission.create`; `by_session` and `seat` are the local process's to say, no command's. */
 export interface AdmissionCreate {
   name: string;
   line: string;
   prefix?: string;
   open?: AdmissionOpen;
   by_session?: boolean;
-  /** With `by_session`: the seat that asked. */
+  /** The seat that asks for it: with `by_session` alone, and always then. */
   seat?: string;
 }
 
@@ -251,7 +251,8 @@ export interface AdmissionListed {
   created: number;
   expires: number;
   by_session: boolean;
-  seat?: string | null;
+  /** The seat that asked for it, or null: a person did. */
+  seat: string | null;
   /** The device it was asked for on. */
   device_name: string;
   /** How many joins wait on it. */

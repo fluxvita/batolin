@@ -13,11 +13,24 @@
 // all; a commit not revealed lasts 60 s, a revealed one 5 minutes; commits are rate limited per
 // source address as device_authorization is. Wrong user codes in join.claim are counted per
 // account and device, 5 then locked for 15 minutes; a code claimed already is as wrong.
+//
+// A join with an invitation (5.11 "一段话加入", 0063; admissions.ts) goes the same way with three
+// differences: it has no confirm key, its check code is of another domain with the invitation in
+// it, and it waits as long as the invitation is good. It takes places of its own, and only the
+// administrator sees, clears or claims it: never as a device of whoever claims it.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import {
+  ADMISSION_JOINS_MAX,
+  ADMISSION_POLL_S,
+  type AdmissionEnd,
+  admitCheckCode,
+  isAdmissionEnd,
+  JOINS_PER_ADMISSION,
+} from "../../protocol/admission.ts";
 import { ControlError } from "../control/errors.ts";
 import type { ControlPlane } from "../control/plane.ts";
 import { rememberProof } from "../device/dpop.ts";
@@ -42,6 +55,7 @@ import { AfterReply, type DeviceConnection, type LanOps } from "../device/server
 import { readForm, sendJson } from "../http.ts";
 import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
+import { admission, tellAdmission } from "./admissions.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
 import { ownerOf, rejoinMarked } from "./rejoins.ts";
@@ -74,6 +88,17 @@ export const JOIN_S = 300;
 /** Pending joins per source address and in all (5.11's initial values, guardrails). */
 export const JOINS_PER_SOURCE = 2;
 export const JOINS_MAX = 32;
+/** What takes a place: a join of the usual kind, or of those with an invitation. */
+const USUAL = "j.admission IS NULL";
+const INVITED = "j.admission IS NOT NULL";
+/**
+ * Of a join somebody claimed: whether it waits still. One with an invitation does until it is let
+ * in, whatever became of a proposal to do so: it can be tried again (0063).
+ */
+const WAITS = "(p.state = 'pending' OR (j.admission IS NOT NULL AND p.state != 'confirmed'))";
+
+const hasConfirmKey = (db: DatabaseSync, device: string) => currentConfirmKey(db, device) !== null;
+
 /** Commits a minute per source address (as device_authorization, 5.10). */
 export const COMMITS_PER_MINUTE = 10;
 
@@ -123,6 +148,7 @@ interface PendingJoin {
   device: string;
   /** Unix ms. */
   expires: number;
+  admission: string | null;
 }
 
 export class Joining implements LanOps {
@@ -224,14 +250,14 @@ export class Joining implements LanOps {
    * `source`'s when given, counted by its key as the rate is (an IPv6 address by its /64: one host
    * has the whole /64 to choose from).
    */
-  private pending(now: number, source?: string): PendingJoin[] {
+  private pending(now: number, source?: string, which = USUAL): PendingJoin[] {
     const rows = this.o.db
       .prepare(
-        `SELECT j.id, j.source, j.device, j.expires FROM lan_joins j
+        `SELECT j.id, j.source, j.device, j.expires, j.admission FROM lan_joins j
          LEFT JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
-         WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
-           AND (p.id IS NULL OR p.state = 'pending')`,
+         WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL AND ${which}
+           AND (p.id IS NULL OR ${WAITS})`,
       )
       .all(now) as unknown as PendingJoin[];
     if (source === undefined) return rows;
@@ -254,6 +280,8 @@ export class Joining implements LanOps {
     }
     const jwk = deviceJwk(form.get("device_jwk"));
     const name = deviceName(form.get("device_name"));
+    const invite = form.get("invite");
+    if (invite !== null) return this.commitInvited(req, form, { invite, jwk, name, source, now });
     let confirm: PublicJwk;
     try {
       confirm = publicKey(JSON.parse(form.get("confirm_jwk") ?? "")).jwk;
@@ -366,12 +394,83 @@ export class Joining implements LanOps {
     return { join_id: joinId, n_h: nH, network_id: this.o.networkId, expires_in: COMMIT_S };
   }
 
+  /**
+   * A commit with an invitation (0063). Whether the invitation is good is said only to who has its
+   * id, which is no secret; whoever has it may take one of its places and no more.
+   */
+  private async commitInvited(
+    req: IncomingMessage,
+    form: URLSearchParams,
+    a: { invite: string; jwk: PublicJwk; name: string; source: string; now: number },
+  ) {
+    const { db } = this.o;
+    const { now, source } = a;
+    if (form.has("confirm_jwk") || form.has("rejoin")) {
+      throw new GrantError(400, "invalid_request", "an invite goes without confirm_jwk and rejoin");
+    }
+    const commit = bytes32(form, "commit");
+    const device = await this.o.registration.provenKey(req, "/lan/join/commit", a.jwk, now);
+    const its = admission(db, a.invite, now);
+    if (its === null) {
+      throw new GrantError(400, "invalid_grant", "this invitation is not good, or not any more");
+    }
+    const refusal = keyRefusal(db, device.jkt, now);
+    if (refusal !== null || hasConfirmKey(db, device.jkt)) {
+      const revoked = refusal === "revoked";
+      throw new GrantError(
+        400,
+        "access_denied",
+        revoked
+          ? "this device's key was revoked: it is never registered again"
+          : "this device is registered already",
+        refusal ?? undefined,
+      );
+    }
+    if (!rememberProof(db, device.proof, now)) {
+      throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
+    }
+    // This device's own from before gives way, as of a join of the usual kind.
+    const waiting = this.pending(now, undefined, INVITED);
+    const own = waiting.filter((j) => j.device === device.jkt);
+    const others = waiting.filter((j) => j.device !== device.jkt);
+    const here = others.filter((j) => j.admission === its.id);
+    const key = sourceKey(source);
+    if (
+      here.length >= JOINS_PER_ADMISSION ||
+      here.some((j) => sourceKey(j.source) === key) ||
+      others.length >= ADMISSION_JOINS_MAX
+    ) {
+      tellAdmission(db, its, "crowded", now);
+      throw new GrantError(
+        429,
+        "temporarily_unavailable",
+        "others are asking with this invitation already: whoever sent it can clear them",
+        "limit_reached",
+        ADMISSION_POLL_S,
+      );
+    }
+    for (const j of own) this.voidJoin(j.id, now, "join_superseded");
+    db.prepare("DELETE FROM lan_joins WHERE expires <= ?").run(now - 3_600_000);
+    const joinId = randomBytes(16).toString("base64url");
+    const nH = randomBytes(32).toString("base64url");
+    db.prepare(
+      `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
+         commit_hash, n_h, created, expires, admission)
+       VALUES (?, ?, '', '', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      ...[joinId, device.jkt, a.name, source, commit.toString("base64url"), nH],
+      ...[now, now + COMMIT_S * 1000, its.id],
+    );
+    return { join_id: joinId, n_h: nH, network_id: this.o.networkId, expires_in: COMMIT_S };
+  }
+
   private async reveal(req: IncomingMessage, form: URLSearchParams) {
     const now = this.now();
     const db = this.o.db;
     const row = db
       .prepare(
-        `SELECT join_id, device, confirm_key, device_name, source, commit_hash, n_h FROM lan_joins
+        `SELECT join_id, device, confirm_key, device_name, source, commit_hash, n_h, admission
+         FROM lan_joins
          WHERE join_id = ? AND expires > ? AND voided IS NULL AND device_code_hash IS NULL`,
       )
       .get(form.get("join_id") ?? "", now) as
@@ -383,9 +482,14 @@ export class Joining implements LanOps {
           source: string;
           commit_hash: string;
           n_h: string;
+          admission: string | null;
         }
       | undefined;
     if (row === undefined) throw new GrantError(400, "invalid_grant", "no such join");
+    const its = row.admission === null ? null : admission(db, row.admission, now);
+    if (row.admission !== null && its === null) {
+      throw new GrantError(400, "invalid_grant", "this invitation is not good any more");
+    }
     // By the key that committed, or nothing changes: whoever knows the join id cannot void it.
     const proof = await this.o.registration.proofFor(req, "/lan/join/reveal", now);
     if (!proof.ok) throw new GrantError(400, "invalid_dpop_proof", proof.reason);
@@ -400,13 +504,17 @@ export class Joining implements LanOps {
       db.prepare("UPDATE lan_joins SET voided = ? WHERE join_id = ?").run(now, row.join_id);
       throw new GrantError(400, "invalid_grant", "n_d is not what was committed: the join is void");
     }
-    const checkCode = joinCheckCode({
-      device: row.device,
-      confirmKey: row.confirm_key,
-      certificate: this.o.fingerprint,
-      nD: nD.toString("base64url"),
-      nH: row.n_h,
-    });
+    const both = {
+      ...{ device: row.device, certificate: this.o.fingerprint },
+      ...{ nD: nD.toString("base64url"), nH: row.n_h },
+    };
+    const checkCode =
+      its === null
+        ? joinCheckCode({ ...both, confirmKey: row.confirm_key })
+        : admitCheckCode({ ...both, invite: its.id });
+    // As long as the invitation is good: nobody has to be there to let them in at once.
+    const lifetime = its === null ? JOIN_S : Math.floor((its.expires - now) / 1000);
+    const interval = its === null ? POLL_INTERVAL_S : ADMISSION_POLL_S;
     const deviceCode = randomBytes(32).toString("base64url");
     let userCode: string;
     db.exec("BEGIN IMMEDIATE");
@@ -417,12 +525,20 @@ export class Joining implements LanOps {
         row.device_name,
         row.source,
         now,
-        JOIN_S,
+        lifetime,
       );
       db.prepare(
         `UPDATE lan_joins SET device_code_hash = ?, check_code = ?, expires = ?
          WHERE join_id = ?`,
-      ).run(sha256(deviceCode).toString("base64url"), checkCode, now + JOIN_S * 1000, row.join_id);
+      ).run(
+        ...[
+          sha256(deviceCode).toString("base64url"),
+          checkCode,
+          now + lifetime * 1000,
+          row.join_id,
+        ],
+      );
+      if (its !== null) tellAdmission(db, its, "asked", now);
       db.exec("COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");
@@ -432,8 +548,8 @@ export class Joining implements LanOps {
       device_code: deviceCode,
       user_code: showUserCode(userCode),
       check_code: checkCode,
-      interval: POLL_INTERVAL_S,
-      expires_in: JOIN_S,
+      interval,
+      expires_in: lifetime,
     };
   }
 
@@ -443,9 +559,9 @@ export class Joining implements LanOps {
   handle(c: DeviceConnection, op: string, params: Record<string, unknown>): unknown {
     switch (op) {
       case "join.list":
-        return this.list();
+        return this.list(this.isAdmin(c.user));
       case "join.reject": {
-        const done = this.reject(params);
+        const done = this.reject(params, this.isAdmin(c.user));
         this.recheck();
         return done;
       }
@@ -472,62 +588,73 @@ export class Joining implements LanOps {
     created: number;
     rejoin: number;
     expires: number;
+    check_code: string;
+    admission: string | null;
+    name: string | null;
+    line: string | null;
   }[] {
     return this.o.db
       .prepare(
-        `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires
+        `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires,
+           j.check_code, j.admission, i.name, i.line
          FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
+         LEFT JOIN lan_admissions i ON i.id = j.admission
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
-           AND (p.id IS NULL OR p.state = 'pending')
+           AND (p.id IS NULL OR ${WAITS})
          ORDER BY j.id`,
       )
-      .all(now) as {
-      index: number;
-      device_name: string;
-      source: string;
-      created: number;
-      rejoin: number;
-      expires: number;
-    }[];
+      .all(now) as ReturnType<Joining["waiting"]>;
   }
 
   /**
    * join.list (5.11): every member may see them, to clear one when someone fills the places.
-   * The index is the join's own, never given again.
+   * The index is the join's own, never given again. One with an invitation: the administrator
+   * alone, with whom it is for and the check code to compare.
    */
-  private list() {
-    return this.waiting(this.now()).map((w) => ({
-      index: w.index,
-      device_name: w.device_name,
-      address: w.source,
-      created: new Date(w.created).toISOString(),
-      rejoin: w.rejoin === 1,
-    }));
+  private list(admin: boolean) {
+    return this.waiting(this.now())
+      .filter((w) => admin || w.admission === null)
+      .map((w) => ({
+        index: w.index,
+        device_name: w.device_name,
+        address: w.source,
+        created: new Date(w.created).toISOString(),
+        rejoin: w.rejoin === 1,
+        ...(w.admission === null
+          ? {}
+          : {
+              admission: { id: w.admission, name: String(w.name), line: String(w.line) },
+              check_code: w.check_code,
+            }),
+      }));
   }
 
   /** join.reject (5.11): the join voided; the new device's poll gets access_denied. */
-  private reject(params: Record<string, unknown>): Record<string, never> {
+  private reject(params: Record<string, unknown>, admin: boolean): Record<string, never> {
     const index = params["index"];
     const now = this.now();
-    if (
-      typeof index !== "number" ||
-      !Number.isSafeInteger(index) ||
-      !this.waiting(now).some((w) => w.index === index)
-    ) {
+    const its = this.waiting(now).find((w) => w.index === index);
+    // Another's: not said that it is there.
+    if (its === undefined || (its.admission !== null && !admin)) {
       throw new ProtocolError("not_found", "no join is waiting with this index");
     }
-    this.voidJoin(index, now, "join_rejected");
+    this.voidJoin(its.index, now, "join_rejected", its.admission === null ? null : "not_them");
     return {};
   }
 
   /** The join voided and an approval made for it cancelled, at once: not left to be confirmed. */
-  private voidJoin(index: number, now: number, why: string): void {
+  private voidJoin(
+    index: number,
+    now: number,
+    why: string,
+    ended: AdmissionEnd | null = null,
+  ): void {
     const db = this.o.db;
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.prepare("UPDATE lan_joins SET voided = ? WHERE id = ?").run(now, index);
+      db.prepare("UPDATE lan_joins SET voided = ?, ended = ? WHERE id = ?").run(now, ended, index);
       const claimed = db
         .prepare(
           `SELECT a.proposal_id FROM lan_joins j
@@ -570,13 +697,15 @@ export class Joining implements LanOps {
     );
   }
 
-  /** Whether the join a device code was given for was voided (join.reject): access_denied. */
-  voided(deviceCodeHash: string): boolean {
-    return (
-      this.o.db
-        .prepare("SELECT 1 FROM lan_joins WHERE device_code_hash = ? AND voided IS NOT NULL")
-        .get(deviceCodeHash) !== undefined
-    );
+  /**
+   * Whether the join a device code was given for was voided (join.reject): access_denied; `why`: of
+   * one with an invitation, in one of four words (0063), told to who proves the device's key alone.
+   */
+  voided(deviceCodeHash: string): { why: AdmissionEnd | null } | null {
+    const r = this.o.db
+      .prepare("SELECT ended FROM lan_joins WHERE device_code_hash = ? AND voided IS NOT NULL")
+      .get(deviceCodeHash) as { ended: string | null } | undefined;
+    return r === undefined ? null : { why: isAdmissionEnd(r.ended) ? r.ended : null };
   }
 
   /**
@@ -614,7 +743,9 @@ export class Joining implements LanOps {
     const code = typeof typed === "string" ? readUserCode(typed) : null;
     // Unclaimed, unexpired, not done, of a join not voided: any other is as a wrong code.
     const pending = `FROM device_authorizations a JOIN lan_joins j ON j.device_code_hash = a.device_code_hash
-               WHERE a.expires > ? AND a.consumed IS NULL AND a.user_id IS NULL AND j.voided IS NULL`;
+               WHERE a.expires > ? AND a.consumed IS NULL AND a.user_id IS NULL AND j.voided IS NULL
+                 -- One with an invitation is nobody's own device: never approved as one.
+                 AND ${USUAL}`;
     const columns = `SELECT a.user_code, a.device, a.device_name, a.source, a.created, a.expires,
                  j.confirm_key, j.check_code, j.rejoin`;
     const row =
