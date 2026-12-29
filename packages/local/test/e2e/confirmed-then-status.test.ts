@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, hubUp, localsUp } from "./steps.ts";
+import { hubUp, localsUp, SHARED } from "./steps.ts";
 
 // Fails if status, asked right after something was confirmed on this computer, still says that it
 // waits to be confirmed (#922). Two in a row: the hub tells of changes once a second at most.
@@ -17,7 +17,7 @@ it("a proposal just confirmed: status does not say that it waits", {
   await hubUp(all, box, await freePort("127.0.0.1"));
   for (const line of ["team", "lab"]) await box.ok(["line", "init", line]);
   for (const line of ["team", "lab"]) {
-    await box.ok(["line", "share", line], { answers: CONFIRMED });
+    await box.ok(["line", "share", line], { answers: SHARED });
     const { stdout } = await box.ok(["status"]);
     assert.doesNotMatch(stdout, /waits? for this device/);
     const s = await box.json<{ cloud: { confirmable: number | null } }>(["local", "status"]);

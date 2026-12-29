@@ -5,7 +5,7 @@ import { Client } from "../../src/client.ts";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE, PUT_IT } from "./steps.ts";
 
 // A person who forgot their passphrase on every computer (5.11 "忘了口令", decision 0053), each part a
 // process of its own (devices.ts): the administrator gives a reset code, the person uses it.
@@ -47,7 +47,11 @@ async function alice(t: TestContext) {
   const shares = async (line: string, pass: string) => {
     await laptop.ok(["line", "init", line]);
     return laptop.cli(["line", "share", line], {
-      answers: CONFIRMED.map((a) => (a.when === PASSPHRASE ? { ...a, type: pass } : a)),
+      // Her account is not the administrator's: asked, and confirmed all the same.
+      answers: [
+        PUT_IT,
+        ...CONFIRMED.map((a) => (a.when === PASSPHRASE ? { ...a, type: pass } : a)),
+      ],
     });
   };
   const old = () => readdirSync(laptop.home).filter((f) => f.startsWith("confirm-key.replaced-"));

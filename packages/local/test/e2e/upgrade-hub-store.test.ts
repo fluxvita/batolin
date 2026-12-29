@@ -12,6 +12,7 @@ import {
   hubUp,
   joined,
   localsUp,
+  SHARED,
   seat,
   seats,
   teamShared,
@@ -62,7 +63,7 @@ for (const tag of [...new Set([LATEST, "v0.4.2"])]) {
     await all.step("two more lines: one left by laptop, one removed for all", async () => {
       for (const line of ["left", "gone"]) {
         await box.ok(["line", "init", line]);
-        await box.ok(["line", "share", line], { answers: CONFIRMED });
+        await box.ok(["line", "share", line], { answers: SHARED });
         await laptop.ok(["device", "lines", "add", line], { answers: CONFIRMED });
       }
       await laptop.ok(["device", "lines", "remove", "left"]);

@@ -17,6 +17,7 @@ import {
   joined,
   localsUp,
   rejoined,
+  SHARED,
   seat,
   teamShared,
 } from "./steps.ts";
@@ -215,7 +216,7 @@ describe("a hub made again from its backup, every part a process of its own", {
         // box's: the one revoked.
         assert.equal(listed.filter((d) => d.revoked).length, 1, said);
         await spare.ok(["line", "init", "other"]);
-        await spare.ok(["line", "share", "other"], { answers: CONFIRMED });
+        await spare.ok(["line", "share", "other"], { answers: SHARED });
       });
       // Fails if the person is told that somebody compared a check code for spare; or, on the
       // earlier batolin, is not told of it at all, as of a way of joining it does not know (#1027).

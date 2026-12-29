@@ -334,8 +334,8 @@ describe("line share on a LAN hub, with the rules a line starts with (0064)", ()
   };
   const done = { state: "confirmed" };
 
-  // Fails if it is not asked, or not where the hub is; if the hub is not told that it may be carried
-  // out; or if a no has anything submitted.
+  // Fails if it is not asked, or not where the hub is; if the hub is not told that it may be
+  // carried out; or if a no has anything submitted.
   it("asked once, and nothing else; a no: nothing submitted", async (t) => {
     const yes = await run(t, { reply: done });
     assert.equal(yes.failed, null);

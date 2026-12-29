@@ -6,7 +6,7 @@ import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE, seat } from "./steps.ts";
+import { connected, hubUp, localsUp, PASSPHRASE, SHARED, seat } from "./steps.ts";
 
 // Seats opened to another person so that messages may wake them (0053), on a computer whose host is
 // of a version that batolin did not measure: `now` is all that can be handed to its sessions (#1115).
@@ -27,7 +27,7 @@ it("another person's message wakes an idle session, and waits for a turn's end",
   await localsUp(all, [box, laptop]);
   await hubUp(all, box, port);
   await box.ok(["line", "init", "team"]);
-  await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+  await box.ok(["line", "share", "team"], { answers: SHARED });
   const added = await box.ok(["hub", "user", "add", "alice", "--line", "team"], { answers: MINE });
   const code = /\n {2}([0-9A-Z-]{92})\n/.exec(added.stdout)?.[1] ?? "";
   await laptop.ok(["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-"], {

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, ownCheckCode, PASSPHRASE } from "./steps.ts";
+import { connected, hubUp, localsUp, ownCheckCode, PASSPHRASE, SHARED } from "./steps.ts";
 
 // A second person on a LAN hub (5.11, decision 0053), each part a process of its own (devices.ts):
 // the administrator adds an account and gives its pairing code, the person's computer joins with it.
@@ -138,7 +138,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await localsUp(all, [box, laptop]);
     await hubUp(all, box, port);
     await box.ok(["line", "init", "team"]);
-    await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+    await box.ok(["line", "share", "team"], { answers: SHARED });
     const added = await box.ok(["hub", "user", "add", "alice", "--line", "team"], {
       answers: [{ when: PASSPHRASE, type: PASS }],
     });
@@ -211,7 +211,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       assert.equal(joined.code, 0, joined.stderr);
       await connected(all, laptop);
       await laptop.ok(["line", "init", "hers"]);
-      await laptop.ok(["line", "share", "hers"], { answers: CONFIRMED });
+      await laptop.ok(["line", "share", "hers"], { answers: SHARED });
       all.done();
     });
   }

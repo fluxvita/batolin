@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
@@ -14,6 +14,7 @@ import {
   joined,
   localsUp,
   PASSPHRASE,
+  SHARED,
   seat,
   seats,
 } from "./steps.ts";
@@ -90,11 +91,11 @@ describe("a line's name and description on two computers", { skip: NOT_AMONG_FEW
       await box.ok(["line", "init", "team"]);
       await box.ok([...change, "--name", "发布组", "-"], { input: "Ships the CLI." });
       assert.deepEqual(await words(box), ["发布组", "Ships the CLI.", false]);
-      const screen = (await box.ok(["line", "share", "team"], { answers: CONFIRMED })).all;
+      const screen = (await box.ok(["line", "share", "team"], { answers: SHARED })).all;
       const at = [
         /name: "发布组"/,
         /about: "Ships the CLI\."/,
-        /Your batolin passphrase on this computer/,
+        /Put "team" on the hub of this computer\?/,
       ].map((re) => screen.search(re));
       assert.ok(at.every((x) => x >= 0) && at[1] !== undefined, screen);
       assert.ok(Math.max(at[0] as number, at[1]) < (at[2] as number), "before it is confirmed");
@@ -171,7 +172,8 @@ describe("a line's name and description on two computers", { skip: NOT_AMONG_FEW
       assert.deepEqual(await words(laptop), own);
     });
     await all.step("laptop asks to share it, and rejects that", async () => {
-      // Enter alone: not now.
+      // Rules of its own, so it is confirmed. Enter alone: not now.
+      writeFileSync(join(laptop.home, "lines", "team", "rules.json"), '{"version": 1}\n');
       const asked = await laptop.ok(["line", "share", "team"], {
         answers: [{ when: PASSPHRASE, type: "" }],
       });
@@ -190,7 +192,7 @@ describe("a line's name and description on two computers", { skip: NOT_AMONG_FEW
     });
     await all.step("box shares a team of its own, of which it says nothing", async () => {
       await box.ok(["line", "init", "team"]);
-      await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+      await box.ok(["line", "share", "team"], { answers: SHARED });
       await laptop.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
       await say(all, [laptop, box], NONE);
       // What would be sent goes at each connection too.

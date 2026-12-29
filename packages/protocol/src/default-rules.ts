@@ -4,9 +4,9 @@
 import { INITIAL_LIMITS } from "./rules.ts";
 
 /**
- * The default rules file (4.15): the version and the limits at their initial values written out; what
- * only leaving a key out can say, in `$comment` keys. In effect it is the same as no file. Of version
- * 1, which every batolin reads, so the limit that needs version 4 (0042) is only told of.
+ * The default rules file (4.15): the version and the limits at their initial values written out;
+ * what only leaving a key out can say, in `$comment` keys. In effect it is the same as no file. Of
+ * version 1, which every batolin reads, so the limit that needs version 4 (0042) is only told of.
  */
 export function defaultRulesText(): string {
   const { person_seat_hour, ...limits } = INITIAL_LIMITS;

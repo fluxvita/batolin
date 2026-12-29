@@ -153,8 +153,8 @@ describe("line.create without a confirm key", () => {
   });
 });
 
-// Fails if whoever has a key of one computer brings a line of another's onto the hub by making one of
-// its name there: the other computer takes part in it only as its person confirms it, there.
+// Fails if whoever has a key of one computer brings a line of another's onto the hub by making one
+// of its name there: the other computer takes part in it only as its person confirms it, there.
 it("another computer's own line of that name stays its own", { timeout: 180_000 }, async (t) => {
   const box = await computer(t, "box");
   const laptop = await computer(t, "laptop");

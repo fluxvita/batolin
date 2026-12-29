@@ -100,8 +100,8 @@ function saysOf(
 }
 
 /**
- * A line put on the hub with no confirm key (0064). The computer's name is as somebody gave it: it is
- * in the command only where a shell takes it for one word and nothing else.
+ * A line put on the hub with no confirm key (0064). The computer's name is as somebody gave it: it
+ * is in the command only where a shell takes it for one word and nothing else.
  */
 function createdSaid(n: Said, say: ReturnType<typeof noticeWords>): string {
   const { typed: line, device, notice } = n;

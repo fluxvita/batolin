@@ -32,7 +32,7 @@ it("added, invited, removed: nothing in English", {
     assert.deepEqual(englishLeft(r.all), [], argv.join(" "));
     return r.all;
   };
-  await zh(box, ["line", "share", "team"]);
+  await zh(box, ["line", "share", "team"], [{ when: /放到这台电脑的中枢上？[^◇]*$/, type: "" }]);
   const added = await zh(box, ["hub", "user", "add", "bob", "--line", "team"]);
   const code = /\n {2}([0-9A-Z-]{92})\n/.exec(added)?.[1] ?? "";
   await zh(

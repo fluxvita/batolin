@@ -13,6 +13,7 @@ import {
   localsUp,
   ownCheckCode,
   PASSPHRASE,
+  SHARED,
   seat,
 } from "./steps.ts";
 
@@ -47,7 +48,7 @@ async function paired(all: Devices, d: Device, at: string, code: string): Promis
 
 const shared = async (box: Device) => {
   await box.ok(["line", "init", "team"]);
-  await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+  await box.ok(["line", "share", "team"], { answers: SHARED });
 };
 /** No seat of joseph's there yet: nothing is asked about opening any. */
 const invited = (box: Device, ...more: string[]) =>

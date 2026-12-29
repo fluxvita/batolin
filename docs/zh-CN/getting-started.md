@@ -373,7 +373,7 @@ btl seat add reader --host opencode --cwd ~/projects/app
 
 这里用到的词：
 - 中枢上有**账号**，写成 `lan:<名字>`。第一个账号在中枢启动时建，是这个网络的**管理员**。
-- 每台设备有一把**确认密钥**，用你在这台设备上选的**口令**锁着。改动网络的事（批准一台设备、共享一条 line、改规则、移交中枢）都是一份**提案**，要用对的账号的一台设备的确认密钥来确认。
+- 每台设备有一把**确认密钥**，用你在这台设备上选的**口令**锁着。改动网络的事（批准一台设备、共享一条 line、改规则、移交中枢）都是一份**提案**，要用对的账号的一台设备的确认密钥来确认。只有一种不用：把规则没有改过的 line 放到你自己的中枢上（8.4）。
 - 设备加入时，两块屏幕上各显示一个**核对码**。比对了它们，你就知道批准的正是眼前的这台设备。
 
 例子用两台电脑，`box`（中枢）和 `laptop`，在一个 `box` 的地址是 `192.168.1.20` 的网络里。
@@ -487,7 +487,7 @@ batolin: !! if this was not you, look at your devices (batolin device list) and 
 btl line share team
 ```
 
-它显示这份提案，问 box 的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
+它问一次要不要放上去，回车就是「是」。在你自己的中枢上，规则没有改过的 line 不要口令：这时只有这台电脑在上面，你别的电脑也会收到通知。规则改过的、在别人的中枢上的、一小时里已经放了 10 条的，接着显示这份提案，问 box 的 batolin 口令；输了口令就是确认（空着回车是先不确认）：
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -495,7 +495,7 @@ team is on the hub, and this device takes part in it (confirmed); lines/team/rul
 
 如果这条 line 有名称或描述（第 5 节），`btl line share` 在你确认之前先显示出来：参加这条 line 的人都会看到。
 
-在 laptop 上参加它（同样确认，用 laptop 的口令；可以一次给几条 line）：
+在 laptop 上参加它（它显示提案，用 laptop 的口令确认；可以一次给几条 line）：
 
 ```sh
 btl device lines add team

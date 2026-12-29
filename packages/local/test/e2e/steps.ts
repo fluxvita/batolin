@@ -33,6 +33,19 @@ export const CONFIRMED: Answer[] = [
   { when: PASSPHRASE, type: PASS },
 ];
 
+/** Asked before a line with the rules it started with is put on a hub (0064): Enter, yes. */
+export const PUT_IT: Answer = {
+  when: /Put "[^"]*" on the hub (?:of this computer|at \S+)\?[^◇]*$/,
+  type: "",
+};
+/**
+ * A line shared, whichever versions take part: asked about first, by this one, and confirmed with
+ * the passphrase where the hub is another's or an earlier one's.
+ */
+export const SHARED: Answer[] = [
+  ...[PUT_IT, ...CONFIRMED].map((a) => ({ ...a, optional: true as const })),
+];
+
 /** Waits until `d`'s local process is connected to the hub. */
 export const connected = (all: Devices, d: Device, ms?: number) =>
   all.wait(
@@ -196,7 +209,7 @@ export function joined(
 export function teamShared(all: Devices, box: Device, laptop: Device): Promise<void> {
   return all.step("team shared from box, laptop added", async () => {
     await box.ok(["line", "init", "team"]);
-    await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+    await box.ok(["line", "share", "team"], { answers: SHARED });
     await laptop.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
     for (const d of [box, laptop]) {
       assert.deepEqual((await d.json<{ lines: string[] }>(["device", "lines"])).lines, ["team"]);

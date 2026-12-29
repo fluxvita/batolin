@@ -371,7 +371,7 @@ That refusal is a guardrail against a session that goes wrong, not a security bo
 
 Words used here:
 - The hub has **accounts**, written `lan:<name>`. The first, made when the hub starts, is the network's **administrator**.
-- Each device has a **confirm key**, locked with a **passphrase** you choose on that device. What changes the network (a device approved, a line shared, rules changed, the hub handed over) is a **proposal**, confirmed with the confirm key of a device of the right account.
+- Each device has a **confirm key**, locked with a **passphrase** you choose on that device. What changes the network (a device approved, a line shared, rules changed, the hub handed over) is a **proposal**, confirmed with the confirm key of a device of the right account. One is not: a line put on your own hub with the rules it started with (8.4).
 - A **check code** is shown on two screens when a device joins. If you compare them, you know the device approved is the one in front of you.
 
 The examples use two computers, `box` (the hub) and `laptop`, on a network where `box` has the address `192.168.1.20`.
@@ -485,7 +485,7 @@ On box, put the line `team` on the hub:
 btl line share team
 ```
 
-It shows the proposal and asks for box's batolin passphrase, which confirms it (Enter alone: not now):
+It asks once whether to put it there, and Enter is yes. On your own hub, a line whose rules you have not changed needs no passphrase: only this computer is on it so far, and your other computers are told. With rules you changed, on somebody else's hub, or after 10 lines within an hour, it then shows the proposal and asks for box's batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
@@ -493,7 +493,7 @@ team is on the hub, and this device takes part in it (confirmed); lines/team/rul
 
 If the line has a name or a description (section 5), `btl line share` shows them before you confirm: everyone who takes part in the line will see them.
 
-On the laptop, take part in it (confirmed the same way, with the laptop's passphrase; several lines may be given at once):
+On the laptop, take part in it (it shows the proposal, and the laptop's passphrase confirms it; several lines may be given at once):
 
 ```sh
 btl device lines add team

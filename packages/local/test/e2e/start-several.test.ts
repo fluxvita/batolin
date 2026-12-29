@@ -3,7 +3,7 @@ import { describe, it, type TestContext } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Answer, type Device, devices, PASS, type Ran } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CHECK_CODE, cloud, seat, seats } from "./steps.ts";
+import { CHECK_CODE, cloud, PUT_IT, seat, seats } from "./steps.ts";
 
 // batolin start --several (4.13 "几台电脑"), as a person takes two computers through it from
 // nothing, every part a process of its own (devices.ts), on a local network made up for it
@@ -89,7 +89,8 @@ async function two(t: TestContext) {
         pass("New batolin passphrase for this computer, again"),
         { when: /Which line do your computers share\?\n[^◇]*● .*A new line…[^◇]*$/, type: "" },
         { when: /The new line's name\n[^◇]*$/, type: "" },
-        ...CONFIRM,
+        // Its own hub: asked, and no passphrase.
+        PUT_IT,
         CURRENT,
         {
           when: /Does that computer show (\S+) too, and whose is it\?[^◇]*$/,
