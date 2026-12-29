@@ -510,7 +510,7 @@ function buildEyes(doc, eyeStyle, state, anchor, hasSunglasses) {
   }
   const g = svgEl(doc, "g", { transform: `translate(${anchor.x} ${anchor.y})` });
 
-  if (state === "offline" || state === "unknown") {
+  if (state === "offline") {
     g.append(
       svgEl(doc, "path", {
         d: "M -15 0 Q -10 3 -5 0",
@@ -805,7 +805,7 @@ function buildEyewear(doc, id, anchor, state) {
       );
       break;
     case "sunglasses": {
-      const opacity = state === "failed" || state === "offline" || state === "unknown" ? 0.35 : 1;
+      const opacity = state === "failed" || state === "offline" ? 0.35 : 1;
       const dy = state === "blocked" ? 4.8 : 0;
       g.append(
         svgEl(doc, "g", { opacity, transform: `translate(0 ${dy})` }, [
@@ -1102,7 +1102,7 @@ function buildRoleBadge(doc, id, shape) {
 function buildCritterGroup(doc, cfg, state) {
   const shape = shapeOf(cfg.shape);
   const skin = SKIN_BY_ID[cfg.skin] ?? /** @type {AvatarSkin} */ (AVATAR_SKINS[0]);
-  const isOffline = state === "offline" || state === "unknown";
+  const isOffline = state === "offline";
   const fill = isOffline ? OFFLINE_FILL : skin.hex;
   const rim = isOffline ? undefined : skin.rim;
 

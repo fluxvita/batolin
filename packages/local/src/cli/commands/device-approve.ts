@@ -13,11 +13,11 @@
 
 import { RequestError } from "../../client.ts";
 import { quoted } from "../../names.ts";
-import { pickOne, yesNoIn } from "../asking.ts";
+import { drawn, pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { localTime } from "../person-time.ts";
+import { localTime, personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { CONFIRM_HANG, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
@@ -27,9 +27,14 @@ import { menuWords } from "../words/menu.ts";
 /** A user code's letters (5.10): consonants only. */
 const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
 
+/** What a person says of a new device: theirs and the check code the same; another's; neither. */
+export type Whose = "mine" | "theirs" | "no";
+
 /** What tests replace: asking the person (in a terminal by default). */
 export interface ApproveDeps {
-  /** Asks `question`; yes or no. Rejects when interrupted (taken as no). */
+  /** Asks whose a new device is. Rejects when interrupted (taken as "no"). */
+  whose?: (ctx: CommandContext, question: string) => Promise<Whose>;
+  /** Asks of a device that joins again; yes or no. Rejects when interrupted (taken as no). */
   ask?: (ctx: CommandContext, question: string) => Promise<boolean>;
   /** Tests only: the passphrase, in place of asking it in the terminal. */
   passphrase?: () => Promise<string | null>;
@@ -156,8 +161,25 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
 }
 
 /**
- * The approval `id` claimed: its page shown, the person asked whether the device is at hand and
- * shows the check code, then confirmed (yes) or rejected (no) with the confirm key.
+ * `batolin confirm` of a device.approve: as this command decides it. However it is come to, no
+ * device is approved without a person comparing the check code.
+ */
+export async function approveHere(
+  ctx: CommandContext,
+  d: Awaited<ReturnType<typeof lanDevice>>,
+  id: string,
+): Promise<number> {
+  const language = await ctx.language("stderr");
+  if (!tty(ctx)) throw new UsageError(approveWords(language)("not_terminal"));
+  const result = approveWords(await ctx.language("stdout"));
+  return decideApproval(ctx, d, id, yesNoIn(language), {}, language, result);
+}
+
+/**
+ * The approval `id` claimed: its page shown, the check code compared by the person, then confirmed
+ * or rejected with the confirm key. A new device becomes one of theirs, with all they may do: they
+ * are asked whose it is, and nothing but "mine" approves it. One that joins again stays whose it
+ * is: at hand and the code the same, or not.
  */
 async function decideApproval(
   ctx: CommandContext,
@@ -172,15 +194,21 @@ async function decideApproval(
   // What is shown and asked about is the proposal's content: what is signed.
   const content = await pendingContent(d.control, id, "approve", language, "device.approve");
   await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
-  await note(ctx, `\n${menuWords(language)("check_code")}`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
-  let yes = false;
+  const code = visible(String(params["check_code"]));
+  let whose: Whose = "no";
   try {
-    yes = await ask(ctx, say("at_hand", { code: visible(String(params["check_code"])) }));
+    if (params["rejoin"] === true) {
+      await note(ctx, `\n${menuWords(language)("check_code")}`);
+      whose = (await ask(ctx, say("at_hand", { code }))) ? "mine" : "no";
+    } else {
+      await note(ctx, `\n${say("compare")}`);
+      whose = await (deps.whose ?? whoseIn(language))(ctx, say("whose", { code }));
+    }
   } catch {
     // Interrupted while asked: not approved.
-    yes = false;
   }
+  const yes = whose === "mine";
   // No: rejected with the confirm key, not left pending.
   const decided = await decide(ctx, d, {
     id,
@@ -189,23 +217,42 @@ async function decideApproval(
     language,
     // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
     passphraseFile: undefined,
+    // Enter alone: neither.
+    orNotNow: true,
     ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
   });
   if (decided === null) {
-    await note(ctx, `batolin: ${say("nothing_sent")}`);
+    // No passphrase is needed for a no: left alone, it ends by itself.
+    const until = { time: personTime(content["exp"]) };
+    if (whose === "theirs") await note(ctx, `${say("not_theirs")}\n${say("left_theirs", until)}`);
+    else await note(ctx, say("left", until));
     return EXIT.ok;
   }
   const state = String(decided["state"]);
   const reason = decided["reason"];
   ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () => {
     if (state === "confirmed") return result("approved", { name: quoted(params["device_name"]) });
-    if (state === "rejected") return result("refused");
+    if (state === "rejected") return result(whose === "theirs" ? "not_theirs" : "refused");
     return reason === undefined
       ? result("other", { id, state: visible(state) })
       : result("other_why", { id, state: visible(state), reason: visible(String(reason)) });
   });
   return state === "confirmed" || state === "rejected" ? EXIT.ok : EXIT.error;
 }
+
+/** Whose a new device is, asked in the terminal: Enter alone, and the input's end, are "no". */
+const whoseIn =
+  (language: Language) =>
+  async (ctx: CommandContext, question: string): Promise<Whose> => {
+    const say = approveWords(language);
+    const answers: readonly Whose[] = ["mine", "theirs", "no"];
+    const choices = answers.map((word) => ({ label: say(`whose_${word}`), word }));
+    const at = await drawn(ctx, { title: question }, choices, {
+      ...{ cursor: 2, otherwise: 2, language },
+    });
+    // Without raw mode no passphrase can be typed either: nothing is approved there.
+    return typeof at === "number" ? (answers[at] ?? "no") : "no";
+  };
 
 /** A join listed by join.list, as this command reads it (5.11). */
 interface Join {

@@ -32,6 +32,7 @@ describe("this version's start on the hub's computer, over a released one runnin
   // the earlier one, does not connect again by itself; or if a message taken from either computer
   // while all this went on is lost, arrives twice or out of order, or laptop's were refused.
   for (const tag of [
+    "v0.6.0",
     "v0.5.1",
     "v0.5.0",
     "v0.4.2",

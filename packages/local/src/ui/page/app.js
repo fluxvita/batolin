@@ -40,6 +40,7 @@ import {
   formatSeatHeading,
   hostCapabilities,
   isSeat,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -643,6 +644,24 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 }
 
 /**
+ * Formats read-only guidance when clicking a rule edge or seat badge in the blueprint view.
+ * `batolin rules check` takes no line argument; `batolin rules push <line>` requires the line name.
+ * @param {string} line
+ * @param {string} role
+ * @param {boolean} isShared
+ * @returns {string}
+ */
+export function formatRuleChangeGuidance(line, role, isShared) {
+  const safeLine = visible(line);
+  if (role === "collaborator") {
+    return `Only the line owner can change rules on ${safeLine}.`;
+  }
+  return isShared
+    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
+    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
+}
+
+/**
  * Filters and ranks cross-line seats, threads, and lines for `#cmd-palette` (⌘K).
  * When `query` is empty, lists every seat on `activeLine` without truncation (seats needing
  * attention first), followed by urgent seats from other lines (noting `"and N more"` when capped),
@@ -949,7 +968,7 @@ function startBrowserApp() {
     /** @type {"now" | "collab"} */
     defaultView: loadDefaultView(),
     entryMode: false,
-    constellationMode: false,
+    constellationMode: !isOverlaySurface,
     boardThreadsOpen: false,
     /** @type {number | null} */
     boardThreadsWidth: parseBoardThreadsWidthPref(
@@ -968,6 +987,8 @@ function startBrowserApp() {
     canvasLens: "flow",
     permActor: "__person__",
     permDryTarget: "",
+    /** @type {string[]} */
+    permActorMembers: [],
     /** @type {"passive" | "turn" | "now"} */
     permDryTier: "turn",
     /** @type {"allow" | "warn" | "deny" | null} */
@@ -1664,10 +1685,15 @@ function startBrowserApp() {
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
     const full = formatLineHeading(page.line, meta);
     const lbl = el("line-picker-label");
-    lbl.textContent = compact;
-    el("line-picker-btn").title = visible(
-      meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
-    );
+    if (page.constellationMode) {
+      lbl.textContent = "All lines";
+      el("line-picker-btn").title = "Switch active line (All lines)";
+    } else {
+      lbl.textContent = compact;
+      el("line-picker-btn").title = visible(
+        meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+      );
+    }
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
     syncPaletteDefaultLineButton();
@@ -2029,6 +2055,11 @@ function startBrowserApp() {
       return;
     }
 
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
+      return;
+    }
+
     if (handleBoardEnded(page, m, { say, showReceipt, draw })) return;
 
     if (type === "ended" && id === page.transcriptId) {
@@ -2387,6 +2418,7 @@ function startBrowserApp() {
     el("overview-toggle-btn").classList.toggle("is-on", cosmos);
     el("zoom-const-btn").classList.toggle("is-on", cosmos);
     document.body.classList.toggle("is-constellation-mode", cosmos);
+    syncLinePickerButton();
   }
 
   function syncBoardThreadsVisibility() {
@@ -2495,6 +2527,7 @@ function startBrowserApp() {
     page.constellationMode = on;
     if (on) {
       page.entryMode = false;
+      if (page.canvasLens === "perm") setCanvasLens("flow");
       if (page.boardThreadsOpen) {
         page.boardThreadsOpen = false;
         page.highlightedThread = null;
@@ -2504,7 +2537,8 @@ function startBrowserApp() {
     }
     syncCanvasModeVisibility();
     syncBoardThreadsVisibility();
-    draw();
+    if (on) renderAll();
+    else draw();
   }
 
   /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
@@ -2762,13 +2796,18 @@ function startBrowserApp() {
 
   function renderAll() {
     const now = Date.now();
-    renderLineAboutBar(
-      document.getElementById("line-about-bar"),
-      page.line,
-      currentLineMeta(),
-      (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
-      { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
-    );
+    const aboutBarEl = document.getElementById("line-about-bar");
+    if (page.constellationMode) {
+      if (aboutBarEl !== null) aboutBarEl.hidden = true;
+    } else {
+      renderLineAboutBar(
+        aboutBarEl,
+        page.line,
+        currentLineMeta(),
+        (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+        { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
+      );
+    }
     drawEndingLines();
     refusedNote.draw();
     forYouCtrl.lookAtSeats();
@@ -2893,13 +2932,30 @@ function startBrowserApp() {
 
     // Line summary badges
     const badgesEl = el("line-badges");
-    const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-    badgesEl.replaceChildren(
-      t("span", `${seatCount} seats`, { className: "badge-muted" }),
-      ...(workingCount > 0
-        ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
-        : []),
-    );
+    if (page.constellationMode) {
+      const snaps = collectAllLineSnapshots();
+      let totalWorking = 0;
+      for (const s of snaps) {
+        for (const o of s.objects.values()) {
+          if (isSeat(o) && stateClass(o["state"]) === "working") totalWorking += 1;
+        }
+      }
+      const lineCount = Math.max(page.lineOrder.length, snaps.length);
+      badgesEl.replaceChildren(
+        ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+        ...(totalWorking > 0
+          ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+          : []),
+      );
+    } else {
+      const seatCount = [...page.status.objects.values()].filter(isSeat).length;
+      badgesEl.replaceChildren(
+        t("span", `${seatCount} seats`, { className: "badge-muted" }),
+        ...(workingCount > 0
+          ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+          : []),
+      );
+    }
 
     // Triage dock & top-bar needs pill
     if (page.forYouSupported && page.triageOpen) {
@@ -3095,6 +3151,8 @@ function startBrowserApp() {
           localAccounts: liveQuotaAccounts,
           lens: page.canvasLens,
           permActor: page.permActor,
+          permActorMembers: page.permActorMembers,
+          permReadOnly: page.lineRoles.get(page.line ?? "") === "collaborator",
           permDryTarget: page.permDryTarget,
           permDryVerdict: page.permDryVerdict,
           showRules: page.showRules,
@@ -3123,6 +3181,7 @@ function startBrowserApp() {
           onClickOperator: () => openPalette(),
           onSelectPermActor: (actor, dryTarget) => {
             page.permActor = actor;
+            page.permActorMembers = [];
             page.permDryTarget = dryTarget ?? "";
             if (dryTarget) {
               const v = dryRunDispatch(
@@ -3138,6 +3197,16 @@ function startBrowserApp() {
               page.permDryVerdict = null;
             }
             draw();
+          },
+          onSelectPermGroup: (groupKey, members) => {
+            page.permActor = groupKey;
+            page.permActorMembers = members;
+            page.permDryTarget = "";
+            page.permDryVerdict = null;
+            draw();
+          },
+          onInspectRuleAction: () => {
+            showRuleChangeGuidance();
           },
           onInspectAirlock: (gate) => {
             showReceipt(
@@ -3177,7 +3246,7 @@ function startBrowserApp() {
         const permRes = renderPermissionInspector({
           doc: document,
           el: el("perm-inspector"),
-          visible: page.canvasLens === "perm",
+          visible: false,
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
@@ -3218,6 +3287,7 @@ function startBrowserApp() {
           page.permDryTarget = permRes.target;
           page.permDryVerdict = permRes.verdict;
         }
+        syncRulesEditChrome();
         if (
           pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)
         ) {
@@ -3310,12 +3380,67 @@ function startBrowserApp() {
     draw();
   }
 
+  function syncRulesEditChrome() {
+    const isPerm = page.canvasLens === "perm";
+    const isCollaborator = page.lineRoles.get(page.line ?? "") === "collaborator";
+    document.documentElement.dataset["canvasLens"] = isPerm ? "perm" : "flow";
+    const editBtn = document.getElementById("lens-perm-btn");
+    if (editBtn !== null) {
+      editBtn.classList.toggle("is-on", isPerm);
+      editBtn.setAttribute("aria-pressed", String(isPerm));
+      editBtn.title = isPerm
+        ? "Exit communication rules view (P / Esc)"
+        : isCollaborator
+          ? "View communication rules (P · read-only)"
+          : "View communication rules (P)";
+    }
+  }
+
+  /**
+   * Read-only guidance shown when a user clicks a rule edge or seat badge in the blueprint view.
+   * Direct on-canvas rule editing waits for `rules.edit` (#1150).
+   */
+  function showRuleChangeGuidance() {
+    const line = page.line;
+    if (line === null) return;
+    const role = page.lineRoles.get(line) ?? "unknown";
+    const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
+    const hasNonLocalSeat = [...page.status.objects.values()].some(
+      (o) =>
+        isSeat(o) &&
+        !isSeatOnThisComputer(o, page.localDevice) &&
+        !(typeof o["user"] === "string" && o["user"] === page.me),
+    );
+    const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
+    showReceipt(formatRuleChangeGuidance(line, role, isShared));
+  }
+
   /** @param {"flow" | "perm"} lens */
   function setCanvasLens(lens) {
+    const prev = page.canvasLens;
     page.canvasLens = lens;
-    el("lens-flow-btn").classList.toggle("is-on", lens === "flow");
-    el("lens-perm-btn").classList.toggle("is-on", lens === "perm");
-    requestAnimationFrame(() => updateSegmentedSlider("lens-slider", `#lens-${lens}-btn`, ""));
+    if (prev !== lens) {
+      document.documentElement.dataset["tidePhase"] = lens === "perm" ? "rising" : "ebbing";
+    }
+    if (lens === "perm") {
+      const curExists =
+        page.permActor !== "__person__" &&
+        (page.status.objects.has(page.permActor) || page.permActorMembers.length > 0);
+      if (!curExists) {
+        const ownSeat = [...page.status.objects.values()].find(
+          (o) => isSeat(o) && isSeatOnThisComputer(o, page.localDevice),
+        );
+        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => isSeat(o));
+        if (anySeat !== undefined) {
+          page.permActor = String(anySeat["seat"]);
+          page.permActorMembers = [];
+        }
+      }
+    } else {
+      page.permActorMembers = [];
+    }
+    document.getElementById("lens-flow-btn")?.classList.toggle("is-on", lens === "flow");
+    syncRulesEditChrome();
     draw();
   }
 
@@ -3411,7 +3536,7 @@ function startBrowserApp() {
   function wire() {
     hydrateStaticIcons();
     popoversCtrl.wireGlobalTooltips();
-    updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+    syncRulesEditChrome();
     updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
     // View nav tabs
@@ -3443,10 +3568,24 @@ function startBrowserApp() {
     });
 
     // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-    const buildLineMenuItems = () => {
+    const buildLineMenuItems = (/** @type {boolean} */ forPalette) => {
       const activeRole =
         page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
       return [
+        ...(!forPalette
+          ? [
+              {
+                value: "__all_lines__",
+                label: "All lines",
+                meta: page.lineOrder.length > 0 ? `${page.lineOrder.length}` : "",
+                selected: page.constellationMode,
+                onSelect: () => {
+                  showView("now");
+                  if (!page.constellationMode) setConstellationMode(true);
+                },
+              },
+            ]
+          : []),
         ...page.lineOrder.map((ln) => {
           const meta = page.lineMeta.get(ln) ?? null;
           const tags = [];
@@ -3456,14 +3595,15 @@ function startBrowserApp() {
             value: ln,
             label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
             meta: tags.join(" · "),
-            selected: ln === page.line,
+            selected: forPalette ? ln === page.line : !page.constellationMode && ln === page.line,
             onSelect: () => {
               selectLine(ln);
+              if (!forPalette && page.constellationMode) setConstellationMode(false);
               if (page.paletteOpen) renderPaletteResults();
             },
           };
         }),
-        ...(page.line !== null && activeRole !== "collaborator"
+        ...(!page.constellationMode && page.line !== null && activeRole !== "collaborator"
           ? [
               {
                 value: "__describe__",
@@ -3479,18 +3619,26 @@ function startBrowserApp() {
           : []),
       ];
     };
-    const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
-      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+    const openLineMenu = (
+      /** @type {HTMLElement} */ trigger,
+      /** @type {boolean} */ forPalette,
+    ) => {
+      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems(forPalette));
       if (trigger.getAttribute("aria-expanded") !== "true") return;
       void loadLines().then(() => {
-        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems());
+        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems(forPalette));
       });
     };
-    el("line-picker-btn").addEventListener("click", () => openLineMenu(el("line-picker-btn")));
-    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn")));
+    el("line-picker-btn").addEventListener("click", () =>
+      openLineMenu(el("line-picker-btn"), false),
+    );
+    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn"), true));
     el("line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
-      if (ln) selectLine(ln);
+      if (ln) {
+        selectLine(ln);
+        if (page.constellationMode) setConstellationMode(false);
+      }
     });
     el("pal-line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
@@ -3595,9 +3743,13 @@ function startBrowserApp() {
       }
     });
 
-    // Canvas lens & tools
-    el("lens-flow-btn").addEventListener("click", () => setCanvasLens("flow"));
-    el("lens-perm-btn").addEventListener("click", () => setCanvasLens("perm"));
+    // Canvas lens & tools (single wrench icon toggles read-only blueprint rules view)
+    document
+      .getElementById("lens-flow-btn")
+      ?.addEventListener("click", () => setCanvasLens("flow"));
+    el("lens-perm-btn").addEventListener("click", () =>
+      setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm"),
+    );
     el("ctrl-rules").addEventListener("click", () => {
       page.showRules = !page.showRules;
       el("ctrl-rules").classList.toggle("is-on", page.showRules);
@@ -4028,6 +4180,9 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.canvasLens === "perm") {
+          e.preventDefault();
+          setCanvasLens("flow");
         } else if (page.boardThreadsOpen) {
           e.preventDefault();
           closeBoardThreadsDrawer();
@@ -4104,6 +4259,9 @@ function startBrowserApp() {
         if (page.queueSeat !== null) void drawerCtrl.loadQueue();
       },
     );
+    if (!isOverlaySurface) {
+      syncCanvasModeVisibility();
+    }
     showView(page.view);
   }
 

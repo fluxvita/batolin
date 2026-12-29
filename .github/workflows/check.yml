@@ -4,15 +4,21 @@
 # (docs/zh-CN/process/decisions/0002-implementation-baseline.md).
 #
 #   typecheck, lint:  on the oldest supported Node line (24)
-#   test:             on Node 24 and Node 26, on Linux, as the runner's unprivileged user (root
-#                     skips permission checks, so the permission tests refuse to run as root)
-#                     on Node 26 also the web page in Chrome (pnpm test:browser)
+#   test:             on Linux, as the runner's unprivileged user (root skips permission checks, so
+#                     the permission tests refuse to run as root): on Node 26 for a pull request,
+#                     once it is no draft; on Node 24 and Node 26 for main and release branches
+#   browser:          the web page in Chrome (pnpm test:browser), on Node 26, on its own: its answer
+#                     is there in minutes, whatever the other tests take or say
 #   dco:              pull requests only: every commit signed off by its author (CONTRIBUTING.md);
 #                     merge commits and commits already on main left out (scripts/check-dco.ts)
 #
 # Runs on pull requests and on pushes to main and to release branches (`release/0.<minor>`): the
 # release workflow publishes a release branch's commit only once this one passed on it
 # (decision record 0017).
+#
+# A draft is run again, whole, when it is marked ready for review (`ready_for_review`): only then is
+# there a check called `test (Node 26)`, which main requires. GitHub counts a skipped check as
+# passed, so what a draft skips goes by another name.
 #
 # A newer push to the same pull request cancels the runs of the older one. The actions are pinned
 # to commit SHAs (the tag in the comment beside each); pnpm is installed at the version pinned in
@@ -23,6 +29,7 @@ name: check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, "release/**"]
 
@@ -71,13 +78,14 @@ jobs:
         run: node scripts/release-check.ts
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        node: ["24", "26"]
-    name: test (Node ${{ matrix.node }})
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '["26"]' || '["24", "26"]') }}
+    name: ${{ github.event.pull_request.draft && 'test (not on a draft)' || format('test (Node {0})', matrix.node) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,10 +106,10 @@ jobs:
           for n in 1 2 3 4 5; do
             git fetch --depth=1 https://github.com/fluxvita/batolin.git \
               tag v0.2.0 tag v0.2.1 tag v0.2.2 tag v0.2.3 tag v0.2.4 tag v0.3.0 \
-              tag v0.4.0 tag v0.4.1 tag v0.4.2 tag v0.5.0 tag v0.5.1 && exit 0
+              tag v0.4.0 tag v0.4.1 tag v0.4.2 tag v0.5.0 tag v0.5.1 tag v0.6.0 && exit 0
             sleep $((n * 5))
           done
-          echo "::error::the tags v0.2.0 to v0.5.1 could not be fetched"
+          echo "::error::the tags v0.2.0 to v0.6.0 could not be fetched"
           exit 1
       - run: pnpm test
         env:
@@ -109,13 +117,25 @@ jobs:
           # The end-to-end tests of several devices: all of them on Node 26, one on Node 24 (the
           # others say they are skipped); on a release branch all of them on both.
           BATOLIN_E2E_FEW: ${{ matrix.node == '24' && !startsWith(github.ref, 'refs/heads/release/') && '1' || '' }}
-      # The web page in a real browser, the Chrome the runner image comes with: alone, after the other
-      # tests, whose load its waits would not stand. No Chrome fails it, so it is never skipped here.
-      - name: The page in Chrome
-        if: matrix.node == '26'
-        run: |
-          google-chrome --version
-          pnpm test:browser
+
+  # The web page in a real browser, the Chrome the runner image comes with. Not beside the other
+  # tests, whose load its waits would not stand. No Chrome fails it, so it is never skipped here.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    name: the page in Chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: google-chrome --version
+      - run: pnpm test:browser
         env:
           BATOLIN_E2E_CHROME: /usr/bin/google-chrome
 

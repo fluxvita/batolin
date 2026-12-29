@@ -70,8 +70,6 @@ export const en = {
     "this computer does not take part in {line}: nothing was done. Run this on one that does, or: batolin device lines add {line}",
   not_yours:
     "{line} is not yours, so you cannot invite to it: nothing was done, and no account was added. Add the account alone (batolin hub user add {name}); the line's owner invites them",
-  invited_too:
-    "They are invited to {line}, too: once they have joined with this code, the same command asks them whether they accept, until {time}.",
 
   administrator: "administrator",
   devices: { one: "{n} device", other: "{n} devices" },
@@ -141,6 +139,16 @@ export const en = {
   leaving: "leaving the line",
   off_done: "{user} is off the line {line}",
   left_done: "you left the line {line}",
+  // Left at once (0063), and not by a proposal confirmed (left_done).
+  leave_done: "You have left {line}. {owner} is told",
+  leave_ask: "Leave {line}?",
+  leave_all:
+    "All your computers leave it, nobody there can reach your seats any more, and you are back only if {owner} invites you again. Messages between you and them that are not delivered yet are dropped. Your sessions stay, and work on your own computers as before.",
+  leave_here: "For this computer alone: batolin device lines remove {line}",
+  leave_yes: "not in a terminal: --yes says that you leave it",
+  not_left: "Not left: nothing has changed",
+  leave_old_hub:
+    "the batolin on the hub's computer asks for your batolin passphrase for this, and this computer has none yet: ask the owner of {line} to take you off it",
   line_and_user: "takes a line and a person",
   user_form: "a person is given by their account, as in batolin collaborator ls",
   off_asked: "To take {user} off {line}",
@@ -300,10 +308,6 @@ export const zh: Chinese<typeof en> = {
     "0f838ce0",
     "line {line} 不是你的，你不能邀请别人参加。什么都没有做，也没有添加账号。可以只添加账号（batolin hub user add {name}），由 line 的所有者邀请对方",
   ],
-  invited_too: [
-    "39b37832",
-    "同时邀请了对方参加 line {line}：对方用这个配对码加入之后，同一条命令会问要不要接受，{time} 之前有效。",
-  ],
 
   administrator: ["4194d170", "管理员"],
   devices: ["ff7f3e81", "{n} 台电脑"],
@@ -381,6 +385,19 @@ export const zh: Chinese<typeof en> = {
   leaving: ["f29ab600", "退出这条 line"],
   off_done: ["28959b09", "已把 {user} 从 line {line} 上移除"],
   left_done: ["9f52591d", "你已退出 line {line}"],
+  leave_done: ["38a17b3d", "离开了 {line}。{owner} 会知道"],
+  leave_ask: ["d3dec068", "离开 {line}？"],
+  leave_all: [
+    "a3b14f3a",
+    "你所有的电脑一起离开，那边的人再也找不到你的席位，要 {owner} 重新请你才回得来。你们之间还没送到的消息会丢掉。你的会话都还在，在自己的电脑上照常用。",
+  ],
+  leave_here: ["71fcec52", "只是这台电脑不参加，用 batolin device lines remove {line}"],
+  leave_yes: ["de68a0d8", "不在终端里：带上 --yes，表示确实要退出"],
+  not_left: ["55e4667b", "没有退出，什么都没有变"],
+  leave_old_hub: [
+    "a59dc1d4",
+    "中枢那台电脑上的 batolin 版本旧，退出要用你的 batolin 口令，而这台电脑还没有设：请 {line} 的所有者把你去掉",
+  ],
   line_and_user: ["d7cf87a1", "写一条 line 和一个人"],
   user_form: ["9c33741d", "人要写账号，见 batolin collaborator ls"],
   off_asked: ["2c3d3fea", "要把 {user} 从 {line} 上移除"],

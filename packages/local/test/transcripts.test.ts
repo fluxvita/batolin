@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { batches, finish, withinTail } from "../src/adapters/transcript.ts";
 import { main } from "../src/cli/main.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -137,6 +138,83 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     );
   });
 
+  // Fails if what was asked for does not reach the adapter, the caller is not told that it is had,
+  // the adapter's text is passed on uncut or with what is not seen, or one of an adapter that knows
+  // nothing of it does not come.
+  it("line breaks: only for whoever asks; checked again here", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    ok(await a.conn.request("adapter.claim", CLAIM));
+    const op = await s.open();
+    const text = `# a\r\n\n- b\u001b\u200b\u202e\n${"x\n".repeat(20_000)}`;
+    const got = async (params: object) => {
+      const f = await follow(op, { seat: "dev", ...params });
+      const asked = (await a.event("transcript.open")) ?? {};
+      const entries = [
+        ...["assistant", "tool_result"].map((kind) => ({ at: null, kind, text })),
+        { at: null, kind: "assistant", text: "one line, as an older adapter has it" },
+      ];
+      ok(await a.conn.request("adapter.transcript", { tid: asked["tid"], entries, synced: true }));
+      const texts: string[] = [];
+      for (const _ of entries) {
+        const { entry } = (await f.event("entry")) as { entry: { text: string } };
+        texts.push(entry.text);
+      }
+      return { result: f.reply["result"], asked: asked["line_breaks"], texts };
+    };
+    const kept = await got({ line_breaks: true });
+    assert.deepEqual([kept.result, kept.asked], [{ line_breaks: true }, true]);
+    assert.deepEqual(
+      kept.texts.map((x) => [Buffer.byteLength(x), x.slice(0, 11)]),
+      [
+        [16 * 1024, "# a\n\n- b???"],
+        [2048, "# a\n\n- b???"],
+        [36, "one line, a"],
+      ],
+    );
+    for (const params of [{}, { line_breaks: false }]) {
+      const flat = await got(params);
+      assert.deepEqual([flat.result, flat.asked], [{}, undefined], "as before");
+      assert.ok(flat.texts.every((x) => Buffer.byteLength(x) <= 2048 && !x.includes("\n")));
+      assert.ok(flat.texts[0]?.startsWith("# a  - b??? x x"));
+    }
+    const bad = { seat: "dev", line_breaks: "yes" };
+    assert.equal(code(await op.request("seat.transcript.follow", bad)), "bad_request");
+  });
+
+  // Fails if a page that reads slowly loses entries as it opens the longest there is: told `lost`,
+  // it would open it again, and lose them again.
+  for (const kind of ["assistant", "tool_result"] as const)
+    it(`line breaks, 200 long entries (${kind}), a slow reader: none lost, the latest whole`, async (t) => {
+      const s = await serve(t);
+      const a = await s.adapter();
+      ok(await a.conn.request("adapter.claim", CLAIM));
+      const op = await s.open();
+      ok(await op.request("status.follow"));
+      const f = await follow(op, { seat: "dev", tail: 200, line_breaks: true });
+      const { tid } = (await a.event("transcript.open")) ?? {};
+      // The worst there is: every byte of it takes two on the way.
+      const reply = (i: number) =>
+        finish({ at: null, kind, text: `${i}\n${'"\n'.repeat(10_000)}` }, true);
+      const parts = batches(withinTail(Array.from({ length: 200 }, (_, i) => reply(i))));
+      op.socket.pause();
+      for (const [i, entries] of parts.entries()) {
+        const synced = i === parts.length - 1;
+        ok(await a.conn.request("adapter.transcript", { tid, entries, synced }));
+      }
+      op.socket.resume();
+      assert.notEqual(await f.event("synced"), null);
+      assert.equal(await f.event("lost", 50), null);
+      const texts: string[] = [];
+      for (let i = 0; i < 200; i++) {
+        const { entry } = (await f.event("entry")) as { entry: { text: string } };
+        texts.push(entry.text);
+      }
+      assert.ok(texts.every((x, i) => x.startsWith(`${i}\n`)));
+      assert.equal(texts.at(-1), reply(199).text);
+      assert.ok(JSON.stringify(texts[0]).length <= 2048 + 2, "and an older one cut");
+    });
+
   // Fails if a seat with no instance, one whose host's adapter does not read records, a caller
   // that is not an operator, or a tail out of range is not refused with its code.
   it("no_instance, not_available, operators only, tail checked", async (t) => {
@@ -145,11 +223,9 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     assert.equal(code(await op.request("seat.transcript.follow", { seat: "dev" })), "no_instance");
     const a = await s.adapter(testDeclaration("claude-code", { account_env: [ACCOUNT] }));
     ok(await a.conn.request("adapter.claim", CLAIM));
-    assert.equal(
-      code(await op.request("seat.transcript.follow", { seat: "dev" })),
-      "not_available",
-      "its adapter declares no transcript",
-    );
+    const notDeclared = await op.request("seat.transcript.follow", { seat: "dev" });
+    assert.equal(code(notDeclared), "not_available", "its adapter declares no transcript");
+    assert.equal((notDeclared["error"] as { reason?: unknown })?.reason, "not_declared");
     for (const tail of [0, 201, 1.5, "5"]) {
       assert.equal(
         code(await op.request("seat.transcript.follow", { seat: "dev", tail })),
@@ -166,6 +242,58 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
       "not_allowed",
       "a seat is not an operator",
     );
+  });
+
+  // Fails if an instance known only by its session marker (hostEnv null, not served by the
+  // adapter) asks the adapter for its record instead of returning not_available, or fails to
+  // follow once handed over to the adapter.
+  it("not served by the adapter: not_available without asking; followed once handed over", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    const inst = s.store.identities.newInstance(
+      "default",
+      "marker",
+      "session",
+      { push: [], take: [], confirms: false },
+      { host: "claude-code", sessionId: "s-unserved", hostPid: null, hostStart: null },
+    );
+    assert.equal(inst.hostEnv, null);
+    const op = await s.open();
+    const refused = await op.request("seat.transcript.follow", { seat: "marker" });
+    assert.equal(code(refused), "not_available");
+    assert.equal((refused["error"] as { reason?: unknown })?.reason, "not_served");
+    assert.equal(await a.event("transcript.open", 50), null, "adapter is not asked");
+
+    // No session id on record: `reason: "no_session"`.
+    s.store.identities.newInstance(
+      "default",
+      "nameless",
+      "session",
+      { push: [], take: [], confirms: false },
+      { host: "claude-code", sessionId: null, hostPid: STAND_IN_PID, hostStart: null },
+    );
+    const noSession = await op.request("seat.transcript.follow", { seat: "nameless" });
+    assert.equal(code(noSession), "not_available");
+    assert.equal((noSession["error"] as { reason?: unknown })?.reason, "no_session");
+
+    // Once handed to the adapter (`hostEnv` recorded), following opens `transcript.open` normally;
+    // when the adapter is offline, `reason` is `"offline"`.
+    s.store.identities.handToAdapter(inst.seq, {
+      host: "claude-code",
+      sessionId: "s-unserved",
+      hostPid: STAND_IN_PID,
+      hostStart: null,
+      defaults: { push: ["now"], confirms: false },
+    });
+    s.store.identities.setHost(inst.seq, { hostEnv: { [ACCOUNT]: "/acct" } });
+    const f = await follow(op, { seat: "marker", tail: 5 });
+    assert.equal(f.reply["ok"], true);
+    assert.equal((await a.event("transcript.open"))?.["session_id"], "s-unserved");
+    a.conn.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const offline = await op.request("seat.transcript.follow", { seat: "marker" });
+    assert.equal(code(offline), "not_available");
+    assert.equal((offline["error"] as { reason?: unknown })?.reason, "offline");
   });
 
   // Fails if the adapter's end (the record gone or unreadable), its going away, or the seat's

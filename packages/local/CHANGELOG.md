@@ -1,5 +1,47 @@
 # @fluxvita/batolin
 
+## 0.6.1
+
+### Patch Changes
+
+- cfbfa56: `batolin device approve` says what an approved computer may do, and asks whose it is: "The same, and it is mine", "It is somebody else's", or neither, which Enter alone takes. Only the first approves it; for somebody else's it says how to let them in with an account of their own. To say no, no passphrase is needed: Enter alone leaves the request, which ends by itself. A computer that joins again is still asked about with yes or no.
+- af2103d: `batolin hub user add <name> --line <line>` gives you, beside the pairing code, a text to send to your colleague for their agent: it installs batolin, waits until they have joined and takes a seat, and leaves them one command to run. That command ends with their computer's check code and whom to read it to.
+- be0ec30: `batolin confirm` says what each thing that waits for you does and on which computer it was asked for, in place of its id and kind; with only one waiting, it is shown at once. The same words are the first line of the page to confirm, stand before the passphrase, and are in the list of `batolin ui`. After Enter alone at the passphrase, it says that nothing has changed, and how to go on. A new computer is no longer approved there without comparing its check code, as in `batolin device approve`: only in a terminal, so a script with `--passphrase-file` that did this is refused (it can still reject one).
+- ec6994f: A message that may wake a seat wakes an idle Claude Code session of any version. On versions batolin had not measured, messages between two people waited until somebody wrote in that session. And what waited for a usage limit goes by itself once that frees up.
+- 222ccc6: A message to be delivered as `turn` that waited for a closed Claude Code session is no longer pushed the moment the session is opened again, where it could be lost: it goes in with the first thing written there. A session that comes back to its seat is told how many messages may not have reached it, and how to read them (#1154).
+- c6e7ca6: Once somebody has accepted your invitation, both sides are told what is left: `batolin status <line>` names whoever takes part with no seat yet, and `batolin invite open` and `batolin invite accept` say what to tell which session. `batolin join` typed in a terminal says that too.
+- 12b3594: A seat whose session joined without its host adapter tracking it (such as an ordinary-titled conversation in Antigravity's app) now says calmly in `batolin ui` and `batolin seat show --follow --transcript` that its conversation cannot be read there, instead of retrying over and over, and stays untracked when its adapter reconnects.
+- @fluxvita/batolin-protocol@0.6.1
+
+## 0.6.0
+
+### Minor Changes
+
+- 8249ab1: A notice about your own account that you put away on the page is said by `batolin doctor` for 7 days more, with when it was put away and what to do if that was not you.
+- a39094a: Before you open a seat to another person, or accept their invitation, batolin says that the session may do what they write, with all it is allowed to do.
+- 9252952: `batolin start` leads you through joining somebody else's hub with the pairing code they gave you. Its step for several computers, run again, tells of an invitation you have not answered in place of asking for a line; does not ask for the name of a line where there is none to take part in; and asks whether to make a line your default one only for a line that is yours.
+- a10416a: On the page, notices from the hub or the cloud appear at the top so you can read them and put them away one at a time. Notices about your own account's security open first so you see the full text and what to do if it was not you before putting them away, and past notices from the last 90 days can be read on demand.
+
+### Patch Changes
+
+- b214550: Tooltips no longer appear over a button while its menu or panel is open, and any visible tooltip hides as soon as that menu or panel opens.
+- 61abc8a: On a line with other people, the page no longer shows their seats as being on this computer, and no longer offers to start, stop, change or remove them. Those buttons never worked on another person's seat; they were refused (#1100).
+- 838c2d2: On the page, "For you" lists the messages you wrote in the last 24 hours that did not get there: to which seat, how long ago, the first line, and why.
+- 0890ab0: On the page, a seat that appears while the page is loading is no longer lost, and "For you" goes on telling you what became of messages you sent to other lines and other computers.
+- 6f2a144: On the page, message threads open in a resizable drawer beside the board instead of a separate tab, highlighting the seats involved on the board as you read. You can open it from the board toolbar, the bottom timeline, a seat's details, or quick jump (⌘K), drag its edge or expand it across the board (remembered for the tab), and browse every seat on the current line in quick jump before typing.
+- eb76d05: On the board, notices about lines no longer cover other cards, and long names, Chinese ones too, no longer run over a seat's icons.
+- 78616d0: The board is faster to drag, zoom and look over with many seats on it.
+- 719a1fa: On the page, the quick-jump dialog (⌘K) uses its whole width, goes by the keyboard (↑ ↓ Enter), and finds lines as well as seats.
+- ca23167: On the All lines overview of `batolin ui`, shared devices sit on the left and shared account quotas sit on the right, leaving the center clear for line islands.
+- 2652a47: In a seat's details, a conversation that comes in fast no longer makes the page stutter, a host that gives no conversation leaves no empty column, and an OpenCode seat's mode is called a mode, not a sandbox.
+- d8f44ea: On the page, another person's line that you left or were taken off is noted at the top with the commands to keep or clear it on this computer, until you do or join it again.
+- 4a265ca: On the page, `Ops` shows how many messages were delivered, how fast, and how long until they were answered, over an hour, a day or a week; a seat's details have it for the last day.
+- e3caba0: On the page, dialogs, the For you panel and menus unfold when they open and fold away when they close, unless reduced motion is turned on.
+- cb1aa2a: On the page, a message that waits for a seat on this computer can be taken out of its queue, in the seat's details. It asks first, with "No" chosen.
+- 664dc39: On the page, the New seat dialog lists every directory your seats use, and narrows the list as you type; the account, the permission mode and the rest are chosen from menus that look like the rest of the page.
+- cb1f622: On the page, a click beside the "Needs you" and "For you" panel, or Escape, closes it, and what you had begun to write is kept.
+- @fluxvita/batolin-protocol@0.6.0
+
 ## 0.5.1
 
 ### Patch Changes

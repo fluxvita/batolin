@@ -225,7 +225,7 @@ describe("batolin status, in both languages", () => {
     const [en, zh] = [await page("en", { seats: [] }), await page("zh", { seats: [] })];
     for (const [english, chinese] of [
       [/^2 messages from your sessions/m, /^你的会话有 2 条消息/m],
-      [/^1 proposal waits/m, /^有 1 份提案等/m],
+      [/^1 thing waits for you to confirm/m, /^有 1 件事在等你确认/m],
       [
         /^wildcard seat so… on line team: .*refused: x/m,
         /^line team 上的通配席位 so…：.*被拒绝：x/m,

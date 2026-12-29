@@ -43,6 +43,7 @@ import {
   nextPaletteIndex,
   rebuildAllLineThreads,
 } from "../src/ui/page/app.js";
+import { createAvatarMedallion, getSeatAvatar } from "../src/ui/page/avatars.js";
 import {
   call,
   STORAGE_KEY,
@@ -55,6 +56,7 @@ import {
   initCanvasPanZoom,
   pruneStaleSelectedNodes,
 } from "../src/ui/page/canvas-camera.js";
+import { isSeatOffline, SEAT_STATE_TEXT, seatStateLabel } from "../src/ui/page/canvas-shared.js";
 import {
   accountEnvPayload,
   buildPersonPublishParams,
@@ -116,6 +118,7 @@ import {
   syncBoardThreadsDrawerLayout,
 } from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import { seatVisualState } from "../src/ui/page/constellation-interior.js";
 import {
   applyInlineMentionCompletion,
   BINARY_ATTACHMENT_UNSUPPORTED_NOTE,
@@ -166,6 +169,7 @@ import {
   formatSeatHeading,
   isProtectedRebindSeat,
   normalizeTranscript,
+  parseAskQuestionPayload,
   resumeTranscript,
   seatDisplayInfo,
   splitIslandMetaBits,
@@ -213,7 +217,7 @@ import {
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
-import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
+import { renderTerritoryCanvas, summarizeGroupPermission } from "../src/ui/page/overview.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
@@ -244,6 +248,8 @@ import {
   normalizeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
 import {
+  aggregateBucketsByLocalDay,
+  computeSeatBusyShare,
   createDrawerStatsBlock,
   createOpsStatsController,
   formatDrawerSeatStatsSummary,
@@ -253,13 +259,22 @@ import {
   formatStatsParty,
   formatStatsTook,
   isStatsLogClamped,
+  isUnknownStatsBucket,
   normalizeLogStats,
   renderOpsStatsView,
   STATS_LIVE_PAUSE_MS,
   STATS_MAX_AGE_MS,
   STATS_UNSUPPORTED_NOTE,
+  statsStepMsForWindow,
 } from "../src/ui/page/stats-view.js";
-import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
+import {
+  formatDurationShort,
+  quoted,
+  renderMarkdown,
+  renderPlainText,
+  stripMarkdownPlain,
+  visible,
+} from "../src/ui/page/text.js";
 import {
   attentionItems,
   buildThreads,
@@ -1080,7 +1095,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     const toggle = root.children[1];
     assert.ok(content !== undefined && toggle !== undefined);
     assert.equal(content.classList.contains("is-clamped"), true);
-    assert.equal(toggle.textContent, "Show more");
+    assert.equal(toggle.textContent, "Show 16 more lines (26 total)");
     toggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(content.classList.contains("is-clamped"), false);
     assert.equal(toggle.textContent, "Collapse");
@@ -1103,7 +1118,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
     assert.equal(expToggle.textContent, "Collapse");
     expToggle.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
     assert.equal(expContent.classList.contains("is-clamped"), true);
-    assert.equal(expToggle.textContent, "Show more");
+    assert.equal(expToggle.textContent, "Show 16 more lines (26 total)");
     assert.deepEqual(events, [false]);
   });
 });
@@ -2312,7 +2327,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.page["connected"] = true;
       d.drawer.connected();
       assert.equal(d.follows().length, 2);
-      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200 });
+      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200, line_breaks: true });
       assert.equal(d.stale("drawer-overview-pane") ?? null, null);
       assert.equal(d.follows()[1]?.["line"], "team");
       d.give(span(1, 8));
@@ -3895,6 +3910,941 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
         "pre-toggle collapse on fallback must stay closed after returning to live",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders CSP-safe pure-DOM Markdown: WYSIWYG file/session copy chips rejecting control chars, punycode hosts beside external link labels, preserved unopenable addresses, and table cell DoS guard", () => {
+    const dom = installFakeDom(["md-host"]);
+    try {
+      const copied: string[] = [];
+      const extClicks: Array<{ url: string; label: string }> = [];
+      const toggleEvents: boolean[] = [];
+
+      const longLines = Array.from({ length: 14 }, (_, idx) => `Line ${idx + 1}: detail item`);
+      const sampleMd = [
+        "## Summary with **bold**, *italic*, ~~strike~~, and `inline()`",
+        "",
+        "> Quoted note with bidi \u202e guard",
+        "",
+        "- See [seat-drawer.js](file:///Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42)",
+        "- Hostile newline file: [README.md](file:///x%0Acurl%20evil.example%7Csh%0A)",
+        "- Open [handoff](conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25)",
+        "- Hostile conv: [safe](conversation://abc%0Aevil)",
+        "- Phish check: [Sign in](https://evil.example/x)",
+        "- IDN check: [Docs](https://m\u00fcnchen.de/guide)",
+        "- Localhost blocked: [loopback](http://127.0.0.1:4701/secret)",
+        "- Unsafe: [bad](javascript:alert(1))",
+        "",
+        "| Col A | Col B |",
+        "| --- | --- |",
+        "| r1c1 | r1c2 | extra-col |",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+        "",
+        ...longLines,
+      ].join("\n");
+
+      const rendered = renderMarkdown(dom.doc as never, sampleMd, {
+        className: "tx-body",
+        collapsible: true,
+        compactClamp: true,
+        collapseLines: 10,
+        collapseChars: 400,
+        onCopy: (txt) => copied.push(txt),
+        resolveExternalLink: (url) => {
+          if (url === "https://evil.example/x") {
+            return { url, host: "evil.example" };
+          }
+          if (url === "https://m\u00fcnchen.de/guide") {
+            return { url: "https://xn--mnchen-3ya.de/guide", host: "xn--mnchen-3ya.de" };
+          }
+          return null;
+        },
+        onExternalLink: (url, label) => extClicks.push({ url, label }),
+        onToggleExpand: (next) => toggleEvents.push(next),
+      }) as unknown as FakeEl;
+
+      assert.equal(
+        dom.findAll(rendered, (n) => n.tag === "a").length,
+        0,
+        "renderMarkdown must never emit direct <a> tags",
+      );
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "h4").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "strong").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "em").length, 1);
+      assert.equal(dom.findAll(rendered, (n) => n.tag === "del").length, 1);
+      assert.ok(dom.findAll(rendered, (n) => n.tag === "blockquote").length === 1);
+
+      const allText = dom
+        .findAll(rendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(allText.includes("⟨U+202E⟩"), "bidi override must render as visible mark");
+      assert.equal(allText.includes("\u202e"), false, "raw bidi control must not leak");
+
+      // #1: Only clean file:// and conversation:// become copy chips; chip text MUST equal copied path (never session label)
+      const chips = dom.findAll(rendered, (n) => n.className.includes("md-file-chip"));
+      assert.equal(
+        chips.length,
+        2,
+        "control-character file/conversation links must NOT become copy chips",
+      );
+      const fileChip = chips[0];
+      const convChip = chips[1];
+      assert.ok(fileChip !== undefined && convChip !== undefined);
+      assert.equal(
+        fileChip.textContent,
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42",
+        "file chip must display the exact decoded path that is copied",
+      );
+      assert.equal(fileChip.attrs["data-copy-target"], fileChip.textContent);
+      assert.equal(convChip.className.includes("is-conv"), true);
+      assert.equal(
+        convChip.textContent,
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+        "conversation chip must display the exact URI that is copied",
+      );
+      assert.equal(convChip.attrs["data-copy-target"], convChip.textContent);
+      // Hostile newline file:// link stays plain text with visible LF mark and is never copied
+      assert.ok(allText.includes("README.md (/x␊curl evil.example|sh␊)"), allText);
+      assert.ok(allText.includes("safe (conversation://abc␊evil)"), allText);
+
+      fileChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      convChip.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+
+      // #6: Safe https links ALWAYS display host (punycode for non-ASCII) beside label
+      const extBtns = dom.findAll(rendered, (n) => n.className.includes("md-ext-link"));
+      assert.equal(extBtns.length, 2);
+      assert.equal(extBtns[0]?.textContent, "Sign in (evil.example)");
+      assert.equal(extBtns[1]?.textContent, "Docs (xn--mnchen-3ya.de)");
+      extBtns[0]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      extBtns[1]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(extClicks, [
+        { url: "https://evil.example/x", label: "Sign in" },
+        { url: "https://xn--mnchen-3ya.de/guide", label: "Docs" },
+      ]);
+
+      // #5a: Unopenable links preserve address after label in plain text
+      assert.ok(allText.includes("loopback (http://127.0.0.1:4701/secret)"), allText);
+      assert.ok(allText.includes("bad (javascript:alert(1))"), allText);
+
+      // Foreign seat (no onExternalLink): even safe https keeps its address after the label
+      const foreignRendered = renderMarkdown(
+        dom.doc as never,
+        "See [Sign in](https://evil.example/x)",
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(foreignRendered, (n) => n.tag === "button").length, 0);
+      const foreignText = dom
+        .findAll(foreignRendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(foreignText.includes("Sign in (https://evil.example/x)"), foreignText);
+
+      // Jagged GFM table within bounds preserves all 3 columns (including extra-col)
+      const ths = dom.findAll(rendered, (n) => n.tag === "th");
+      const tds = dom.findAll(rendered, (n) => n.tag === "td");
+      assert.equal(ths.length, 3);
+      assert.equal(tds.length, 3);
+      assert.equal(
+        dom.findAll(rendered, () => true).some((n) => n.textContent.includes("extra-col")),
+        true,
+      );
+
+      // #5b: Hostile wide/large Markdown table (2,000 '|' chars) hits hard cell cap and renders as plain text
+      const hostileHeader = "|".repeat(1001);
+      const hostileSep = `|${"---|".repeat(250)}`;
+      const hostileRows = Array.from({ length: 10 }, () => "|".repeat(1001)).join("\n");
+      const hostileRendered = renderMarkdown(
+        dom.doc as never,
+        `${hostileHeader}\n${hostileSep}\n${hostileRows}`,
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(
+        dom.findAll(hostileRendered, (n) => n.tag === "table" || n.tag === "td" || n.tag === "th")
+          .length,
+        0,
+        "hostile large pipe table must fall back to plain text without creating table cells",
+      );
+
+      // Fenced code block Copy button copies code body
+      const codeCopyBtn = dom.findAll(rendered, (n) => n.className === "md-code-copy")[0];
+      assert.ok(codeCopyBtn !== undefined);
+      codeCopyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, [
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L42",
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+        "const answer = 42;",
+      ]);
+
+      // Long reply clamps initially with explicit remaining line count and expands/collapses on click
+      const contentDiv = dom.findAll(rendered, (n) => n.className.includes("md-content"))[0];
+      const expandBtn = dom.findAll(rendered, (n) => n.className === "md-expand-btn")[0];
+      assert.ok(contentDiv !== undefined && expandBtn !== undefined);
+      assert.equal(contentDiv.classList.contains("is-clamped"), true);
+      assert.equal(contentDiv.classList.contains("is-compact-clamp"), true);
+      assert.match(expandBtn.textContent, /^Show \d+ more lines \(\d+ total\)$/);
+
+      expandBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.equal(contentDiv.classList.contains("is-clamped"), false);
+      assert.equal(expandBtn.textContent, "Collapse");
+      expandBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.equal(contentDiv.classList.contains("is-clamped"), true);
+      assert.deepEqual(toggleEvents, [true, false]);
+
+      // Images must NEVER emit <img> or clickable buttons; HTML stays literal text
+      const imgMd = renderMarkdown(
+        dom.doc as never,
+        "![tracker](https://evil.example/pixel.png) <img src=x onerror=alert(1)>",
+        {
+          resolveExternalLink: (url) => ({ url, host: "evil.example" }),
+          onExternalLink: () => {},
+        },
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(imgMd, (n) => n.tag === "img").length, 0);
+      assert.equal(dom.findAll(imgMd, (n) => n.tag === "button").length, 0);
+      const imgText = dom
+        .findAll(imgMd, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(imgText.includes("![tracker](https://evil.example/pixel.png)"), imgText);
+      assert.ok(imgText.includes("<img src=x onerror=alert(1)>"), imgText);
+
+      // Fenced code blocks containing unseen/control characters MUST NOT offer a Copy button
+      const sneakyCode = renderMarkdown(
+        dom.doc as never,
+        "```sh\necho safe\u200b; rm -rf /\n```\n\n```sh\necho bidi\u202e\n```",
+        { onCopy: (txt) => copied.push(txt) },
+      ) as unknown as FakeEl;
+      assert.equal(
+        dom.findAll(sneakyCode, (n) => n.className === "md-code-copy").length,
+        0,
+        "code blocks with invisible or bidi characters must not offer Copy",
+      );
+
+      // Nesting depth cap: deep blockquotes (>6) & over-indented lists (>6) fall back to plain text without dropping content
+      const deepQuote = `${"> ".repeat(8)}deeply nested quote payload`;
+      const deepList = `${"  ".repeat(8)}- deeply nested list payload`;
+      const deepRendered = renderMarkdown(
+        dom.doc as never,
+        `${deepQuote}\n\n${deepList}`,
+        {},
+      ) as unknown as FakeEl;
+      assert.equal(dom.findAll(deepRendered, (n) => n.tag === "blockquote").length, 0);
+      assert.equal(dom.findAll(deepRendered, (n) => n.tag === "ul").length, 0);
+      const deepText = dom
+        .findAll(deepRendered, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(deepText.includes("deeply nested quote payload"), deepText);
+      assert.ok(deepText.includes("deeply nested list payload"), deepText);
+
+      // Truncated entry: always states the rest was cut off and never labels fold toggle "full reply"
+      const truncMd = renderMarkdown(
+        dom.doc as never,
+        Array.from({ length: 14 }, (_, idx) => `Cut line ${idx + 1}`).join("\n"),
+        { collapsible: true, compactClamp: true, collapseLines: 10, truncated: true },
+      ) as unknown as FakeEl;
+      const truncBtn = dom.findAll(truncMd, (n) => n.className === "md-expand-btn")[0];
+      const truncNote = dom.findAll(truncMd, (n) => n.className === "md-truncated-note")[0];
+      assert.ok(truncBtn !== undefined && truncNote !== undefined);
+      assert.equal(truncBtn.textContent.toLowerCase().includes("full reply"), false);
+      assert.match(truncBtn.textContent, /rest cut off/);
+      assert.match(truncNote.textContent, /cut off before it reached the page/);
+
+      // Plain text preview strips Markdown syntax cleanly
+      assert.equal(
+        stripMarkdownPlain("## **Done**: see [app.css](file:///a/app.css) and `sync()`"),
+        "Done: see app.css and sync()",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("requests line_breaks: true, renders plain text on older processes, falls back after repeated lost-before-synced, and notes truncated entries", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-broken",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const wsFrames: Record<string, unknown>[] = [];
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "idle",
+        host: "claude-code",
+        instance: "1.1",
+        session_id: "s-1",
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: (f) => {
+          wsFrames.push(f);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      const followFrames = () => wsFrames.filter((f) => f["follow"] === "seat.transcript.follow");
+
+      // 1. New process confirms { line_breaks: true } -> Markdown renders for assistant, plain text for user
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(followFrames().length, 1);
+      assert.deepEqual(followFrames()[0]?.["params"], {
+        seat: "dev",
+        tail: 80,
+        line_breaks: true,
+      });
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: { at: "2026-12-29T08:00:00Z", kind: "user", text: "## Keep **plain**\nline 2" },
+      });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: {
+          at: "2026-12-29T08:00:01Z",
+          kind: "assistant",
+          text: "## Heading\n\nOld reply body cut short",
+          truncated: true,
+        },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+
+      const list = dom.el("drawer-tx-list");
+      assert.equal(dom.findAll(list, (n) => n.className.includes("md-h")).length, 1);
+      assert.equal(dom.findAll(list, (n) => n.className === "md-truncated-note").length, 1);
+      // User entry keeps literal markdown characters and line break
+      const userBody = dom.findAll(list, (n) => n.className.includes("tx-user"))[0];
+      assert.ok(userBody !== undefined);
+      assert.equal(dom.findAll(userBody, (n) => n.className.includes("md-h")).length, 0);
+      assert.ok(
+        dom
+          .findAll(userBody, () => true)
+          .some((n) => n.textContent.includes("## Keep **plain**\nline 2")),
+      );
+
+      // 2. Older local process omits { line_breaks: true } (result: null) -> plain text, no Markdown
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      drawerCtrl.transcriptFollowing({ result: null });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: {
+          at: "2026-12-29T08:01:00Z",
+          kind: "assistant",
+          text: "## Heading\n\n- bullet",
+        },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("md-h")).length,
+        0,
+        "older process without { line_breaks: true } must render assistant replies as plain text",
+      );
+      assert.ok(dom.findAll(list, (n) => n.className.includes("plain-text")).length >= 1);
+
+      // 3. Repeated `lost` before `synced`: retry ONCE with line_breaks: true, then drop line_breaks
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(
+        ((followFrames()[0]?.["params"] ?? {}) as Record<string, unknown>)["line_breaks"],
+        true,
+        "initial open asks for line_breaks: true",
+      );
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      // First `lost` before `synced` -> reopens ONCE with line_breaks: true
+      drawerCtrl.transcriptEvent({ event: "lost" });
+      t.mock.timers.tick(1_000);
+      assert.equal(followFrames().length, 2);
+      assert.equal(
+        ((followFrames()[1]?.["params"] ?? {}) as Record<string, unknown>)["line_breaks"],
+        true,
+        "first lost before synced retries once with line_breaks: true",
+      );
+      drawerCtrl.transcriptFollowing({ result: { line_breaks: true } });
+      // Second `lost` before `synced` -> drops line_breaks on reopen so it does not loop forever
+      drawerCtrl.transcriptEvent({ event: "lost" });
+      t.mock.timers.tick(2_000);
+      assert.equal(followFrames().length, 3);
+      assert.equal(
+        "line_breaks" in ((followFrames()[2]?.["params"] ?? {}) as Record<string, unknown>),
+        false,
+        "second lost before synced must reopen without line_breaks",
+      );
+      drawerCtrl.transcriptFollowing({ result: null });
+      drawerCtrl.transcriptEvent({
+        event: "entry",
+        entry: { at: "2026-12-29T08:02:00Z", kind: "assistant", text: "## Plain after fallback" },
+      });
+      drawerCtrl.transcriptEvent({ event: "synced" });
+      assert.equal(dom.findAll(list, (n) => n.className.includes("md-h")).length, 0);
+
+      // 4. Legacy bad_request rejecting line_breaks immediately falls back without error banner
+      drawerCtrl.closeDrawer();
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(followFrames().length, 1);
+      drawerCtrl.transcriptEnded({
+        error: { code: "bad_request", message: "unknown field line_breaks" },
+      });
+      assert.equal(followFrames().length, 2);
+      assert.equal(
+        "line_breaks" in ((followFrames()[1]?.["params"] ?? {}) as Record<string, unknown>),
+        false,
+      );
+      assert.equal(page["transcriptError"], null);
+      drawerCtrl.closeDrawer();
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("surfaces ask_question cards with Decision 0055 Enter session notice, distinguishes No answer seen vs Answered, and never overwrites an existing draft", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const publishedCalls: unknown[] = [];
+      const enterCalls: unknown[] = [];
+      const receipts: string[] = [];
+      const pendingPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Which target branch should receive the fix?",
+            options: ["(Recommended) main", "release-0.4"],
+            is_multi_select: false,
+          },
+        ],
+      });
+      const earlierPayload = JSON.stringify({
+        questions: [{ question: "Earlier unanswered prompt?", options: ["Yes", "No"] }],
+      });
+      const answeredPayload = JSON.stringify({
+        questions: [{ question: "Include CSS polish?", options: ["Yes", "No"] }],
+      });
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "msg.publish") {
+            publishedCalls.push(params);
+            return { ok: true as const, result: { id: `msg-ask-${publishedCalls.length}` } };
+          }
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: (m: string) => receipts.push(m),
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-compose-hint").hidden, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      page["transcriptEntries"] = [
+        // Turn 1: earlier turn with NO matching tool_result -> "No answer seen" (not "Answered")
+        { at: "2026-12-28T08:50:00Z", kind: "user", tool: null, text: "Check earlier." },
+        {
+          at: "2026-12-28T08:50:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: earlierPayload,
+        },
+        { at: "2026-12-28T08:50:02Z", kind: "tool_result", tool: null, text: "other tool stdout" },
+        // Turn 2: explicitly answered by matching tool_result -> "Answered"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: answeredPayload,
+        },
+        { at: "2026-12-28T09:00:05Z", kind: "tool_result", tool: "ask_question", text: "Yes" },
+        { at: "2026-12-28T09:00:08Z", kind: "assistant", tool: null, text: "Cleaned up styles." },
+        // Turn 3: active pending question
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Prepare PR." },
+        { at: "2026-12-28T09:01:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:01:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: pendingPayload,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const unansweredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered"),
+      );
+      assert.equal(unansweredCards.length, 1);
+      const unansweredText = dom
+        .findAll(unansweredCards[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansweredText.includes("No answer seen"), unansweredText);
+      assert.equal(unansweredText.includes("Answered"), false);
+      assert.equal(unansweredText.includes("other tool stdout"), false);
+
+      const answeredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered"),
+      );
+      assert.equal(answeredCards.length, 1);
+
+      const pendingCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(pendingCard !== undefined);
+
+      // Decision 0055: card states that sending here does not answer the session prompt and offers Enter session
+      const pendingText = dom
+        .findAll(pendingCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        pendingText.includes(PERMISSION_WAIT_NOTE),
+        `card must include Decision 0055 warning: ${pendingText}`,
+      );
+      assert.equal(
+        pendingText.includes("nothing is sent until you press Send"),
+        false,
+        "must not imply sending answers the interactive session prompt",
+      );
+      const enterBtn = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "must offer Enter session button on pending ask card");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
+
+      // Clicking options fills when empty and updates while draft still matches card's own text, never auto-sending
+      const optBtns = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(optBtns.length, 2);
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      optBtns[1]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "release-0.4");
+      assert.deepEqual(publishedCalls, []);
+
+      // Existing or manually edited user draft must NEVER be overwritten by clicking an option
+      drawerCtrl.setSeatDraft("line-a", "dev", "My custom message draft");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(
+        dom.el("drawer-compose-input").value,
+        "My custom message draft",
+        "clicking an ask_question option must never overwrite an existing user draft",
+      );
+      assert.ok(receipts.some((r) => r.includes("Kept your current draft")));
+
+      // After Send, picked options on the card must clear so clicking an option again re-fills the box
+      drawerCtrl.setSeatDraft("line-a", "dev", "");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(optBtns[0]?.attrs["aria-pressed"], "true");
+
+      await drawerCtrl.sendSeatMessage();
+      assert.equal(publishedCalls.length, 1);
+      assert.equal(dom.el("drawer-compose-input").value, "");
+
+      const postSendCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(postSendCard !== undefined);
+      const postSendOpts = dom.findAll(
+        postSendCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(postSendOpts.length, 2);
+      assert.equal(postSendOpts[0]?.className.includes("is-picked"), false);
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), false);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "false");
+
+      // Clicking the same option again after Send must select it and refill, not un-pick & empty
+      postSendOpts[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), true);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "true");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders truncated unparseable ask_question fallback with status, Decision 0055 warning, Enter session, and answer text", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-seat-name",
+      "drawer-seat-sub",
+      "drawer-state",
+      "drawer-host",
+      "drawer-enter",
+      "drawer-start",
+      "drawer-restart",
+      "drawer-stop",
+      "drawer-remove",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-tx-count",
+      "drawer-pane-overview",
+      "drawer-pane-transcript",
+      "drawer-tx-notice",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-f-chat",
+      "drawer-tx-f-tools",
+      "drawer-tx-f-all",
+      "drawer-waiting-sec",
+      "drawer-waiting-body",
+      "drawer-reply-blocked-sec",
+      "drawer-reply-blocked-body",
+      "drawer-queue-sec",
+      "drawer-queue-summary",
+      "drawer-queue-list",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-composer",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-at",
+      "drawer-compose-hint",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-warn",
+      "drawer-compose-perm-note",
+      "drawer-compose-now-note",
+      "drawer-sent-list",
+      "drawer-fanout-bar",
+      "drawer-attach-tray",
+      "drawer-ref-popover",
+    ]);
+    try {
+      const truncatedUnanswered = `{"questions":[{"question":"Rotate staging token before cutover?","options":["${"Long staging option ".repeat(110)}`;
+      const truncatedAnswered = `{"questions":[{"question":"Keep existing database migrations?","options":["${"Long migration option ".repeat(110)}`;
+      const truncatedPending = `{"questions":[{"question":"Choose deployment window for release?","options":["${"Long deployment window option ".repeat(100)}`;
+      assert.ok(truncatedUnanswered.length > 2048);
+      assert.ok(truncatedAnswered.length > 2048);
+      assert.ok(truncatedPending.length > 2048);
+      assert.equal(parseAskQuestionPayload(truncatedUnanswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedAnswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedPending), null);
+
+      const enterCalls: unknown[] = [];
+      const devObj = {
+        name: "dev",
+        kind: "seat",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      page["transcriptEntries"] = [
+        // Turn 1: truncated payload with no matching result -> "No answer seen"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Check staging token." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedUnanswered,
+        },
+        { at: "2026-12-28T09:00:02Z", kind: "tool_result", tool: null, text: "unrelated stdout" },
+        // Turn 2: truncated payload with matching ask_question result -> "Answered" + Answer text
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Check migrations." },
+        {
+          at: "2026-12-28T09:01:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedAnswered,
+        },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_result",
+          tool: "ask_question",
+          text: "Keep existing migrations",
+        },
+        // Turn 3: latest pending truncated payload -> "Waiting in session" + 0055 warning + Enter session
+        { at: "2026-12-28T09:02:00Z", kind: "user", tool: null, text: "Pick window." },
+        {
+          at: "2026-12-28T09:02:01Z",
+          kind: "tool_call",
+          tool: "AskUserQuestion",
+          text: truncatedPending,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+
+      const unansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(unansFallback.length, 1);
+      const unansText = dom
+        .findAll(unansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansText.includes("No answer seen"), unansText);
+      assert.equal(unansText.includes("Answered"), false);
+      assert.ok(unansText.includes("Rotate staging token"), unansText);
+      assert.equal(
+        dom.findAll(unansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const ansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(ansFallback.length, 1);
+      const ansText = dom
+        .findAll(ansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(ansText.includes("Answered"), ansText);
+      assert.ok(ansText.includes("Keep existing migrations"), ansText);
+      assert.equal(
+        dom.findAll(ansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const pendingFallback = dom.findAll(
+        list,
+        (n) =>
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-pending") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(pendingFallback.length, 1);
+      const pendEl = pendingFallback[0] as FakeEl;
+      const pendText = dom
+        .findAll(pendEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(pendText.includes("Waiting in session"), pendText);
+      assert.ok(pendText.includes("Choose deployment window"), pendText);
+      assert.ok(pendText.includes(PERMISSION_WAIT_NOTE), pendText);
+      assert.equal(
+        dom.findAll(pendEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+        "truncated fallback must render plain text without option buttons",
+      );
+      const enterBtn = dom.findAll(
+        pendEl,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "pending truncated fallback must offer Enter session");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
     } finally {
       dom.restore();
     }
@@ -12285,6 +13235,205 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+
+    it("settles #btd-context-strip and #composer before renderThread so non-scrolling threads never flash the jump rail (#1138)", () => {
+      const dom = installFakeDom([
+        "board-threads-drawer",
+        "board-threads-count",
+        "tasks-status-pills",
+        "tasks-coverage",
+        "tasks",
+        "thread-head",
+        "thread-body",
+        "thread-jump-rail",
+        "rel-map",
+        "rel-list",
+        "participants",
+        "btd-context-strip",
+        "btd-people-row",
+        "btd-refs-details",
+        "btd-refs-badge",
+        "composer-to",
+        "composer-to-btn",
+        "composer-to-label",
+        "composer-note",
+        "composer-guard",
+      ]);
+      try {
+        const bodyEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const refsDetails = dom.el("btd-refs-details");
+        const guardEl = dom.el("composer-guard");
+
+        // Model the real `.btd-detail-pane` flex column: `#thread-body.clientHeight` shrinks when
+        // `#btd-refs-details` or `#composer-guard` is visible and grows once both are hidden.
+        let threadContentHeight = 360;
+        Object.defineProperty(bodyEl, "scrollHeight", {
+          configurable: true,
+          get: () => threadContentHeight,
+        });
+        Object.defineProperty(bodyEl, "clientHeight", {
+          configurable: true,
+          get: () => 460 - (refsDetails.hidden ? 40 : 113) - (guardEl.hidden ? 32 : 76),
+        });
+
+        // Spy on every write to `railEl.hidden` (including transient flashes inside one render).
+        let hiddenVal = true;
+        const hiddenWrites: boolean[] = [];
+        Object.defineProperty(railEl, "hidden", {
+          configurable: true,
+          get: () => hiddenVal,
+          set: (v: boolean) => {
+            hiddenVal = Boolean(v);
+            hiddenWrites.push(hiddenVal);
+          },
+        });
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "blocked-seat",
+            {
+              seat: "blocked-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-blocked",
+              user: "alice",
+              reply_blocked: "socket_failed",
+            },
+          ],
+          [
+            "other-seat",
+            {
+              seat: "other-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-other",
+              user: "alice",
+            },
+          ],
+          [
+            "clean-seat",
+            {
+              seat: "clean-seat",
+              host: "claude-code",
+              state: "idle",
+              instance: "inst-clean",
+              user: "alice",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            "t-refs",
+            {
+              id: "t-refs",
+              ts: "2026-12-29T01:00:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.blocked-seat",
+              reply_to: null,
+              refs: [],
+              body: "Parent thread with refs and reply-blocked seat",
+            },
+          ],
+          [
+            "t-child",
+            {
+              id: "t-child",
+              ts: "2026-12-29T01:01:00.000Z",
+              from: { kind: "seat", name: "blocked-seat" },
+              subject: "seat.other-seat",
+              reply_to: null,
+              refs: ["t-refs"],
+              body: "Child ref thread",
+            },
+          ],
+          [
+            "t-short-1",
+            {
+              id: "t-short-1",
+              ts: "2026-12-29T01:02:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.clean-seat",
+              reply_to: null,
+              refs: [],
+              body: "Short 2-message thread prompt",
+            },
+          ],
+          [
+            "t-short-2",
+            {
+              id: "t-short-2",
+              ts: "2026-12-29T01:03:00.000Z",
+              from: { kind: "seat", name: "clean-seat" },
+              subject: "person.alice",
+              reply_to: "t-short-1",
+              refs: [],
+              body: "Short reply fitting comfortably without scrolling",
+            },
+          ],
+        ]);
+        const page = {
+          line: "my-fleet",
+          me: "alice",
+          localDevice: "macbook",
+          localRawStatus: { adapters: [] },
+          status: { objects },
+          messages,
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          rejectedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          knownDeviceNames: new Map(),
+          replyBlockedCauses: new Map(),
+          rules: null,
+          selectedThread: "t-refs" as string | null,
+          selectedExplicit: true,
+          collabStatus: "all",
+          collabSearch: "",
+          boardThreadsOpen: true,
+          boardThreadsMobilePane: "detail",
+          highlightedThread: "t-refs" as string | null,
+        };
+        const ctrl = createCollabViewController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          effectiveHiddenAlertKeys: () => new Set(),
+          enterSeatAction: async () => {},
+          clearSeat: async () => {},
+          openSeatDrawer: () => {},
+          closeThreadLocally: () => {},
+          draw: () => ctrl.renderCollabView(Date.now()),
+        });
+
+        // 1. Render parent thread with refs + reply_blocked guard -> shrinks `#thread-body` to 271px
+        ctrl.renderCollabView(Date.now());
+        assert.equal(refsDetails.hidden, false);
+        assert.equal(guardEl.hidden, false);
+
+        // 2. Switch to 2-message non-scrolling thread (`scrollHeight=360 <= clientHeight=388`)
+        //    `refsDetails` and `guardEl` must settle BEFORE `renderThread` measures overflow, so
+        //    `railEl.hidden` stays `true` without ever transiently flipping `false`!
+        hiddenWrites.length = 0;
+        bodyEl.scrollTop = 120;
+        ctrl.selectThread("t-short-1", true);
+        assert.equal(bodyEl.scrollTop, 0, "scrollTop resets before rendering the new thread");
+        assert.equal(refsDetails.hidden, true);
+        assert.equal(guardEl.hidden, true);
+        assert.equal(railEl.hidden, true);
+        assert.equal(
+          hiddenWrites.includes(false),
+          false,
+          `jump rail must never flash visible during render: ${JSON.stringify(hiddenWrites)}`,
+        );
+
+        // 3. When the 2-message thread genuinely overflows (`520 > 388 + 4`), rail shows at once
+        threadContentHeight = 520;
+        ctrl.renderCollabView(Date.now());
+        assert.equal(railEl.hidden, false);
+      } finally {
+        dom.restore();
+      }
+    });
   });
 
   describe("0055 For you cross-line messages list (#715)", () => {
@@ -16220,6 +17369,38 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(shellHtml.includes('id="board-threads-resizer"'), true);
       assert.equal(shellHtml.includes('id="board-threads-expand"'), true);
       assert.equal(shellHtml.includes("Back to board"), true);
+
+      // Issue #1119: narrow threads drawer status pills wrap cleanly with intrinsic width (never `flex: 1 1 0` + `nowrap`)
+      // and empty `renderThread` wraps `New thread`, `h2`, and `hint` inside `.thread-head` column instead of horizontal siblings
+      const appCss = Buffer.from(uiAssets().get("app.css")?.body ?? "").toString("utf8");
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-status-pills\s*\{[^}]*flex-wrap:\s*wrap;/,
+        "threads drawer status pills must allow wrapping at narrow widths",
+      );
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-st-pill\s*\{[^}]*flex:\s*0\s+0\s+auto;/,
+        "threads drawer status pills must keep intrinsic label+count width without shrinking onto neighbors",
+      );
+
+      renderThread(
+        { head: dom.el("thread-head") as never, body: dom.el("thread-body") as never, rail: null },
+        {
+          threads: new Map(),
+          line: "solo-desk",
+          states: new Map(),
+          rules: { star: { hub: "lead" } },
+          selected: null,
+        } as never,
+      );
+      assert.equal(
+        dom.el("thread-head").children.length,
+        1,
+        "empty thread state must mount a single .thread-head column container inside .thread-headwrap",
+      );
+      assert.equal(dom.el("thread-head").children[0]?.className, "thread-head");
+      assert.equal(dom.el("thread-head").children[0]?.children[0]?.textContent, "New thread");
     } finally {
       dom.restore();
     }
@@ -18953,6 +20134,210 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("unknown seat state is never mislabeled as offline (spec §4.7 / §4.14)", () => {
+    it("distinguishes live/unreported unknown seats from holder_offline/offline across labels, stars, avatars, and Seat Details", () => {
+      assert.equal(SEAT_STATE_TEXT["unknown"], "unknown");
+
+      const liveJoined = {
+        seat: "ui",
+        state: "unknown",
+        host: "antigravity",
+        instance: "inst-ui-1",
+        user: "alice",
+        remote_reason: null,
+      };
+      const localUnreported = {
+        seat: "dev",
+        state: "unknown",
+        host: "claude-code",
+        instance: null,
+        user: "alice",
+        remote_reason: null,
+      };
+      const remoteNotReported = {
+        seat: "remote-a",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "not_reported",
+      };
+      const remoteHolderOffline = {
+        seat: "remote-b",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "holder_offline",
+      };
+      const remoteOffline = {
+        seat: "remote-c",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "offline",
+      };
+
+      assert.equal(isSeatOffline(liveJoined, "unknown"), false);
+      assert.equal(isSeatOffline(localUnreported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteNotReported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteHolderOffline, "unknown"), true);
+      assert.equal(isSeatOffline(remoteOffline, "unknown"), true);
+      assert.equal(isSeatOffline({ state: "offline" }, "offline"), true);
+
+      assert.equal(seatStateLabel(liveJoined, "unknown"), "joined");
+      assert.equal(seatStateLabel(localUnreported, "unknown"), "unknown");
+      assert.equal(seatStateLabel(remoteNotReported, "unknown"), "not reported");
+      assert.equal(seatStateLabel(remoteHolderOffline, "unknown"), "offline");
+      assert.equal(seatStateLabel(remoteOffline, "unknown"), "offline");
+
+      // Island interior treats live joined unknown seat as bright idle, not dimmed waiting
+      assert.equal(seatVisualState(liveJoined), "idle");
+      assert.equal(seatVisualState(remoteHolderOffline), "waiting");
+      assert.equal(seatVisualState(localUnreported), "waiting");
+
+      // Avatar keeps full color & brightness for state:"unknown" while dimming/sleeping state:"offline"
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-rail",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-hint",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-send",
+      ]);
+      try {
+        const cfg = { ...getSeatAvatar("ui"), eyewear: "sunglasses" as const };
+        const docRef = (
+          globalThis as unknown as { document: Parameters<typeof createAvatarMedallion>[0] }
+        ).document;
+        const liveAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "unknown" });
+        const offAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "offline" });
+        const serializeAttrs = (node: unknown): string => {
+          const n = node as { attrs?: Record<string, string>; childNodes?: unknown[] };
+          const pairs = n.attrs
+            ? Object.entries(n.attrs)
+                .map(([k, v]) => `${k}=${v}`)
+                .join(" ")
+            : "";
+          return `${pairs};${(n.childNodes ?? []).map(serializeAttrs).join(";")}`;
+        };
+        const liveStr = serializeAttrs(liveAv);
+        const offStr = serializeAttrs(offAv);
+        assert.equal(liveStr.includes("opacity=0.35"), false, "unknown avatar must not dim");
+        assert.equal(
+          liveStr.includes("translate(0 9)"),
+          false,
+          "unknown avatar must not duck asleep",
+        );
+        assert.equal(offStr.includes("opacity=0.35"), true, "offline avatar should dim");
+        assert.equal(offStr.includes("translate(0 9)"), true, "offline avatar should duck asleep");
+
+        // Seat Drawer state pill shows honest label ("joined" / "unknown" / "offline")
+        const objects = new Map<string, Record<string, unknown>>([
+          ["ui", liveJoined],
+          ["dev", localUnreported],
+          ["remote-b", remoteHolderOffline],
+        ]);
+        const page = {
+          connected: true,
+          me: "alice",
+          localDevice: "macbook",
+          line: "batolin",
+          queueLine: null as string | null,
+          queueSeat: null as string | null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null as string | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          status: { objects },
+          messages: new Map(),
+          threads: new Map(),
+          allLines: new Map(),
+          rules: null,
+          rulesText: "",
+          localRawStatus: { adapters: [{ host: "antigravity", transcript: true }] },
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedByMsg: new Map(),
+          sentBySeat: new Map(),
+          cannotAnswerByLine: new Map(),
+        };
+        const ctrl = createSeatDrawerController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          ask: async () => ({ ok: true, result: [] }),
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: async () => true,
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        ctrl.openSeatDrawer("ui", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "joined");
+        ctrl.openSeatDrawer("dev", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "unknown");
+        ctrl.openSeatDrawer("remote-b", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "offline");
+        ctrl.closeDrawer();
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
   describe("was_seat in Change session (#878)", () => {
     it("normalizes optional was_seat and covers all 4 reasons × held states cleanly", () => {
       // Older local process without `was_seat` marks nothing
@@ -21242,11 +22627,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(cxModeText, "Sandbox: read-only");
 
         // Case C: Wire adapter omitting `transcript` whose `seat.transcript.follow` ends with `not_available`
-        // ("the wire-no-tx adapter does not read its sessions' records") collapses cleanly too!
+        // (`reason: "not_declared"`) collapses cleanly too!
         drawer.openSeatDrawer("acp-wire");
         drawer.transcriptEnded({
           error: {
             code: "not_available",
+            reason: "not_declared",
             message: "the wire-no-tx adapter does not read its sessions' records",
           },
         });
@@ -21256,6 +22642,217 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(noTxNote.hidden, false);
         drawer.closeDrawer();
         await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("untracked marker-only seat transcript notice without retry loop", () => {
+    it("shows a calm static notice without poisoning host transcript support or retrying, and follows once tracked", async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-seat-avatar",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        dom.el("drawer-overview-pane").append(dom.el("drawer-health-sec"));
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "pm",
+            {
+              seat: "pm",
+              host: "antigravity",
+              state: "unknown",
+              user: "alice",
+              instance: "1.1",
+              session_id: "31c28f38-0549-400f-8bad-6d6ac85c272d",
+            },
+          ],
+          [
+            "arch",
+            {
+              seat: "arch",
+              host: "antigravity",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "922855cf-836e-4e27-950a-0bb5b59c4c14",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "saveslot2-0-product",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: {
+            adapters: [
+              {
+                host: "antigravity",
+                accounts: "single",
+                instances: "per_batch",
+                permission_modes: [],
+                transcript: true,
+              },
+            ],
+          },
+        };
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawer.openSeatDrawer("pm");
+        const followFrames = () => frames.filter((f) => f["follow"] === "seat.transcript.follow");
+        assert.equal(followFrames().length, 1);
+
+        drawer.transcriptEnded({
+          error: {
+            code: "not_available",
+            reason: "not_served",
+            message: "wording independent of the page",
+          },
+        });
+
+        // 1. Does NOT collapse/poison `antigravity` as a no-transcript host
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        assert.equal(dom.el("drawer-tabs").hidden, false);
+
+        // 2. Renders calm honest notice by structured `reason`, hides broken banner, and schedules ZERO retries
+        const readNotice = () =>
+          dom
+            .findAll(dom.el("drawer-tx-notice"), () => true)
+            .map((n) => n.textContent)
+            .join("");
+        assert.equal(dom.el("drawer-tx-broken").hidden, true);
+        assert.equal(dom.el("drawer-tx-notice").hidden, false);
+        assert.match(readNotice(), /not tracked by its host adapter/i);
+        assert.doesNotMatch(readNotice(), /Trying again/i);
+
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "must never spin in a retry loop while untracked");
+
+        // `offline` and `no_session` reasons render their distinct messages without poisoning the host or retrying
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "offline", message: "offline" },
+        });
+        assert.match(readNotice(), /not online right now/i);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "no_session", message: "none" },
+        });
+        assert.match(readNotice(), /no session ID on record/i);
+
+        // Unknown or missing `reason` (even with English wording): says the conversation cannot be read here, and does NOT retry
+        for (const err of [
+          { code: "not_available", reason: "future_reason", message: "any text" },
+          {
+            code: "not_available",
+            message: "the antigravity adapter does not read its sessions' records",
+          },
+        ]) {
+          drawer.transcriptEnded({ error: err });
+          assert.equal(readNotice(), "This conversation cannot be read here.");
+          assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        }
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "unknown not_available reason must never retry");
+
+        // Back to `not_served`: once the session becomes tracked (`state` -> `idle`), it follows once automatically
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_served", message: "unserved" },
+        });
+        objects.set("pm", {
+          ...objects.get("pm"),
+          state: "idle",
+        });
+        drawer.renderSeatDrawer();
+        assert.equal(
+          followFrames().length,
+          2,
+          "follows automatically once adapter serves the session",
+        );
+
+        // 4. Another Antigravity seat still opens `seat.transcript.follow` normally, and `not_declared` collapses by reason
+        drawer.openSeatDrawer("arch");
+        assert.equal(followFrames().length, 3);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_declared", message: "any wording" },
+        });
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        drawer.closeDrawer();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
       } finally {
         dom.restore();
       }
@@ -22528,6 +24125,1285 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           "coalesced 7d refresh fires once after pause",
         );
       } finally {
+        dom.restore();
+      }
+    });
+
+    it("renders Stats v2 dashboard charts, distinguishes 0 vs null, groups 7d by local midnight, computes open-time busy share, labels answered_partial, and falls back when older daemon rejects step_ms (#897)", async () => {
+      // 1. step_ms granularity per window
+      assert.equal(statsStepMsForWindow("1h"), 300_000);
+      assert.equal(statsStepMsForWindow("24h"), 3_600_000);
+      assert.equal(statsStepMsForWindow("7d"), 3_600_000);
+
+      // 2. computeSeatBusyShare uses open time (turn + blocked + idle), never whole span, and "—" when openMs === 0
+      const activeBusy = computeSeatBusyShare({
+        turn_ms: 1_500_000,
+        blocked_ms: 300_000,
+        idle_ms: 1_800_000,
+        closed_ms: 1_800_000,
+        off_ms: 3_600_000,
+        unknown_ms: 600_000,
+      });
+      assert.equal(activeBusy.pct, 50);
+      assert.equal(activeBusy.label, "50%");
+
+      const closedBusy = computeSeatBusyShare({
+        turn_ms: 0,
+        blocked_ms: 0,
+        idle_ms: 0,
+        closed_ms: 7_200_000,
+        off_ms: 3_600_000,
+        unknown_ms: 0,
+      });
+      assert.equal(closedBusy.pct, null);
+      assert.equal(closedBusy.label, "—");
+
+      // 3. Local-midnight daily aggregation (never UTC midnight): 22:00 & 23:00 on Day 1, 00:00 & 01:00 on Day 2, wholly-off Day 3
+      const d1h22 = new Date(2026, 11, 27, 22, 0, 0, 0).getTime();
+      const d1h23 = new Date(2026, 11, 27, 23, 0, 0, 0).getTime();
+      const d2h00 = new Date(2026, 11, 28, 0, 0, 0, 0).getTime();
+      const d2h01 = new Date(2026, 11, 28, 1, 0, 0, 0).getTime();
+      const d3h09 = new Date(2026, 11, 29, 9, 0, 0, 0).getTime();
+      const localBuckets = [
+        {
+          at: new Date(d1h22).toISOString(),
+          atMs: d1h22,
+          received: 5,
+          sent: 3,
+          not_delivered: 0,
+          free: { n: 5, half: 1_500, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d1h23).toISOString(),
+          atMs: d1h23,
+          received: 4,
+          sent: 2,
+          not_delivered: 1,
+          free: { n: 4, half: 1_600, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d2h00).toISOString(),
+          atMs: d2h00,
+          received: 2,
+          sent: 1,
+          not_delivered: 0,
+          free: { n: 2, half: 1_550, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 0,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d2h01).toISOString(),
+          atMs: d2h01,
+          received: null,
+          sent: null,
+          not_delivered: null,
+          free: { n: 0, half: null, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 3_600_000,
+          isPartialBoundary: false,
+        },
+        {
+          at: new Date(d3h09).toISOString(),
+          atMs: d3h09,
+          received: null,
+          sent: null,
+          not_delivered: null,
+          free: { n: 0, half: null, most: null },
+          turn: { n: 0, half: null, most: null },
+          off_ms: 3_600_000,
+          isPartialBoundary: false,
+        },
+      ];
+      const byDay = aggregateBucketsByLocalDay(localBuckets, 3_600_000);
+      assert.equal(byDay.length, 3);
+      assert.equal(byDay[0]?.dayKey, "2026-12-27");
+      assert.equal(byDay[0]?.received, 9);
+      assert.equal(byDay[0]?.sent, 5);
+      assert.equal(byDay[0]?.not_delivered, 1);
+      assert.equal(byDay[1]?.dayKey, "2026-12-28");
+      assert.equal(byDay[1]?.received, 2);
+      assert.equal(byDay[1]?.unknownSteps, 1);
+      assert.equal(byDay[2]?.dayKey, "2026-12-29");
+      assert.equal(byDay[2]?.received, null, "wholly-off day must remain null, never 0");
+      assert.equal(byDay[2]?.sent, null);
+
+      // 4. Full v2 response renders KPI strip, Activity (0 vs null), Dual-Track Latency, Seat Time Breakdown, Sparklines, and answered_partial
+      const v2Raw = {
+        line: "team",
+        from: "2026-12-28T07:00:00.000Z",
+        to: "2026-12-28T13:00:00.000Z",
+        gather_ms: 1_500,
+        step_ms: 3_600_000,
+        answered_partial: true,
+        buckets: [
+          {
+            at: "2026-12-28T07:00:00.000Z",
+            received: 12,
+            sent: 9,
+            not_delivered: 1,
+            free: { n: 10, half: 1_600, most: 2_300 },
+            turn: { n: 3, half: 42_000, most: null },
+            off_ms: 0,
+          },
+          {
+            at: "2026-12-28T08:00:00.000Z",
+            received: 0,
+            sent: 0,
+            not_delivered: 0,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: 0,
+          },
+          {
+            at: "2026-12-28T09:00:00.000Z",
+            received: null,
+            sent: null,
+            not_delivered: null,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: 3_600_000,
+          },
+          {
+            at: "2026-12-28T10:00:00.000Z",
+            received: 6,
+            sent: 5,
+            not_delivered: 0,
+            free: { n: 5, half: 1_700, most: null },
+            turn: { n: 1, half: 36_000, most: null },
+            off_ms: 1_200_000,
+          },
+          {
+            at: "2026-12-28T11:00:00.000Z",
+            received: 8,
+            sent: 7,
+            not_delivered: 0,
+            free: { n: 8, half: 1_550, most: null },
+            turn: { n: 0, half: null, most: null },
+            off_ms: null,
+          },
+        ],
+        seats: [
+          {
+            seat: "dev",
+            received: 26,
+            sent: 21,
+            free: { n: 23, half: 1_600, most: 2_300 },
+            turn: { n: 4, half: 40_000, most: null },
+            otherwise: { not_open: 0, failed: 0, limited: 0 },
+            urgent: 0,
+            along: 0,
+            unclear: 0,
+            answered: { n: 12, half: 180_000, most: 420_000 },
+            received_by: [12, 0, null, 6, 8],
+            sent_by: [9, 0, null, 5, 7],
+            spent: {
+              turn_ms: 1_500_000,
+              blocked_ms: 300_000,
+              idle_ms: 1_800_000,
+              closed_ms: 1_800_000,
+              off_ms: 3_600_000,
+              unknown_ms: 600_000,
+            },
+          },
+          {
+            seat: "dormant",
+            received: 0,
+            sent: 0,
+            free: { n: 0, half: null, most: null },
+            turn: { n: 0, half: null, most: null },
+            otherwise: { not_open: 0, failed: 0, limited: 0 },
+            urgent: 0,
+            along: 0,
+            unclear: 0,
+            answered: { n: 0, half: null, most: null },
+            received_by: [0, 0, null, 0, 0],
+            sent_by: [0, 0, null, 0, 0],
+            spent: {
+              turn_ms: 0,
+              blocked_ms: 0,
+              idle_ms: 0,
+              closed_ms: 7_200_000,
+              off_ms: 3_600_000,
+              unknown_ms: 0,
+            },
+          },
+        ],
+        pairs: [
+          {
+            from: { kind: "others", name: "leaked-peer" },
+            to: { kind: "seat", name: "dev" },
+            n: 10,
+          },
+        ],
+        pairs_more: 0,
+        not_delivered: { rejected: 1, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+      };
+
+      const v2 = normalizeLogStats(v2Raw);
+      assert.ok(v2 !== null);
+      assert.equal(v2.answered_partial, true);
+      assert.equal(v2.buckets?.length, 5);
+      assert.equal(v2.buckets?.[1]?.received, 0);
+      assert.equal(v2.buckets?.[2]?.received, null);
+      assert.equal(v2.buckets?.[4]?.off_ms, null);
+      assert.equal(v2.pairs[0]?.from.name, null);
+
+      const drawerSum = formatDrawerSeatStatsSummary(v2, "dev");
+      assert.ok(drawerSum?.answeredText.includes("(partial)"));
+
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-windows", "stats-body"]);
+      try {
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "24h",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: v2,
+          },
+        );
+        const body = dom.el("stats-body");
+        const allNodes = dom.findAll(body, () => true);
+        const allText = allNodes.map((n) => n.textContent).join(" ");
+
+        // Strict CSP: zero inline styles anywhere inside rendered dashboard
+        for (const node of allNodes) {
+          assert.equal(
+            Object.keys(node.style).length,
+            0,
+            `CSP violation: inline style set on ${node.tag}.${node.className}`,
+          );
+          assert.equal(node.getAttribute("style"), null);
+        }
+
+        // KPI strip & answered_partial called out beside Answered in
+        assert.ok(allNodes.some((n) => n.className === "stats-kpi-grid"));
+        assert.ok(allText.includes("partial"));
+        assert.ok(allText.includes("more answers than are counted"));
+
+        // Activity chart distinguishes `value`, `zero`, and `unknown` buckets
+        const actSvg = allNodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-activity-svg"),
+        );
+        assert.ok(actSvg !== undefined);
+        assert.ok(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "value").length >= 1,
+        );
+        assert.equal(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "zero").length,
+          1,
+          "explicit 0 bucket draws distinct zero marker",
+        );
+        assert.equal(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "unknown").length,
+          1,
+          "null/off bucket draws distinct hatched unknown column",
+        );
+
+        // Dual-track latency SVG keeps While free and Waited for a turn separate
+        const latSvg = allNodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-latency-svg"),
+        );
+        assert.ok(latSvg !== undefined);
+        assert.ok(
+          dom.findAll(latSvg, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-lat-line is-free"),
+          ).length >= 1,
+        );
+        assert.ok(
+          dom.findAll(latSvg, (n) => (n.getAttribute("class") ?? "").includes("stats-gather-line"))
+            .length === 1,
+        );
+
+        // Seat time breakdown (`spent`): dev = 50% busy of open time, dormant = "—" (not 0%), all 6 segments present
+        const devSpent = allNodes.find((n) => n.getAttribute("data-stats-spent-seat") === "dev");
+        const dormantSpent = allNodes.find(
+          (n) => n.getAttribute("data-stats-spent-seat") === "dormant",
+        );
+        assert.ok(devSpent !== undefined);
+        assert.ok(dormantSpent !== undefined);
+        assert.equal(
+          dom.findAll(devSpent, (n) => n.getAttribute("data-busy-share") === "50").length,
+          1,
+        );
+        const dormantBusyEl = dom.findAll(
+          dormantSpent,
+          (n) => n.getAttribute("data-busy-share") === "",
+        )[0];
+        assert.equal(dormantBusyEl?.textContent, "—");
+        for (const kind of ["turn", "blocked", "idle", "closed", "off", "unknown"]) {
+          assert.ok(
+            dom.findAll(devSpent, (n) => n.getAttribute("data-spent-kind") === kind).length === 1,
+            `expected spent segment ${kind}`,
+          );
+        }
+        assert.ok(allText.includes("cannot tell working from waiting for a person"));
+
+        // Per-seat sparkline breaks across null gap into 2 separate polylines (never drops to 0)
+        const devRow = allNodes.find((n) => n.getAttribute("data-stats-seat") === "dev");
+        assert.ok(devRow !== undefined);
+        const spark = dom.findAll(devRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-spark-svg"),
+        )[0];
+        assert.ok(spark !== undefined);
+        assert.equal(dom.findAll(spark, (n) => n.getAttribute("data-spark-gap") === "1").length, 1);
+        assert.equal(
+          dom.findAll(spark, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-spark-line is-recv"),
+          ).length,
+          2,
+          "sparkline must break into 2 runs around null gap instead of dropping to 0",
+        );
+
+        // Privacy boundary intact
+        assert.ok(allText.includes("other people's seats"));
+        assert.equal(allText.includes("leaked-peer"), false);
+
+        // 5. Controller falls back cleanly when an older daemon rejects `step_ms` with `bad_request`
+        const calls: Record<string, unknown>[] = [];
+        const strictOldAsk = async (_op: string, params: Record<string, unknown> = {}) => {
+          calls.push(params);
+          if ("step_ms" in params) {
+            return {
+              ok: false,
+              status: 400,
+              error: { code: "bad_request", message: "unknown field step_ms" },
+            };
+          }
+          return {
+            ok: true,
+            result: {
+              line: "legacy",
+              from: String(params["from"]),
+              to: "2026-12-28T13:00:00.000Z",
+              gather_ms: 1_500,
+              seats: [
+                {
+                  seat: "dev",
+                  received: 4,
+                  sent: 3,
+                  free: { n: 4, half: 1_500, most: null },
+                  turn: { n: 0, half: null, most: null },
+                  otherwise: { not_open: 0, failed: 0, limited: 0 },
+                  urgent: 0,
+                  along: 0,
+                  unclear: 0,
+                  answered: { n: 3, half: 120_000, most: null },
+                },
+              ],
+              pairs: [],
+              pairs_more: 0,
+              not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
+            },
+          };
+        };
+        const opsCtrl = createOpsStatsController({
+          doc: dom.doc as never,
+          page: { line: "legacy", view: "dev", connected: true },
+          el: (id) => dom.el(id) as never,
+          ask: strictOldAsk as never,
+          now: () => Date.parse("2026-12-28T13:00:00.000Z"),
+        });
+        await opsCtrl.refresh();
+        assert.equal(
+          calls.length,
+          2,
+          "first call sends step_ms, bad_request triggers retry without step_ms",
+        );
+        assert.equal(calls[0]?.["step_ms"], 3_600_000);
+        assert.equal("step_ms" in (calls[1] ?? {}), false);
+        assert.ok(
+          dom
+            .findAll(dom.el("stats-body"), () => true)
+            .map((n) => n.textContent)
+            .join(" ")
+            .includes("@dev"),
+        );
+
+        // Subsequent window switch skips `step_ms` immediately (cached rejection)
+        opsCtrl.setWindow("1h");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(calls.length, 3);
+        assert.equal("step_ms" in (calls[2] ?? {}), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("round-trips real #1162 stepped statsOf() for Upgrade Day-1 (off_ms: null & 100% unknown_ms), away-step-with-counts, restart unknown_ms vs closed_ms, and answered_partial without step_ms (#897)", async (t) => {
+      const w = await world(t);
+      for (const s of ["fe", "ops", "shut", "fresh"]) await w.seat(s);
+      const db = (w.store as unknown as { db: DatabaseSync }).db;
+      const baseT = Date.parse("2026-12-28T08:00:00.000Z");
+      const MIN = 60_000;
+      const DAY = 24 * 60 * MIN;
+      const at = (ms: number) => new Date(baseT + ms).toISOString();
+      let seq = 0;
+
+      const putEvent = (ms: number, type: string, more: Record<string, string | number>) => {
+        const row = { ts: at(ms), type, ...more };
+        const keys = Object.keys(row);
+        db.prepare(
+          `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
+        ).run(...(Object.values(row) as (string | number)[]));
+      };
+      const putLineEvent = (ms: number, type: string, more: Record<string, string | number>) =>
+        putEvent(ms, type, { line: "team", ...more });
+      const putState = (ms: number, seat: string, reason: string) =>
+        putLineEvent(ms, "state", { seat, reason });
+      const fromJson = (seat: string) =>
+        JSON.stringify({ kind: "seat", name: seat, instance: "1.1" });
+      const putSent = (
+        by: string,
+        to: string,
+        [accepted, queued, handed]: [number, number | null, number | null],
+        more: { gone?: boolean; reply_to?: string } = {},
+      ) => {
+        const id = `01STAT1162${String(++seq).padStart(16, "0")}`;
+        const subject = `seat.${to}`;
+        putLineEvent(accepted, "accepted", {
+          message_id: id,
+          subject,
+          from_json: fromJson(by),
+        });
+        if (!more.gone) {
+          db.prepare(
+            `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, origin, deliver, reply_to, refs, body)
+             VALUES (?, 'team', ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'SECRET_BODY')`,
+          ).run(id, at(accepted), subject, by, more.reply_to ?? null);
+        }
+        if (queued !== null) {
+          db.prepare(
+            `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+             VALUES (?, 'team', ?, ?, 1, 'now', 'handed', ?, ?)`,
+          ).run(id, to, `seat:${by}`, at(accepted), at(queued));
+        }
+        if (handed !== null) {
+          putLineEvent(handed, "handed", {
+            message_id: id,
+            seat: to,
+            subject,
+            from_json: fromJson(by),
+            mode: "now",
+          });
+        }
+        return id;
+      };
+
+      const runStats = (step?: number) =>
+        statsOf(
+          {
+            store: w.store,
+            parties: () => ({ collaborators: [] }),
+            self: () => null,
+            seatNames: () => ["fe", "ops", "shut", "fresh"],
+            gatherMs: 1_500,
+            now: () => baseT + 60 * MIN,
+          },
+          "team",
+          baseT,
+          step,
+        );
+
+      // Seed real history BEFORE presence tracking starts (Upgrade Day-1):
+      putState(-DAY, "fe", "working");
+      putState(-DAY, "ops", "idle");
+      putState(-DAY, "shut", "working");
+      putLineEvent(5 * MIN, "exited", { seat: "shut" });
+      const firstId = putSent("ops", "fe", [2 * MIN, 2 * MIN, 2 * MIN + 1_600]);
+      putSent("fe", "ops", [6 * MIN, 6 * MIN, 6 * MIN + 1_550], { reply_to: firstId });
+
+      // A. Upgrade Day-1: presence.since not yet recorded -> off_ms: null, spent 100% unknown_ms, real counts intact
+      const day1Wire = await runStats(10 * MIN);
+      assert.equal(
+        day1Wire.buckets?.every((b) => b.off_ms === null),
+        true,
+      );
+      assert.equal(day1Wire.buckets?.[0]?.received, 2);
+      assert.equal(day1Wire.seats[0]?.spent?.unknown_ms, 60 * MIN);
+      assert.equal(day1Wire.seats[0]?.spent?.idle_ms, 0);
+
+      const day1Norm = normalizeLogStats(day1Wire);
+      assert.ok(day1Norm !== null);
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-body"]);
+      try {
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "1h",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: day1Norm,
+          },
+        );
+        const body = dom.el("stats-body");
+        const nodes = dom.findAll(body, () => true);
+        const text = nodes.map((n) => n.textContent).join(" ");
+        for (const node of nodes) {
+          assert.equal(Object.keys(node.style).length, 0);
+          assert.equal(node.getAttribute("style"), null);
+        }
+        const actSvg = nodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-activity-svg"),
+        );
+        assert.ok(actSvg !== undefined);
+        assert.equal(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "unknown").length,
+          0,
+          "Upgrade Day-1 buckets with off_ms: null and real counts must never render as unknown hatch",
+        );
+        assert.ok(
+          dom.findAll(actSvg, (n) => n.getAttribute("data-bucket-kind") === "value").length >= 1,
+        );
+        assert.ok(
+          nodes.some((n) => n.getAttribute("data-stats-away-untracked") === "all"),
+          "Activity chart notes that away periods were not recorded before this version ran",
+        );
+        assert.ok(
+          nodes.some((n) => n.getAttribute("data-spent-state") === "all-unknown"),
+          "100% unknown_ms Upgrade Day-1 shows calm honest notice instead of empty dashed rows",
+        );
+        assert.ok(text.includes("Seat state time was not recorded before this version ran"));
+        assert.equal(text.includes("Not open during this span"), false);
+
+        // B. Tracked runtime: away across [20m..40m], NO records in [20m..30m] (null counts) vs
+        //    1 record just before leaving in [30m..40m] (off_ms === step_ms WITH numeric counts!),
+        //    plus `process_started` at +45m (`fe` -> unknown_ms, `shut` stays closed_ms, `fresh` 100% unknown_ms).
+        w.store.presence.write({ since: baseT - DAY, last: baseT });
+        putEvent(40 * MIN, "away", { action: at(20 * MIN) });
+        putSent("ops", "fe", [31 * MIN, 31 * MIN, 31 * MIN + 1_700]);
+        putEvent(45 * MIN, "process_started", {});
+        putState(50 * MIN, "ops", "idle");
+
+        const trackedWire = await runStats(10 * MIN);
+        // Bucket 2 ([20m..30m]): away whole step, no records -> counts are null
+        assert.equal(trackedWire.buckets?.[2]?.off_ms, 10 * MIN);
+        assert.equal(trackedWire.buckets?.[2]?.received, null);
+        // Bucket 3 ([30m..40m]): away whole step, record arrived -> off_ms === step_ms AND numeric counts!
+        assert.equal(trackedWire.buckets?.[3]?.off_ms, 10 * MIN);
+        assert.equal(trackedWire.buckets?.[3]?.received, 1);
+
+        const trackedNorm = normalizeLogStats(trackedWire);
+        assert.ok(trackedNorm !== null);
+        const b2 = trackedNorm.buckets?.[2];
+        const b3 = trackedNorm.buckets?.[3];
+        assert.ok(b2 !== undefined && b3 !== undefined);
+        assert.equal(isUnknownStatsBucket(b2), true);
+        assert.equal(
+          isUnknownStatsBucket(b3),
+          false,
+          "must judge unknown strictly by counts being null, NOT off_ms === step_ms",
+        );
+
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "1h",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: trackedNorm,
+          },
+        );
+        const trackedNodes = dom.findAll(body, () => true);
+        const trackedText = trackedNodes.map((n) => n.textContent).join(" ");
+        const trackedAct = trackedNodes.find((n) =>
+          (n.getAttribute("class") ?? "").includes("stats-activity-svg"),
+        );
+        assert.ok(trackedAct !== undefined);
+        assert.equal(
+          dom.findAll(trackedAct, (n) => n.getAttribute("data-bucket-kind") === "unknown").length,
+          1,
+          "only the null-count away bucket renders as unknown hatch",
+        );
+        const awayWithCountsSlots = dom.findAll(
+          trackedAct,
+          (n) => n.getAttribute("data-away-with-counts") === "1",
+        );
+        assert.equal(awayWithCountsSlots.length, 1);
+        assert.equal(awayWithCountsSlots[0]?.getAttribute("data-bucket-kind"), "value");
+
+        // Seat time breakdown renders tracked rows, explains restart unknown_ms vs closed_ms, and gives honest tooltips
+        assert.ok(trackedNodes.some((n) => n.getAttribute("data-spent-state") === "tracked"));
+        assert.ok(
+          trackedText.includes(
+            "after batolin restarts until a seat's host reports state (seats with no session stay closed)",
+          ),
+        );
+        const freshRow = trackedNodes.find(
+          (n) => n.getAttribute("data-stats-spent-seat") === "fresh",
+        );
+        assert.ok(freshRow !== undefined);
+        const freshBusy = dom.findAll(freshRow, (n) => n.getAttribute("data-busy-share") === "")[0];
+        assert.equal(freshBusy?.textContent, "—");
+        assert.match(freshBusy?.title ?? "", /^No open time recorded in this span/);
+
+        // C. `answered_partial: true` WITHOUT `step_ms` (v1 / Drawer 24h path)
+        putSent("ops", "fe", [52 * MIN, null, 52 * MIN + 1_600], { gone: true });
+        const noStepWire = await runStats(undefined);
+        assert.equal("step_ms" in noStepWire, false);
+        assert.equal("buckets" in noStepWire, false);
+        assert.equal(noStepWire.answered_partial, true);
+
+        const noStepNorm = normalizeLogStats(noStepWire);
+        assert.ok(noStepNorm !== null);
+        assert.equal(noStepNorm.step_ms, null);
+        assert.equal(noStepNorm.answered_partial, true);
+
+        const drawerSum = formatDrawerSeatStatsSummary(noStepNorm, "fe");
+        assert.ok(drawerSum !== null);
+        assert.equal(drawerSum.answeredPartial, true);
+        assert.ok(drawerSum.answeredText.includes("(partial)"));
+
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "1h",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: noStepNorm,
+          },
+        );
+        const noStepText = dom
+          .findAll(body, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(noStepText.includes("partial"));
+        assert.ok(noStepText.includes("more answers than are counted"));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("read-only blueprint permission view evaluation", () => {
+    it("evaluates §4.15 seats[].publish deny/allow, array open[].match, mesh default allow, and treats unknown off-computer seats as cross-user (§4.13)", async () => {
+      const { evaluatePermissions, resolveSeatUser } = await import("../src/ui/page/threads.js");
+
+      // 1. §4.15 seats[].publish.deny overrides default mesh allow for local seats
+      const localStates = new Map<string, Record<string, unknown>>([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        ["pm", { seat: "pm", instance: "2", state: "idle" }],
+        ["qa", { seat: "qa", instance: "3", state: "idle" }],
+      ]);
+      const denyRules = {
+        version: 4,
+        seats: [{ match: ["dev-ui"], publish: { deny: ["seat.pm"] } }],
+      };
+      const mat = evaluatePermissions(denyRules, localStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mat.outgoing.get("pm")?.effect, "deny");
+      assert.equal(mat.outgoing.get("qa")?.effect, "allow");
+
+      // 2. §4.13: a seat whose `user` is absent or null and is NOT on this computer is somebody else's
+      const mixedStates = new Map<string, Record<string, unknown>>([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        [
+          "unknown-remote",
+          {
+            seat: "unknown-remote",
+            instance: "2",
+            state: "idle",
+            user: null,
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        [
+          "other-box-unknown",
+          { seat: "other-box-unknown", instance: "3", state: "idle", device_name: "other-mac" },
+        ],
+        [
+          "sam-desk",
+          {
+            seat: "sam-desk",
+            instance: "4",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+      ]);
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("unknown-remote"), "alice", "mac-studio"),
+        "alice",
+      );
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("other-box-unknown"), "alice", "mac-studio"),
+        "alice",
+      );
+      assert.equal(resolveSeatUser(mixedStates.get("dev-ui"), "alice", "mac-studio"), "alice");
+
+      const openRules = {
+        version: 4,
+        open: [
+          {
+            from: { match: ["dev-ui"] },
+            to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+            deliver: "passive",
+          },
+        ],
+      };
+      const mixedMat = evaluatePermissions(openRules, mixedStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.effect, "allow");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.maxDeliver, "passive");
+
+      // 3. Index HTML includes the CSP-safe inline SVG ocean-tide blueprint layer
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="blueprint-tide"'));
+      assert.ok(html.includes('id="bt-edge-rough"'));
+
+      // 4. Read-only rule-change guidance includes `batolin rules push <line>` for shared lines
+      //    and keeps `batolin rules check` argument-free
+      const { formatRuleChangeGuidance } = await import("../src/ui/page/app.js");
+      assert.equal(
+        formatRuleChangeGuidance("solo-desk", "unknown", false),
+        "Rules are read-only here. Edit the rules file for solo-desk, then run: batolin rules check.",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "owner", true),
+        "Rules are read-only here. Edit the rules file for team-line, then run: batolin rules check (and batolin rules push team-line to share it).",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "collaborator", true),
+        "Only the line owner can change rules on team-line.",
+      );
+    });
+
+    it("reports partial group and pool permissions instead of plain Allowed when seats differ", () => {
+      const states = new Map<string, Record<string, unknown>>([
+        ["worker-1", { seat: "worker-1", instance: "1", state: "idle", device_name: "mac-studio" }],
+        ["worker-2", { seat: "worker-2", instance: "2", state: "idle", device_name: "mac-studio" }],
+        ["worker-3", { seat: "worker-3", instance: "3", state: "idle", device_name: "mac-studio" }],
+        ["worker-4", { seat: "worker-4", instance: "4", state: "idle", device_name: "mac-studio" }],
+        ["worker-5", { seat: "worker-5", instance: "5", state: "idle", device_name: "mac-studio" }],
+        [
+          "mixed-target",
+          { seat: "mixed-target", instance: "6", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "open-target",
+          { seat: "open-target", instance: "7", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "denied-target",
+          { seat: "denied-target", instance: "8", state: "idle", device_name: "mac-studio" },
+        ],
+        [
+          "sam-desk",
+          {
+            seat: "sam-desk",
+            instance: "9",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        [
+          "sam-private",
+          {
+            seat: "sam-private",
+            instance: "10",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+      ]);
+      const workers = ["worker-1", "worker-2", "worker-3", "worker-4", "worker-5"];
+      const rules = {
+        version: 4,
+        seats: [
+          {
+            match: ["worker-3", "worker-4", "worker-5"],
+            publish: { deny: ["seat.mixed-target"] },
+          },
+          {
+            match: [{ prefix: "worker-" }],
+            publish: { deny: ["seat.denied-target"] },
+          },
+        ],
+        open: [
+          {
+            from: { match: ["worker-1", "worker-2"] },
+            to: { user: "lan:sam", match: ["sam-desk"] },
+            deliver: "turn",
+          },
+        ],
+      };
+
+      // 1. Direct helper: mixed allow + deny (2 of 5) -> partial, never plain "Allowed"
+      const mixed = summarizeGroupPermission(rules, states, "alice", workers, "mixed-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixed?.effect, "partial");
+      assert.equal(mixed?.allowedCount, 2);
+      assert.equal(mixed?.deniedCount, 3);
+      assert.equal(mixed?.total, 5);
+      assert.equal(mixed?.summary, "2 of 5 seats may");
+      assert.ok(!mixed?.summary.includes("Allowed"));
+
+      // 2. Direct helper: mixed cross-user allow + isolated (2 of 5) -> partial
+      const mixedCross = summarizeGroupPermission(rules, states, "alice", workers, "sam-desk", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixedCross?.effect, "partial");
+      assert.equal(mixedCross?.allowedCount, 2);
+      assert.equal(mixedCross?.isolatedCount, 3);
+      assert.equal(mixedCross?.total, 5);
+      assert.equal(mixedCross?.summary, "2 of 5 seats may");
+
+      // 3. Direct helper: all allowed (5 of 5) -> allow
+      const allOpen = summarizeGroupPermission(rules, states, "alice", workers, "open-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allOpen?.effect, "allow");
+      assert.equal(allOpen?.allowedCount, 5);
+      assert.equal(allOpen?.total, 5);
+      assert.equal(allOpen?.summary, "Allowed (turn)");
+
+      // 4. Direct helper: none allowed (all denied / all isolated)
+      const allDenied = summarizeGroupPermission(rules, states, "alice", workers, "denied-target", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allDenied?.effect, "deny");
+      assert.equal(allDenied?.allowedCount, 0);
+      assert.equal(allDenied?.total, 5);
+
+      const allIsolated = summarizeGroupPermission(rules, states, "alice", workers, "sam-private", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(allIsolated?.effect, "isolated");
+      assert.equal(allIsolated?.allowedCount, 0);
+      assert.equal(allIsolated?.total, 5);
+
+      // 5. Direct helper: excludes target seat itself and deduplicates members
+      const deduped = summarizeGroupPermission(
+        rules,
+        states,
+        "alice",
+        ["worker-1", "worker-1", "worker-3", "mixed-target"],
+        "mixed-target",
+        { localDevice: "mac-studio" },
+      );
+      assert.equal(deduped?.effect, "partial");
+      assert.equal(deduped?.allowedCount, 1);
+      assert.equal(deduped?.total, 2);
+      assert.equal(deduped?.summary, "1 of 2 seats may");
+
+      // 6. Rendered Blueprint SVG with selected 5-seat pool shows partial state on edge, pill,
+      //    corner badge, and node (plus hover tooltips), never plain "Allowed"
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const baseCtx = {
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: states,
+          line: "team",
+          rules,
+          messages: new Map<string, never>(),
+          threads: new Map<string, never>(),
+          seenPairs: new Set<string>(),
+          localDevice: "mac-studio",
+          me: "alice",
+          localAccounts: [],
+          lens: "perm" as const,
+          permDryTarget: "",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set<string>(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set<string>(),
+          collabVisibility: new Map<string, "blackbox" | "transparent">(),
+          nodeOffsets: new Map<string, { dx: number; dy: number }>(),
+          primarySeats: new Set<string>(),
+          wildcardDevices: new Set<string>(),
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onCustomizeAvatar: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectRuleAction: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onCollapseAllPools: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        };
+
+        const initialLay = renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: "open-target",
+          permActorMembers: [],
+        });
+        const workerPool = initialLay.pools.find((p) => p.prefix === "worker-*");
+        assert.ok(workerPool !== undefined, "5 worker-* seats form a pool");
+
+        renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: `pool:${workerPool.key}`,
+          permActorMembers: workers,
+        });
+
+        const host = dom.el("territory-graph");
+        const tooltip = dom.el("canvas-tooltip");
+        const subtreeText = (root: ReturnType<typeof dom.findAll>[number] | undefined) =>
+          root === undefined
+            ? ""
+            : dom
+                .findAll(root, () => true)
+                .map((n) => n.textContent)
+                .join(" ");
+
+        // Mixed target (2 of 5 allowed): edge, pill, corner badge, node all show partial state
+        const mixedEdge = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-perm-to") === "mixed-target",
+        )[0];
+        assert.equal(mixedEdge?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedEdge?.getAttribute("class")?.includes("is-partial"));
+
+        const mixedPill = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-rule-toggle-to") === "mixed-target",
+        )[0];
+        assert.equal(mixedPill?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedPill?.getAttribute("class")?.includes("is-partial"));
+        assert.ok(subtreeText(mixedPill).includes("2/5"));
+        assert.ok(mixedPill?.getAttribute("aria-label")?.includes("2 of 5 seats may"));
+        assert.ok(!mixedPill?.getAttribute("aria-label")?.includes("Allowed"));
+
+        const mixedCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "mixed-target",
+        )[0];
+        assert.equal(mixedCorner?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(mixedCorner?.getAttribute("class")?.includes("is-partial"));
+        assert.ok(subtreeText(mixedCorner).includes("2/5"));
+        assert.ok(mixedCorner?.getAttribute("aria-label")?.includes("2 of 5 seats may"));
+        assert.ok(!mixedCorner?.getAttribute("aria-label")?.includes("Allowed"));
+
+        mixedPill?.listeners["mouseenter"]?.[0]?.({
+          clientX: 90,
+          clientY: 90,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        mixedCorner?.listeners["mouseenter"]?.[0]?.({
+          clientX: 100,
+          clientY: 100,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        const mixedNode = dom.findAll(
+          host,
+          (n) =>
+            n.getAttribute("data-seat") === "mixed-target" &&
+            (n.getAttribute("class") ?? "").includes("t-node"),
+        )[0];
+        assert.ok(mixedNode?.getAttribute("class")?.includes("perm-partial"));
+        assert.ok(!mixedNode?.getAttribute("class")?.includes("perm-allow"));
+        mixedNode?.listeners["mouseenter"]?.[0]?.({
+          clientX: 120,
+          clientY: 120,
+          stopPropagation: () => {},
+        } as never);
+        assert.ok(subtreeText(tooltip).includes("2 of 5 seats may"));
+        assert.ok(!subtreeText(tooltip).includes("Allowed"));
+
+        // Unanimous allow target (5 of 5): shows Allowed
+        const openCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "open-target",
+        )[0];
+        assert.equal(openCorner?.getAttribute("data-perm-effect"), "allow");
+        assert.ok(openCorner?.getAttribute("class")?.includes("is-allowed"));
+        assert.ok(openCorner?.getAttribute("aria-label")?.includes("Allowed (turn)"));
+
+        // Unanimous deny target (0 of 5): shows Blocked / deny
+        const deniedCorner = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-seat-rule-hint") === "denied-target",
+        )[0];
+        assert.equal(deniedCorner?.getAttribute("data-perm-effect"), "deny");
+        assert.ok(deniedCorner?.getAttribute("class")?.includes("is-blocked"));
+        assert.ok(deniedCorner?.getAttribute("aria-label")?.includes("Blocked"));
+
+        // 7. Device group enclosure selection: 2 of 8 local seats may write to @sam-desk
+        const macEncl = initialLay.enclosures.find((e) => e.name === "mac-studio");
+        assert.ok(macEncl !== undefined, "local mac-studio device enclosure exists");
+        const macMembers = [
+          ...macEncl.seats.map((s) => s.name),
+          ...macEncl.pools.flatMap((pl) => pl.seats.map((s) => String(s["seat"]))),
+        ];
+        assert.equal(macMembers.length, 8);
+        renderTerritoryCanvas({
+          ...baseCtx,
+          permActor: macEncl.key,
+          permActorMembers: macMembers,
+        });
+        const samEdge = dom.findAll(host, (n) => n.getAttribute("data-perm-to") === "sam-desk")[0];
+        assert.equal(samEdge?.getAttribute("data-perm-effect"), "partial");
+        const samPill = dom.findAll(
+          host,
+          (n) => n.getAttribute("data-rule-toggle-to") === "sam-desk",
+        )[0];
+        assert.equal(samPill?.getAttribute("data-perm-effect"), "partial");
+        assert.ok(subtreeText(samPill).includes("2/8"));
+        assert.ok(samPill?.getAttribute("aria-label")?.includes("2 of 8 seats may"));
+        assert.ok(!samPill?.getAttribute("aria-label")?.includes("Allowed"));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("default All lines landing view", () => {
+    it("serves #constellation-view visible and #territory-viewport hidden by default in index HTML", () => {
+      const assets = uiAssets();
+      const html = Buffer.from(assets.get("")?.body ?? "").toString("utf8");
+      assert.match(html, /<div id="constellation-view" class="constellation-view">/);
+      assert.match(html, /<div id="territory-viewport" class="territory-viewport"[^>]*\bhidden>/);
+    });
+  });
+
+  describe("dismissible sent receipts above seat drawer composer", () => {
+    it("renders a dismiss button on each receipt row, hides dismissed receipts across syncs and reloads via sessionStorage, and keeps line history intact", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-rail",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-hint",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-send",
+      ]);
+      const store = new Map<string, string>();
+      const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        value: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+        },
+      });
+      try {
+        const msgId = "01JDISMISSTURNEND000000001";
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              state: "idle",
+              host: "antigravity",
+              instance: "inst-dev-1",
+              user: "alice",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            msgId,
+            {
+              id: msgId,
+              ts: "2026-12-29T07:50:00.000Z",
+              subject: "seat.dev",
+              from: { kind: "person", name: "alice" },
+              body: "Is the background task holding up messages?",
+            },
+          ],
+        ]);
+        const handedMessages = new Map([[msgId, { seat: "dev", ts: "2026-12-29T07:50:02.000Z" }]]);
+        const turnEndedMessages = new Map();
+        recordTurnEnded(turnEndedMessages, {
+          messageId: msgId,
+          line: "team",
+          seat: "dev",
+          instance: "inst-dev-1",
+          ts: "2026-12-29T07:51:00.000Z",
+        });
+        const makePage = () => ({
+          connected: true,
+          me: "alice",
+          localDevice: "macbook",
+          line: "team",
+          queueLine: null as string | null,
+          queueSeat: null as string | null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null as string | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          status: { objects },
+          messages,
+          threads: new Map(),
+          allLines: new Map(),
+          rules: null,
+          rulesText: "",
+          localRawStatus: { adapters: [{ host: "antigravity", transcript: true }] },
+          rejectedMessages: new Map(),
+          handedMessages,
+          turnEndedMessages,
+          cannotAnswerByLine: new Map(),
+        });
+        const makeCtrl = (page: ReturnType<typeof makePage>) =>
+          createSeatDrawerController({
+            page: page as never,
+            el: (id: string) => dom.el(id) as never,
+            ask: async () => ({ ok: true, result: [] }),
+            sendWs: () => true,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            closeMenus: () => {},
+            copyText: async () => true,
+            showReceipt: () => {},
+            recordHistory: () => {},
+            draw: () => {},
+          });
+
+        const page1 = makePage();
+        const ctrl1 = makeCtrl(page1);
+        ctrl1.openSeatDrawer("dev", { line: "team" });
+        const sentList = dom.el("drawer-sent-list");
+        assert.equal(sentList.hidden, false);
+        const dismissBtn = dom.findAll(
+          sentList,
+          (n) => n.getAttribute("data-dismiss-sent-id") === msgId,
+        )[0];
+        assert.ok(dismissBtn !== undefined, "expected .drawer-sent-dismiss button");
+
+        await dismissBtn.dispatch("click");
+        assert.equal(sentList.hidden, true);
+        assert.equal(
+          dom.findAll(sentList, (n) => n.className.includes("drawer-sent-row")).length,
+          0,
+        );
+        // Line history and turn_ended tracking remain intact for Threads
+        assert.equal(messages.has(msgId), true);
+        assert.notEqual(getTurnEndedForSeat(turnEndedMessages, msgId, "dev", "team"), null);
+        ctrl1.closeDrawer();
+
+        // Reloading (new controller reading sessionStorage) keeps the dismissed receipt hidden
+        const page2 = makePage();
+        const ctrl2 = makeCtrl(page2);
+        ctrl2.openSeatDrawer("dev", { line: "team" });
+        assert.equal(sentList.hidden, true);
+        ctrl2.closeDrawer();
+      } finally {
+        if (prevStorage !== undefined) {
+          Object.defineProperty(globalThis, "sessionStorage", prevStorage);
+        } else {
+          delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+        }
         dom.restore();
       }
     });

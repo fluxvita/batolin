@@ -311,6 +311,10 @@ describe("WakeSource (4.8 on_message)", () => {
       usage: { ...NO_USAGE_LIMITS, limitedBy: () => "seat_hour" },
     });
     ok(await orch.request("msg.publish", { subject: "seat.dev", body: "t", deliver: "turn" }));
+    // Not running is idle: also where the host's version cannot be handed it as `turn` (#1115).
+    const older: Capabilities = { push: ["now"], take: ["passive"], confirms: false };
+    const seen = wakeSource(w.store, { capabilities: () => older });
+    assert.equal(seen.canWake("default", "dev"), true);
     assert.equal(wake.canWake("default", "dev"), true);
     assert.equal(limited.canWake("default", "dev"), false, "the usage limits apply");
   });
