@@ -22,7 +22,7 @@ batolin: !! 2026-12-26 10:00: notice newer.kind
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
 batolin: !! 2026-12-26 10:00: The session “work” now gets the messages on "ops" for you, as the seat bob-desk. To stop that, tell it: run batolin leave
-batolin: !! 2026-12-26 10:00: You are in, but that session now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join ops:bob-desk
+batolin: !! 2026-12-26 10:00: You are on "ops". The session “work” now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join ops:bob-desk
 batolin: !! 2026-12-26 10:00: You are on "ops", but the session “work” has not gone on yet. Go back to it and tell it that you are in
 batolin: !! notices from the hub:
 batolin: !! 2026-12-26 10:00: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
