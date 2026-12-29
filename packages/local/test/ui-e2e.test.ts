@@ -3188,7 +3188,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         mobile: false,
       });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
@@ -6530,7 +6530,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         mobile: false,
       });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"copy\"]') !== null");
