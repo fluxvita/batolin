@@ -166,12 +166,12 @@ async function ask(
     const command = `batolin hub user add ${name} --line ${line ?? "<line>"}`;
     if (fromOldHub(err)) throw refusal(err.code, say("old_hub", { command }));
     if (reason === "loopback") throw refusal(err.code, say("listens_here"));
-    if (err.code === "name_taken") {
-      if (why === "has_account") {
-        throw refusal(err.code, say("has_account", { name, line: line ?? "<line>" }));
-      }
-      throw refusal(err.code, say("name_used", { name }));
+    if (why === "address") throw refusal(err.code, say("not_near", { command }));
+    // Of what else is taken (a prefix, say), the hub's own words.
+    if (why === "has_account") {
+      throw refusal(err.code, say("has_account", { name, line: line ?? "<line>" }));
     }
+    if (why === "name_used") throw refusal(err.code, say("name_used", { name }));
     // No seat of theirs to open by itself: which one is the person's to say.
     if (why !== "no_desk" || line === undefined || client.caller.kind !== "operator") throw err;
     const prefix = (asked["prefix"] as string | undefined) ?? prefixOf(name);

@@ -74,10 +74,11 @@ export const CONTROL_OPS: readonly string[] = [
   "user.list",
   "invite.list",
   "invite.decline",
-  "confirm_key.reset",
-  "confirm_key.first",
+  // Not admission.create: asked for with invite.new, where who asks is filled in (0063).
   "admission.list",
   "admission.cancel",
+  "confirm_key.reset",
+  "confirm_key.first",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */
