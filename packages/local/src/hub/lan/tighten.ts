@@ -139,14 +139,11 @@ function notNow(now: DatabaseSync, copy: DatabaseSync, table: string, a: string,
   return all(copy, sql).filter((r) => !there.has(pair(r[a], r[b])));
 }
 
-/** People who are off a line now: off it, with their devices and the names those hold there. */
+/** People who are off a line now. Their devices are too, as any device is (fewerDevicesOnLines). */
 function offLines(now: DatabaseSync, copy: DatabaseSync): Tightened["collaborators"] {
   return notNow(now, copy, "collaborators", "line", "user_id").map((c) => {
     const [line, user] = [text(c["line"]), text(c["user_id"])];
     copy.prepare("DELETE FROM collaborators WHERE line = ? AND user_id = ?").run(line, user);
-    for (const d of all(copy, "SELECT id FROM devices WHERE user = ?", user)) {
-      offLine(copy, line, text(d["id"]));
-    }
     const who = all(copy, "SELECT name FROM lan_accounts WHERE user_id = ?", user)[0];
     return { line, account: text(who?.["name"] ?? user) };
   });
@@ -162,6 +159,7 @@ function offLine(copy: DatabaseSync, line: string, device: string): void {
   }
 }
 
+/** Devices that are on a line no more: off it, with the names they hold there. */
 function fewerDevicesOnLines(now: DatabaseSync, copy: DatabaseSync): void {
   for (const d of notNow(now, copy, "device_lines", "device", "line")) {
     offLine(copy, text(d["line"]), text(d["device"]));

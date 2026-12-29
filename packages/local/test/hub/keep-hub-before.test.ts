@@ -69,6 +69,7 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
     t.after(() => hub.close());
     assert.deepEqual(stepsTaken(h.dir)?.lan, LAN_CHAIN.steps.length);
     const { copy } = h;
+    assert.ok(existsSync(copy), "kept");
     assert.deepEqual(readdirSync(copy).sort(), ["cert.pem", "control.db", "hub.json", "key.pem"]);
     const db = new DatabaseSync(join(copy, "control.db"), { readOnly: true });
     const { value } = db.prepare("SELECT value FROM meta WHERE key = 'lan_schema'").get() as {
