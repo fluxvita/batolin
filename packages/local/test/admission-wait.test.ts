@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -70,6 +71,7 @@ function rig(t: TestContext) {
     ...{ kind: "ok", status: 200, body, serverTime: null },
   });
   let commit = "";
+  let onToken = () => {};
   const nH = Buffer.alloc(32, 9).toString("base64url");
   const hub: HubSide = {
     look: async () => seenPin,
@@ -90,6 +92,7 @@ function rig(t: TestContext) {
           const codes = { device_code: `code${nD}`, user_code: "BCDF-GHJK", check_code: check };
           return ok({ ...codes, interval: 30, expires_in: 72_000 });
         }
+        onToken();
         return answers.length > 1 ? (answers.shift() as OAuthReply) : (answers[0] as OAuthReply);
       },
     }),
@@ -125,6 +128,10 @@ function rig(t: TestContext) {
     asks: () => posts.filter((p) => p.path === "/oauth/token").length,
     answer: (...a: OAuthReply[]) => {
       answers = a;
+    },
+    /** Run as the hub is asked for the token. */
+    onToken: (fn: () => void) => {
+      onToken = fn;
     },
     sees: (p: typeof pin) => {
       seenPin = p;
@@ -447,6 +454,68 @@ const one = () => {
   return { name, line, prefix, open, devices: 1 };
 };
 
+describe("at the same time", () => {
+  // Fails if two clicks ask the hub twice: it has three places, and the second one's check code
+  // would take the place of the one the person reads out.
+  it("two clicks are one request", async (t) => {
+    const r = rig(t);
+    const [a, b] = await Promise.all([r.agree(), r.agree()]);
+    assert.equal(r.posts.filter((p) => p.path === "/lan/join/commit").length, 1);
+    assert.equal(a.checkCode, b.checkCode);
+  });
+
+  // Fails if a hub joined with a pairing code, while this one was being asked, is written over; or
+  // this computer stays on the hub that let it in; or why it ended is not said.
+  it("another hub joined meanwhile: that one stays", async (t) => {
+    const elsewhere = Buffer.alloc(16, 8).toString("base64url");
+    const joinOther = (r: ReturnType<typeof rig>) =>
+      writeCloudFile(r.home, {
+        ...{ origin: "https://192.168.1.9:7443", device_id: r.key.thumbprint, device_name: "mine" },
+        ...{ mode: "lan", ...pin, network_id: elsewhere, epoch: 1 },
+      });
+    const onOther = (r: ReturnType<typeof rig>, why: string) => {
+      const cloud = readCloudFile(r.home);
+      assert.equal(cloud.kind === "present" && cloud.file.network_id, elsewhere, why);
+      const ask = r.wait.current();
+      assert.deepEqual([ask?.state, ask?.reason], ["refused", "other_hub"], why);
+    };
+    const during = rig(t);
+    await during.agree();
+    during.answer(during.admitted());
+    during.onToken(() => joinOther(during));
+    await during.pass(30_000);
+    onOther(during, "while the token was asked for");
+    assert.deepEqual(during.withdrawn, ["t1"]);
+    // Let in with a difference, and the person says yes after they joined the other.
+    const late = rig(t);
+    await late.agree();
+    late.answer(late.admitted({}, { line: "other" }));
+    await late.pass(30_000);
+    joinOther(late);
+    await late.wait.answer(true);
+    onOther(late, "before the yes");
+    assert.deepEqual(late.withdrawn, ["t1"]);
+  });
+
+  // Fails if a request goes on, or comes back, once its file was taken away with the device's key.
+  it("the file taken away: given up", async (t) => {
+    const r = rig(t);
+    await r.agree();
+    rmSync(join(r.home, JOIN_ASK_FILE));
+    r.answer(r.admitted());
+    await r.pass(HOUR);
+    assert.deepEqual([r.wait.current(), r.asks()], [null, 0]);
+    const late = rig(t);
+    await late.agree();
+    late.answer(late.admitted());
+    late.onToken(() => rmSync(join(late.home, JOIN_ASK_FILE)));
+    await late.pass(HOUR);
+    assert.equal(late.wait.current(), null);
+    assert.equal(readCloudFile(late.home).kind, "absent");
+    assert.deepEqual(late.withdrawn, ["t1"]);
+  });
+});
+
 describe("join-ask.json", () => {
   // Fails if a file that somebody changed is used: another hub's certificate, a longer wait, an
   // invitation that is none.
@@ -471,6 +540,16 @@ describe("join-ask.json", () => {
       JSON.stringify({ ...good, interval: 1e9 }),
       JSON.stringify({ ...good, state: "admitted" }),
       JSON.stringify({ ...good, state: "joined" }),
+      // What the person reads out, or is shown.
+      JSON.stringify({ ...good, checkCode: "call 555 now" }),
+      JSON.stringify({ ...good, before: 7 }),
+      JSON.stringify({ ...good, before: "call 555 now" }),
+      JSON.stringify({ ...good, state: "refused", ended: T0, reason: { a: 1 } }),
+      JSON.stringify({ ...good, state: "refused", ended: T0, reason: "call 555 now" }),
+      JSON.stringify({ ...good, state: "differs" }),
+      JSON.stringify({ ...good, state: "differs", differs: "line", now: null }),
+      JSON.stringify({ ...good, state: "differs", differs: ["line", "x"], now: null }),
+      JSON.stringify({ ...good, state: "differs", differs: ["line"], now: { line: "x y" } }),
     ]) {
       writeFileSync(path, bad, { mode: 0o600 });
       r.logs.length = 0;

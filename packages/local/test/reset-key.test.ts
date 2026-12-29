@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { RequestError } from "../src/client.ts";
+import { JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
 import {
   CLOUD_FILE,
   type CloudFile,
@@ -20,6 +21,7 @@ import {
 } from "../src/cloud/cloud-file.ts";
 import { type CloudStatus, resetKey } from "../src/cloud/reset-key.ts";
 import { CONFIRM_KEY_FILE, createConfirmKey } from "../src/confirm-key.ts";
+import { CONFIRM_KEY_NONE_FILE, noteNoConfirmKey } from "../src/confirm-key-none.ts";
 import { DEVICE_KEY_FILE, deviceKey, readDeviceKey, replaceDeviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
@@ -84,6 +86,16 @@ describe("resetKey", () => {
         "no temporary file left",
       );
     }
+  });
+
+  // Fails if what the old device asked for goes on, or "no confirm key yet" is said of a new one.
+  it("a request to join, and that no confirm key was set, go with the old key", async (t) => {
+    const dir = home(t);
+    noteNoConfirmKey(dir, deviceKey(dir).thumbprint);
+    writeFileSync(join(dir, JOIN_ASK_FILE), "{}", { mode: 0o600 });
+    await resetKey({ home: dir, cloud: null, revoke: noRevoke });
+    const left = readdirSync(dir).filter((f) => f === JOIN_ASK_FILE || f === CONFIRM_KEY_NONE_FILE);
+    assert.deepEqual(left, []);
   });
 
   // Fails if a device the cloud has revoked already is asked to revoke again (its key can no
