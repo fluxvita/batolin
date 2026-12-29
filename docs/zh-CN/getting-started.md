@@ -55,6 +55,8 @@ btl start
 
 以后：`btl account add <配置目录>`、`btl account rm <配置目录>` 接入或拿掉一个账号；`btl line use <line>` 换当前 line；`btl language zh`、`en` 或 `system` 选 batolin 在终端里对你用哪种语言（0.4.0 起）；`btl uninstall` 拿掉 hook、停掉 batolin（`--purge` 连数据目录一起删）。
 
+**退回上一个版本。** 从 0.7.0 起，升级要改数据的存法时，先留一份升级前的，留 14 天，`btl start` 会写明。这段时间里想退回，先不要卸载：执行 `btl local go-back`，它说清会没有什么（升级以后的一切），把那一份换回去，再写出接下来执行哪几条。`btl local go-back --undo` 反悔。这一份和原来的数据一样，只有你读得到。到了保留期限的消息，在它删掉之前仍在里面；删掉一条 line，它也跟着整份删掉。
+
 ## 3. 起会话之前：信任和权限
 
 **谁来做**：你自己。接受宿主的信任提示、决定会话不问你就能执行什么，都由你来定。
