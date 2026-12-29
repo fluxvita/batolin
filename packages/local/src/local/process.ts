@@ -598,6 +598,7 @@ export class LocalProcess {
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
       ...(store === null ? {} : { knownLines: () => this.knownLines(store) }),
+      begun: (seq) => store?.begun.note(seq),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
