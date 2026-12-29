@@ -156,6 +156,7 @@ function note(o: StateObject, language: Language): string {
   const host = o["host_note"];
   if (host) parts.push(hostNote(host as HostNoteView, language));
   if (o["session_not_found"] === true) parts.push(say("not_found"));
+  if (o["waits_for"] === "first_words") parts.push(say("first_words"));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {

@@ -17,6 +17,8 @@ export const OPENING_MS = 15_000;
  */
 export const TAKES_AFTER_MS: number | null = 5_000;
 
+export type WaitsFor = "opening" | "first_words";
+
 export class Begun {
   private readonly db: DatabaseSync;
   private readonly identities: Identities;
@@ -40,6 +42,15 @@ export class Begun {
     const age = i === null ? 0 : now - Date.parse(i.created);
     // A clock set back since: from now on, and no longer than that.
     return age < 0 ? this.takesAfterMs : Math.max(0, this.takesAfterMs - age);
+  }
+
+  /**
+   * What a message that would be pushed to the seat's session waits for (4.14 `waits_for`):
+   * `opening`, some seconds; `first_words`, somebody writing there; null, neither.
+   */
+  waitsFor(line: string, seat: string, now: number = Date.now()): WaitsFor | null {
+    const left = this.opening(line, seat, now);
+    return left === 0 ? null : Number.isFinite(left) ? "opening" : "first_words";
   }
 
   /** Whether what is pushed to the seat's session gets into it now. */

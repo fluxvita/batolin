@@ -294,7 +294,8 @@ export class Queries {
     const record = store.identities.seat(line, seat);
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
-    const begun = store.begun.has(line, seat);
+    const waits_for = store.begun.waitsFor(line, seat);
+    const begun = waits_for === null;
     const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
     const known = new Map<string, HeldBy | null>();
     const heldBy = (sender: string) => {
@@ -319,7 +320,12 @@ export class Queries {
       const shown = seen === "full" ? message : envelope(message);
       // Only what would wake the seat now, but for a limit (4.6 item 5).
       const held = d.stage === "queued" && mode !== null && wakes(mode) ? heldBy(d.sender) : null;
-      if (held === null) return [{ message: shown, stage, mode }];
+      if (held === null) {
+        // Only what would be pushed to the session, were it not for its having just been opened.
+        const waits = waits_for !== null && d.stage === "queued";
+        const pushed = waits && wakes(waitingMode(caps, d.ceiling, true));
+        return [{ message: shown, stage, mode, ...(pushed ? { waits_for } : {}) }];
+      }
       const { limit, max, resets_at } = held;
       return [{ message: shown, stage, mode, limited_by: limit, max, resets_at }];
     });

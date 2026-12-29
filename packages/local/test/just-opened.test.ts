@@ -6,6 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { it, type TestContext } from "node:test";
+import { queuePage } from "../src/cli/commands/queue.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { OPENING_MS } from "../src/local/store/begun.ts";
@@ -27,6 +28,7 @@ import { ok } from "./world.ts";
 
 assertNotRoot();
 
+type Entry = Parameters<typeof queuePage>[0][number];
 const ENV = { CLAUDE_CONFIG_DIR: "" };
 const CAPS: Capabilities = { push: ["now"], take: [], confirms: false };
 
@@ -44,7 +46,7 @@ async function rig(t: TestContext, takesAfterMs: number | null = null) {
     return { local, store: local.store as Store };
   };
   const s = { entered: [] as string[], lost: [] as string[], ...(await start()) };
-  const connect = async (fields: Record<string, unknown>) => {
+  const connect = async (fields: Record<string, unknown> = {}) => {
     const c = await sb.raw();
     t.after(() => c.close());
     await c.hello(fields);
@@ -143,7 +145,18 @@ async function rig(t: TestContext, takesAfterMs: number | null = null) {
     await list();
     await report("idle");
   };
-  return Object.assign(s, { open, close, prompt, report, send, has, ready, restart, openedAgo });
+  return Object.assign(s, {
+    open,
+    close,
+    prompt,
+    report,
+    send,
+    has,
+    ready,
+    connect,
+    restart,
+    openedAgo,
+  });
 }
 const [PID, NEXT] = [STAND_IN_PID, STAND_IN_PID + 1];
 
@@ -268,3 +281,53 @@ it("joined in a turn, and cleared: begun; opened again: not yet", async (t) => {
   assert.equal(s.held("team:dev"), "a2");
   assert.equal(begun(), false);
 });
+
+// Fails if a message that does not go is only said to wait, and not for what: some seconds, or
+// somebody's words; if one that would not wake the seat at all is said to wait for either; or if it
+// is still said once it holds no more. `null` is a host that takes nothing before its first prompt.
+for (const [after, waits] of [
+  [60_000, "opening"],
+  [null, "first_words"],
+] as const) {
+  it(`what waits says for what: ${waits}`, async (t) => {
+    const s = await rig(t, after);
+    const op = await s.connect();
+    const queue = async () => {
+      const r = ok(await op.request("queue.list", { seat: "dev" })) as unknown as Entry[];
+      // Not batolin's own, which says which seat it is.
+      return r.filter((e) => e.message.from?.kind !== "system");
+    };
+    const status = async () => {
+      const r = ok(await op.request("status.get", { seat: "dev" })) as unknown;
+      return JSON.stringify(r).includes('"waits_for":"first_words"');
+    };
+    await s.open("one", PID);
+    await s.send("goes-along", "passive");
+    assert.equal(await status(), false, "one that would not wake it waits for nothing");
+    await s.send("urgent-one", "now");
+    await s.send("may-wake", "turn");
+    assert.deepEqual(
+      (await queue()).map((e) => e.waits_for),
+      [undefined, waits, waits],
+    );
+    assert.equal(await status(), waits === "first_words");
+    const page = (language: "en" | "zh") => queuePage(r, "dev", language);
+    const r = await queue();
+    const [en, zh] =
+      waits === "opening"
+        ? [/just been opened: it goes in a moment\n$/, /会话刚打开，马上就送/]
+        : [
+            /nobody has written in the session since.*first thing written there\n$/,
+            /还没有人说过话/,
+          ];
+    assert.match(page("en"), en);
+    assert.match(page("zh"), zh);
+    assert.equal(page("en").split("session").length - 1, 1, "said once");
+    await s.prompt();
+    assert.deepEqual(
+      (await queue()).filter((e) => e.waits_for !== undefined),
+      [],
+    );
+    assert.equal(await status(), false);
+  });
+}

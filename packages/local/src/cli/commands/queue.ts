@@ -16,6 +16,8 @@ export interface Entry {
   mode: string | null;
   /** The limit it waits for, how many that allows, and from when it goes in (4.14); else none. */
   limited_by?: string;
+  /** What the session has to come to first (4.14); one not known here is not spoken of. */
+  waits_for?: string;
   max?: number;
   resets_at?: string | null;
 }
@@ -133,7 +135,13 @@ export function queuePage(
   ]);
   const there = EXPLAINED.filter((w) => r.some((e) => e.stage === w || e.mode === w));
   const meant = language === "zh" ? there.map((w) => `${say(`is_${w}`)}\n`) : [];
-  const held = limitedLines(r, seat, now, language).map((l) => `${l}\n`);
+  const waits = (["opening", "first_words"] as const).filter((w) =>
+    r.some((e) => e.waits_for === w),
+  );
+  const held = [
+    ...limitedLines(r, seat, now, language),
+    ...waits.map((w) => say(`waits_${w}`)),
+  ].map((l) => `${l}\n`);
   return [table(["ID", ...heads], rows), ...[held, meant].map((t) => t.join(""))]
     .filter((t) => t !== "")
     .join("\n");
