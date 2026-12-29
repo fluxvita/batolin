@@ -48,7 +48,9 @@ const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: 
 // A day that is never today, on which a time is said without its date (person-time.ts).
 const LONG_AGO = Date.UTC(2026, 0, 2, 10);
 const OPENED = [
-  { action: "join_seated", at, line: "ops", seat: "bob-desk", session: "work" },
+  ...[true, false].map((woken) => ({
+    ...{ action: "join_seated", at, line: "ops", seat: "bob-desk", session: "work", woken },
+  })),
   ...["never", "other"].map((why) => ({
     ...{ action: "join_not_seated", at, line: "ops", seat: "bob-desk", session: "work", why },
   })),
