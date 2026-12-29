@@ -60,9 +60,14 @@ export function roomFor(size: number, dir: string, free: (path: string) => numbe
 }
 
 /** What is said of `part`'s copy, now that it is there; of the other nothing changes. */
-export function recordCopy(home: string, part: Part, about: About): void {
-  const all = { ...aboutCopies(home), [part]: about };
-  replaceOwnFile(copyDir(home), ABOUT, `${JSON.stringify(all, null, 2)}\n`);
+export function recordCopy(
+  home: string,
+  part: Part,
+  about: About,
+  dir: string = BEFORE_UPGRADE,
+): void {
+  const all = { ...aboutCopies(home, dir), [part]: about };
+  replaceOwnFile(copyDir(home, dir), ABOUT, `${JSON.stringify(all, null, 2)}\n`);
 }
 
 const NO_ROOM = "nothing was changed: no room for a copy of the data before the upgrade, ";
@@ -224,7 +229,8 @@ function bytesFree(path: string): number {
 /** What each part of a copy is made of, beside about.json. */
 const MADE_OF: Record<Part, readonly string[]> = {
   local: ["local.db", "config.json"],
-  hub: ["hub"],
+  // And what a going back made of it (hub/lan/go-back.ts).
+  hub: ["hub", "hub-to-restore", "going-back.json"],
 };
 
 /** Takes out the parts kept for longer than COPY_KEPT_MS. */
