@@ -220,13 +220,10 @@ export function noticeText(
     );
   }
   if (action === "join_seated") {
-    const say = sharedWords(language);
-    const seated = say("seated", {
+    return sharedWords(language)(n["woken"] === false ? "seated_not_woken" : "seated", {
       ...{ session: inCurly(plain(n["session"]) || "?"), line: plain(n["line"]) },
       seat: plain(n["seat"]),
     });
-    if (n["woken"] !== false) return seated;
-    return `${seated}${language === "zh" ? "。" : ". "}${say("tell_it")}`;
   }
   if (action === "join_not_seated") {
     const say = sharedWords(language);
