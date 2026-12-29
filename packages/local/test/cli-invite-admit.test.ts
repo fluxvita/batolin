@@ -92,8 +92,14 @@ async function run(
   }) as PassThrough & { isTTY: boolean; setRawMode: () => unknown };
   let screen = "";
   const keys = [...(o.keys ?? [])];
+  let passphraseAsked = false;
   const press = () => {
     const next = keys[0];
+    // Asked with nobody to answer it: the input ends, rather than wait for the time to be over.
+    if (/passphrase[^\n]*: $/i.test(stripVTControlCharacters(screen))) {
+      passphraseAsked = true;
+      if (next?.[0] !== "assphrase") setImmediate(() => stdin.end());
+    }
     if (next === undefined || !stripVTControlCharacters(screen).includes(next[0])) return;
     keys.shift();
     screen = "";
@@ -131,6 +137,7 @@ async function run(
     ops,
     jwk,
     contents,
+    passphraseAsked,
     screen: stripVTControlCharacters(all),
     left: keys.length,
   };
@@ -170,6 +177,7 @@ describe("batolin invite admit (5.11, 0063)", () => {
         const r = await run(t, { byConfirm, keys: [[CODE, key]] });
         assert.equal(r.code, EXIT.ok, JSON.stringify(key));
         assert.equal(r.left, 0);
+        assert.equal(r.passphraseAsked, false, `${JSON.stringify(key)}: no passphrase is asked`);
         assert.equal(sent(r).at(-1), "proposal.show");
         assert.match(r.screen, /Not let in\. If you have not asked yet, ask and run this again/);
       }
