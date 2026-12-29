@@ -43,7 +43,7 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
       { ...row, created: 0 },
       {
         ...{ id: made["id"], name: "bob", line: "team", created: 0, expires: read.expires },
-        ...{ by_session: false, device_name: "box", asking: 0 },
+        ...{ by_session: false, seat: null, device_name: "box", asking: 0 },
       },
     );
   });
@@ -93,12 +93,15 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
     const h = await hub(t);
     const open = { match: [{ prefix: "a" }], to: "bob-desk", wake: true };
     for (const wider of [{ open }, { prefix: "bob-x-" }]) {
-      assert.equal(code(await h.create({ by_session: true, ...wider })), "not_allowed");
+      assert.equal(
+        code(await h.create({ by_session: true, seat: "dev", ...wider })),
+        "not_allowed",
+      );
     }
-    result(await h.create({ by_session: true }));
+    result(await h.create({ by_session: true, seat: "dev" }));
     assert.deepEqual(
-      (await h.list()).map((r) => r["by_session"]),
-      [true],
+      (await h.list()).map((r) => [r["by_session"], r["seat"]]),
+      [[true, "dev"]],
     );
   });
 
@@ -115,6 +118,9 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
       { open: { ...DESK, more: 1 } },
       { prefix: "Bob" },
       { by_session: "yes" },
+      { by_session: true },
+      { by_session: true, seat: "a seat of theirs" },
+      { seat: "dev" },
       { other: 1 },
     ]) {
       assert.equal(code(await h.create(bad)), "bad_request", JSON.stringify(bad));

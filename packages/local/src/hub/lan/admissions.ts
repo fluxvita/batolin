@@ -44,6 +44,7 @@ export const LAN_ADMISSIONS = `
     user_id    TEXT NOT NULL,
     device     TEXT NOT NULL,
     by_session INTEGER NOT NULL,
+    seat       TEXT,
     created    INTEGER NOT NULL,
     expires    INTEGER NOT NULL,
     -- Told that somebody asks with it, and that its places are taken: once each.
@@ -82,11 +83,13 @@ export interface AdmissionRow {
   userId: string;
   device: string;
   bySession: boolean;
+  /** The seat that asked for it; null: a person did. */
+  seat: string | null;
   created: number;
   expires: number;
 }
 
-const COLUMNS = "id, name, line, prefix, open, user_id, device, by_session, created, expires";
+const COLUMNS = "id, name, line, prefix, open, user_id, device, by_session, seat, created, expires";
 
 function rowOf(r: Record<string, unknown>): AdmissionRow {
   return {
@@ -94,6 +97,7 @@ function rowOf(r: Record<string, unknown>): AdmissionRow {
     ...{ prefix: String(r["prefix"]), open: JSON.parse(String(r["open"])) as AdmissionOpen },
     ...{ userId: String(r["user_id"]), device: String(r["device"]) },
     ...{ bySession: r["by_session"] === 1, created: Number(r["created"]) },
+    seat: typeof r["seat"] === "string" ? r["seat"] : null,
     expires: Number(r["expires"]),
   };
 }
@@ -187,12 +191,16 @@ export class Admissions implements LanOps {
     const { db } = this.o;
     const now = this.now();
     // `id` and `op` are the frame's own (4.14).
-    const { id: _id, op: _op, name, line, by_session: asked = false, ...given } = p;
+    const { id: _id, op: _op, name, line, by_session: asked = false, seat, ...given } = p;
     const more = Object.keys(given).filter((k) => k !== "prefix" && k !== "open");
     if (typeof name !== "string" || !LAN_NAME.test(name)) throw bad("name is not an account's");
     if (!isName(line)) throw bad("line must be a line name");
     if (typeof asked !== "boolean" || more.length > 0) {
-      throw bad("params are name, line, prefix, open and by_session");
+      throw bad("params are name, line, prefix, open, by_session and seat");
+    }
+    // Which session, or that none did: never one without the other.
+    if (asked ? !isName(seat) : seat !== undefined) {
+      throw bad("seat is the name of the seat that asks, with by_session alone");
     }
     // What a session asks for is the default: anything wider is the person's own to choose.
     if (asked && (given["prefix"] !== undefined || given["open"] !== undefined)) {
@@ -255,10 +263,10 @@ export class Admissions implements LanOps {
         ...[db, line, { userId: "", user: `${LAN}:${name}`, name, prefix }, open as never],
       );
       db.prepare(
-        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         ...[id, name, line, prefix, JSON.stringify(open), c.user, c.device, asked ? 1 : 0],
-        ...[now, expires],
+        ...[asked ? String(seat) : null, now, expires],
       );
       db.exec("COMMIT");
     } catch (err) {
@@ -309,7 +317,7 @@ export class Admissions implements LanOps {
     const now = this.now();
     const rows = this.o.db
       .prepare(
-        `SELECT a.id, a.name, a.line, a.created, a.expires, a.by_session, d.name AS device_name,
+        `SELECT a.id, a.name, a.line, a.created, a.expires, a.by_session, a.seat, d.name AS device_name,
            (SELECT count(*) FROM lan_joins j WHERE j.admission = a.id AND j.voided IS NULL
               AND j.device_code_hash IS NOT NULL AND j.expires > ?1) AS asking
          FROM lan_admissions a LEFT JOIN devices d ON d.id = a.device
@@ -319,7 +327,7 @@ export class Admissions implements LanOps {
     return rows.map((r) => ({
       ...{ id: String(r["id"]), name: String(r["name"]), line: String(r["line"]) },
       ...{ created: Number(r["created"]), expires: Number(r["expires"]) },
-      by_session: r["by_session"] === 1,
+      ...{ by_session: r["by_session"] === 1, seat: (r["seat"] as string | null) ?? null },
       ...{ device_name: String(r["device_name"] ?? ""), asking: Number(r["asking"]) },
     }));
   }
