@@ -15,8 +15,9 @@
 // person, which is what the check code is for.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { Language } from "../cli/words/catalogue.ts";
+import { type Language, ours } from "../cli/words/catalogue.ts";
 import { type JoinWords, joinWords } from "../cli/words/device-join.ts";
+import { sharedWords } from "../cli/words/shared.ts";
 import { AbortedError, RequestError } from "../client.ts";
 import type { PublicJwk } from "../confirm-key.ts";
 import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
@@ -29,6 +30,7 @@ import { type CloudAddress, cloudAddress } from "./address.ts";
 import { type CloudFile, writeCloudFile } from "./cloud-file.ts";
 import { abortableSleep, CLIENT_ID, DEVICE_CODE_GRANT, type Pending } from "./join.ts";
 import { publicJwk } from "./jws.ts";
+import { mayBeKeptOff } from "./local-network.ts";
 import { leaveFirst, listensAt, ownHub, shownAddress } from "./own-hub.ts";
 import { observingFetch, type Pin, pinnedFetch, pinnedTls } from "./pinned.ts";
 import { dpopProof } from "./proofs.ts";
@@ -191,6 +193,8 @@ export async function askToJoin(o: {
   network?: (id: string) => void;
   signal: AbortSignal;
   say: JoinWords;
+  /** What the hub not reached at all is told of as, where a Mac may be in the way (#1183). */
+  keptOff?: (failure: { code: string | null; afterMs: number }) => string | null;
 }): Promise<JoinAsked> {
   const { say } = o;
   const post = (path: string, form: Record<string, string>) =>
@@ -204,6 +208,11 @@ export async function askToJoin(o: {
     commit: createHash("sha256").update(nD).digest().toString("base64url"),
   });
   stopIfAborted(o.signal);
+  if (committed.kind === "unreachable") {
+    const { code = null, afterMs = Number.POSITIVE_INFINITY } = committed;
+    const said = o.keptOff?.({ code, afterMs }) ?? null;
+    if (said !== null) throw unreachable(said);
+  }
   if (committed.kind !== "ok") throw refusal(committed, "hub_refused", say);
   const { join_id: joinId, n_h: nH, network_id: networkId } = committed.body;
   if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
@@ -291,6 +300,14 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     client,
     key,
     pin: () => observing.pin(),
+    keptOff: ({ code, afterMs }) =>
+      mayBeKeptOff({ code, afterMs, origin: address.origin })
+        ? sharedWords(language)("kept_off_again", {
+            what: ours(
+              sharedWords(language)("kept_off", { address: new URL(address.origin).host }),
+            ),
+          })
+        : null,
     form: {
       confirm_jwk: JSON.stringify(o.confirmJwk),
       // A rejoin's name is the one it joined with (cloud.json's), whatever o.name says.

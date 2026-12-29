@@ -1336,11 +1336,13 @@ export class LocalProcess {
             skew_ms: null,
             mode: null,
             last_connected_at: null,
+            last_failure: null,
             not_followed: null,
             hub_waiting: false,
             other_hubs: [],
             hub_followed: null,
           }),
+          ...(caller.kind === "operator" ? {} : { last_failure: null }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.
           hub_went_back_at: (() => {

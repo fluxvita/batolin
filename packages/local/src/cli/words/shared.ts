@@ -214,6 +214,9 @@ export const en = {
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device looks for the hub it knows first, and goes to the other one after {time} at the soonest. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
   other_hub_left:
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device went back from it, and does not follow it by itself. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
+  kept_off:
+    "the hub at {address} cannot be reached. This Mac may be keeping batolin off the local network, which has nothing to do with the hub's computer. In System Settings, Privacy & Security, Local Network, turn on every app you run sessions in; then, in one of them, run batolin local stop and batolin start: the switch alone changes nothing. If your app is not in that list, run the two commands in the system's own Terminal: that holds until the computer is restarted. If neither helps, see whether the hub's computer is on",
+  kept_off_again: "{what}. Then run this command again",
   hub_followed:
     "this device went over to another hub of your network, made with your hub's key: certificate {code}, at {origin} (before: {before}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until {time}",
 
@@ -502,6 +505,11 @@ export const zh: Chinese<typeof en> = {
     "10ceaa5a",
     "{hub} 上的局域网中枢不在线。{origin} 上有另一个中枢，是用它的钥匙做的，证书 {code}：这台电脑从它那里退回来过，不会自己跟过去。如果在那台电脑上 batolin hub status 显示的核对码一样，在这里执行 batolin device connect，现在就跟过去",
   ],
+  kept_off: [
+    "457f85f0",
+    "连不上 {address} 的中枢。可能是这台 Mac 没有让 batolin 访问本地网络，和中枢那台电脑无关。在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开，再在其中一个里面依次执行 batolin local stop、batolin start：只打开开关不管用。列表里没有你的程序，就在系统自带的「终端」里执行这两条，管到下次重启电脑。还是不行，看看中枢那台电脑开着没有",
+  ],
+  kept_off_again: ["1fb02059", "{what}。再执行一次这条命令"],
   hub_followed: [
     "62927bba",
     "这台电脑跟到了你的网络里的另一个中枢，它是用你的中枢的钥匙做的：证书 {code}，在 {origin}（之前在 {before}）。如果在那台电脑上 batolin hub status 显示的核对码一样，它就是你的。不一样的话，就是有人手里有你的中枢的备份，读得到这台电脑发的消息：{time} 之前，在这里执行 batolin device connect --back",

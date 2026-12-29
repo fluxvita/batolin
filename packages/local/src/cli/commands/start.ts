@@ -643,6 +643,28 @@ async function backOnHub(ctx: CommandContext, client: Client): Promise<void> {
   }
 }
 
+/** How long start waits for the first try to reach a LAN hub (4.13, initial value). */
+const FIRST_TRY_MS = 5_000;
+
+/** Waits until this device is with its LAN hub, or a try to reach it has failed. */
+async function firstTry(ctx: CommandContext, client: Client): Promise<void> {
+  type Cloud = { state?: unknown; mode?: unknown; last_failure?: unknown } | null;
+  const look = async () =>
+    ((await client.request("local.status", {}, { signal: ctx.signal })) as { cloud?: Cloud }).cloud;
+  const until = Date.now() + FIRST_TRY_MS;
+  try {
+    for (;;) {
+      const c = await look();
+      const trying = c?.mode === "lan" && (c.state === "connecting" || c.state === "offline");
+      if (!trying || c?.last_failure != null || Date.now() >= until) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    // The check that follows says how it stands.
+  }
+}
+
 /** Says what became of this computer's hub (renewHub); false when it needs seeing to. */
 function hubRenewed(
   r: Renewed,
@@ -1331,7 +1353,9 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       lines.close();
 
-      // 4. doctor.
+      // 4. doctor. By then the first try to reach a LAN hub is over: a Mac that keeps batolin off
+      // the local network is told of here, while somebody is looking (#1183).
+      await during(x("checking"), () => firstTry(ctx, client));
       const marks = drawn !== null && (await personLooks(ctx));
       const report = await during(x("checking"), () => doctorReport(out, ctx, false));
       const check = { code: report.problems ? EXIT.problems : EXIT.ok, result: report.json };

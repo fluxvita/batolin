@@ -19,6 +19,7 @@ import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import type { PinnedTls } from "../hub/lan/observe.ts";
 import { acceptOf, CLOSE, WebSocketConnection } from "../websocket.ts";
+import { systemCode } from "./local-network.ts";
 
 export { CLOSE, CLOSE_TIMEOUT_MS, MAX_BUFFERED_BYTES, MAX_FRAGMENTS } from "../websocket.ts";
 
@@ -72,7 +73,7 @@ export type DialResult =
       truncated: boolean;
     }
   /** No connection: the network, TLS, a timeout, or a handshake that is not RFC 6455's. */
-  | { ok: false; kind: "failed"; reason: string };
+  | { ok: false; kind: "failed"; reason: string; code?: string };
 
 /** Opens a WebSocket connection; resolves once the handshake is done or has failed. */
 export function dial(o: DialOptions): Promise<DialResult> {
@@ -126,7 +127,13 @@ export function dial(o: DialOptions): Promise<DialResult> {
       req.destroy();
       settle({ ok: false, kind: "failed", reason: "the handshake took too long" });
     }, o.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS);
-    req.on("error", (err) => settle({ ok: false, kind: "failed", reason: err.message }));
+    req.on("error", (err) => {
+      const code = systemCode(err);
+      settle({
+        ...{ ok: false, kind: "failed", reason: err.message },
+        ...(code === null ? {} : { code }),
+      });
+    });
     req.on("response", (res) => {
       readRefusal(res, (body, truncated) =>
         settle({
