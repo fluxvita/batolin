@@ -100,7 +100,8 @@ export function wakeSource(
       // One answer per sender for this look (the limits may have changed since the last).
       const cache = new Map<string, LimitName | null>();
       return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
-        const mode = usageMode(store, usage, line, seat, d, idleMode(caps, d.ceiling), cache);
+        // It is to be started: what waits is there when its first turn begins.
+        const mode = usageMode(store, usage, line, seat, d, idleMode(caps, d.ceiling, true), cache);
         return wakes(mode);
       });
     },
@@ -1053,6 +1054,7 @@ export class Delivery {
     if (!caps.push.includes("now") && !caps.push.includes("turn")) return undefined;
     // 4.6 item 4: what either path can do. A passive one rides along, if the taker takes those.
     const either = new Set<DeliveryMode>([...caps.push, ...caps.take]);
+    const begun = store.begun.has(line, seat);
     const candidates: Candidate[] = [];
     /** Whose messages would wake it, were it not for a limit. */
     const limited = new Set<string>();
@@ -1063,7 +1065,7 @@ export class Delivery {
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
       // The state was read in this same step, so it is what it is as this goes out.
-      const offered = (idle ? idleMode : currentMode)(caps, row.ceiling);
+      const offered = idle ? idleMode(caps, row.ceiling, begun) : currentMode(caps, row.ceiling);
       const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
       if (wakes(offered) && !wakes(mode)) limited.add(row.sender);
       if (mode === "hold") continue;
