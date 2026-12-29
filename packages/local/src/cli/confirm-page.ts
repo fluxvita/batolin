@@ -127,7 +127,7 @@ export function confirmPage(content: Record<string, unknown>, language: Language
   // device of the account yet: never shown as one the account proposed it from.
   const joins = content["kind"] === "device.approve";
   const lines = [
-    say("proposal", { id: text(content["proposal_id"]), kind }),
+    proposalWhat(content, language),
     ...(!joins
       ? [
           `  ${say("proposed", { user: user(initiator["user"]), ...when })}`,
@@ -190,6 +190,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
       );
       break;
     case "invite.create":
+      // Its own first is the first line of this page.
+      lines.push(...invitePage(kind, content, draw).slice(1));
+      break;
     case "invite.accept":
     case "invite.revoke":
     case "invite.open":
@@ -276,29 +279,98 @@ export function confirmPage(content: Record<string, unknown>, language: Language
     default:
       for (const [k, v] of Object.entries(params)) lines.push(`  ${visible(k)}: ${json(v)}`);
   }
+  // What a person has no use for, last: for `batolin confirm <id>`, and to ask about.
+  lines.push(`  ${say("proposal", { id: text(content["proposal_id"]), kind })}`);
   return lines;
 }
 
 /**
+ * What a proposal does, in one line: for a list of several, before the passphrase, and as a title.
+ * Every name in it is another's say, and drawn as on the page.
+ */
+export function proposalWhat(content: Record<string, unknown>, language: Language): string {
+  const { say, short, user, line } = drawIn(language);
+  const params = (content["params"] ?? {}) as Record<string, unknown>;
+  const initiator = (content["initiator"] ?? {}) as Record<string, unknown>;
+  const device = short(params["device_name"]);
+  const account = `lan:${text(params["name"])}`;
+  const on = line(params["line"]);
+  switch (content["kind"]) {
+    case "device.approve":
+      return params["rejoin"] === true
+        ? say("what_rejoin", { device, user: user(params["account"]) })
+        : say("what_approve", { device });
+    case "device.rejoin":
+      return say("what_mark_rejoin", { device, user: user(params["account"]) });
+    case "hub.handover":
+      return say("what_handover", { device, user: user(params["user"]) });
+    case "hub.rekey":
+      return say("what_rekey");
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      return along === undefined
+        ? say("what_add_user", { account })
+        : say("what_add_user_invited", { account, line: line(along["line"]) });
+    }
+    case "user.reset":
+      return say("what_reset", { account });
+    case "user.remove":
+      return say("what_remove_user", { account });
+    case "invite.create":
+      return say("what_invite", { user: user(params["bind"]), line: on });
+    case "invite.open":
+      return say("what_open", { user: user(params["user"]), line: on });
+    case "invite.accept": {
+      const inviter = params["inviter"] as { user?: unknown } | undefined;
+      return say("what_accept", { user: user(inviter?.user), line: on });
+    }
+    case "invite.revoke":
+      return say("what_uninvite", { user: user(params["user"]), line: on });
+    case "collaborator.remove":
+      // As its page (off-line-page.ts): asked for by the one who goes, it is leaving.
+      return params["user"] === initiator["user"]
+        ? say("what_leave", { line: on })
+        : say("what_off_line", { user: user(params["user"]), line: on });
+    case "device.revoke":
+      return say("what_revoke", { device });
+    case "line.create":
+      return say("what_create", { line: line(params["name"]) });
+    case "line.rules":
+      return say("what_rules", { line: on });
+    case "device.lines":
+      return say("what_device_lines", { device });
+    case "line.remove":
+      return say("what_remove_line", { line: on });
+    default:
+      return say("what_unknown", { kind: text(content["kind"]) });
+  }
+}
+
+/** On which computer a proposal was asked for, and until when it can be confirmed. */
+export function proposalFrom(content: Record<string, unknown>, language: Language): string {
+  const { say, short } = drawIn(language);
+  const until = { time: time(content["exp"]) };
+  const from = (content["initiator"] as { device_name?: unknown } | undefined)?.device_name;
+  // device.approve is asked for by the very computer it names.
+  return from == null || content["kind"] === "device.approve"
+    ? say("open_until", until)
+    : say("asked_on", { device: short(from), ...until });
+}
+
+/**
  * One line said again right before the passphrase, so a long page cannot push it off the screen:
- * the proposal, its kind, and for line.rules how many changes may give more than before.
+ * what the proposal does, and for line.rules how many changes may give more than before.
  */
 export function confirmSummary(content: Record<string, unknown>, language: Language): string {
-  const { say, line } = drawIn(language);
-  const which = { id: text(content["proposal_id"]), kind: text(content["kind"]) };
+  const { say } = drawIn(language);
+  const what = proposalWhat(content, language);
+  if (content["kind"] !== "line.rules") return what;
   const params = (content["params"] ?? {}) as Record<string, unknown>;
-  if (content["kind"] === "line.remove") {
-    return say("summary_remove", { ...which, line: line(params["line"]) });
-  }
-  if (content["kind"] === "user.remove") {
-    return say("summary_remove_user", { ...which, account: `lan:${text(params["name"])}` });
-  }
-  if (content["kind"] !== "line.rules") return say("summary", which);
   try {
     const n = rulesChanges(String(params["previous"]), String(params["rules"])).raising.length;
-    return n === 0 ? say("summary_widens_nothing", which) : say("summary_widens", { ...which, n });
+    return n === 0 ? say("summary_widens_nothing", { what }) : say("summary_widens", { what, n });
   } catch {
-    return say("summary_not_compared", which);
+    return say("summary_not_compared", { what });
   }
 }
 
@@ -518,7 +590,8 @@ export function wideningLines(content: Record<string, unknown>, language: Langua
 
 function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   const { say } = draw;
-  const lines = [`  ${say("rules", { line: draw.line(params["line"]) })}`];
+  // Whose rules: the first line of the page says it.
+  const lines: string[] = [];
   let changes: ReturnType<typeof rulesChanges>;
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));

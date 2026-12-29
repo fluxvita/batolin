@@ -143,7 +143,7 @@ async function rig(t: TestContext) {
   const run = async (
     args: string[],
     o: {
-      ask?: (q: string) => boolean;
+      ask?: (q: string) => boolean | "mine" | "theirs" | "no";
       values?: Record<string, unknown>;
       /** Chooses among the joins listed (their lines); recorded in `offered`. */
       choose?: (options: readonly string[]) => number | null;
@@ -201,7 +201,13 @@ async function rig(t: TestContext) {
         : {
             ask: async (_ctx: CommandContext, q: string) => {
               questions.push(q);
-              return ask(q);
+              return ask(q) === true;
+            },
+            // Of a new device: a yes is "mine", a no "not the same", and what is said is said.
+            whose: async (_ctx: CommandContext, q: string) => {
+              questions.push(q);
+              const said = await ask(q);
+              return said === true ? "mine" : said === false ? "no" : said;
             },
           }),
     });
@@ -255,6 +261,25 @@ describe("batolin device approve (4.13, 5.11)", () => {
       assert.equal(p.state, "rejected");
       assert.equal(db.prepare("SELECT 1 FROM devices WHERE id = ?").get(j.id), undefined);
     });
+  });
+
+  // Fails if somebody else's computer is approved, is left waiting to be, or the person is not told
+  // how somebody else is let in; or if that is said to who compared a code that is not the same.
+  it("somebody else's: rejected, and how to let them in", async (t) => {
+    const r = await rig(t);
+    const j = await r.join();
+    const done = await r.run([j.userCode], { ask: () => "theirs" });
+    assert.equal(done.code, EXIT.ok, done.err);
+    assert.equal((done.results[0] as { state: string }).state, "rejected");
+    assert.match(
+      String(done.said),
+      /^Not approved\. To let somebody else in, .*: batolin hub user add <name>,/,
+    );
+    r.onHub((db) =>
+      assert.equal(db.prepare("SELECT 1 FROM devices WHERE id = ?").get(j.id), undefined),
+    );
+    const no = await r.run([(await r.join()).userCode], { ask: () => "no" });
+    assert.deepEqual(no.said, ["refused: the device was not approved; it can join again"]);
   });
 
   // Fails if the question interrupted is taken as a yes.
@@ -411,7 +436,7 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
     const j = await r.join();
     const done = await r.run([j.userCode], { ask: () => true, chinese: true });
     assert.equal(done.code, EXIT.ok, done.err);
-    assert.deepEqual(done.questions, [`那台电脑在你手边，显示的核对码也是 ${j.checkCode}，对吗？`]);
+    assert.deepEqual(done.questions, [`那台电脑显示的核对码也是 ${j.checkCode} 吗？它是谁的？`]);
     assert.ok(
       done.err.includes(`  核对码：${j.checkCode}（那台电脑不在手边，就不要批准）\n`),
       done.err,
@@ -423,7 +448,7 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
     }
     const other = await r.join();
     const no = await r.run([other.userCode], { ask: () => false, chinese: true });
-    assert.match(no.err, /\n要拒绝的是：提案 /);
+    assert.match(no.err, /\n要去掉的是：让电脑 "laptop" 成为你的电脑\n/);
     assert.deepEqual(no.said, ["已拒绝：那台电脑没有被批准，它可以再申请"]);
   });
 
@@ -434,13 +459,11 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
       const r = await rig(t);
       const j = await r.join();
       const parts: string[] = [];
-      for (const yes of [true, false]) {
-        const { userCode } = yes ? j : await r.join();
-        const done = await r.run([userCode], { ask: () => yes, chinese: language === "zh" });
-        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To reject|要确认的是|要拒绝的是))/);
-        parts.push(
-          `# ${yes ? "yes" : "no"}\n${page}\n${done.questions[0]}${rest}${done.said[0]}\n`,
-        );
+      for (const whose of ["mine", "theirs", "no"] as const) {
+        const { userCode } = whose === "mine" ? j : await r.join();
+        const done = await r.run([userCode], { ask: () => whose, chinese: language === "zh" });
+        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To drop|要确认的是|要去掉的是))/);
+        parts.push(`# ${whose}\n${page}\n${done.questions[0]}${rest}${done.said[0]}\n`);
       }
       const screen = parts
         .join("\n")
@@ -554,7 +577,11 @@ describe("device approve against a hub that answers otherwise", () => {
       emit: () => {},
       readStdin: async () => "",
     } as unknown as CommandContext;
-    const command = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+    const command = deviceApproveCommand({
+      ask: async () => true,
+      whose: async () => "mine",
+      passphrase: async () => PASS,
+    });
     await assert.rejects(
       command.run(ctx, { values: {} as never, positionals: ["BCDF-GHJK"] }),
       /another proposal's content/,

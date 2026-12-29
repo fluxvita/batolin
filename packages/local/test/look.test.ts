@@ -241,6 +241,34 @@ describe("a question on the command line", () => {
     assert.match(s.shown(), /■ {2}Sure\? {2}given up\n│\n$/);
   });
 
+  // Fails if what is said under a choice takes the label's room, is not under its own, stays on the
+  // screen after the answer, or stands where the window has no room for all the choices.
+  it("a row under each: the label has its own whole; first to go in a low window", async () => {
+    const label = `Invite lan:bob to the line "${"a-long-name-".repeat(3)}x"`;
+    const choices = [
+      { label, below: 'asked for on "MBP", open until 20:44' },
+      { label: "Two", below: "2" },
+    ];
+    const s = screen({ columns: 80 });
+    const r = s.steps.one({ title: "Which?" }, choices);
+    await tick();
+    assert.ok(
+      s
+        .shown()
+        .includes(`● ${label}\n│    asked for on "MBP", open until 20:44\n│  ○ Two\n│    2\n`),
+      s.shown(),
+    );
+    await s.type(KEY.down, "\r");
+    assert.equal(await r, 1);
+    assert.equal(s.shown(), "◇  Which?  Two\n│\n");
+    const low = screen({ columns: 80, rows: 8 });
+    const l = low.steps.one({ title: "Which?" }, choices);
+    await tick();
+    assert.ok(low.shown().includes(`● ${label}\n│  ○ Two\n`), low.shown());
+    await low.type("\r");
+    assert.equal(await l, 0);
+  });
+
   // Fails if what is typed wrong is taken, why is not said, the text is lost with it, or one within
   // another question leaves anything behind.
   it("a line typed: why it is not taken; the default; nothing left of one within another", async () => {
@@ -298,9 +326,10 @@ describe("a question on the command line", () => {
     for (const columns of [0, 2, 10, 30, 48, 60, 200]) {
       const s = screen({ columns });
       const long = { label: `~/${"client-".repeat(20)}`, hint: "found in your home directory" };
+      const under = { label: "one", below: "said under it ".repeat(12) };
       const q = { title: "A title of quite some words in it", before: ["word ".repeat(60).trim()] };
       s.steps.open("batolin start");
-      const r = s.steps.some(q, [long, ...three()], { none: "none" });
+      const r = s.steps.some(q, [long, under, ...three()], { none: "none" });
       await tick();
       const widest = Math.max(...s.shown().split("\n").map(width));
       if (columns >= 48) assert.ok(widest <= Math.min(columns, 100), `${columns}: ${widest}`);
