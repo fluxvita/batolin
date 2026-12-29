@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { confirm } from "../src/cli/commands/confirm.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
@@ -784,9 +785,18 @@ describe("batolin confirm at a terminal, with no id (#1110)", () => {
   const B = "B".repeat(22);
   /** A new device to approve. */
   const N = "N".repeat(22);
+  /** A computer of somebody else's that joins again. */
+  const R = "R".repeat(22);
   const contents: Record<string, Record<string, unknown>> = {
     [A]: { ...contentOf(A), kind: "line.create", params: { name: "team", rules: "{}" } },
     [B]: contentOf(B),
+    [R]: {
+      ...{ ...contentOf(R), kind: "device.approve" },
+      params: {
+        ...{ device_name: "mini", device: "x", confirm_key: "k", check_code: "7KQ2M-9XTRB" },
+        ...{ rejoin: true, account: "lan:bob", on_behalf: true },
+      },
+    },
     [N]: {
       ...{ ...contentOf(N), kind: "device.approve" },
       params: { device_name: "mini", device: "x", confirm_key: "k", check_code: "7KQ2M-9XTRB" },
@@ -890,7 +900,7 @@ describe("batolin confirm at a terminal, with no id (#1110)", () => {
   // Fails if a new device is approved by the passphrase alone: its check code not asked about, the
   // only thing that waits or not; or if Enter alone at the passphrase decides it.
   it("a new device: its check code is compared first, as device approve does", async (t) => {
-    const AT_HAND = /show the check code 7KQ2M-9XTRB\?[\s\S]*choose/;
+    const WHOSE = /show 7KQ2M-9XTRB too, and whose is it\?[\s\S]*choose/;
     for (const [ids, before] of [
       [[N], []],
       [
@@ -898,11 +908,50 @@ describe("batolin confirm at a terminal, with no id (#1110)", () => {
         [[/2 things wait for you[\s\S]*Make the computer "mini" one of yours/, "\u001b[B\r"]],
       ],
     ] as [string[], [RegExp, string][]][]) {
-      const r = await typing(t, ids, [...before, [AT_HAND, "y\r"], [PASSPHRASE, "\r"]]);
+      const r = await typing(t, ids, [...before, [WHOSE, "m\r"], [PASSPHRASE, "\r"]]);
+      assert.ok(
+        stripVTControlCharacters(r.screen).includes(
+          "○ The same, and it is mine\n│  ○ It is somebody else's\n│  ● It is not the same, or I am not adding a computer\n",
+        ),
+        r.screen,
+      );
       assert.match(r.said, /\nTo confirm: Make the computer "mini" one of yours\n/);
       assert.ok(!r.ops.some((op) => /challenge|confirm|reject/.test(op)), r.ops.join());
-      const no = await typing(t, ids, [...before, [AT_HAND, "n\r"], [PASSPHRASE, "\r"]]);
-      assert.match(no.said, /\nTo drop: Make the computer "mini" one of yours\n/);
+      // Enter alone is the last; "it is mine" has to be chosen.
+      for (const answer of ["\r", "n\r", "t\r"]) {
+        const no = await typing(t, ids, [...before, [WHOSE, answer], [PASSPHRASE, "\r"]]);
+        assert.match(no.said, /\nTo drop: Make the computer "mini" one of yours\n/);
+        assert.equal(/hub user add/.test(no.said), answer === "t\r", answer);
+        assert.match(
+          no.said,
+          answer === "t\r"
+            ? /\nNot approved\. To let .*pairing code\nIts request ends by itself at [\d: -]+\n$/
+            : /\nNot approved\. Its request ends by itself at [\d: -]+\n$/,
+        );
+        assert.ok(!no.ops.some((op) => /challenge|confirm|reject/.test(op)), no.ops.join());
+      }
+    }
+  });
+
+  // Fails if one that joins again, whoever's it is, is asked about as a new one: "mine" is not so of
+  // a colleague's that the administrator approves, and it does not become theirs.
+  it("one that joins again: at hand and the code the same, yes or no", async (t) => {
+    const AGAIN =
+      /Is that device at hand, and does it show the check code 7KQ2M-9XTRB\?[\s\S]*choose/;
+    for (const [answer, said] of [
+      ["y\r", /\nTo confirm: Let the computer "mini" of lan:bob join the hub again\n/],
+      ["\r", /\nTo drop: Let the computer "mini" of lan:bob join the hub again\n/],
+    ] as const) {
+      const r = await typing(
+        t,
+        [R],
+        [
+          [AGAIN, answer],
+          [PASSPHRASE, "\r"],
+        ],
+      );
+      assert.match(r.said, said);
+      assert.doesNotMatch(r.screen + r.said, /whose is it|one of yours|hub user add/);
     }
   });
 

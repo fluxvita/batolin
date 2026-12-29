@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
+import { OPENING_MS } from "../../src/local/store/begun.ts";
 import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
@@ -84,11 +85,6 @@ it("another person's message wakes an idle session, and waits for a turn's end",
     sessionHint: { host: "testhost", session_id: "s-alice-desk" },
   });
   t.after(() => hook.close());
-  await hook.request("seat.report", {
-    seq: ++seq,
-    observed: {},
-    capabilities: { take: ["passive"] },
-  });
 
   const opened = async (deliver: "turn" | "passive") => {
     await box.ok(["rules", "pull", "team"]);
@@ -112,6 +108,28 @@ it("another person's message wakes an idle session, and waits for a turn's end",
     (await laptop.ok(["queue", n, "--line", "team", "--json"])).stdout.includes(body);
 
   await opened("turn");
+  // One just opened, or only busy as it opens, is not pushed to: its host may drop that (#1154).
+  await is("alice-bare", "busy");
+  await is("alice-bare", "idle");
+  for (const n of SEATS) await send(n, "just-opened");
+  await all.wait("both wait", async () =>
+    (await queued("alice-desk", "just-opened")) && (await queued("alice-bare", "just-opened"))
+      ? true
+      : null,
+  );
+  await new Promise((r) => setTimeout(r, OPENING_MS));
+  assert.deepEqual(got, []);
+  // The one with a hook takes it with its first prompt; the other is seen in a turn.
+  await hook.request("seat.report", {
+    ...{ seq: ++seq, observed: { turn: "start" }, capabilities: { take: ["passive"] } },
+  });
+  for (const n of SEATS) {
+    await is(n, "busy");
+    await is(n, "idle");
+    await all.wait(`${n} has what waited`, async () => (there(n, "just-opened") ? true : null));
+    await is(n, "busy");
+    await is(n, "idle");
+  }
   for (const n of SEATS) {
     await send(n, "while-idle");
     await all.wait(`${n} woken`, async () => (there(n, "while-idle") ? true : null));

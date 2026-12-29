@@ -1,7 +1,7 @@
 # device.approve: a new device
 让电脑 "mini" 成为你的电脑
   一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2026-01-15 08:00 提出，2026-01-15 08:15 之前有效）
-  批准之后，它属于你的账号
+  批准之后，它就是你的电脑：能参加你的每一条 line，给你的会话派活，还能用它自己的口令改规则、请人、再批准或去掉你的电脑。只批你自己的电脑。
   它给自己起的名字：
   │ "mini"
   它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB

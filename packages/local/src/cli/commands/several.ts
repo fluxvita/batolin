@@ -28,9 +28,10 @@ import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { type SeveralWords, severalWords } from "../words/several.ts";
 import { deviceApprove } from "./device-approve.ts";
-import { deviceJoin, nearbyHubs, whichHub } from "./device-join.ts";
+import { deviceJoin, deviceJoinCommand, nearbyHubs, whichHub } from "./device-join.ts";
 import { deviceLinesAdd, whoseLines } from "./device-lines.ts";
 import { hubStart, joinCommand } from "./hub.ts";
+import type { Asked } from "./invites.ts";
 import { lineUse } from "./line.ts";
 import { lineShare } from "./line-share.ts";
 
@@ -261,11 +262,16 @@ export async function severalComputers(
   ctx: CommandContext,
   o: Around,
   deps: SeveralDeps = {},
-): Promise<{ failed: boolean; stopped: string[] | null; line: string | null }> {
+): Promise<{
+  failed: boolean;
+  stopped: string[] | null;
+  line: string | null;
+  accepted: Asked["joined"];
+}> {
   const step = new Step(ctx, o, { ...defaults(o.steps), ...deps });
   try {
     await step.go();
-    return { failed: false, stopped: null, line: step.line };
+    return { failed: false, stopped: null, line: step.line, accepted: step.accepted };
   } catch (err) {
     const quiet = err instanceof GaveUp || err instanceof AbortedError || ctx.signal.aborted;
     await step.settle();
@@ -284,7 +290,7 @@ export async function severalComputers(
       ...(step.left.length > 0 ? [say("left", { list: listed(step.left) })] : []),
       step.single === null ? say("go_on") : say("go_on_only", { command: step.single }),
     ];
-    return { failed: !quiet, stopped, line: step.line };
+    return { failed: !quiet, stopped, line: step.line, accepted: step.accepted };
   }
 }
 
@@ -294,6 +300,8 @@ class Step {
   left: string[] = [];
   /** The line the computers share, once it is known here; the first of several. */
   line: string | null = null;
+  /** The invitations accepted in this run: where its person is to have a session join. */
+  readonly accepted: Asked["joined"] = [];
   /** The command that does alone what is being done now. */
   single: string | null = null;
   readonly say: SeveralWords;
@@ -696,7 +704,8 @@ class Step {
       next: "batolin invite ls",
     };
     try {
-      await this.run(deviceJoin, { lan: true, pair: "-" }, [address]);
+      const join = deviceJoinCommand({ onAsked: ({ joined }) => this.accepted.push(...joined) });
+      await this.run(join, { lan: true, pair: "-" }, [address]);
     } catch (err) {
       // Not the hub the code is for, it may be: that address again would be refused again.
       if (err instanceof RequestError && err.code === "bad_credential") this.single = alone;

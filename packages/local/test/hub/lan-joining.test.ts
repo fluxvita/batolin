@@ -753,7 +753,7 @@ describe("device.approve's confirmation page (5.11)", () => {
     const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(
       page,
-      /a new device asks to join lan:joseph; compare the check code.*\n {2}approve it into your account\n {2}the name it gives itself:\n {2}│ "[^"]+"/,
+      /a new device asks to join lan:joseph; compare the check code.*\n {2}Once approved, it is a computer of yours: .*\n {2}the name it gives itself:\n {2}│ "[^"]+"/,
     );
     assert.doesNotMatch(page, /proposed by|on device/);
   });
