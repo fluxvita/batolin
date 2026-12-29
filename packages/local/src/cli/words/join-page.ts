@@ -85,6 +85,8 @@ export const en = {
 
   no_hub:
     "Not asked yet: {from}'s hub cannot be reached. You have to be on the same network, and their computer has to be on. Then click again",
+  kept_off:
+    "If you are on the same network and their computer is on, this Mac may be keeping batolin off the local network. In System Settings, Privacy & Security, Local Network, turn on every app you run sessions in; then, in one of them, run batolin local stop and batolin start: the switch alone changes nothing. This page closes with it: go back to that session, and have it run the command again",
   failed:
     "Not asked yet, and nothing has changed. Click again; if it goes on, show this page to {from}",
   full: "Others are asking with this invitation already. Call {from} and say so",
@@ -199,6 +201,10 @@ export const zh: Chinese<typeof en> = {
   no_hub: [
     "03a80e50",
     "还没有申请成：连不上 {from} 的中枢。你们要在同一个网络里，对方的电脑也要开着。好了以后再点一次",
+  ],
+  kept_off: [
+    "a477d196",
+    "你们在同一个网络、对方的电脑也开着的话，可能是这台 Mac 没有让 batolin 访问本地网络。在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开，再在其中一个里面依次执行 batolin local stop、batolin start：只打开开关不管用。这一页会跟着关掉：回到那个会话，让它把命令再执行一次",
   ],
   failed: ["365dc12f", "还没有申请成，什么都没变。再点一次试试；还是不行，把这一页给 {from} 看"],
   full: ["86032c76", "已经有别人用这份邀请在申请了。打电话告诉 {from}"],

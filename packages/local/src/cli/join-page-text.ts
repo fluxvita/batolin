@@ -213,7 +213,10 @@ function offered(
   return {
     ...page,
     first: [
-      ...(failure === undefined ? [] : [say(failure, { from })]),
+      ...(failure === undefined
+        ? []
+        : [say(failure === "kept_off" ? "no_hub" : failure, { from })]),
+      ...(failure === "kept_off" ? [say("kept_off")] : []),
       ...(view.changed === true ? [say("session_changed")] : []),
       say("unchecked", { from }),
       ...(replaces === null ? [] : [say("replaces", { from: replaces.from, line: replaces.line })]),
