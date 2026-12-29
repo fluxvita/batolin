@@ -3192,7 +3192,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.click("#board-threads-btn");
       await cdp.waitFor(
-        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks button.task").length >= 3 && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("落地页"))',
       );
 
       const check = await cdp.eval<{
@@ -3210,6 +3210,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const refs = document.getElementById("btd-refs-details");
         const btns = Array.from(document.querySelectorAll("#tasks button.task"));
         const targetBtn = btns.find((b) => (b.textContent ?? "").includes("落地页"));
+        if (!targetBtn) {
+          throw new Error(
+            "Target non-scrolling thread not found; available: " +
+              btns.map((b) => (b.textContent ?? "").trim().slice(0, 40)).join(" | "),
+          );
+        }
         // Pick a thread whose #btd-refs-details strip is visible (taller context strip -> smaller #thread-body)
         let refThreadBtn = null;
         for (const b of btns) {
@@ -3220,6 +3226,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             refThreadBtn = b;
             break;
           }
+        }
+        if (!refThreadBtn) {
+          throw new Error("Expected at least one thread with a visible #btd-refs-details strip");
         }
         const fromRefsHidden = refs.hidden;
 
