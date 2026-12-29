@@ -230,6 +230,8 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "confirm_key.reset",
   // A leave changes the device's lines (0035): the new hub's snapshot must have it.
   "device.lines.leave",
+  // As that, of all the devices of the person (0063).
+  "line.leave",
   "invite.decline",
   "name.register",
   "name.unregister",
