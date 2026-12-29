@@ -377,6 +377,8 @@ describe("line share on a LAN hub, with the rules a line starts with (0064)", ()
     const other = await failed("not_allowed");
     assert.match(other?.message ?? "", /^Not put on the hub, and nothing has changed\. Try again/);
     assert.equal(other?.details["reason"], "not_allowed");
+    // Its answer lost: it may be there all the same, so nothing is said of what has changed.
+    assert.equal((await said({ refused: "offline" }))?.message, "raw");
   });
 });
 
