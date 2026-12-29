@@ -2925,17 +2925,18 @@ sequenceDiagram
 
 - **邀请**：`batolin invite new <名字> --line <line>`，会话也能执行。中枢记下它（`admission.create`），命令行给出一整段发给对方 Agent 的话，写法和限制同「发给对方的一段话」，里面唯一的命令是 `batolin device join --invite <邀请>`。
   - 邀请是一个文本，`batolin-invite-1.` 加上一个 JSON 对象的 base64url：`{id, origin, fingerprint, from, name, line, prefix, open, expires}`。`id` 是 128 位随机编号，`fingerprint` 是中枢证书的指纹，`from` 是管理员的账号名，`open` 同 `invite.create`。**里面没有秘密**：拿到的人只能申请。
+  - 它是聊天里来的一段文本，**每一项核过了才用、才显示**：`from`、`name`、`line`、`prefix`、`open` 各照自己的语法，`id`、`fingerprint` 的长度要对，整段最长 4 KiB（初值），多出来的键不认；有一样不合格，整份拒收。不然谁都能在 `from` 里写一整句话，出现在那一页最上面。`origin` 只收局域网和回环的地址，同 `device join --lan`：会话填得了它，不能让人一点「加入」就连到公网上去。
   - 24 小时有效（初值），每条 line 没用掉的最多 10 份（初值），`batolin invite ls` 列出来，写明哪些是会话要的，`batolin invite cancel <名字>` 作废。对同一个名字再要一份，以前的作废。
   - **放开**默认是所有者一侧名字以 `-desk` 结尾的席位，对他的 `<前缀>desk`，能唤醒；写进规则的两项，他那一侧只写这一个名字，不写整个前缀。所有者一侧一个 `-desk` 都没有的，在终端里问选哪个，会话里拒绝并写明。会话要的只能是默认：带了 `--open`、`--prefix` 回 `not_allowed`，想放宽由主人在放行时改。
   - 名字要是新的：账号不存在，不是删掉以后留着不许再用的（「删除账号」），没有哪条 line 的规则写着 `lan:<名字>`。交邀请和放行时各查一次。最后一条是边界要用的：不然新来的人会接住规则里早先留给另一个同名的人的权限。
   - 中枢的证书换了（移交、恢复、`hub rekey`），没用的邀请、等着的申请一并作废：两样都绑着旧证书的指纹。都不进备份。写明请主人重新要一份。
 - **申请**：`batolin device join --invite <邀请>` 是 `device join` 里唯一会话能执行的写法，它不碰确认密钥。这台设备已经登记在一个中枢上、又不能同时用几个的，先拒绝。
-  - 命令只把邀请交给本机进程（`join.ask`）。本机进程在这个用户的浏览器里打开**一页**，地址和凭据不回给命令；凭据只认这一份申请，别的请求一律拒绝，不是平常的 `batolin ui`。会话 5 分钟（初值）内只能引出一次。打不开浏览器的，写明请人在自己的终端里执行同一条命令，在那里回答同样的话。
+  - 命令只把邀请交给本机进程（`join.ask`）。本机进程在这个用户的浏览器里打开**一页**，地址和凭据不回给命令；凭据只认这一份申请，别的请求一律拒绝，不是平常的 `batolin ui`。会话 5 分钟（初值）内只能引出一次，按这台电脑算，换一份邀请也一样。打不开浏览器的，写明请人在自己的终端里执行同一条命令，在那里回答同样的话。
   - 那一页写：**这段话说，这是 `from` 的中枢**，先向本人问一句再点（这个名字是那段话自己写的，核实不了）；中枢的主人读得到什么、存心的话还能做什么（8.2）；加入以后叫什么、在哪条 line；哪个会话会坐上 `<前缀>desk`、开在哪个目录，能和对方哪些席位互发，写来的话那个会话可能照着做。不问就执行命令的会话默认不选，要人自己选。没有口令框。
   - 点「加入」之前，除了可能核一次证书指纹，不和那个中枢说话，核的时候什么都不报。这台设备上有同名的 line 的，写明走不下去，请主人换一条 line 来邀请，不给「加入」，也不劝人删自己的。
   - 点了以后，设备照「设备加入」第 1 到 3 步做，三处不同：连接钉着邀请里的证书指纹，不一致就停；`POST /lan/join/commit` 带 `invite`（编号），不带 `confirm_jwk`；核对码是 `SHA-256("batolin-lan-admit-v1" ‖ 0x00 ‖ 设备指纹 ‖ 0x00 ‖ 邀请编号 ‖ 中枢证书指纹 ‖ n_d ‖ n_h)` 的前 50 位，写法照旧。设备指纹之后的那个 `0x00` 表示没有确认公钥，编号是原始的 16 字节。域串不同，这种申请和平常的加入互相顶替不了。
   - 页上显示核对码，写明当面或打电话告诉主人，不要用聊天发。
-- **等**：由本机进程等，不由命令等。申请（`device_code`、核对码、邀请）存在数据目录的 `join-ask.json`，只有属主能读写；每 30 秒（初值）问一次放行了没有，电脑睡了醒来接着问，到**邀请里写的**过期时刻为止，不听中枢现报的。同一条命令再执行一次，接着等、显示同一个核对码。文件没了才重新申请，核对码会变：页上写明变了，请重新告诉主人，旧的划掉。
+- **等**：由本机进程等，不由命令等。申请（`device_code`、核对码、邀请）存在数据目录的 `join-ask.json`，只有属主能读写；每 30 秒（初值）问一次放行了没有，电脑睡了醒来接着问，到**邀请里写的**过期时刻为止，不听中枢现报的。同一条命令再执行一次，接着等、显示同一个核对码。一台电脑同时只等一份：拿另一份邀请来的，那一页写明会丢掉正在等的哪一份，**人点了「加入」才顶替**，在那之前原来那份不动。文件没了才重新申请，核对码会变：页上写明变了，请重新告诉主人，旧的划掉。
   - 中枢一侧，每份邀请最多等着 3 份申请，其中同一个来源地址只占一份；所有带邀请的合起来最多 32 份（都是初值，护栏）。不占「设备加入」的名额，平常的加入也不占它的。满了回 429，写明请找主人；中枢告诉管理员的设备有人在挤（`admission.crowded`，每份邀请一次）。同一台设备再来，以新的为准。
 - **放行**：`batolin invite admit [<名字>]`，或者 `batolin confirm`、`batolin ui` 的收件箱；只有操作者能用。管理员的设备收到 `admission.asked` 通知。
   - 认领一份申请（`join.claim`）建一份提案 `user.admit`：`{join, invite, name, line, prefix, open, rules_version}`，中枢加上设备名、设备指纹、核对码、来源地址、邀请是哪台设备上的谁要的。认领时可以带 `name`、`open`，就是主人在这里改名字、改放开。同一份申请能再认领：以前那份提案落成 `superseded`，建一份新的。
@@ -3137,10 +3138,10 @@ sequenceDiagram
 | `confirm_key.reset` | `reset_key`、`confirm_jwk` | `{}`：交重设码，给调用方这台设备登记新的确认公钥（上面「忘了口令」）。`reset_key` 是码里 128 位随机的 base64url，`confirm_jwk` 是新确认公钥（JWK）。中枢先看这台设备此刻的确认公钥是不是就是交来的这一把，是就回 `{}`，什么都不变，也不再通知，不论码过没过期：那是答复丢了又来一次。不是这个账号的码回 `bad_credential`，`message` 说还能试几次；用过、过期、已作废的回 `not_allowed`，用过的说明是在哪台设备上；这把公钥登记过、已经不在用了的回 `taken`，码不算用掉；公钥不合格或者和设备公钥相同的回 `bad_request`；移交中回 `hub_moving` |
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。带邀请来的只给管理员看，另带 `admission`：`{id, name, line}` 和 `check_code`。`index` 是中枢给的序号，在这条请求过期之前不变 |
 | `join.reject` | `index` | —：清掉这条请求（带邀请来的只有管理员能清），新设备那边轮询得到 `access_denied`。这条请求已经被认领时，对应的 `device.approve` 提案在同一个事务里以 `cancelled`（`reason` 为 `join_rejected`）作废 |
-| `admission.create` | `name`、`line`；可选 `prefix`、`open`、`by_session`（布尔） | `{id, expires, name, line, prefix, open, fingerprint, from}`：记一份邀请，不走提案。只给管理员自己的、参加了这条 line 的设备，而且他是这条 line 的所有者，否则 `not_allowed`；名字不是新的回 `name_taken`；满了回 `limit_reached`；移交中回 `hub_moving` |
+| `admission.create` | `name`、`line`；可选 `prefix`、`open`、`by_session`（布尔；由本机进程按调用方填，命令行带来的不算） | `{id, expires, name, line, prefix, open, fingerprint, from}`：记一份邀请，不走提案。只给管理员自己的、参加了这条 line 的设备，而且他是这条 line 的所有者，否则 `not_allowed`；名字不是新的回 `name_taken`；满了回 `limit_reached`；移交中回 `hub_moving` |
 | `admission.list`、`admission.cancel` | —；`id` | 还有效的邀请 `[{id, name, line, created, expires, by_session, device_name, asking}]`，`asking` 是等着的申请有几份；作废一份，等着的申请一起作废。只给管理员 |
 | `confirm_key.first` | `confirm_jwk` | `{}`：登记这个账号的第一把确认公钥（5.11「一段话加入」） |
-| `line.leave` | `line` | `{}`：协作者离开一条 line，不走提案、不要确认；做的和本人确认的 `collaborator.remove` 完全一样，收尾和通知也一样。调用方是所有者的回 `not_allowed`，不是协作者的回 `not_found`；移交中回 `hub_moving`（决定记录 0063 第 11 条） |
+| `line.leave` | `line` | `{}`：协作者离开一条 line，不走提案、不要确认；做的和本人确认的 `collaborator.remove` 完全一样，收尾和通知也一样。调用方是所有者的回 `not_allowed`，不是协作者的回 `not_found`；移交中回 `hub_moving`（决定记录 0063 第 11 条）。会话经本机进程也发不过去，由本机进程拒绝，同 `device.lines.leave`，不只靠命令行 |
 | `join.claim` | `user_code` 或 `index`，二选一 | `{proposal_id}`：按用户码，或者按 `join.list` 的序号（只能是此刻在等、还没被认领的一条），找到待批的请求，建一份 `device.approve` 提案，参数里带设备名、设备指纹、确认公钥指纹、核对码，归调用方这台设备的账号（`rejoin` 的请求另要那条记录本来就归这个账号，或者调用方是管理员，5.11「移交中枢」；中枢在提案内容里写上 `on_behalf`：认领人不是设备所属的账号时为 `true`，确认页据此显示「替 `lan:<名字>` 批准」）。带邀请来的只有管理员能按 `index` 认领，建的是 `user.admit`，可以带 `name`、`open`，能重复认领（5.11「一段话加入」）。其余的一条请求只能被认领一次：已经被认领的回 `not_found`，按用户码认领时同输错一样计数；那份提案被拒、过期时，这条请求一并作废，新设备要重新加入。输错用户码按（账号，设备）计数，5 次（初值）锁 15 分钟，护栏；按序号认领不计数（序号不是秘密，没什么可猜），找不到同样回 `not_found`。两个都给或者都不给回 `bad_request` |
 | `proposal.list` | — | 调用方这台设备的账号此刻能确认或能拒绝的、`pending` 的提案：`[{proposal_id, kind, created, expires_at, may_confirm}]`。`may_confirm` 是布尔值，调用方此刻能不能确认它；能拒绝而不能确认的（例如管理员做完 `hub.handover` 的第一次确认之后，只能撤回）为 `false`；`hub.handover` 的第二次确认只在目标设备本身上为 `true`，`created`、`expires_at` 都是 Unix 毫秒的整数，同控制通道里别的时间（`server_time` 等）；签过名的提案内容里的时间照旧是 Unix 秒，`created` 由它乘 1000 得来 |
 | `proposal.show` | `proposal_id` | 提案对象：5.10「确认页」上显示的各项，以及提案内容本身（`content`）。调用方的账号不是能确认它的，也不是交它的那台设备，回 `not_found`；例外是 `hub.handover` 的目标设备，不论这份提案处在什么状态都看得到它（下面「放弃接手」据此判断旧中枢是否已经解冻）。设备自己按 RFC 8785（JCS）算 `content` 的 SHA-256，用它去签，不用中枢给的哈希：显示的和签名的是同一份东西，被攻破的中枢换不掉 |
