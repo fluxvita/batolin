@@ -216,7 +216,8 @@ export const en = {
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device went back from it, and does not follow it by itself. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
   seated:
     'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. To stop that, tell it: run batolin leave',
-  tell_it: "Go back to that session and tell it that you are in",
+  seated_not_woken:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. Go back to it and tell it that you are in: it goes on only then. To stop that, tell it: run batolin leave',
   not_seated_never:
     'You are on "{line}". The session {session} now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{seat}',
   not_seated:
@@ -513,7 +514,10 @@ export const zh: Chinese<typeof en> = {
     "d9ac8a61",
     "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。不想让它收，就跟它说：执行 batolin leave",
   ],
-  tell_it: ["9e60e3f3", "回到那个会话说一声「放行了」"],
+  seated_not_woken: [
+    "60765659",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave",
+  ],
   not_seated_never: [
     "b195543e",
     "你已经进了「{line}」。会话 {session} 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{seat}",

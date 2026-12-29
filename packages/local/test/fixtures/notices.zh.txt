@@ -22,7 +22,7 @@ batolin: !! 2026-12-26 10:00: 通知 newer.kind
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
 
 batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。不想让它收，就跟它说：执行 batolin leave
-batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。不想让它收，就跟它说：执行 batolin leave。回到那个会话说一声「放行了」
+batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave
 batolin: !! 2026-12-26 10:00: 你已经进了「ops」。会话 “work” 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join ops:bob-desk
 batolin: !! 2026-12-26 10:00: 你已经进了「ops」，但会话 “work” 还没有接着做。回到那里说一声「放行了」
 batolin: !! 中枢的通知：
