@@ -16608,6 +16608,38 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(shellHtml.includes('id="board-threads-resizer"'), true);
       assert.equal(shellHtml.includes('id="board-threads-expand"'), true);
       assert.equal(shellHtml.includes("Back to board"), true);
+
+      // Issue #1119: narrow threads drawer status pills wrap cleanly with intrinsic width (never `flex: 1 1 0` + `nowrap`)
+      // and empty `renderThread` wraps `New thread`, `h2`, and `hint` inside `.thread-head` column instead of horizontal siblings
+      const appCss = Buffer.from(uiAssets().get("app.css")?.body ?? "").toString("utf8");
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-status-pills\s*\{[^}]*flex-wrap:\s*wrap;/,
+        "threads drawer status pills must allow wrapping at narrow widths",
+      );
+      assert.match(
+        appCss,
+        /\.btd-list-pane\s+\.tasks-st-pill\s*\{[^}]*flex:\s*0\s+0\s+auto;/,
+        "threads drawer status pills must keep intrinsic label+count width without shrinking onto neighbors",
+      );
+
+      renderThread(
+        { head: dom.el("thread-head") as never, body: dom.el("thread-body") as never, rail: null },
+        {
+          threads: new Map(),
+          line: "solo-desk",
+          states: new Map(),
+          rules: { star: { hub: "lead" } },
+          selected: null,
+        } as never,
+      );
+      assert.equal(
+        dom.el("thread-head").children.length,
+        1,
+        "empty thread state must mount a single .thread-head column container inside .thread-headwrap",
+      );
+      assert.equal(dom.el("thread-head").children[0]?.className, "thread-head");
+      assert.equal(dom.el("thread-head").children[0]?.children[0]?.textContent, "New thread");
     } finally {
       dom.restore();
     }
