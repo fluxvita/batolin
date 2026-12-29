@@ -118,8 +118,20 @@ describe("the page of an invitation", () => {
     const desk = (d: Ask["desk"], carries = false) =>
       joinPageOf({ ...ask({ state: "admitted", ...(d && { desk: d }) }), carries }, "en").first;
     assert.match(desk({ how: "not" })[0] as string, /Go back to that session/);
-    assert.match(desk({ how: "skips" }).join("|"), /^You are in, but [^|]*mick-desk$/);
+    assert.match(desk({ how: "skips" }).join("|"), /^That session now runs [^|]*mick-desk$/);
     const seated = { how: "seated", seat: "mick-desk", session: 'x"', wakes: true } as const;
+    // Something left to do does not look like done.
+    for (const [d, carries, more] of [
+      [{ how: "not" }, false, true],
+      [{ how: "skips" }, false, true],
+      [{ ...seated, wakes: false }, false, true],
+      [seated, true, false],
+      [undefined, false, false],
+    ] as const) {
+      const p = joinPageOf({ ...ask({ state: "admitted", ...(d && { desk: d }) }), carries }, "en");
+      assert.deepEqual([p.oneMore, p.calm], [more, !more]);
+      assert.equal(p.title, more ? "You are in, with one thing left to do" : "You are in");
+    }
     const woken = desk(seated, true);
     assert.match(woken[0] as string, /gets the messages on "apps" for you, as the seat mick-desk/);
     assert.match(woken[1] as string, /nothing else for you to do/);
@@ -175,7 +187,7 @@ describe("the page of an invitation", () => {
   it("each end has its words", () => {
     const seen = new Set<string>();
     for (const o of [
-      { state: "admitted", desk: { how: "not" } },
+      { state: "admitted", seat: false },
       { state: "expired" },
       { state: "refused", reason: "not_them" },
       { state: "refused", reason: "invite_cancelled" },
@@ -190,7 +202,7 @@ describe("the page of an invitation", () => {
       assert.equal(p.first.length, 1);
       assert.equal(p.title, o.state === "admitted" ? "你进来了" : "没有加入 lin 的中枢");
       assert.equal(p.calm, o.state === "admitted");
-      assert.deepEqual([p.buttons, p.live], [[], o.state === "admitted"]);
+      assert.deepEqual([p.buttons, p.live], [[], false]);
       assert.equal(p.steps.length, o.state === "admitted" ? 4 : 0);
       seen.add(p.first[0] as string);
     }

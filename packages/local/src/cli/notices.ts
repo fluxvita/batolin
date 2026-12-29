@@ -226,10 +226,11 @@ export function noticeText(
     });
   }
   if (action === "join_not_seated") {
-    const [line, seat] = [plain(n["line"]), plain(n["seat"])];
+    const say = sharedWords(language);
+    const its = { line: plain(n["line"]), session: inCurly(plain(n["session"]) || "?") };
     return n["why"] === "never"
-      ? sharedWords(language)("not_seated_never", { line, prefix: seat.replace(/desk$/, "") })
-      : sharedWords(language)("not_seated", { line, session: inCurly(plain(n["session"]) || "?") });
+      ? say("not_seated_never", { ...its, seat: plain(n["seat"]) })
+      : say("not_seated", its);
   }
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");

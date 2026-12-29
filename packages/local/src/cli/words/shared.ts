@@ -217,7 +217,7 @@ export const en = {
   seated:
     'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. To stop that, tell it: run batolin leave',
   not_seated_never:
-    "You are in, but that session now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{prefix}desk",
+    'You are on "{line}". The session {session} now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{seat}',
   not_seated:
     'You are on "{line}", but the session {session} has not gone on yet. Go back to it and tell it that you are in',
   hub_followed:
@@ -513,8 +513,8 @@ export const zh: Chinese<typeof en> = {
     "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。不想让它收，就跟它说：执行 batolin leave",
   ],
   not_seated_never: [
-    "420dbe93",
-    "你进来了，但那个会话现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
+    "b195543e",
+    "你已经进了「{line}」。会话 {session} 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{seat}",
   ],
   not_seated: [
     "234c0a6a",
