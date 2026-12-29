@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, localsUp, ownCheckCode, PASSPHRASE } from "./steps.ts";
 
 // A second person on a LAN hub (5.11, decision 0053), each part a process of its own (devices.ts):
 // the administrator adds an account and gives its pairing code, the person's computer joins with it.
@@ -41,7 +41,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     });
     assert.ok(!joined.stdout.includes(code), "not echoed");
     assert.match(joined.stdout, /This computer is lan:alice's.*It is the account's only device/s);
-    const shown = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined.stdout)?.[1] ?? "none";
+    const shown = ownCheckCode(joined.stdout);
     await connected(all, laptop);
     const own = await laptop.json<{ name: string; check_code: string }[]>(["device", "list"]);
     assert.deepEqual(

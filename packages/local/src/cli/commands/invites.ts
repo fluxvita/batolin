@@ -5,10 +5,15 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, type Client, RequestError } from "../../client.ts";
-import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.ts";
+import {
+  receivedInvites,
+  type WaitingInvite,
+  type WaitingOpening,
+} from "../../cloud/waiting-invites.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
+import { prefixOf } from "../colleague-text.ts";
 import { comingAlong, withoutPrefix } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
@@ -158,7 +163,7 @@ export async function invitationAsked(
   if (names === null) {
     throw new UsageError(say("open_form"));
   }
-  const prefix = values["prefix"] ?? `${name.replaceAll(".", "-")}-`;
+  const prefix = values["prefix"] ?? prefixOf(name);
   if (!isName(prefix)) {
     throw new UsageError(say("prefix_form"));
   }
@@ -273,7 +278,7 @@ export async function listed(d: LanDevice, language: Language): Promise<Listed> 
     Record<keyof Listed, unknown>
   >;
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
-  return { sent: list(r.sent), received: list(r.received), opening: list(r.opening) };
+  return { sent: list(r.sent), received: receivedInvites(r.received), opening: list(r.opening) };
 }
 
 export const inviteLs: Command = {
@@ -379,6 +384,12 @@ const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<strin
   };
 };
 
+/** Who invited whoever just joined, and the lines of theirs this computer takes part in now. */
+export interface Asked {
+  inviters: string[];
+  joined: { line: string; prefix: string }[];
+}
+
 /**
  * The invitations of whoever has just joined with a pairing code (5.11 "一次做完"): each shown as the
  * hub has it and asked about by itself, none accepted unless they say so; confirmed with the
@@ -389,25 +400,27 @@ export async function askAboutInvites(
   ctx: CommandContext,
   passphrase: string,
   o: { terminal: boolean; language: Language },
-): Promise<void> {
+): Promise<Asked> {
   const { language } = o;
   const say = invitedWords(language);
+  const asked: Asked = { inviters: [], joined: [] };
   const broken = await lineBreaks(ctx, "stderr");
   const write = (text: string) => ctx.stderr.write(`${broken(text)}\n`);
   let d: LanDevice;
   let received: WaitingInvite[];
   try {
     d = await lanDevice(ctx, "batolin device join", language);
-    received = (await listed(d, language)).received.filter((i) => isName(i.line));
+    received = (await listed(d, language)).received;
   } catch {
     write(say("not_read"));
-    return;
+    return asked;
   }
-  if (received.length === 0) return;
+  if (received.length === 0) return asked;
+  asked.inviters = [...new Set(received.map((i) => i.inviter))];
   const of = (i: WaitingInvite) => ({ line: i.line, time: personTime(i.expires / 1000) });
   if (!o.terminal) {
     for (const i of received) write(say("nobody_to_ask", { ...of(i), who: visible(i.inviter) }));
-    return;
+    return asked;
   }
   write(received.length === 1 ? say("one") : say("several", { count: String(received.length) }));
   for (const [n, i] of received.entries()) {
@@ -421,7 +434,9 @@ export async function askAboutInvites(
       const answer = await decideWith(d, id, content, kind, passphrase, language);
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
-        write(joins ? takesPart(i.line, i.prefix, language) : await doesNot(ctx, i, language));
+        // What is left to be done is said at the end, once (checkCodeLines).
+        if (joins) asked.joined.push({ line: i.line, prefix: i.prefix });
+        write(joins ? say("joined", { line: i.line }) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
         throw new Error(
@@ -432,7 +447,7 @@ export async function askAboutInvites(
     } catch (err) {
       if (err instanceof AbortedError || ctx.signal.aborted) {
         for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
-        return;
+        return asked;
       }
       // Accepted already, here or on another computer: it says what there is to do.
       const { reason } = err instanceof RequestError ? err.details : { reason: null };
@@ -443,6 +458,7 @@ export async function askAboutInvites(
       write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
     }
   }
+  return asked;
 }
 
 const takesPart = (line: string, prefix: string, language: Language) => {

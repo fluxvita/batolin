@@ -9,6 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { styleText } from "node:util";
 import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
 import {
@@ -50,13 +51,13 @@ import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
-import { waiting } from "../waiting.ts";
-import { emitsBroken, note } from "../window-lines.ts";
+import { personLooks, waiting } from "../waiting.ts";
+import { emitsBroken, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
 import { whoseLines } from "./device-lines.ts";
-import { askAboutInvites } from "./invites.ts";
+import { type Asked, askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -520,18 +521,48 @@ async function joinLanCommand(
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own, w.out)),
       ].join("\n"),
   );
-  // This computer's own lines that were chosen for it on another (5.0): asked about here.
-  await askAboutOwnLines(ctx, {
-    terminal: tty && !ctx.json,
-    language,
-    whose: (client) => whoseLines(ctx, client, language),
-    ...(passphrase !== null ? {} : { sure: () => isTheirs(ctx, language) }),
-  });
-  if (pair !== null && passphrase !== null) {
-    const terminal = tty && values["passphrase-file"] === undefined;
-    await askAboutInvites(ctx, passphrase, { terminal, language });
+  let asked: Asked = { inviters: [], joined: [] };
+  try {
+    // This computer's own lines that were chosen for it on another (5.0): asked about here.
+    await askAboutOwnLines(ctx, {
+      terminal: tty && !ctx.json,
+      language,
+      whose: (client) => whoseLines(ctx, client, language),
+      ...(passphrase !== null ? {} : { sure: () => isTheirs(ctx, language) }),
+    });
+    if (pair !== null && passphrase !== null) {
+      const terminal = tty && values["passphrase-file"] === undefined;
+      asked = await askAboutInvites(ctx, passphrase, { terminal, language });
+    }
+  } finally {
+    // Last, where it is seen, whatever became of the questions: nothing else tells whose computer
+    // this is. --json has it already.
+    if (checked !== null && !ctx.json) {
+      const broken = await lineBreaks(ctx, "stdout");
+      const lines = checkCodeLines(checked, asked, w.out, await personLooks(ctx));
+      ctx.stdout.write(`\n${broken(lines.join("\n"))}\n`);
+    }
   }
   return EXIT.ok;
+}
+
+/** The check code of the computer that just joined, whom to read it to, and what is next. */
+export function checkCodeLines(
+  code: string,
+  { inviters, joined }: Asked,
+  language: Language,
+  drawn = false,
+): string[] {
+  const say = joinWords(language);
+  const shown = visible(code);
+  const who = inviters.map((i) => visible(i.replace(/^lan:/, "")));
+  return [
+    say("check_code", {
+      code: drawn ? styleText("bold", shown, { validateStream: false }) : shown,
+    }),
+    who.length === 0 ? say("read_to_admin") : say("read_to", { owner: inARow(who, language) }),
+    ...joined.map((l) => say("next", { line: l.line, prefix: visible(l.prefix) })),
+  ];
 }
 
 /**
@@ -571,7 +602,7 @@ async function ownDevices(ctx: CommandContext, language: Language): Promise<OwnD
   return Array.isArray(listed) ? (listed as OwnDevice[]) : [];
 }
 
-/** Whose account it is now, what to answer the administrator, and any device not one's own. */
+/** Whose account it is now, and any device not one's own. */
 export function pairedLines(
   account: string,
   code: string,
@@ -582,7 +613,7 @@ export function pairedLines(
   const others = devices.filter((d) => d.check_code !== code);
   const names = others.map((d) => quoted(d.name));
   return [
-    say("paired", { account: visible(account), code: visible(code) }),
+    say("paired", { account: visible(account) }),
     others.length === 0
       ? say("paired_only")
       : say("paired_others", { devices: inARow(names, language) }),
