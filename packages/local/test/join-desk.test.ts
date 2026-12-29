@@ -47,6 +47,7 @@ function rig(o: Partial<JoinDeskOptions> = {}, given: Partial<Ask> = {}) {
         return true;
       },
       tellPerson: (n) => did.push(["person", n]),
+      nameOf: async () => "work",
       log: () => {},
       now: () => now,
       timers: {
@@ -75,6 +76,11 @@ function rig(o: Partial<JoinDeskOptions> = {}, given: Partial<Ask> = {}) {
     },
   };
 }
+
+const notSeated = (why: string) => [
+  "person",
+  { line: "apps", seat: "mick-desk", session: "work", why },
+];
 
 describe("the seat of the session that was chosen", () => {
   // Fails if another session or seat than the one agreed to is taken, the person is not told, or it
@@ -135,13 +141,13 @@ describe("the seat of the session that was chosen", () => {
     assert.deepEqual((r.did[0] as string[]).slice(1, 3), ["infra", "m-desk"]);
   });
 
-  // Fails if a session that asks no more is seated though the person was not told so; or is not
-  // though they were.
+  // Fails if a session that asks no more is seated though the person was not told so, or is not
+  // though they were; or they are not told that it was not.
   it("runs commands without asking by now", async () => {
     const r = rig({ skips: () => true });
     r.desk.look();
     await r.pass(0);
-    assert.deepEqual([r.did, r.ask().desk], [[], { how: "skips" }]);
+    assert.deepEqual([r.did, r.ask().desk], [[notSeated("never")], { how: "skips" }]);
     const known = rig({ skips: () => true }, { sure: true });
     known.desk.look();
     await known.pass(0);
@@ -162,7 +168,7 @@ describe("the seat of the session that was chosen", () => {
     await never.pass(DESK_WAIT_MS - 1);
     assert.equal(never.ask().desk, undefined);
     await never.pass(DESK_AGAIN_MS);
-    assert.deepEqual([never.did, never.ask().desk], [[], { how: "not" }]);
+    assert.deepEqual([never.did, never.ask().desk], [[notSeated("other")], { how: "not" }]);
   });
 
   // Fails if a refusal that stands is tried again, one that may pass is not, or the session is told
@@ -178,7 +184,11 @@ describe("the seat of the session that was chosen", () => {
       });
       r.desk.look();
       await r.pass(DESK_WAIT_MS);
-      assert.deepEqual([tries, r.did, r.ask().desk], [1, [], { how: "not" }], code);
+      assert.deepEqual(
+        [tries, r.did, r.ask().desk],
+        [1, [notSeated("other")], { how: "not" }],
+        code,
+      );
     }
     let tries = 0;
     const r = rig({

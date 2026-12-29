@@ -225,6 +225,12 @@ export function noticeText(
       seat: plain(n["seat"]),
     });
   }
+  if (action === "join_not_seated") {
+    const [line, seat] = [plain(n["line"]), plain(n["seat"])];
+    return n["why"] === "never"
+      ? sharedWords(language)("not_seated_never", { line, prefix: seat.replace(/desk$/, "") })
+      : sharedWords(language)("not_seated", { line, session: inCurly(plain(n["session"]) || "?") });
+  }
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
   // The device it was confirmed on (a LAN hub's notices' by), when there was one.
@@ -266,7 +272,7 @@ export function noticesText(
     `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
   // Of this device itself, none of the hub's.
   const followed = (n: Record<string, unknown>) =>
-    n["action"] === "hub.followed" || n["action"] === "join_seated";
+    /^(?:hub\.followed|join_(?:not_)?seated)$/.test(plain(n["action"]));
   const own = notices.filter(followed).map(line).join("");
   const theirs = notices.filter((n) => !followed(n));
   if (theirs.length === 0) return own;

@@ -242,11 +242,11 @@ describe("notice.dismiss", () => {
   it("this computer's own: beside the hub's, and not counted with them", async (t) => {
     const r = await rig(t);
     const seated = { line: "ops", seat: "bob-desk", session: "work" };
-    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", seated });
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", at: 1, seated });
     assert.equal(r.cloudNotices.contiguous(DEVICE), null);
     r.cloudNotices.keep(DEVICE, n(1, "passkey.removed"));
     r.cloudNotices.renumbered(DEVICE, "1".repeat(22));
-    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", seated });
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", at: 1, seated });
     r.cloudNotices.keep(DEVICE, n(1, "passkey.added"));
     assert.equal(r.cloudNotices.contiguous(DEVICE), 1);
     const { notices } = await r.page();
