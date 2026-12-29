@@ -22,6 +22,7 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { cutBytes } from "../cut-bytes.ts";
 import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, partOf, shortIds } from "./format.ts";
@@ -85,6 +86,39 @@ export interface QueriesOptions {
 
 type Sight = "full" | "envelope" | "foreign" | "none";
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
+
+/** An entry of queue.list; `cut`: its message is not whole here (msg.get has it). */
+interface Listed {
+  message: Partial<StoredMessage>;
+  cut?: true;
+  [field: string]: unknown;
+}
+
+/** What a body listed may have at most, tried one after another, in bytes. */
+const CUT_TO = [16 * 1024, 4 * 1024, 1024, 256, 0] as const;
+
+/**
+ * The entries in one reply (#1152): as they are where they fit, or the messages longer than some
+ * length with only the beginning of their bodies, and without what they refer to and carry. None is
+ * left out: a person looks here for what waits, and takes it out from here.
+ */
+function withinBudget(all: Listed[], budget: number): Listed[] {
+  const size = (l: readonly Listed[]) => Buffer.byteLength(JSON.stringify(l));
+  if (size(all) <= budget) return all;
+  for (const most of CUT_TO) {
+    const cut = all.map((e): Listed => {
+      if (Buffer.byteLength(JSON.stringify(e.message)) <= most) return e;
+      const { refs: _refs, parts: _parts, body, ...rest } = e.message;
+      const start = body === undefined ? {} : { body: cutBytes(body, most) };
+      return { ...e, message: { ...rest, ...start }, cut: true };
+    });
+    if (size(cut) <= budget) return cut;
+  }
+  throw new ProtocolError(
+    "limit_reached",
+    `the seat has ${all.length} messages not finished: too many to be listed in one reply`,
+  );
+}
 
 export class Queries {
   private readonly o: QueriesOptions;
@@ -303,7 +337,7 @@ export class Queries {
       known.set(sender, held);
       return held;
     };
-    return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
+    const all = store.messaging.queueOf(line, seat, stages).flatMap((d): Listed[] => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
       // Finished ones are not listed (4.14): handed to a host that cannot confirm
@@ -322,6 +356,7 @@ export class Queries {
       const { limit, max, resets_at } = held;
       return [{ message: shown, stage, mode, limited_by: limit, max, resets_at }];
     });
+    return withinBudget(all, this.pageBudget());
   }
 
   // ---- log.query and log.follow ----

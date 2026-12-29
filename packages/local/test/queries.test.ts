@@ -350,6 +350,55 @@ describe("msg.recent (4.12, 4.15)", () => {
   });
 });
 
+// Fails if a queue of more than a reply holds ends the connection, or leaves a message out; if one
+// shortened does not say so, or is not whole by msg.get; or if one that fits is shortened.
+it("more than 4 MiB of it: each one listed, the long ones shortened (#1152)", async (t) => {
+  const w = await world(t);
+  const dev = await w.seat("dev", { push: [], take: [], confirms: false });
+  const orch = await w.seat("orch");
+  const pub = async (body: string) =>
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body }))["id"] as string;
+  const long = `first line\n${"é".repeat(120 * 1024)}`;
+  const ids = [await pub("a short one")];
+  type Entry = { message: { id: string; body: string; refs?: unknown }; cut?: true };
+  const list = async () => {
+    const r = await dev.request("queue.list", { seat: "dev" });
+    assert.equal(r["ok"], true, JSON.stringify(r["error"]));
+    return r["result"] as Entry[];
+  };
+  for (let i = 0; i < 3; i++) ids.push(await pub(long));
+  assert.ok((await list()).every((e) => e.cut === undefined && e.message.refs !== undefined));
+  assert.equal((await list())[1]?.message.body, long);
+  for (let i = 0; i < 20; i++) ids.push(await pub(long));
+  const all = await list();
+  assert.deepEqual(
+    all.map((e) => e.message.id),
+    ids,
+  );
+  assert.deepEqual([all[0]?.message.body, all[0]?.cut], ["a short one", undefined]);
+  for (const e of all.slice(1)) {
+    assert.equal(e.cut, true);
+    assert.ok(e.message.body.startsWith("first line\n") && long.startsWith(e.message.body));
+  }
+  const whole = ok(await dev.request("msg.get", { message_id: ids[5], mark_read: false }));
+  assert.equal(whole["body"], long);
+});
+
+// Fails if many of middling length, none of which is long, are still too much for one reply.
+it("many of them: shortened further, until they fit", async (t) => {
+  const w = await world(t, { version: 1 }, { frameBytes: FRAME_MARGIN + 40_000 });
+  const dev = await w.seat("dev", { push: [], take: [], confirms: false });
+  const orch = await w.seat("orch");
+  for (let i = 0; i < 40; i++) {
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x".repeat(2000) }));
+  }
+  const r = await dev.request("queue.list", { seat: "dev" });
+  const all = r["result"] as unknown as { message: { body: string }; cut?: true }[];
+  assert.equal(all.length, 40);
+  assert.ok(all.every((e) => e.cut === true && e.message.body.length < 2000));
+  assert.ok(Buffer.byteLength(JSON.stringify(all)) <= 40_000);
+});
+
 describe("queue.list (4.13, 4.14)", () => {
   // Fails if a stage value is wrong: hold derived from the mode computed now, handed listed
   // only where the host confirms, confirmed and finished deliveries left out.
