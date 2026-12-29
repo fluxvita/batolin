@@ -24,6 +24,8 @@ export const en = {
   share_yourself: "{line} is on this computer only. Share it first: batolin line share {line}",
   listens_here:
     "The hub listens on this computer only, and no other can connect to it. To change it: batolin hub stop, then batolin hub start --listen <address>",
+  not_near:
+    "Your hub's address is not one of a local network, so a text like this cannot lead to it. With a pairing code: {command}",
   old_hub:
     "This hub is of an earlier version, and has no invitations of this kind. With a pairing code: {command}",
   listed_title: "Texts you gave to colleagues, not used yet:",
@@ -88,6 +90,7 @@ export const zh: Chinese<typeof en> = {
     "5fce6846",
     "中枢现在只有这台电脑自己连得上。要改：batolin hub stop，再执行 batolin hub start --listen <地址>",
   ],
+  not_near: ["cba52dad", "你的中枢的地址不在局域网里，这种一段话带不过去。改用配对码：{command}"],
   old_hub: ["5bbc8d22", "这个中枢的版本旧，没有这种邀请。改用配对码：{command}"],
   listed_title: ["9b4cfa23", "发给同事、还没有用掉的邀请："],
   listed: ["5d6b6f56", "{name}，参加 {line}，{time} 前有效"],

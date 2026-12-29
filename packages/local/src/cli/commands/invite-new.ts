@@ -166,6 +166,7 @@ async function ask(
     const command = `batolin hub user add ${name} --line ${line ?? "<line>"}`;
     if (fromOldHub(err)) throw refusal(err.code, say("old_hub", { command }));
     if (reason === "loopback") throw refusal(err.code, say("listens_here"));
+    if (why === "address") throw refusal(err.code, say("not_near", { command }));
     if (err.code === "name_taken") {
       if (why === "has_account") {
         throw refusal(err.code, say("has_account", { name, line: line ?? "<line>" }));

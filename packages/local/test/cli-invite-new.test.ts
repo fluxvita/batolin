@@ -128,7 +128,7 @@ it("a line not on the hub: a yes first, then shared, then asked for", async () =
 it("no seat called -desk: which one, asked", async () => {
   const refuse = (p: Record<string, unknown>) =>
     p["open"] === undefined
-      ? new RequestError({ code: "not_found", message: "none", why: "no_desk" })
+      ? new RequestError({ code: "bad_request", message: "none", why: "no_desk" })
       : null;
   let offered: string[] = [];
   const r = await run({
@@ -149,6 +149,7 @@ it("refused: why, and what to do", async () => {
     [{ code: "name_taken" }, /choose another name/],
     [{ code: "name_taken", why: "has_account" }, /batolin invite create apps --to mick/],
     [{ code: "not_allowed", reason: "loopback" }, /hub start --listen/],
+    [{ code: "not_allowed", why: "address" }, /not one of a local network/],
     [{ code: "unknown_op" }, /batolin hub user add mick --line apps/],
   ] as const) {
     const refuse = () => new RequestError({ message: "x", ...error });
