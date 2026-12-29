@@ -22537,6 +22537,22 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
       assert.ok(html.includes('id="blueprint-tide"'));
       assert.ok(html.includes('id="bt-edge-rough"'));
+
+      // 4. Read-only rule-change guidance includes `batolin rules push <line>` for shared lines
+      //    and keeps `batolin rules check` argument-free
+      const { formatRuleChangeGuidance } = await import("../src/ui/page/app.js");
+      assert.equal(
+        formatRuleChangeGuidance("solo-desk", "unknown", false),
+        "Rules are read-only here. Edit the rules file for solo-desk, then run: batolin rules check.",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "owner", true),
+        "Rules are read-only here. Edit the rules file for team-line, then run: batolin rules check (and batolin rules push team-line to share it).",
+      );
+      assert.equal(
+        formatRuleChangeGuidance("team-line", "collaborator", true),
+        "Only the line owner can change rules on team-line.",
+      );
     });
   });
 });

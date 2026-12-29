@@ -644,6 +644,24 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 }
 
 /**
+ * Formats read-only guidance when clicking a rule edge or seat badge in the blueprint view.
+ * `batolin rules check` takes no line argument; `batolin rules push <line>` requires the line name.
+ * @param {string} line
+ * @param {string} role
+ * @param {boolean} isShared
+ * @returns {string}
+ */
+export function formatRuleChangeGuidance(line, role, isShared) {
+  const safeLine = visible(line);
+  if (role === "collaborator") {
+    return `Only the line owner can change rules on ${safeLine}.`;
+  }
+  return isShared
+    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
+    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
+}
+
+/**
  * Filters and ranks cross-line seats, threads, and lines for `#cmd-palette` (⌘K).
  * When `query` is empty, lists every seat on `activeLine` without truncation (seats needing
  * attention first), followed by urgent seats from other lines (noting `"and N more"` when capped),
@@ -3351,10 +3369,6 @@ function startBrowserApp() {
     const line = page.line;
     if (line === null) return;
     const role = page.lineRoles.get(line) ?? "unknown";
-    if (role === "collaborator") {
-      showReceipt(`Only the line owner can change rules on ${line}.`);
-      return;
-    }
     const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
     const hasNonLocalSeat = [...page.status.objects.values()].some(
       (o) =>
@@ -3363,11 +3377,7 @@ function startBrowserApp() {
         !(typeof o["user"] === "string" && o["user"] === page.me),
     );
     const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
-    showReceipt(
-      isShared
-        ? `Rules are read-only here. Edit the rules file for ${line}, then run: batolin rules check (and batolin rules push to share it).`
-        : `Rules are read-only here. Edit the rules file for ${line}, then run: batolin rules check.`,
-    );
+    showReceipt(formatRuleChangeGuidance(line, role, isShared));
   }
 
   /** @param {"flow" | "perm"} lens */

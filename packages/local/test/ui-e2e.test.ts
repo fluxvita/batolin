@@ -1403,6 +1403,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      // Shared line blueprint hint must include `batolin rules push team-line`
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor(
+        'document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules push team-line")',
+      );
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor('document.documentElement.dataset.canvasLens === "flow"');
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
