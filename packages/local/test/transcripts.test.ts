@@ -246,6 +246,40 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     );
   });
 
+  // Fails if an instance known only by its session marker (hostEnv null, not served by the
+  // adapter) asks the adapter for its record instead of returning not_available, or fails to
+  // follow once handed over to the adapter.
+  it("not served by the adapter: not_available without asking; followed once handed over", async (t) => {
+    const s = await serve(t);
+    const a = await s.adapter();
+    const inst = s.store.identities.newInstance(
+      "default",
+      "marker",
+      "session",
+      { push: [], take: [], confirms: false },
+      { host: "claude-code", sessionId: "s-unserved", hostPid: null, hostStart: null },
+    );
+    assert.equal(inst.hostEnv, null);
+    const op = await s.open();
+    const refused = await op.request("seat.transcript.follow", { seat: "marker" });
+    assert.equal(code(refused), "not_available");
+    assert.match(String((refused["error"] as { message?: string })?.message), /not served by/);
+    assert.equal(await a.event("transcript.open", 50), null, "adapter is not asked");
+
+    // Once handed to the adapter (`hostEnv` recorded), following opens `transcript.open` normally.
+    s.store.identities.handToAdapter(inst.seq, {
+      host: "claude-code",
+      sessionId: "s-unserved",
+      hostPid: STAND_IN_PID,
+      hostStart: null,
+      defaults: { push: ["now"], confirms: false },
+    });
+    s.store.identities.setHost(inst.seq, { hostEnv: { [ACCOUNT]: "/acct" } });
+    const f = await follow(op, { seat: "marker", tail: 5 });
+    assert.equal(f.reply["ok"], true);
+    assert.equal((await a.event("transcript.open"))?.["session_id"], "s-unserved");
+  });
+
   // Fails if the adapter's end (the record gone or unreadable), its going away, or the seat's
   // instance ending does not end the operator's stream with that reason.
   it("ended: by the adapter, its going, the instance ending", async (t) => {

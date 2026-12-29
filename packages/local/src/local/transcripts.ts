@@ -119,6 +119,12 @@ export class Transcripts {
         `${seat}'s instance has no session id known: its record cannot be found`,
       );
     }
+    if (instance.hostEnv === null) {
+      throw new ProtocolError(
+        "not_available",
+        `${seat}'s session is not served by the ${host} adapter: its record cannot be read`,
+      );
+    }
     const tid = randomBytes(12).toString("base64url");
     const f: Follow = { tid, host, line, seat, seq: instance.seq, stream, lineBreaks };
     const sent = this.o.toAdapter(host, "transcript.open", {

@@ -2542,10 +2542,17 @@ export function createSeatDrawerController(deps) {
    * @param {string | null} line
    */
   function followOnceThere(o, seat, line) {
-    if (page.transcriptError?.code !== "no_instance" || page.transcriptId !== null) return;
+    const err = page.transcriptError;
+    const nowServed =
+      err?.code === "not_available" &&
+      /is not served by the .* adapter|adapter is not online/i.test(err.message ?? "") &&
+      o["state"] !== "unknown";
+    if ((err?.code !== "no_instance" && !nowServed) || page.transcriptId !== null) return;
     // One that is being started has an instance before its session is known: too early to ask.
     if (typeof o["instance"] !== "string" || typeof o["session_id"] !== "string") return;
-    const session = [line, seat, o["instance"], o["session_id"]].join("\n");
+    const session = [line, seat, o["instance"], o["session_id"], nowServed ? "served" : ""].join(
+      "\n",
+    );
     if (session === txAskedFor) return;
     txAskedFor = session;
     followSeatTranscript(seat, line);
@@ -3363,7 +3370,13 @@ export function createSeatDrawerController(deps) {
           : errCode === "no_instance"
             ? "This seat has no session yet. Its conversation appears here once it has one."
             : errCode === "not_available"
-              ? "This host's adapter does not provide a session transcript."
+              ? /is not served by the .* adapter/i.test(errMsg)
+                ? "This session is not tracked by its host adapter (for example, it joined under an ordinary title), so its conversation cannot be read here."
+                : /adapter is not online/i.test(errMsg)
+                  ? "This host's adapter is not online right now, so the conversation cannot be read."
+                  : /has no session id known/i.test(errMsg)
+                    ? "This session has no session ID on record, so its conversation cannot be found."
+                    : "This host's adapter does not provide a session transcript."
               : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const children = [iconEl(document, "server", { size: 12 }), t("span", msg)];
       if (caps.canAttach && errCode !== "not_available") {

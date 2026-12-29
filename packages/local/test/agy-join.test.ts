@@ -140,7 +140,7 @@ async function rig(t: TestContext, adapterConfig: object = {}, declared = agy())
     return conn;
   };
   return {
-    ...{ attach, a, session, inside },
+    ...{ sb, attach, a, session, inside },
     get store() {
       return store;
     },
@@ -429,4 +429,40 @@ test("another host: asked as its adapter declares", async (t) => {
   await plain.list();
   ok(await plain.join(340, ID));
   assert.equal(await plain.asked(50), null, "its lists leave none out");
+});
+
+// Fails if a marker-only conversation in a process that runs several (such as Antigravity's app)
+// is handed to its adapter in `instances` when the adapter reconnects (which would let a spoofed
+// marker claim another conversation across an adapter restart), or if `seat.transcript.follow`
+// asks the adapter to open its record instead of refusing with `not_available`.
+test("a marker-only session in the app: not in instances on adapter reconnect, transcript not_available", async (t) => {
+  const s = await rig(t);
+  await s.list();
+  const r = ok(await s.join(330, ID, "qa")) as Record<string, unknown>;
+  assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, false, []]);
+  assert.equal(s.store.identities.seat("team", "qa")?.instance?.hostEnv, null);
+
+  // `seat.transcript.follow` refuses with `not_available` without asking the adapter.
+  const op = await s.sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply({ line: "team" }))["ok"], true);
+  const txReply = await op.request("seat.transcript.follow", { seat: "qa" });
+  assert.equal(code(txReply), "not_available");
+  assert.match(String((txReply["error"] as { message?: string })?.message), /not served by/);
+  assert.equal(
+    await s.a.conn.next((f) => f["event"] === "transcript.open", 50).catch(() => null),
+    null,
+    "adapter must never be asked to open an unserved marker-only session's record",
+  );
+
+  // Reconnecting the adapter must NOT include the `hostEnv === null` marker-only session in `instances`.
+  s.a.conn.close();
+  await new Promise((x) => setTimeout(x, 50));
+  s.a.conn = await s.attach();
+  const init = await s.a.conn.next((f) => f["event"] === "instances", 1000);
+  assert.deepEqual(
+    init["instances"],
+    [],
+    "marker-only session must not leak into attach instances",
+  );
 });
