@@ -463,13 +463,15 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** The seat's session goes on under `sessionId`, in the same process: a new instance of it. */
   private goesOnAs(line: string, seat: string, old: InstanceRecord, sessionId: string): string {
-    const { identities } = this.o.store;
+    const { identities, begun } = this.o.store;
+    const had = begun.has(line, seat);
     const { host, hostEnv, hostPid } = old as { host: string; hostEnv: HostEnv; hostPid: number };
     const caps = old.reported ?? old.capabilities;
     const next = this.newClaimed(host, line, seat, {
       ...{ sessionId, pid: hostPid, hostEnv },
       caps: { push: caps.push, confirms: caps.confirms },
     });
+    if (had) begun.note(next.seq);
     // It came to its seat as before: it follows its name, or stays, as before (4.2).
     identities.setClaimedName(next.seq, old.claimedName);
     identities.setBecame(next.seq, old.became);
