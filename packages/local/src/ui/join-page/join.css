@@ -37,6 +37,7 @@ body.join {
 .join ul {
   margin: 0;
   padding-left: 20px;
+  list-style: disc;
 }
 .join li {
   margin: 6px 0;

@@ -21,6 +21,8 @@ const gone = /** @type {HTMLElement} */ (document.querySelector("#gone"));
 let credential = "";
 let shown = "";
 let busy = false;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let timer;
 
 /**
  * @param {string} tag
@@ -115,6 +117,8 @@ async function send(body, row) {
     const page = await ask(body);
     shown = "";
     show(page);
+    // Now it may change by itself, which it did not before.
+    next(page.live);
   } catch {
     over();
   } finally {
@@ -123,20 +127,21 @@ async function send(body, row) {
 }
 
 async function look() {
-  if (busy) return true;
+  if (busy) return next(true);
   try {
     const page = await ask({ op: "look" });
+    // Answered meanwhile: what was looked at is from before.
     if (!busy) show(page);
-    return page.live;
+    next(page.live);
   } catch {
     over();
-    return null;
   }
 }
 
-async function follow() {
-  const live = await look();
-  if (live !== null) setTimeout(follow, live ? LOOK_MS : STAY_MS);
+/** @param {boolean} live */
+function next(live) {
+  clearTimeout(timer);
+  timer = setTimeout(look, live ? LOOK_MS : STAY_MS);
 }
 
 const started = await startSession({
@@ -149,5 +154,5 @@ const started = await startSession({
 if ("problem" in started) over();
 else {
   credential = started.credential;
-  void follow();
+  void look();
 }

@@ -145,7 +145,10 @@ describe("the page of an invitation", () => {
   // Fails if a file of the page is not served, or one of batolin ui's others is.
   it("its assets are its own", () => {
     const own = readdirSync(new URL("../src/ui/join-page/", import.meta.url));
-    assert.deepEqual([...joinAssets().keys()], ["", "app.css", "join.css", "join.js", "boot.js"]);
+    assert.deepEqual(
+      [...joinAssets().keys()],
+      ["", "app.css", "icon.svg", "join.css", "join.js", "boot.js"],
+    );
     assert.deepEqual(own.sort(), ["assets.ts", "join.css", "join.js"]);
   });
 });

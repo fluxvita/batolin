@@ -21,6 +21,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { joinPageOf } from "../src/cli/join-page-text.ts";
+import type { Ask } from "../src/cloud/admission-wait.ts";
+import { JoinAsks } from "../src/local/join-asks.ts";
+import { readInvite, writeInvite } from "../src/protocol/admission.ts";
+import { joinAssets } from "../src/ui/join-page/assets.ts";
 import { freePort } from "./hub/ports.ts";
 
 const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
@@ -6782,6 +6787,76 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if the page an invitation is answered on comes with a button chosen, Enter answers it, the
+  // session that does not ask can be chosen without the tick, or the check code is not shown after.
+  it("an invitation: read, ticked, clicked, and the check code (#1117)", async () => {
+    const invite = writeInvite({
+      id: Buffer.alloc(16, 1).toString("base64url"),
+      origin: "https://192.168.1.5:7443",
+      fingerprint: Buffer.alloc(32, 3).toString("base64url"),
+      ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-" },
+      open: { match: ["lin-desk"], to: "mick-desk", wake: true },
+      expires: Date.now() + 3600_000,
+    });
+    let ask: Ask | null = null;
+    let url = "";
+    const asks = new JoinAsks({
+      wait: {
+        current: () => ask,
+        agree: async (text, { seat }) => {
+          const invitation = readInvite(text);
+          const until = invitation.expires;
+          const code = { checkCode: "EV2F6-9YDAX" };
+          ask = { state: "waiting", invitation, seat, asked: Date.now(), until, ...code };
+          return ask;
+        },
+        answer: async () => ask,
+      },
+      lines: () => ["default"],
+      registered: () => null,
+      deviceName: () => "bogon",
+      assets: joinAssets,
+      render: (view, failure) => joinPageOf(view, "zh", failure),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const from = { key: "claude s1", name: "work", directory: "/w/apps", asks: false };
+    await asks.ask(invite, from);
+    const { cdp, targetId } = await openPage(url);
+    try {
+      await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 3');
+      await cdp.screenshot("join-1-offered");
+      const first = ".join-buttons button:first-child";
+      assert.equal(await cdp.eval("document.activeElement === document.body"), true);
+      const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...enter });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+      assert.equal(await cdp.eval(`document.querySelector("${first}").disabled`), true);
+      await cdp.clickReal(first);
+      assert.equal(ask, null);
+      await cdp.clickReal(".join-sure input");
+      await cdp.clickReal(first);
+      await cdp.waitFor('document.querySelector(".join-code") !== null');
+      assert.match(
+        await cdp.eval("document.querySelector('.join-code').textContent"),
+        /EV2F6-9YDAX/,
+      );
+      assert.equal((ask as Ask | null)?.seat, true);
+      await cdp.screenshot("join-2-waiting");
+      // Let in while the page is open: it says so by itself.
+      ask = { ...(ask as unknown as Ask), state: "admitted" };
+      await cdp.waitFor('document.querySelector(".join-code") === null');
+      await cdp.screenshot("join-3-admitted");
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
+      await asks.close();
     }
   });
 });

@@ -2,6 +2,7 @@
 // batolin ui's scripts but the one that opens a session.
 
 import { readFileSync } from "node:fs";
+import { ICON } from "../assets.ts";
 import type { Asset } from "../page-host.ts";
 
 const SHELL = `<!doctype html>
@@ -12,6 +13,7 @@ const SHELL = `<!doctype html>
 <title>batolin</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="join.css">
+<link rel="icon" href="icon.svg">
 <script type="module" src="join.js"></script>
 </head>
 <body class="join">
@@ -30,6 +32,7 @@ export function joinAssets(): ReadonlyMap<string, Asset> {
   return new Map([
     ["", { type: "text/html; charset=utf-8", body: Buffer.from(SHELL) }],
     ["app.css", file("../page/app.css", "text/css")],
+    ["icon.svg", { type: "image/svg+xml", body: Buffer.from(ICON) }],
     ["join.css", file("./join.css", "text/css")],
     ["join.js", file("./join.js", "text/javascript")],
     ["boot.js", file("../page/boot.js", "text/javascript")],
