@@ -37,6 +37,19 @@ function onHub<T>(d: Device, f: (db: DatabaseSync) => T): T {
   }
 }
 
+/** Somebody invited with one text to the hub on `d` (0063), as `invite new` has the hub keep it. */
+const invited = (d: Device, name: string) =>
+  onHub(d, (db) =>
+    db
+      .prepare(
+        `INSERT INTO lan_admissions
+           (id, name, line, prefix, open, user_id, device, by_session, created, expires)
+         VALUES (?1, ?1, 'team', ?1 || '-', '{}', 'u', 'd', 0, ?2, ?2 + 3600000)`,
+      )
+      .run(name, Date.now()),
+  );
+const ENDED = /Invitations not used yet end with this, and have to be sent again: (\w+) \(team\)/g;
+
 /**
  * `d` on team and nothing else. Waited for: at a hub's new address the lines are read anew, and
  * the connection is there a moment before them.
@@ -163,6 +176,10 @@ describe("a hub made again from its backup, every part a process of its own", {
           ms: 60_000,
         });
         assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
+        assert.equal(
+          r.all.match(/Invitations sent before and not used yet have ended/g)?.length,
+          2,
+        );
         assert.match(
           r.all,
           /takes part in none of the lines yet\. To have it take part: .*\. Yours: team$/m,
@@ -498,6 +515,7 @@ describe("a hub made again from its backup, every part a process of its own", {
     writeFileSync(pass, "a passphrase of one's own, long enough\n", { mode: 0o600 });
     await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
     const before = (await box.json<{ epoch: number }>(["hub", "status"])).epoch;
+    invited(box, "mick");
     await box.ok(["hub", "stop"]);
     await all.step("restored", async () => {
       const argv = ["hub", "restore", file, "--backup-passphrase-file", pass, "--same-user"];
@@ -509,7 +527,9 @@ describe("a hub made again from its backup, every part a process of its own", {
         put_aside: string;
         address: string;
         lines_to_add: string[];
+        invitations_ended: { name: string; line: string }[];
       }>([...argv, "--old-hub-gone"]);
+      assert.deepEqual(r.invitations_ended, [{ name: "mick", line: "team" }]);
       assert.deepEqual([r.epoch, r.address], [before + 1, LAN]);
       assert.deepEqual(r.lines_to_add, [], "on team as before: nothing to say of it");
       assert.ok(readdirSync(r.put_aside).includes("control.db"), "the old one, whole");
@@ -682,8 +702,14 @@ describe("a hub made again from its backup, every part a process of its own", {
       box.json<{ epoch: number; fingerprint: string; pid: number }>(["hub", "status"]);
     const before = await status();
     await tablet.ok(["local", "stop"]);
+    invited(box, "mick");
     await all.step("rekeyed", async () => {
       const r = await box.ok(["hub", "rekey"], { answers: CONFIRMED, ms: 90_000 });
+      // Before it is asked, and once it is done.
+      assert.deepEqual(
+        [...r.all.matchAll(ENDED)].map((m) => m[1]),
+        ["mick", "mick"],
+      );
       assert.match(r.all, /Not back yet: "tablet"\./);
     });
     const after = await status();
