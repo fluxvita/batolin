@@ -88,7 +88,7 @@ type Sight = "full" | "envelope" | "foreign" | "none";
 type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 
 /** An entry of queue.list; `cut`: its message is not whole here (msg.get has it). */
-interface Listed {
+export interface Listed {
   message: Partial<StoredMessage>;
   cut?: true;
   [field: string]: unknown;
@@ -101,18 +101,32 @@ const CUT_TO = [16 * 1024, 4 * 1024, 1024, 256, 0] as const;
  * The entries in one reply (#1152): as they are where they fit, or the messages longer than some
  * length with only the beginning of their bodies, and without what they refer to and carry. None is
  * left out: a person looks here for what waits, and takes it out from here.
+ *
+ * Nothing else goes on here meanwhile, and a queue may hold 32 MiB: each message is measured once,
+ * and only what may fit by that is put together. JSON makes a text no shorter.
  */
-function withinBudget(all: Listed[], budget: number): Listed[] {
-  const size = (l: readonly Listed[]) => Buffer.byteLength(JSON.stringify(l));
-  if (size(all) <= budget) return all;
+export function withinBudget(all: Listed[], budget: number): Listed[] {
+  const fits = (l: readonly Listed[]) => Buffer.byteLength(JSON.stringify(l)) <= budget;
+  const parts = all.map((entry) => {
+    const { refs, parts, body = "", ...rest } = entry.message;
+    const size = (v: object) => Buffer.byteLength(JSON.stringify(v));
+    const more = size({ refs, parts });
+    return { entry, rest, body, bytes: Buffer.byteLength(body), more, least: size(rest) };
+  });
+  const whole = parts.reduce((n, p) => n + p.least + p.more + p.bytes, 0);
+  // `more` has two braces of its own at least.
+  if (whole - 2 * all.length <= budget && fits(all)) return all;
   for (const most of CUT_TO) {
-    const cut = all.map((e): Listed => {
-      if (Buffer.byteLength(JSON.stringify(e.message)) <= most) return e;
-      const { refs: _refs, parts: _parts, body, ...rest } = e.message;
-      const start = body === undefined ? {} : { body: cutBytes(body, most) };
-      return { ...e, message: { ...rest, ...start }, cut: true };
+    // A cut body may be up to 3 bytes short of it: no character is cut in two.
+    const long = (p: (typeof parts)[number]) => p.bytes + p.more > most;
+    const least = parts.reduce((n, p) => n + p.least + Math.min(p.bytes, Math.max(0, most - 3)), 0);
+    if (least > budget) continue;
+    const cut = parts.map((p): Listed => {
+      if (!long(p)) return p.entry;
+      const start = p.entry.message.body === undefined ? {} : { body: cutBytes(p.body, most) };
+      return { ...p.entry, message: { ...p.rest, ...start }, cut: true };
     });
-    if (size(cut) <= budget) return cut;
+    if (fits(cut)) return cut;
   }
   throw new ProtocolError(
     "limit_reached",

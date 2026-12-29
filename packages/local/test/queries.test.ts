@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
+import { cutBytes } from "../src/cut-bytes.ts";
 import { DEFAULT_RULES_SOURCE } from "../src/local/messages.ts";
 import {
   ENVELOPE_FIELDS,
@@ -9,6 +10,7 @@ import {
   MSG_GET_ID,
   QUEUE_STAGES,
   Queries,
+  withinBudget,
 } from "../src/local/queries.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { assertNotRoot, type RawConn } from "./helpers.ts";
@@ -397,6 +399,36 @@ it("many of them: shortened further, until they fit", async (t) => {
   assert.equal(all.length, 40);
   assert.ok(all.every((e) => e.cut === true && e.message.body.length < 2000));
   assert.ok(Buffer.byteLength(JSON.stringify(all)) <= 40_000);
+});
+
+// Fails if the largest queue there may be holds the local process up while it is listed: nothing else
+// goes on there meanwhile, and no other seat gets its messages. It took seconds, now a few ms.
+it("the largest queue, shortened: at once", () => {
+  const body = '"字\n'.repeat(6_600);
+  const all = Array.from({ length: 1000 }, (_, i) => ({
+    message: { id: `${i}`, subject: "seat.dev", refs: [], body },
+    stage: "queued",
+  }));
+  const budget = LIMITS.frame - FRAME_MARGIN;
+  const began = performance.now();
+  const cut = withinBudget(all, budget);
+  const took = performance.now() - began;
+  assert.ok(took < 400, `${Math.round(took)} ms`);
+  assert.equal(cut.length, 1000);
+  assert.ok(Buffer.byteLength(JSON.stringify(cut)) <= budget);
+  assert.ok(cut.every((e) => e.cut === true && body.startsWith(e.message.body ?? "-")));
+});
+
+// Fails if a text cut to so many bytes is longer than that, ends inside a character, or is shorter
+// than it has to be.
+it("cut to bytes, at a character's edge", () => {
+  const text = "aé字😀b".repeat(3);
+  for (let max = 0; max <= Buffer.byteLength(text); max++) {
+    const cut = cutBytes(text, max);
+    assert.ok(text.startsWith(cut) && Buffer.byteLength(cut) <= max, `${max}: ${cut}`);
+    const next = [...text.slice(cut.length)][0] ?? "";
+    assert.ok(next === "" || Buffer.byteLength(cut + next) > max, `${max}: ${cut}`);
+  }
 });
 
 describe("queue.list (4.13, 4.14)", () => {
