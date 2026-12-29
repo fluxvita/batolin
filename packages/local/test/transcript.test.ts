@@ -32,13 +32,17 @@ import {
   AmbiguousRecord,
   batches,
   clip,
+  finish,
   MAX_ENTRIES_PER_SEND,
   MAX_SEND_BYTES,
   type RawEntry,
+  REPLY_MAX_BYTES,
+  TAIL_MAX_BYTES,
   TEXT_MAX_BYTES,
   type TranscriptEnd,
   type TranscriptEntry,
   TranscriptFollower,
+  withinTail,
 } from "../src/adapters/transcript.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -83,6 +87,45 @@ test("clip makes control and invisible characters visible, line breaks a space",
   assert.deepEqual(clip("a\nb\r\nc\td"), { text: "a b c d", truncated: false });
   assert.equal(clip("x‮y​z\u0007").text, "x?y?z?");
   assert.equal(clip("lone \ud800 surrogate").text, "lone ? surrogate");
+});
+
+// Fails if a line break or a tab asked for is lost, or anything else that is not seen comes with
+// them: an escape, a zero-width or a direction-changing character, a separator of lines.
+test("clip with line breaks: they and tabs stay, nothing else that is not seen", () => {
+  const keep = { lineBreaks: true };
+  assert.equal(clip("# a\r\n\n-\tb\rc", keep).text, "# a\n\n-\tb\nc");
+  assert.equal(clip("x\u001b[31m\u200b\u202e\u2028\u0000y", keep).text, "x?[31m????y");
+});
+
+// Fails if a reply is cut at 2 KiB where line breaks were asked for, or past 16; if what is no reply
+// gets more; or if not asked for gives more than before.
+test("a reply's limit, with line breaks and without", () => {
+  const size = (kind: "assistant" | "tool_result", lineBreaks?: boolean) => {
+    const e = finish({ at: null, kind, text: "a\n".repeat(10_000) }, lineBreaks);
+    assert.equal(e.truncated, true);
+    return Buffer.byteLength(e.text);
+  };
+  assert.equal(size("assistant", true), REPLY_MAX_BYTES);
+  assert.equal(size("tool_result", true), TEXT_MAX_BYTES);
+  assert.equal(size("assistant"), TEXT_MAX_BYTES);
+});
+
+// Fails if the first entries are more than a slow reader may lag by, the latest are cut for older
+// ones, or one cut is not said to be.
+test("the entries before synced: the latest whole, older replies cut", () => {
+  const one = finish({ at: null, kind: "assistant", text: '  "a": "b",\n'.repeat(2000) }, true);
+  const got = withinTail(
+    Array.from({ length: 200 }, () => ({ ...one, truncated: undefined })) as never,
+  );
+  const whole = got.filter((e) => e.truncated === undefined).length;
+  assert.equal(whole, Math.floor(TAIL_MAX_BYTES / Buffer.byteLength(JSON.stringify(one.text))));
+  assert.ok(whole > 5 && got.slice(-whole).every((e) => e.text === one.text), String(whole));
+  const older = got.slice(0, -whole);
+  assert.ok(older.every((e) => e.truncated === true && e.text.includes("\n")));
+  const sizes = older.map((e) => Buffer.byteLength(JSON.stringify(e.text)) - 2);
+  assert.ok(Math.max(...sizes) <= TEXT_MAX_BYTES && Math.min(...sizes) > TEXT_MAX_BYTES - 4);
+  const few = [one, one];
+  assert.deepEqual(withinTail(few), few);
 });
 
 test("clip cuts at 2 KiB of UTF-8, never inside a character", () => {

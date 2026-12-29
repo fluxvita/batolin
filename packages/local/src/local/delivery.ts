@@ -28,7 +28,7 @@ import {
   shortIds,
 } from "./format.ts";
 import type { LineGoneTold } from "./line-gone.ts";
-import { currentMode, type Dropped, type Messages } from "./messages.ts";
+import { currentMode, type Dropped, idleMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
 import { BUSY, type Entered } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
@@ -100,7 +100,7 @@ export function wakeSource(
       // One answer per sender for this look (the limits may have changed since the last).
       const cache = new Map<string, LimitName | null>();
       return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
-        const mode = usageMode(store, usage, line, seat, d, currentMode(caps, d.ceiling), cache);
+        const mode = usageMode(store, usage, line, seat, d, idleMode(caps, d.ceiling), cache);
         return wakes(mode);
       });
     },
@@ -190,6 +190,12 @@ export interface GatherMs {
   busy: number;
 }
 export const GATHER_MS: GatherMs = { idle: 1500, busy: 2 * 60 * 1000 };
+
+/**
+ * How long at most, and at least, until a seat whose messages wait for a usage limit is looked at
+ * again (initial values): the time it frees up may be a day off, and a computer sleeps meanwhile.
+ */
+const LIMIT_LOOK_MS = { most: 10 * 60 * 1000, least: 1000 };
 
 /** A seat at that limit: how many, and since when nothing more is pushed (4.14 `batches_full`). */
 export interface BatchesFull {
@@ -797,6 +803,21 @@ export class Delivery {
     }
   }
 
+  /**
+   * How long still until the first of `senders` may wake the seat again (4.10): nothing else tells
+   * that a limit has freed up, and the message would wait for the next event of the seat's.
+   * Undefined when none will by itself.
+   */
+  private limitLeft(line: string, seat: string, senders: ReadonlySet<string>): number | undefined {
+    const at = [...senders].flatMap((s) => {
+      const back = this.usage.heldBy(line, seat, s)?.resets_at ?? null;
+      return back === null ? [] : [Date.parse(back)];
+    });
+    if (at.length === 0) return undefined;
+    const { least, most } = LIMIT_LOOK_MS;
+    return Math.min(most, Math.max(least, Math.min(...at) - this.now()));
+  }
+
   /** An attempt failed, the message's `attempts`th: nothing is pushed to the seat for a while. */
   private retryLater(line: string, seat: string, attempts: number): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance?.seq;
@@ -1033,21 +1054,25 @@ export class Delivery {
     // 4.6 item 4: what either path can do. A passive one rides along, if the taker takes those.
     const either = new Set<DeliveryMode>([...caps.push, ...caps.take]);
     const candidates: Candidate[] = [];
+    /** Whose messages would wake it, were it not for a limit. */
+    const limited = new Set<string>();
     // One answer per sender while the batch is formed (4.6 item 5).
     const cache = new Map<string, LimitName | null>();
     for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
       if (this.reserved.has(key(row.messageId, seat))) continue;
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
-      const offered = currentMode(caps, row.ceiling);
+      // The state was read in this same step, so it is what it is as this goes out.
+      const offered = (idle ? idleMode : currentMode)(caps, row.ceiling);
       const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
+      if (wakes(offered) && !wakes(mode)) limited.add(row.sender);
       if (mode === "hold") continue;
       // now and turn only by push (otherwise they are the taker's).
       if (mode === "passive" ? !either.has("passive") : !caps.push.includes(mode)) continue;
       candidates.push({ row, message, mode });
     }
     const wakeable = candidates.filter((c) => c.mode !== "passive");
-    if (wakeable.length === 0) return undefined;
+    if (wakeable.length === 0) return idle ? this.limitLeft(line, seat, limited) : undefined;
     let going = wakeable;
     let urgent = false;
     if (!released) {
