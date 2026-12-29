@@ -628,6 +628,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           queued: (line) => relay.queuedOn(line),
         }),
         {
+          ops: new Set(["line.leave"]),
+          handle: (c, _op, p) => {
+            proposals.leaveLine({ user: c.user, device: c.device }, p["line"]);
+            return {};
+          },
+        },
+        {
           ops: HANDOVER_OPS,
           handle: (c, op, params, streams) => handOver.handle(c, op, params, streams),
         },
