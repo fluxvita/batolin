@@ -12,9 +12,11 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { theRegistration } from "../../cloud/registrations.ts";
+import { readConfirmKey } from "../../confirm-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
+import { yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
@@ -26,6 +28,7 @@ import {
   type WaitDeps,
   waitForProposal,
 } from "../proposal-wait.ts";
+import { note } from "../window-lines.ts";
 import { type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { personWords } from "../words/person.ts";
@@ -271,9 +274,13 @@ export function lineLeaveCommand(deps: WaitDeps = {}): Command {
     name: "line leave",
     summary: "leave another person's line, with all your computers",
     usage:
-      "batolin line leave <line> [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "batolin line leave <line> [--yes]   (on a LAN hub; --passphrase-file <file> for an earlier one)\n" +
       "       batolin line leave <line> [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
-    options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    options: {
+      timeout: { type: "string" },
+      "passphrase-file": { type: "string" },
+      yes: { type: "boolean" },
+    },
     chinese: true,
     async run(ctx, { values, positionals }) {
       const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
@@ -295,6 +302,17 @@ export function lineLeaveCommand(deps: WaitDeps = {}): Command {
       if (!r.collaborators.some((c) => c.user === r.self)) {
         throw offline(say("self_not_listed", { line }));
       }
+      if (onLan(ctx)) {
+        const left = await leaveNow(
+          ctx,
+          client,
+          { line, owner: r.owner },
+          values["yes"] === true,
+          language,
+          out,
+        );
+        if (left !== null) return left;
+      }
       return remove(
         ctx,
         client,
@@ -306,6 +324,48 @@ export function lineLeaveCommand(deps: WaitDeps = {}): Command {
 }
 
 export const lineLeave: Command = lineLeaveCommand();
+
+/**
+ * Leaves `line` at once on a LAN hub (5.10 `line.leave`, decision record 0063): asked once, no
+ * passphrase. Null: the hub is of an earlier version, which takes a confirmed proposal alone.
+ */
+async function leaveNow(
+  ctx: CommandContext,
+  client: Client,
+  { line, owner: whose }: { line: string; owner: string | null },
+  yes: boolean,
+  language: Language,
+  out: Language,
+): Promise<number | null> {
+  const say = personWords(language);
+  const owner = visible(whose ?? "?");
+  if (!yes) {
+    if ((ctx.stdin as { isTTY?: boolean }).isTTY !== true) throw new UsageError(say("leave_yes"));
+    const before = [say("leave_all", { owner }), say("leave_here", { line })];
+    if (!(await yesNoIn(language)(ctx, say("leave_ask", { line }), false, before))) {
+      await note(ctx, say("not_left"));
+      return EXIT.ok;
+    }
+  }
+  try {
+    await viaHub(
+      ctx,
+      client,
+      "cloud.control",
+      { operation: "line.leave", params: { line } },
+      language,
+    );
+  } catch (e) {
+    if (!(e instanceof RequestError) || e.code !== "unknown_op") throw e;
+    const { dir } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
+    if (readConfirmKey(dir) === null) {
+      throw new RequestError({ code: "not_allowed", message: say("leave_old_hub", { line }) });
+    }
+    return null;
+  }
+  ctx.emit({ state: "confirmed", line }, () => personWords(out)("leave_done", { line, owner }));
+  return EXIT.ok;
+}
 
 function onLan(ctx: CommandContext): boolean {
   const { cloud } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
