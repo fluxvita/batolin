@@ -87,6 +87,9 @@ describe("the page of an invitation", () => {
     assert.match(off.first[0] as string, /cannot be reached/);
     assert.match(off.first[1] as string, /may be keeping batolin off the local network/);
     assert.doesNotMatch(all(joinPageOf(VIEW, "en", { failure: "no_hub" })), /local network/);
+    assert.doesNotMatch(all(off), /not in that list/);
+    const there = joinPageOf(VIEW, "en", { failure: "kept_off", terminal: true });
+    assert.match(all(there), /not in that list/);
     for (const f of ["hub_changed", "invite_cancelled"] as const) {
       assert.deepEqual(joinPageOf(VIEW, "en", { failure: f }).buttons, [], f);
     }
