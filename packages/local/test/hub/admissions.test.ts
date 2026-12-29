@@ -71,12 +71,17 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
     assert.equal((await h.list()).length, 1);
   });
 
-  // Fails if a name is taken for new that an account has, that was one's, or that rules have.
+  // Fails if a name is taken for new that an account has, that was one's, or that rules have; or
+  // which of the two it is, an account to be invited or a name to be changed, is not said.
   it("the name is a new one", async (t) => {
     const h = await hub(t);
-    assert.equal(code(await h.create({ name: "maria" })), "name_taken");
+    const why = async (over: object) => {
+      const { code, why } = (await h.create(over))["error"] as Row;
+      return [code, why];
+    };
+    assert.deepEqual(await why({ name: "maria" }), ["name_taken", "has_account"]);
     keepName(h.db, "ann", Date.now());
-    assert.equal(code(await h.create({ name: "ann" })), "name_taken");
+    assert.deepEqual(await why({ name: "ann" }), ["name_taken", "name_used"]);
     const open = [{ from: { user: "lan:cora", match: ["x"] }, to: { match: ["api"] } }];
     h.db
       .prepare("UPDATE line_rules SET text = ? WHERE line = 'team'")
@@ -84,7 +89,9 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
     // Rules written keep the names in them (0053): without that, the rules themselves are looked
     // at.
     h.db.prepare("DELETE FROM lan_kept_names WHERE stable = 'lan:cora'").run();
-    assert.equal(code(await h.create({ name: "cora" })), "name_taken");
+    assert.deepEqual(await why({ name: "cora" }), ["name_taken", "name_used"]);
+    const said = (await h.create({ name: "cora" }))["error"] as Row;
+    assert.doesNotMatch(String(said["message"]), /team/, "not which line: it may be another's");
     assert.deepEqual(await h.list(), []);
   });
 
@@ -103,6 +110,29 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
       (await h.list()).map((r) => [r["by_session"], r["seat"]]),
       [[true, "dev"]],
     );
+  });
+
+  // Fails if a session ends an invitation, and who waits on it, by asking for one of that name: a
+  // person's, or a session's.
+  it("a session does not replace one that is good; a person does", async (t) => {
+    const h = await hub(t);
+    const session = { by_session: true, seat: "dev" };
+    const id = await idOf(h);
+    const waits = await h.asked(id, "192.0.2.1");
+    const refused = await h.create(session);
+    assert.equal(code(refused), "not_allowed");
+    assert.equal((refused["error"] as Row)["why"], "invited");
+    assert.deepEqual(
+      (await h.list()).map((r) => [r["id"], r["asking"]]),
+      [[id, 1]],
+    );
+    assert.equal((await h.poll(waits)).error, "authorization_pending");
+    result(await h.create());
+    h.later(31_000);
+    assert.equal((await h.poll(waits)).why, "invite_cancelled");
+    result(await h.ch.ask("admission.cancel", { invite: (await h.list())[0]?.["id"] }));
+    result(await h.create(session));
+    assert.equal(code(await h.create(session)), "not_allowed", "a session's own too");
   });
 
   // Fails if what a person chose is not kept, or more than the one name on the other side is.
