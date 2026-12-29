@@ -108,7 +108,7 @@ async function change(
   if (old === null) return null;
   // The current one checked before a new one is asked for.
   unlockConfirmKey(current, old);
-  const next = await fresh(ctx, say("next"), given.next, language);
+  const next = await fresh(ctx, given.next, language);
   if (next === null) return null;
   changePassphrase(dir, old, next);
   return "changed";
@@ -116,12 +116,15 @@ async function change(
 
 async function fresh(
   ctx: CommandContext,
-  prompt: string,
   file: string | undefined,
   language: Language,
+  /** Said once before it is typed, in place of what is said of any new one. */
+  why?: string,
 ): Promise<string | null> {
+  const prompt = devicePassphraseWords(language)("next");
   const next = await askPassphrase(ctx, {
     ...{ language, prompt, fresh: true, file, option: "--new-passphrase-file" },
+    ...(why === undefined ? {} : { why }),
   });
   const problem = next === null ? null : passphraseProblem(next, language);
   if (problem !== null) throw new UsageError(problem);
@@ -143,7 +146,7 @@ async function setFirst(
   const had = readConfirmKey(dir);
   let jwk: PublicJwk;
   if (had === null) {
-    const next = await fresh(ctx, say("first"), given.next, language);
+    const next = await fresh(ctx, given.next, language, say("first"));
     if (next === null) return null;
     jwk = createConfirmKey(dir, next);
   } else {
