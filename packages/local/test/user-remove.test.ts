@@ -55,8 +55,9 @@ describe("the page of user.remove", () => {
       '    "ops" of lan:alice',
       '  the name "bob" cannot be given to an account again: computers that are off may still take a new one for this one',
       "  whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first",
+      `  Id ${String(content(PARAMS)["proposal_id"])} (user.remove)`,
     ]);
-    assert.match(confirmSummary(content(PARAMS), "en"), /the account lan:bob goes, for good$/);
+    assert.match(confirmSummary(content(PARAMS), "en"), /^Remove the account lan:bob, for good$/);
   });
 
   // Fails if a part with nothing in it is left out: it could as well have been forgotten.

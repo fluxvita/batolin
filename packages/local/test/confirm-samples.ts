@@ -5,7 +5,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { INITIAL_LIMITS } from "@fluxvita/batolin-protocol/rules.ts";
-import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
+import { confirmPage, confirmSummary, proposalFrom } from "../src/cli/confirm-page.ts";
 import type { Language } from "../src/cli/words/catalogue.ts";
 import { defaultRulesText } from "../src/local/line-files.ts";
 
@@ -344,6 +344,16 @@ export const SAMPLES: readonly Sample[] = [
     },
     { names: ["dev"], limits: { seat_hour: 30, line_day: INITIAL_LIMITS.line_day }, version: 3 },
   ),
+  changes(
+    "seats of the owner's opened to two people, and nothing else",
+    {},
+    {
+      open: [
+        { from: { user: "lan:bob", match: ["bob-dev"] }, to: { match: ["orch"] } },
+        { from: { user: "lan:dave", match: ["dave-dev"] }, to: { match: ["orch"] } },
+      ],
+    },
+  ),
   {
     what: "rules that cannot be compared",
     kind: "line.rules",
@@ -390,7 +400,7 @@ export const contentOf = (s: Sample): Record<string, unknown> => ({
   params: s.params,
 });
 
-/** All the pages, each with the line said again before the passphrase. */
+/** All the pages, each with the line said again before the passphrase, and the list's hint. */
 export const drawnIn = (language: Language): string =>
   `${SAMPLES.map((s) => {
     const content = contentOf(s);
@@ -398,6 +408,7 @@ export const drawnIn = (language: Language): string =>
       `# ${s.kind}: ${s.what}`,
       ...confirmPage(content, language),
       confirmSummary(content, language),
+      proposalFrom(content, language),
     ].join("\n");
   }).join("\n\n")}\n`;
 

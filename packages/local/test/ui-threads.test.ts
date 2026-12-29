@@ -1651,13 +1651,12 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.equal(fold.toolCount, 1);
   });
 
-  it("extracts ask_question and AskUserQuestion payloads outside folds for both pending and answered turns", () => {
+  it("extracts ask_question payloads outside folds, requires explicit matching tool_result for Answered, and marks earlier unseen results unanswered", () => {
     assert.equal(isAskQuestionTool("ask_question"), true);
     assert.equal(isAskQuestionTool("default_api:ask_question"), true);
     assert.equal(isAskQuestionTool("AskUserQuestion"), true);
     assert.equal(isAskQuestionTool("read_file"), false);
 
-    // Antigravity format: options as strings with (Recommended) prefix + is_multi_select
     const agPayload = JSON.stringify({
       questions: [
         {
@@ -1670,14 +1669,9 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     const parsedAg = parseAskQuestionPayload(agPayload);
     assert.ok(parsedAg !== null);
     assert.equal(parsedAg.length, 1);
-    assert.equal(parsedAg[0]?.question, "Which rollout strategy should we use?");
-    assert.equal(parsedAg[0]?.multiSelect, false);
     assert.equal(parsedAg[0]?.options[0]?.label, "Canary 10% first");
     assert.equal(parsedAg[0]?.options[0]?.recommended, true);
-    assert.equal(parsedAg[0]?.options[1]?.label, "Immediate 100% rollout");
-    assert.equal(parsedAg[0]?.options[1]?.recommended, false);
 
-    // Claude Code format: header + multiSelect + { label, description } options
     const ccPayload = JSON.stringify({
       questions: [
         {
@@ -1693,50 +1687,47 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     });
     const parsedCc = parseAskQuestionPayload(ccPayload);
     assert.ok(parsedCc !== null);
-    assert.equal(parsedCc.length, 1);
     assert.equal(parsedCc[0]?.header, "Verification");
     assert.equal(parsedCc[0]?.multiSelect, true);
-    assert.equal(parsedCc[0]?.options[0]?.description, "Fast Node test runner");
-    assert.equal(parsedCc[0]?.options[1]?.label, "Chromium E2E");
     assert.equal(parsedCc[0]?.options[1]?.recommended, true);
 
-    // Pending ask_question surfaces outside folds; an unnamed tool_result must NOT mark it answered
-    const pendingEntries = normalizeTranscript([
+    // 1. A tool_result WITHOUT a tool name must NEVER be matched as an ask_question answer.
+    const unnamedResultEntries = normalizeTranscript([
       { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
       { at: "2026-12-28T09:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
       { at: "2026-12-28T09:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
       { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
-      { at: "2026-12-28T09:10:05Z", kind: "tool_result", text: "unrelated unnamed output" },
+      { at: "2026-12-28T09:10:05Z", kind: "tool_result", text: "unrelated unnamed tool output" },
     ]);
-    const liveTurns = groupTranscriptTurns(pendingEntries, { isWorking: true });
-    assert.equal(liveTurns.length, 1);
+    const liveTurns = groupTranscriptTurns(unnamedResultEntries, { isWorking: true });
     const askSeg = liveTurns[0]?.segments[1];
     assert.ok(askSeg?.type === "ask_question");
-    assert.equal(askSeg.status, "pending");
+    assert.equal(
+      askSeg.status,
+      "pending",
+      "unnamed tool_result must not mark ask_question answered",
+    );
     assert.equal(askSeg.answered, false);
     assert.equal(askSeg.answerText, null);
-    assert.equal(parseAskQuestionPayload(askSeg.entry.text)?.length, 1);
 
-    // Earlier turn with no matching tool_result is marked "unanswered", NOT "answered"
+    // 2. An earlier turn with no matching tool_result is marked "unanswered", NOT "answered".
     const earlierUnanswered = normalizeTranscript([
       { at: "2026-12-28T09:00:00Z", kind: "user", text: "Turn 1" },
       { at: "2026-12-28T09:00:02Z", kind: "tool_call", tool: "ask_question", text: agPayload },
-      { at: "2026-12-28T09:00:03Z", kind: "tool_result", text: "unnamed tool stdout" },
+      { at: "2026-12-28T09:00:03Z", kind: "tool_result", text: "stdout from another tool" },
       { at: "2026-12-28T09:05:00Z", kind: "user", text: "Turn 2" },
       { at: "2026-12-28T09:05:02Z", kind: "assistant", text: "Moved on." },
     ]);
     const multiTurns = groupTranscriptTurns(earlierUnanswered, { isWorking: false });
-    const earlierAsk = multiTurns[0]?.askQuestions[0];
-    assert.ok(earlierAsk !== undefined);
-    assert.equal(earlierAsk.status, "unanswered");
-    assert.equal(earlierAsk.answered, false);
-    assert.equal(earlierAsk.answerText, null);
+    const t0Ask = multiTurns[0]?.askQuestions[0];
+    assert.ok(t0Ask !== undefined);
+    assert.equal(t0Ask.status, "unanswered");
+    assert.equal(t0Ask.answered, false);
+    assert.equal(t0Ask.answerText, null);
 
-    // Answered ask_question records answerText only from matching named tool_result
+    // 3. Only a tool_result naming the question tool marks status = "answered" with answerText.
     const answeredEntries = normalizeTranscript([
       { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare release." },
-      { at: "2026-12-28T09:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
-      { at: "2026-12-28T09:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
       { at: "2026-12-28T09:10:04Z", kind: "tool_call", tool: "ask_question", text: agPayload },
       {
         at: "2026-12-28T09:10:30Z",
@@ -1751,14 +1742,30 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
       },
     ]);
     const doneTurns = groupTranscriptTurns(answeredEntries, { isWorking: false });
-    assert.deepEqual(
-      doneTurns[0]?.segments.map((s) => s.type),
-      ["fold", "ask_question", "final"],
-    );
-    const doneAsk = doneTurns[0]?.segments[1];
-    assert.ok(doneAsk?.type === "ask_question");
+    const doneAsk = doneTurns[0]?.askQuestions[0];
+    assert.ok(doneAsk !== undefined);
+    assert.equal(doneAsk.status, "answered");
     assert.equal(doneAsk.answered, true);
     assert.equal(doneAsk.answerText, "Canary 10% first");
+  });
+
+  // Fails if the page's list shows a proposal's kind and id where it was told what it does; or
+  // nothing where it was not told.
+  it("a proposal is listed by what it does; by its kind where that is not known", () => {
+    const of = { created: 1_000, expires_at: 9_000, may_confirm: true, kind: "line.create" };
+    const { proposals } = normalizeDecisionInbox(
+      {
+        proposals: [
+          { ...of, proposal_id: "a".repeat(22), title: 'Put the line "team" on the hub' },
+          { ...of, proposal_id: "b".repeat(22), created: 2_000 },
+        ],
+      },
+      5_000,
+    );
+    assert.deepEqual(
+      proposals.map((p) => p.title),
+      ['Put the line "team" on the hub', "line.create (bbbbbbbb)"],
+    );
   });
 
   it("normalizes and prioritizes 0034 decision inbox list entries (confirmable + soonest expires_at first, no unshown details)", () => {

@@ -23,6 +23,18 @@ const TRIAGE_KEEP_OPEN_SELECTOR =
   "#triage-dock, #for-you-pill, #needs-pill, #link-confirm-sheet, #link-confirm-backdrop, #proposal-sheet, #proposal-backdrop";
 
 /**
+ * Returns `true` when `target` (or an enclosing control) currently has its own menu or panel
+ * open (`aria-expanded="true"`), so its tooltip must stay hidden and never cover that surface.
+ * @param {Element | null} target
+ * @returns {boolean}
+ */
+export function isExpandedControl(target) {
+  if (target === null) return false;
+  if (target.getAttribute("aria-expanded") === "true") return true;
+  return typeof target.closest === "function" && target.closest('[aria-expanded="true"]') !== null;
+}
+
+/**
  * Returns `true` when a `pointerdown` target lies outside `#triage-dock`, its top-bar triggers,
  * and higher-layer confirmation sheets launched from inside it.
  * @param {Element | null} target
@@ -140,9 +152,11 @@ export function createPopoversController(deps) {
       menu.replaceChildren();
     }
     if (activeMenuTrigger !== null) {
-      activeMenuTrigger.classList?.remove("is-open");
-      activeMenuTrigger.setAttribute("aria-expanded", "false");
+      const prev = activeMenuTrigger;
+      prev.classList?.remove("is-open");
+      prev.setAttribute("aria-expanded", "false");
       activeMenuTrigger = null;
+      if (activeTipTarget === prev) hideUiTooltip();
     }
   }
 
@@ -281,6 +295,7 @@ export function createPopoversController(deps) {
     activeMenuTrigger = trigger;
     trigger.classList?.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
+    hideUiTooltip();
     fillPorcelainMenu(menu, items, trigger);
     showAnchoredPopover(menu, trigger, {
       fallbackWidth: 220,
@@ -322,8 +337,11 @@ export function createPopoversController(deps) {
       pop.replaceChildren();
     }
     if (avatarPopState !== null) {
-      avatarPopState.trigger.classList?.remove("is-open");
+      const prevTrigger = avatarPopState.trigger;
+      prevTrigger.classList?.remove("is-open");
+      prevTrigger.setAttribute("aria-expanded", "false");
       avatarPopState = null;
+      if (activeTipTarget === prevTrigger) hideUiTooltip();
     }
   }
 
@@ -445,6 +463,8 @@ export function createPopoversController(deps) {
     closeAllTopPopovers();
     avatarPopState = { seat, trigger };
     trigger.classList?.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+    hideUiTooltip();
     renderAvatarPopoverBody();
     showAnchoredPopover(pop, trigger, {
       fallbackWidth: 284,
@@ -480,10 +500,36 @@ export function createPopoversController(deps) {
     }
   }
 
+  /**
+   * Suppresses both `#ui-tooltip` and the browser's native `title` tooltip while the pointer rests
+   * on a control whose own menu or panel is open (`aria-expanded="true"`).
+   * @param {HTMLElement} target
+   */
+  function suppressTipOnExpanded(target) {
+    if (activeTipTarget !== null && activeTipTarget !== target) {
+      restoreTipTitle(activeTipTarget);
+    }
+    const attrTitle = target.getAttribute("title");
+    if (attrTitle !== null) {
+      target.dataset["uiTip"] = attrTitle;
+      target.removeAttribute("title");
+    }
+    activeTipTarget = target;
+    const tip = document.getElementById("ui-tooltip");
+    if (tip !== null) {
+      tip.classList.remove("is-visible", "is-above");
+      tip.hidden = true;
+    }
+  }
+
   /** @param {HTMLElement} target */
   function showUiTooltip(target) {
     const tip = document.getElementById("ui-tooltip");
     if (tip === null) return;
+    if (isExpandedControl(target)) {
+      suppressTipOnExpanded(target);
+      return;
+    }
     if (activeTipTarget !== null && activeTipTarget !== target) {
       restoreTipTitle(activeTipTarget);
       activeTipTarget = null;
@@ -524,8 +570,13 @@ export function createPopoversController(deps) {
         if (activeTipTarget !== null) hideUiTooltip();
         return;
       }
+      if (isExpandedControl(target)) {
+        suppressTipOnExpanded(target);
+        return;
+      }
       if (target === activeTipTarget) {
-        if (target.getAttribute("title") !== null) showUiTooltip(target);
+        const tip = document.getElementById("ui-tooltip");
+        if (tip?.hidden || target.getAttribute("title") !== null) showUiTooltip(target);
         return;
       }
       showUiTooltip(target);
@@ -548,18 +599,27 @@ export function createPopoversController(deps) {
   function closeHistoryPopover() {
     page.historyPopoverOpen = false;
     el("history-popover").hidden = true;
-    el("history-toggle-btn").setAttribute("aria-expanded", "false");
+    const btn = el("history-toggle-btn");
+    btn.setAttribute("aria-expanded", "false");
+    if (activeTipTarget === btn) hideUiTooltip();
   }
 
   function closeNotifyPopover() {
     page.notifyPopoverOpen = false;
     el("notify-popover").hidden = true;
-    el("notify-toggle-btn").setAttribute("aria-expanded", "false");
+    const btn = el("notify-toggle-btn");
+    btn.setAttribute("aria-expanded", "false");
+    if (activeTipTarget === btn) hideUiTooltip();
   }
 
   function closeBackgroundPopover() {
     page.bgPopoverOpen = false;
     el("bg-popover").hidden = true;
+    const btn = document.getElementById("bg-pill");
+    if (btn !== null) {
+      btn.setAttribute("aria-expanded", "false");
+      if (activeTipTarget === btn) hideUiTooltip();
+    }
   }
 
   /** @param {"history" | "notify" | "bg" | null} [keep] */
@@ -583,6 +643,7 @@ export function createPopoversController(deps) {
       pop.hidden = true;
       return;
     }
+    hideUiTooltip();
     pop.hidden = false;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
@@ -628,6 +689,7 @@ export function createPopoversController(deps) {
       pop.hidden = true;
       return;
     }
+    hideUiTooltip();
     pop.hidden = false;
     const prefs = page.notifyPrefs;
     const head = document.createElement("div");

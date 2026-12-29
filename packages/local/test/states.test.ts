@@ -45,6 +45,7 @@ async function setup(
     hostPid: null,
     hostStart: null,
   });
+  w.store.identities.setHost(instance.seq, { hostEnv: {} });
   if (options.launched === true) {
     // As the launcher's launch, bound to this instance once it started, leaves it.
     raw(w.store)
@@ -656,12 +657,13 @@ describe("an adapter going away (4.14)", () => {
   // or what it pushed and no turn finished not unconfirmed; or if a later busy finishes it.
   it("unknown, push off, unconfirmed; unconfirmed stays", async (t) => {
     const w = await world(t);
-    w.store.identities.newInstance("default", "dev", "operator", CC, {
+    const inst = w.store.identities.newInstance("default", "dev", "operator", CC, {
       host: "claude-code",
       sessionId: "s1",
       hostPid: null,
       hostStart: null,
     });
+    w.store.identities.setHost(inst.seq, { hostEnv: {} });
     const adapter = await w.open({
       client: { kind: "adapter" },
       adapter: testDeclaration("claude-code"),
@@ -710,13 +712,14 @@ describe("an adapter going away, more (4.14)", () => {
   // connects and goes without reporting keeps push, confirms or its unconfirmed deliveries.
   it("every instance of its host, reported or not; confirms off too", async (t) => {
     const w = await world(t);
-    w.store.identities.newInstance(
+    const inst = w.store.identities.newInstance(
       "default",
       "dev",
       "operator",
       { push: ["now", "turn"], take: ["passive"], confirms: true },
       { host: "claude-code", sessionId: "s1", hostPid: null, hostStart: null },
     );
+    w.store.identities.setHost(inst.seq, { hostEnv: {} });
     const id = await pushed(w, { busy: true, mode: "turn" });
     const adapter = await w.open({
       client: { kind: "adapter" },
@@ -738,6 +741,90 @@ describe("an adapter going away, more (4.14)", () => {
     assert.equal(s.state(), "unknown");
     s.fromHook({ turn: "end", background_tasks: 0 });
     assert.equal(s.state(), "unknown");
+  });
+
+  // Fails if an instance no adapter serves (hostEnv null, joined by its marker or process alone)
+  // loses confirms, loses its state, or has deliveries handed to it marked unconfirmed when the
+  // host's adapter goes away and reconnects.
+  it("an instance no adapter serves (hostEnv null): confirms, state and handed messages untouched", async (t) => {
+    const w = await world(t);
+    const served = w.store.identities.newInstance(
+      "default",
+      "served",
+      "operator",
+      { push: ["now", "turn"], take: ["passive"], confirms: true },
+      { host: "claude-code", sessionId: "s-served", hostPid: null, hostStart: null },
+    );
+    w.store.identities.setHost(served.seq, { hostEnv: {} });
+    const unserved = w.store.identities.newInstance(
+      "default",
+      "dev",
+      "session",
+      { push: [], take: ["passive"], confirms: true },
+      { host: "claude-code", sessionId: null, hostPid: 4242, hostStart: null },
+    );
+    const markerOnly = w.store.identities.newInstance(
+      "default",
+      "qa",
+      "session",
+      { push: [], take: ["passive"], confirms: true },
+      { host: "claude-code", sessionId: "s-marker", hostPid: null, hostStart: null },
+    );
+    assert.equal(unserved.hostEnv, null);
+    assert.equal(markerOnly.hostEnv, null);
+    const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+    const seatConn = await w.open({ credential });
+    ok(await seatConn.request("seat.report", { seq: 1, state: "working" }));
+
+    const id = await pushed(w, { busy: true, mode: "turn" });
+    const orch = await w.seat("orch2");
+    const qaId = ok(await orch.request("msg.publish", { subject: "seat.qa", body: "y" }))[
+      "id"
+    ] as string;
+    const { credential: qaCred } = w.store.identities.issueCredential("seat", "default", "qa");
+    const qaConn = await w.open({ credential: qaCred });
+    ok(await qaConn.request("inbox.take", { at: "turn_start", timeout_ms: 0 }));
+    assert.equal(w.store.messaging.delivery(id, "dev")?.stage, "handed");
+    assert.equal(w.store.messaging.delivery(qaId, "qa")?.stage, "handed");
+
+    const states = w.local.states as States;
+    assert.equal(states.view("default", "dev")?.state, "working");
+
+    const decl = testDeclaration("claude-code");
+    const adapter1 = await w.open({ client: { kind: "adapter" }, adapter: decl });
+    adapter1.close();
+    await until(
+      () => w.store.identities.seat("default", "served")?.instance?.capabilities.confirms === false,
+      3000,
+    );
+
+    // Adapter gone: served lost confirms, while unserved seats keep confirms, state, and handed deliveries.
+    for (const seat of ["dev", "qa"]) {
+      assert.deepEqual(w.store.identities.seat("default", seat)?.instance?.capabilities, {
+        push: [],
+        take: ["passive"],
+        confirms: true,
+      });
+    }
+    assert.equal(states.view("default", "dev")?.state, "working");
+    assert.equal(w.store.messaging.delivery(id, "dev")?.stage, "handed");
+    assert.equal(w.store.messaging.delivery(qaId, "qa")?.stage, "handed");
+
+    // Adapter reconnects: confirms, state, and handed deliveries remain unchanged.
+    const adapter2 = await w.open({ client: { kind: "adapter" }, adapter: decl });
+    for (const seat of ["dev", "qa"]) {
+      assert.deepEqual(w.store.identities.seat("default", seat)?.instance?.capabilities, {
+        push: [],
+        take: ["passive"],
+        confirms: true,
+      });
+    }
+    assert.equal(states.view("default", "dev")?.state, "working");
+    assert.equal(w.store.messaging.delivery(id, "dev")?.stage, "handed");
+    assert.equal(w.store.messaging.delivery(qaId, "qa")?.stage, "handed");
+    adapter2.close();
+    qaConn.close();
+    seatConn.close();
   });
 });
 

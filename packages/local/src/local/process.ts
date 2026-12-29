@@ -132,6 +132,7 @@ import {
 import { PersonInbox } from "./person-inbox.ts";
 import { PersonNotices } from "./person-notices.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import { Presence } from "./presence.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
@@ -154,6 +155,7 @@ import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { statsHandlers } from "./stats.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
+import type { AskedLines } from "./store/asked-lines.ts";
 import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
 import { notTakenIn, spelledDefault } from "./taken-in.ts";
@@ -221,6 +223,8 @@ export class LocalProcess {
   readonly windows: WindowListening | null;
   /** Sessions recorded for seats with no adapter serving them (4.14); null without adapters. */
   readonly recorded: RecordedSessions | null;
+  /** That it is there, noted every minute; null without a store. */
+  readonly presence: Presence | null;
   /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
   /** The wildcard seats of the lines not on the cloud (4.8); null without a store. */
@@ -338,6 +342,7 @@ export class LocalProcess {
     this.snapshots = snapshots;
     this.adapters?.useSnapshots(snapshots);
     this.envReader = extra.envReader ?? platformEnvReader();
+    if (store !== null) store.cloudLines.lineHere = (line, hub) => this.ownLine(line, hub);
     const cloud = this.cloud;
     const { hubs } = extra;
     const upstreamOn = (line: string) =>
@@ -593,6 +598,7 @@ export class LocalProcess {
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
       ...(store === null ? {} : { knownLines: () => this.knownLines(store) }),
+      begun: (seq) => store?.begun.note(seq),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
       sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
@@ -1234,6 +1240,7 @@ export class LocalProcess {
           });
     const recorded = this.recorded;
     if (adapters !== null && recorded !== null) adapters.onListed = () => void recorded.check();
+    this.presence = store === null ? null : new Presence(store, (line) => log.write(line));
     this.cleanup =
       store === null || messages === null
         ? null
@@ -1361,6 +1368,10 @@ export class LocalProcess {
           lines: [...(store?.cloudLines.joined() ?? [])].sort(),
           // Why leaving.json cannot be read (0035), or null: for doctor.
           leaving_problem: extra.leaving?.problem() ?? null,
+          // On the hub's list, and this computer has one of its own (5.0): for doctor.
+          not_asked: this.ofAsked((a, link) => a.refused(link)),
+          // Taken part in by the hub's word, its person not told yet (5.0): for status.
+          given: this.ofAsked((a, link) => a.notTold(link)),
           // Proposals waiting for this device's confirmation (4.13); null: not known.
           confirmable: extra.confirmable?.count() ?? null,
           // The names from before a line was joined, not registered there yet (5.0): for doctor.
@@ -1596,6 +1607,7 @@ export class LocalProcess {
                 seatNames: (line) => this.status?.seatNames(line) ?? [],
                 gatherMs: (extra.gather ?? GATHER_MS).idle,
                 keptMs: () => store.retention().eventsMs,
+                beforehand: () => this.presence?.note(),
               })),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
@@ -1638,6 +1650,12 @@ export class LocalProcess {
                 leaving: extra.leaving,
                 isJoined: (line) => store.cloudLines.isJoined(line),
                 leave: (line) => extra.cloudSync?.leave?.(line) ?? Promise.resolve(false),
+                isRefused: (line) => this.ofAsked((a, link) => a.refused(link)).includes(line),
+                take: (line) => extra.cloudSync?.agree?.(line) === true,
+                told: (lines) => {
+                  const link = store.cloudLines.link();
+                  if (link !== null) store.cloudLines.asked.told(link, lines);
+                },
                 log: (l) => this.log.write(l),
               })),
           ...proposalHandlers({
@@ -1650,6 +1668,23 @@ export class LocalProcess {
                   shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
             lineHere: (line) => line === "default" || this.lineExists(line),
+            ...(store === null
+              ? {}
+              : {
+                  asking: {
+                    lines: (lines: readonly string[]) => {
+                      const link = store.cloudLines.link();
+                      if (link !== null) store.cloudLines.asked.ask(link, lines);
+                    },
+                    submitted: (lines: readonly string[], proposal: string | null) => {
+                      const link = store.cloudLines.link();
+                      if (link === null) return;
+                      if (proposal === null) store.cloudLines.asked.unask(link, lines);
+                      else store.cloudLines.asked.asked(link, lines, proposal);
+                    },
+                    ended: (proposal: string) => store.cloudLines.asked.ended(proposal),
+                  },
+                }),
             invitesChanged: () => extra.waitingInvites?.refresh(),
             decided: (p, state) => extra.confirmable?.decided(p, state),
             home: this.paths.home,
@@ -2021,11 +2056,18 @@ export class LocalProcess {
     this.seatEndpoints.clean();
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    // Before any request is read, and in the same step: what a seat was is not known from here on.
+    try {
+      this.store?.appendEvent({ ts: this.startedAt, type: "process_started", message: VERSION });
+    } catch (err) {
+      this.log.write(`the start is not in the run log: ${String(err)}`);
+    }
     this.pointHookEntry();
     this.launcher?.start();
     // A line whose removal was cut short (4.13): from where it stopped.
     this.lineRemoval?.resume();
     this.endingLines?.start();
+    this.presence?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -2240,6 +2282,7 @@ export class LocalProcess {
     extra: Partial<Registry>,
   ): EndingLines {
     return new EndingLines({
+      kept: (line) => store.cloudLines.asked.kept(line),
       removals: store.lineRemovals,
       isJoined: (line) => store.cloudLines.isJoined(line),
       exists: (line) => this.lineExists(line),
@@ -2333,6 +2376,32 @@ export class LocalProcess {
     }
   }
 
+  /**
+   * Whether `line` is one of this computer's own as a hub names it (5.0): it exists here, or a
+   * wildcard seat is declared for it, or a message waits in it. Not one that was `hub`'s and is
+   * to be cleared here, its person not having said to keep it: a hub restored from a backup made
+   * before the removal has it still, and refused, the last there is of it would be cleared.
+   */
+  private ownLine(line: string, hub: string): boolean {
+    const removals = this.store?.lineRemovals;
+    const ending = removals?.endingLines().find((e) => e.line === line);
+    if (typeof ending?.clears_at === "number" && removals?.lastHubOf(line) === hub) return false;
+    const view = this.extraConfig?.view();
+    // Not to be read: what is declared is not known, so it may be.
+    if (view?.config === null) return true;
+    const config = view?.config;
+    return (
+      this.lineExists(line) ||
+      config?.wildcards.some((w) => w.line === line) === true ||
+      this.store?.messaging.waitsIn(line) === true
+    );
+  }
+
+  private ofAsked(of: (asked: AskedLines, link: string) => string[]): string[] {
+    const link = this.store?.cloudLines.link() ?? null;
+    return link === null || this.store === null ? [] : of(this.store.cloudLines.asked, link).sort();
+  }
+
   /** `end` is called when this stops. */
   endWith(end: () => void): void {
     this.ends.push(end);
@@ -2374,6 +2443,7 @@ export class LocalProcess {
     void this.builtin?.stop();
     this.cloud?.stop();
     this.launcher?.stop();
+    this.presence?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
     this.undeclared?.stop();
@@ -2522,6 +2592,8 @@ export interface CloudSyncPort {
   leave?(line: string): Promise<boolean>;
   /** `line` is on the hub no more: not taken part in from now on; absent in some tests. */
   gone?(line: string): void;
+  /** Its person has `line`, on the hub's list, take part (5.0); absent in some tests. */
+  agree?(line: string): boolean;
 }
 
 /** Something that happened, for whoever listens. */

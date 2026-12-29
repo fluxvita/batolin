@@ -349,6 +349,7 @@ export class States {
     if (this.stopped) return;
     const store = this.o.store;
     for (const { line, seat, instance } of store.identities.liveInstancesOf(host)) {
+      if (instance.hostEnv === null) continue;
       store.identities.updateCapabilities(instance.seq, { push: [], confirms: false });
       store.messaging.markUnconfirmed({ line, seat });
       const t = this.track(line, seat, instance);

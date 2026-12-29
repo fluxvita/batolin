@@ -101,7 +101,7 @@ import {
   triggerShake,
   updateSegmentedSlider,
 } from "./motion.js";
-import { isSeatHere } from "./not-delivered.js";
+import { ANOTHER_COMPUTER, isElsewhereUnnamed, isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import {
@@ -255,10 +255,10 @@ export function createSeatDrawerController(deps) {
   const lastAskFilledBySeat = new Map();
   /** @type {Set<string>} */
   const expandedReplyKeys = new Set();
-  /** @type {Map<string, Map<number, Set<string>>>} */
-  const askSelectionsByCard = new Map();
   /** @type {Map<string, Set<string>>} */
   const extraRecipientsBySeat = new Map();
+  /** @type {Map<string, Map<number, Set<string>>>} */
+  const askSelectionsBySeg = new Map();
   /**
    * When a multi-seat send succeeds for some seats and fails for others, keeps only the unsent
    * failed seats active for retry of that draft while remembering the full recipient cohort so
@@ -278,6 +278,33 @@ export function createSeatDrawerController(deps) {
     confirmedSecretsBySeat.delete(key);
     extraRecipientsBySeat.delete(key);
     retryBySeat.delete(key);
+  }
+
+  /**
+   * Clears picked options on any rendered `ask_question` card for `(targetLine, targetSeat)` once
+   * a message is sent so picked state resets cleanly and clicking an option again fills the box.
+   * @param {string | null} targetLine
+   * @param {string} targetSeat
+   */
+  function clearAskSelectionsForSeat(targetLine, targetSeat) {
+    const prefix = `${targetLine ?? ""}|${targetSeat}|`;
+    let hadAny = false;
+    for (const [k, selMap] of askSelectionsBySeg) {
+      if (!k.startsWith(prefix)) continue;
+      if (selMap.size > 0) hadAny = true;
+      selMap.clear();
+      askSelectionsBySeg.delete(k);
+    }
+    lastAskFilledBySeat.delete(seatKey(targetLine, targetSeat));
+    if (
+      hadAny &&
+      page.queueSeat === targetSeat &&
+      drawerLine() === targetLine &&
+      document.getElementById("drawer-tx-list") !== null
+    ) {
+      lastTxSig = "";
+      renderSeatTranscript();
+    }
   }
 
   function markActiveRetryClosed() {
@@ -625,6 +652,7 @@ export function createSeatDrawerController(deps) {
       popEl.hidden = true;
       popEl.replaceChildren();
     }
+    document.getElementById("drawer-compose-at")?.setAttribute("aria-expanded", "false");
   }
 
   function isRefPopoverOpen() {
@@ -690,6 +718,13 @@ export function createSeatDrawerController(deps) {
     const popEl = document.getElementById("drawer-ref-popover");
     if (popEl === null) return;
     renderDrawerRefPopover(document, popEl, refPopState, (picked) => pickRefItem(picked));
+    const atBtn = document.getElementById("drawer-compose-at");
+    if (atBtn !== null) {
+      atBtn.setAttribute(
+        "aria-expanded",
+        String(refPopState.open && refPopState.pickerOnly && refPopState.items.length > 0),
+      );
+    }
   }
 
   /**
@@ -2023,8 +2058,10 @@ export function createSeatDrawerController(deps) {
       if (!explicitBody) {
         draftsBySeat.delete(sendKey);
         clearComposerExtras(sendKey);
+        clearAskSelectionsForSeat(sentLine, sentSeat);
       } else if (fromDrawer) {
         clearComposerExtras(sendKey);
+        clearAskSelectionsForSeat(sentLine, sentSeat);
       }
 
       if (targets.length === 1) {
@@ -2561,10 +2598,17 @@ export function createSeatDrawerController(deps) {
    * @param {string | null} line
    */
   function followOnceThere(o, seat, line) {
-    if (page.transcriptError?.code !== "no_instance" || page.transcriptId !== null) return;
+    const err = /** @type {{ code?: string, reason?: unknown } | null} */ (page.transcriptError);
+    const nowServed =
+      err?.code === "not_available" &&
+      (err.reason === "not_served" || err.reason === "offline") &&
+      o["state"] !== "unknown";
+    if ((err?.code !== "no_instance" && !nowServed) || page.transcriptId !== null) return;
     // One that is being started has an instance before its session is known: too early to ask.
     if (typeof o["instance"] !== "string" || typeof o["session_id"] !== "string") return;
-    const session = [line, seat, o["instance"], o["session_id"]].join("\n");
+    const session = [line, seat, o["instance"], o["session_id"], nowServed ? "served" : ""].join(
+      "\n",
+    );
     if (session === txAskedFor) return;
     txAskedFor = session;
     followSeatTranscript(seat, line);
@@ -2591,18 +2635,16 @@ export function createSeatDrawerController(deps) {
     page.transcriptId = null;
     const error =
       m.error !== null && typeof m.error === "object"
-        ? /** @type {{ code: string, message?: string }} */ (m.error)
+        ? /** @type {{ code: string, message?: string, reason?: string }} */ (m.error)
         : null;
-    if (error !== null && (txBroken === null || error.code === "not_local")) {
-      // Refused when first asked for: there is nothing to go on from.
+    if (
+      error !== null &&
+      (txBroken === null || error.code === "not_local" || error.code === "not_available")
+    ) {
+      // Refused when asked for: there is nothing to go on from.
       stopSeatTranscript();
       page.transcriptError = error;
-      if (
-        error.code === "not_available" &&
-        /does not read its sessions' records|does not provide a session transcript/i.test(
-          error.message ?? "",
-        )
-      ) {
+      if (error.code === "not_available" && error.reason === "not_declared") {
         const curSeat = page.queueSeat;
         const curObj = curSeat !== null ? drawerObject(drawerLine(), curSeat) : undefined;
         const curHost = typeof curObj?.["host"] === "string" ? curObj["host"].trim() : "";
@@ -3293,6 +3335,7 @@ export function createSeatDrawerController(deps) {
   function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
+    const railEl = document.getElementById("drawer-tx-rail");
     const notice = el("drawer-tx-notice");
     const badge = el("drawer-tx-badge");
     const scopeEl = el("drawer-tx-scope");
@@ -3368,10 +3411,14 @@ export function createSeatDrawerController(deps) {
     }
 
     if (page.transcriptError !== null || (isRemote && rawEntries.length === 0)) {
-      const errCode = page.transcriptError?.code ?? "not_local";
-      const errMsg = page.transcriptError?.message ?? "";
+      const txErr = /** @type {{ code?: string, message?: string, reason?: unknown } | null} */ (
+        page.transcriptError
+      );
+      const errCode = txErr?.code ?? "not_local";
+      const errMsg = txErr?.message ?? "";
+      const errReason = typeof txErr?.reason === "string" ? txErr.reason : "";
       const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
-      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
+      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errReason}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -3390,7 +3437,15 @@ export function createSeatDrawerController(deps) {
           : errCode === "no_instance"
             ? "This seat has no session yet. Its conversation appears here once it has one."
             : errCode === "not_available"
-              ? "This host's adapter does not provide a session transcript."
+              ? errReason === "not_declared"
+                ? "This host's adapter does not provide a session transcript."
+                : errReason === "not_served"
+                  ? "This session is not tracked by its host adapter (for example, it joined under an ordinary title), so its conversation cannot be read here."
+                  : errReason === "offline"
+                    ? "This host's adapter is not online right now, so the conversation cannot be read."
+                    : errReason === "no_session"
+                      ? "This session has no session ID on record, so its conversation cannot be found."
+                      : "This conversation cannot be read here."
               : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const children = [iconEl(document, "server", { size: 12 }), t("span", msg)];
       if (caps.canAttach && errCode !== "not_available") {
@@ -3747,6 +3802,250 @@ export function createSeatDrawerController(deps) {
         }
         card.append(qBox);
       });
+
+      if (!isForeign) {
+        const footRow = document.createElement("div");
+        footRow.className = "tx-ask-foot-row";
+        footRow.append(t("p", PERMISSION_WAIT_NOTE, { className: "tx-ask-foot" }));
+        if (canEnterSession) {
+          const enterBtn = document.createElement("button");
+          enterBtn.type = "button";
+          enterBtn.className = "btn-gold sm tx-ask-enter-btn";
+          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.addEventListener("click", () => {
+            void enterSeatAction(seat, line ?? "", enterBtn);
+          });
+          footRow.append(enterBtn);
+        }
+        card.append(footRow);
+      }
+      return card;
+    };
+
+    /**
+     * Checks whether clicking an ask_question option is allowed to populate the composer without
+     * overwriting a draft typed or edited by the person.
+     */
+    const canFillComposerFromAsk = () => {
+      const key = seatKey(line, seat);
+      const cur = draftsBySeat.get(key) ?? "";
+      const prevFill = lastAskFilledBySeat.get(key);
+      return cur.trim() === "" || (prevFill !== undefined && cur === prevFill);
+    };
+
+    /**
+     * Populates `#drawer-compose-input` from picked `ask_question` option(s) without auto-sending
+     * and without overwriting any existing user draft.
+     * @param {import("./graph.js").AskQuestionItem[]} questions
+     * @param {Map<number, Set<string>>} selMap
+     * @returns {boolean}
+     */
+    const fillComposerFromAsk = (questions, selMap) => {
+      if (isForeign) return false;
+      if (!canFillComposerFromAsk()) {
+        deps.showReceipt("Kept your current draft in the message box");
+        return false;
+      }
+      /** @type {string[]} */
+      const lines = [];
+      questions.forEach((_q, qi) => {
+        const picked = [...(selMap.get(qi) ?? [])];
+        if (picked.length === 0) return;
+        const val = picked.join(", ");
+        lines.push(questions.length > 1 ? `${qi + 1}. ${val}` : val);
+      });
+      const text = lines.join("\n");
+      const key = seatKey(line, seat);
+      if (text === "") lastAskFilledBySeat.delete(key);
+      else lastAskFilledBySeat.set(key, text);
+      setComposeDraft(text);
+      const inp = /** @type {HTMLTextAreaElement | null} */ (
+        document.getElementById("drawer-compose-input")
+      );
+      if (inp !== null) {
+        inp.focus?.();
+        if (typeof inp.setSelectionRange === "function") {
+          inp.setSelectionRange(text.length, text.length);
+        }
+      }
+      return true;
+    };
+
+    /** @param {import("./graph.js").TranscriptAskSegment} seg */
+    const buildAskQuestionCard = (seg) => {
+      const parsed = parseAskQuestionPayload(seg.entry.text);
+      const timeText = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
+      const rawSnippet = seg.entry.text.replace(/\s+/g, " ").trim();
+      const fallbackSummary =
+        rawSnippet.length > 72 ? `${rawSnippet.slice(0, 71)}…` : rawSnippet || "Question";
+
+      if (seg.status !== "pending") {
+        const isAnswered = seg.status === "answered";
+        const det = document.createElement("details");
+        det.className = `tx-ask-card ${isAnswered ? "is-answered" : "is-unanswered"}${parsed === null ? " is-fallback" : ""}`;
+        det.setAttribute("data-ask-id", seg.id);
+        const sum = document.createElement("summary");
+        sum.className = "tx-ask-answered-sum";
+        sum.append(
+          t("span", isAnswered ? "Answered" : "No answer seen", {
+            className: `tx-ask-badge ${isAnswered ? "is-answered" : "is-unanswered"}`,
+          }),
+          t("span", parsed?.[0]?.question ?? fallbackSummary, { className: "tx-ask-answered-q" }),
+        );
+        if (timeText !== "") sum.append(t("span", timeText, { className: "tx-at" }));
+        det.append(sum);
+
+        const body = document.createElement("div");
+        body.className = "tx-ask-answered-body";
+        if (parsed !== null) {
+          parsed.forEach((q, qi) => {
+            const qBox = document.createElement("div");
+            qBox.className = "tx-ask-q";
+            qBox.append(
+              t("p", parsed.length > 1 ? `${qi + 1}. ${q.question}` : q.question, {
+                className: "tx-ask-q-text",
+              }),
+            );
+            if (q.options.length > 0) {
+              const ul = document.createElement("ul");
+              ul.className = "tx-ask-opts is-readonly";
+              q.options.forEach((opt, oi) => {
+                const li = document.createElement("li");
+                li.className = "tx-ask-opt-ro";
+                li.append(
+                  t("span", `${oi + 1}.`, { className: "tx-ask-opt-num mono" }),
+                  t("span", opt.label, { className: "tx-ask-opt-lbl" }),
+                );
+                ul.append(li);
+              });
+              qBox.append(ul);
+            }
+            body.append(qBox);
+          });
+        } else {
+          body.append(renderPlainText(document, seg.entry.text, { className: "tx-body" }));
+        }
+        if (isAnswered && seg.answerText !== null && seg.answerText !== "") {
+          const ansRow = document.createElement("div");
+          ansRow.className = "tx-ask-answer-row";
+          ansRow.append(
+            t("span", "Answer", { className: "tx-ask-badge is-answered" }),
+            t("span", seg.answerText, { className: "tx-ask-answer-txt" }),
+          );
+          body.append(ansRow);
+        }
+        det.append(body);
+        return det;
+      }
+
+      const card = document.createElement("div");
+      card.className = `tx-ask-card is-pending${parsed === null ? " is-fallback" : ""}`;
+      card.setAttribute("data-ask-id", seg.id);
+      const top = document.createElement("div");
+      top.className = "tx-ask-top";
+      top.append(t("span", "Waiting in session", { className: "tx-ask-badge" }));
+      if (timeText !== "") top.append(t("span", timeText, { className: "tx-at" }));
+      card.append(top);
+
+      if (parsed === null) {
+        card.append(renderPlainText(document, seg.entry.text, { className: "tx-body" }));
+      } else {
+        const selKey = `${line ?? ""}|${seat}|${seg.id}`;
+        let selMap = askSelectionsBySeg.get(selKey);
+        if (selMap === undefined) {
+          selMap = new Map();
+          askSelectionsBySeg.set(selKey, selMap);
+        }
+
+        parsed.forEach((q, qi) => {
+          const qBox = document.createElement("div");
+          qBox.className = "tx-ask-q";
+          const qHead = document.createElement("div");
+          qHead.className = "tx-ask-q-head";
+          if (parsed.length > 1) {
+            qHead.append(t("span", `${qi + 1}/${parsed.length}`, { className: "tx-ask-idx mono" }));
+          }
+          if (q.header !== "") {
+            qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
+          }
+          if (q.multiSelect) {
+            qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
+          }
+          if (qHead.childNodes.length > 0) qBox.append(qHead);
+          qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
+
+          if (q.options.length > 0) {
+            const optsWrap = document.createElement("div");
+            optsWrap.className = "tx-ask-opts";
+            /** @type {HTMLButtonElement[]} */
+            const optBtns = [];
+            const pickedSet = selMap.get(qi) ?? new Set();
+
+            const syncBtnStates = () => {
+              const curSet = selMap.get(qi);
+              optBtns.forEach((b) => {
+                const lbl = b.dataset["askOption"] ?? "";
+                const on = curSet?.has(lbl) === true;
+                b.classList?.toggle("is-picked", on);
+                b.setAttribute("aria-pressed", String(on));
+              });
+            };
+
+            q.options.forEach((opt, oi) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = `tx-ask-opt${pickedSet.has(opt.label) ? " is-picked" : ""}`;
+              btn.dataset["askOption"] = opt.label;
+              btn.setAttribute("data-ask-q", String(qi));
+              btn.setAttribute("data-ask-opt", String(oi));
+              btn.setAttribute("aria-pressed", String(pickedSet.has(opt.label)));
+              btn.disabled = isForeign;
+
+              btn.append(t("span", String(oi + 1), { className: "tx-ask-opt-num mono" }));
+              const main = document.createElement("span");
+              main.className = "tx-ask-opt-main";
+              const line1 = document.createElement("span");
+              line1.className = "tx-ask-opt-top";
+              line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
+              if (opt.recommended) {
+                line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
+              }
+              main.append(line1);
+              if (opt.description !== "") {
+                main.append(t("span", opt.description, { className: "tx-ask-opt-desc" }));
+              }
+              btn.append(main);
+              btn.addEventListener("click", () => {
+                if (isForeign) return;
+                if (!canFillComposerFromAsk()) {
+                  deps.showReceipt("Kept your current draft in the message box");
+                  return;
+                }
+                let cur = selMap.get(qi);
+                if (cur === undefined) {
+                  cur = new Set();
+                  selMap.set(qi, cur);
+                }
+                if (q.multiSelect) {
+                  if (cur.has(opt.label)) cur.delete(opt.label);
+                  else cur.add(opt.label);
+                } else if (cur.has(opt.label)) {
+                  cur.clear();
+                } else {
+                  cur.clear();
+                  cur.add(opt.label);
+                }
+                syncBtnStates();
+                fillComposerFromAsk(parsed, selMap);
+              });
+              optBtns.push(btn);
+              optsWrap.append(btn);
+            });
+            qBox.append(optsWrap);
+          }
+          card.append(qBox);
+        });
+      }
 
       if (!isForeign) {
         const footRow = document.createElement("div");
@@ -4218,10 +4517,11 @@ export function createSeatDrawerController(deps) {
     const title = seatTitle(o, seat, page.localDevice);
     const seatInfo = seatDisplayInfo(o, seat, page.localDevice);
     const hostName = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
-    const dev =
-      typeof o?.["device_name"] === "string" && o["device_name"] !== ""
-        ? o["device_name"]
-        : page.localDevice;
+    const elsewhere = o !== undefined && !isSeatHere(o, page.localDevice ?? null);
+    const unnamed = isElsewhereUnnamed(o);
+    const namedDevice =
+      typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
+    const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
@@ -4305,7 +4605,7 @@ export function createSeatDrawerController(deps) {
       });
       actions.append(enterBtn);
     }
-    if (!isForeign && !gone) {
+    if (!isForeign && !gone && !unnamed) {
       if (st === "stopped" || st === "idle") {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
@@ -4341,13 +4641,9 @@ export function createSeatDrawerController(deps) {
       }
       const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (o?.["launcher"])
         ?.code;
-      const isRemoteSeat =
-        typeof o?.["device_name"] === "string" &&
-        o["device_name"] !== "" &&
-        o["device_name"] !== page.localDevice;
       if (
         deps.openRebindSeatSheet !== undefined &&
-        !isRemoteSeat &&
+        !elsewhere &&
         page.sessionListSupported === true
       ) {
         const rebindBtn = document.createElement("button");
@@ -4362,7 +4658,7 @@ export function createSeatDrawerController(deps) {
         actions.append(rebindBtn);
       }
       const isClearlyUndeclared = launcherCode === "not_declared" || launcherCode === "not_ours";
-      if (deps.openRemoveSeatSheet !== undefined && !isRemoteSeat && !isClearlyUndeclared) {
+      if (deps.openRemoveSeatSheet !== undefined && !elsewhere && !isClearlyUndeclared) {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.id = "drawer-remove-seat-btn";
@@ -4378,10 +4674,6 @@ export function createSeatDrawerController(deps) {
 
     // 0057 Seat name & description section (`seat.describe`)
     const descSec = document.getElementById("drawer-describe-sec");
-    const isRemoteForDescribe =
-      typeof o?.["device_name"] === "string" &&
-      o["device_name"] !== "" &&
-      o["device_name"] !== page.localDevice;
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
       if (gone || isForeign || o === undefined) {
@@ -4394,7 +4686,7 @@ export function createSeatDrawerController(deps) {
       } else {
         descSec.hidden = false;
         const existingForm =
-          describeEditKey === curSeatKey && !isRemoteForDescribe
+          describeEditKey === curSeatKey && !elsewhere
             ? descSec.querySelector("#drawer-describe-form")
             : null;
         if (existingForm !== null && existingForm.getAttribute("data-seat-key") === curSeatKey) {
@@ -4406,7 +4698,7 @@ export function createSeatDrawerController(deps) {
             errNode.hidden = describeError === null;
             errNode.textContent = visible(describeError ?? "");
           }
-        } else if (describeEditKey === curSeatKey && !isRemoteForDescribe) {
+        } else if (describeEditKey === curSeatKey && !elsewhere) {
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
           head.append(t("span", "Name & description", { className: "drawer-subhead" }));
@@ -4594,7 +4886,7 @@ export function createSeatDrawerController(deps) {
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
           head.append(t("span", "Name & description", { className: "drawer-subhead" }));
-          if (!isRemoteForDescribe) {
+          if (!elsewhere) {
             const editBtn = document.createElement("button");
             editBtn.type = "button";
             editBtn.id = "drawer-describe-edit-btn";
@@ -4652,11 +4944,11 @@ export function createSeatDrawerController(deps) {
             );
           }
 
-          if (isRemoteForDescribe) {
+          if (elsewhere) {
             content.append(
               t(
                 "p",
-                `This seat is on ${quoted(dev)}. Change its name or description on that computer.`,
+                `This seat is on ${namedDevice === null ? ANOTHER_COMPUTER : quoted(namedDevice)}. Change its name or description on that computer.`,
                 { className: "hint drawer-remote-describe-note" },
               ),
             );

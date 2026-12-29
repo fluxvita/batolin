@@ -94,18 +94,24 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
+/** The check code a computer shows last, once it has joined with a pairing code: in bold there. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: what the terminal is told to do
+const OWN_CODE = /Its check code: (?:\x1b\[1m)?([0-9A-Z]{5}-[0-9A-Z]{5})(?:\x1b\[22m)?\n/;
+export const ownCheckCode = (stdout: string): string => OWN_CODE.exec(stdout)?.[1] ?? "none";
+
 /** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
 const approved = (on: Device, name: string, userCode: string, shown: string) =>
   on.ok(["device", "approve", userCode], {
     answers: [
       {
-        // Up to 0.2.4 the question has the name in it; since then it is on the page above.
-        when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n((?: {2}│ .+\n)+)[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
+        // Up to 0.2.4 the question has the name in it; since then it is on the page above. Of a new
+        // device it asks whose it is from 0.6.1 on.
+        when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n((?: {2}│ .+\n)+)[^◇]*(?:Is that device at hand|Does that computer)),?(?: and does it)? show (?:the check code )?(\S+?)(?:\?| too, and (whose) is it\?)[^◇]*$/,
         type: (m) => {
           // A long one is on several lines, each begun with a bar; in quotes.
           const said = m[1] ?? (m[2] ?? "").replaceAll(/ {2}│ |\n/g, "").slice(1, -1);
           assert.deepEqual([said, m[3]], [name, shown], `as ${name} shows it`);
-          return "y";
+          return m[4] === undefined ? "y" : "m";
         },
       },
       { when: PASSPHRASE, type: PASS },

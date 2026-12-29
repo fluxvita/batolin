@@ -214,8 +214,10 @@ async function rig(t: TestContext, h: string) {
     await running;
   });
   await until(() => adapter.instances().length === 1);
-  const open = (tid: string, instance = "1.1") =>
-    adapter.onEvent({ event: "transcript.open", tid, instance, session_id: S1, tail: 2 } as never);
+  const open = (tid: string, instance = "1.1", more: object = {}) =>
+    adapter.onEvent({
+      ...{ event: "transcript.open", tid, instance, session_id: S1, tail: 2, ...more },
+    } as never);
   const texts = (tid: string) =>
     sent.filter((s) => s.tid === tid).flatMap((s) => s.entries.map((e) => e.text));
   const end = (tid: string) => sent.find((s) => s.tid === tid && s.end)?.end?.reason;
@@ -237,6 +239,12 @@ test("transcript.open: the last entries, then new ones; compressed ones read too
   rollout(h, "2026-12-23T10-00-00", S1, zstdCompressSync(Buffer.from(lines)), ".zst");
   await r.open("t2");
   assert.deepEqual(r.texts("t2"), ["y", "z"]);
+  // Line breaks for a stream that asks (#1096).
+  const text = Buffer.from(`${put("# w\n\n- a")}\n`);
+  rollout(h, "2026-12-23T10-00-00", S1, zstdCompressSync(text), ".zst");
+  await r.open("t3", "1.1", { line_breaks: true });
+  await r.open("t4");
+  assert.deepEqual([r.texts("t3"), r.texts("t4")], [["# w\n\n- a"], ["# w  - a"]]);
 });
 
 test("transcript.open: no record or not this instance ends gone; two newest, unreadable", async (t) => {

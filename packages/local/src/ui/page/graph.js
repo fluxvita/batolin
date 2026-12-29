@@ -1526,9 +1526,12 @@ export function parseAskQuestionPayload(rawText) {
         const rawLbl = typeof oRec["label"] === "string" ? oRec["label"].trim() : "";
         if (rawLbl === "") continue;
         const { label, recommended } = splitRec(rawLbl);
-        const description =
-          typeof oRec["description"] === "string" ? oRec["description"].trim() : "";
-        options.push({ label, description, recommended });
+        const desc = typeof oRec["description"] === "string" ? oRec["description"].trim() : "";
+        options.push({
+          label,
+          description: desc,
+          recommended: recommended || oRec["recommended"] === true,
+        });
       }
     }
     out.push({ header, question, multiSelect, options });
@@ -1539,8 +1542,7 @@ export function parseAskQuestionPayload(rawText) {
 /**
  * Returns whether an earlier assistant message is substantive enough to surface directly in Chat
  * instead of being buried behind a brief closing reply (e.g. "Done.") or a stalled tool call.
- * When `finalText` is already a substantive reply (>= 80 chars), intermediate assistant progress
- * stays quietly inside the turn's activity fold instead of scattering multiple walls of text.
+ * When `finalText` is already a substantive reply (>= 80 chars), intermediate narration stays folded.
  * @param {string} text
  * @param {string | null} finalText
  */
@@ -1561,7 +1563,9 @@ function isSubstantiveEarlierMessage(text, finalText) {
  * - `unknown` gap markers always stay inline as `gap` segments in their exact chronological place
  *   so skipped parts are never hidden inside collapsed folds.
  * - `ask_question` / `AskUserQuestion` tool calls always surface inline as `ask_question` segments
- *   outside regular activity folds regardless of `finalReply` or live working state.
+ *   outside regular activity folds regardless of `finalReply` or live working state. Only a
+ *   `tool_result` that explicitly names the question tool marks it `"answered"`; earlier turns
+ *   without a seen result are marked `"unanswered"` (`"No answer seen"`).
  * - Intermediate tool calls, tool results, and mid-turn assistant notes collapse into `fold`
  *   segments with explicit `messageCount` and `toolCount` counts.
  * - On completed/non-working turns, the trailing assistant reply after the last tool becomes

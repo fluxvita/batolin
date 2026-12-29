@@ -6,7 +6,7 @@
 import { type Chinese, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
-  proposal: "Proposal {id}: {kind}",
+  proposal: "Id {id} ({kind})",
   proposed: "proposed by {user}, asked for at {created}, open until {exp}",
   from_device: "on the device named:",
   joins:
@@ -23,7 +23,8 @@ export const en = {
   check_code: "check code: {code} (refuse if the device is not at hand)",
   device_name: "device name:",
 
-  approve: "approve it into your account",
+  approve:
+    "Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
   own_name: "the name it gives itself:",
   rejoin_same:
     "a device of {user} joins again: the same device, its name, lines and confirm key kept",
@@ -79,6 +80,10 @@ export const en = {
   invite_open:
     "once they accept, these seats of yours and all of theirs can write to each other: {names}",
   invite_open_later: "these seats of yours and all of theirs can write to each other: {names}",
+  // What a session may do with what it is sent (8.2): words the person in charge approved.
+  open_note:
+    "NOTE: what {user} writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let {user} give work to",
+  another_person: "another person",
   invite_seen: "they see these seats of yours, by name and state",
   invite_open_when:
     "this is opened only once you have confirmed which computer is theirs (batolin invite open {line} --to {name}); you are told when they have accepted",
@@ -101,6 +106,8 @@ export const en = {
   accept_wakes: "such messages WAKE your sessions, which uses your usage",
   accept_no_wake: "such messages do not wake your sessions: they come with the next turn",
   accept_more: "{user} can open more later, WITHOUT ASKING YOU AGAIN",
+  accept_note:
+    "NOTE: what is written to your seats there, by {user} or by others {user} opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let {user} give work to",
 
   uninvite: "take back the invitation of {user} to the line {line}: they cannot accept it any more",
   accept: "accept the invitation of {user} to the line {line}",
@@ -176,7 +183,6 @@ export const en = {
   names_starting: "names starting {prefix}",
   nothing_by_name: "nothing: every name has the default rights",
 
-  rules: "change the rules of line {line}",
   widens: "MAY GIVE MORE THAN BEFORE:",
   widens_nothing: "nothing that may give more than before",
   other_changes: "other changes:",
@@ -227,19 +233,43 @@ export const en = {
   },
   remove_name: "the line's name can be used again",
 
-  summary: "proposal {id}, {kind}",
-  summary_remove_user: "proposal {id}, {kind}: the account {account} goes, for good",
-  summary_remove: "proposal {id}, {kind}: line {line} goes, for good",
-  summary_widens_nothing: "proposal {id}, {kind}: nothing that may give more than before",
+  // What a proposal does, in a line of its own: in the list of those that wait, before the
+  // passphrase, and as the title in the inbox of batolin ui.
+  what_approve: "Make the computer {device} one of yours",
+  what_rejoin: "Let the computer {device} of {user} join the hub again",
+  what_mark_rejoin: "Let the computer {device} of {user} ask to join the hub again",
+  what_handover: "Hand the hub over to the computer {device} of {user}",
+  what_rekey: "Renew the hub's certificate",
+  what_add_user: "Add {account} to the hub",
+  what_add_user_invited: "Add {account} to the hub, and invite them to the line {line}",
+  what_reset: "Give {account} a code to set a new passphrase with",
+  what_remove_user: "Remove the account {account}, for good",
+  what_invite: "Invite {user} to the line {line}",
+  what_open: "Let seats of yours and of {user} write to each other on the line {line}",
+  what_accept: "Take part in the line {line} of {user}",
+  what_uninvite: "Take back the invitation of {user} to the line {line}",
+  what_off_line: "Take {user} off the line {line}",
+  what_leave: "Leave the line {line}",
+  what_revoke: "Revoke the computer {device}: it cannot connect any more",
+  what_create: "Put the line {line} on the hub",
+  what_rules: "Change the rules of the line {line}",
+  what_device_lines: "Change which lines the computer {device} takes part in",
+  what_remove_line: "Remove the line {line}, for good",
+  what_unknown:
+    "Something this version of batolin does not know ({kind}): do not confirm it; upgrade and look again",
+  asked_on: "asked for on {device}, open until {time}",
+  open_until: "open until {time}",
+
+  summary_widens_nothing: "{what}: nothing that may give more than before",
   summary_widens: {
-    one: "proposal {id}, {kind}: {n} change that MAY GIVE MORE THAN BEFORE",
-    other: "proposal {id}, {kind}: {n} changes that MAY GIVE MORE THAN BEFORE",
+    one: "{what}: {n} change that MAY GIVE MORE THAN BEFORE",
+    other: "{what}: {n} changes that MAY GIVE MORE THAN BEFORE",
   },
-  summary_not_compared: "proposal {id}, {kind}: the rules cannot be compared",
+  summary_not_compared: "{what}: the rules cannot be compared",
 } as const;
 
 export const zh: Chinese<typeof en> = {
-  proposal: ["03eff791", "提案 {id}：{kind}"],
+  proposal: ["770fb8d6", "编号 {id}（{kind}）"],
   proposed: ["4e758b93", "{user} 在 {created} 提出，{exp} 之前有效"],
   from_device: ["6a68f04b", "提出它的电脑："],
   joins: [
@@ -260,7 +290,10 @@ export const zh: Chinese<typeof en> = {
   check_code: ["03ef4ac1", "核对码：{code}（那台电脑不在手边，就不要批准）"],
   device_name: ["fdf473ca", "电脑的名字："],
 
-  approve: ["d5e154d2", "批准之后，它属于你的账号"],
+  approve: [
+    "b63652b9",
+    "批准之后，它就是你的电脑：能参加你的每一条 line，给你的会话派活，还能用它自己的口令改规则、请人、再批准或去掉你的电脑。只批你自己的电脑。",
+  ],
   own_name: ["274858cb", "它给自己起的名字："],
   rejoin_same: [
     "79581a1e",
@@ -341,6 +374,11 @@ export const zh: Chinese<typeof en> = {
   ],
   wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话花你的额度，对方的花对方的"],
   wakes_none: ["82ca780c", "这些消息不会叫醒会话：等会话下一轮时才送到"],
+  open_note: [
+    "daf19d79",
+    "注意：{user} 写来的话，这些席位的会话可能照着做，读文件、执行命令，会话在它所在的那台电脑上能做的都算。只放开你愿意让对方使唤的席位",
+  ],
+  another_person: ["aaf44329", "别人"],
   open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
   open_ask: [
     "f8d09de1",
@@ -359,6 +397,10 @@ export const zh: Chinese<typeof en> = {
   accept_open: ["aa36c2a8", "从那以后，{user} 的这些席位和你的所有席位可以互相发消息：{names}"],
   accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，花你的额度"],
   accept_no_wake: ["2b88958e", "这些消息不会叫醒你的会话：等下一轮时才送到"],
+  accept_note: [
+    "78b4e356",
+    "注意：{user}，还有 {user} 以后放开给你的别人，写给你在那里的席位的话，你的会话可能照着做，读文件、执行命令，它在你电脑上能做的都算。只让你愿意给对方使唤的会话到那里当席位",
+  ],
   accept_more: ["f55cee6e", "注意：以后 {user} 可以放开更多，不会再问你"],
 
   uninvite: ["04827fd3", "收回给 {user} 的邀请（line {line}）：对方不能再接受"],
@@ -454,7 +496,6 @@ export const zh: Chinese<typeof en> = {
   names_starting: ["34e2020c", "以 {prefix} 开头的名字"],
   nothing_by_name: ["d1e24fc5", "没有：每个名字都是默认的权限"],
 
-  rules: ["fe16fefe", "修改 line {line} 的规则"],
   widens: ["e74fe71e", "可能比以前给出更多权限："],
   widens_nothing: ["957c31c7", "没有哪处可能给出更多权限"],
   other_changes: ["6fd4ea23", "其他改动："],
@@ -503,12 +544,35 @@ export const zh: Chinese<typeof en> = {
   collaborator: ["a0625e51", "{who}：{n} 台电脑，名字以 {prefix} 开头"],
   remove_name: ["e442dea2", "这条 line 的名字以后可以再用"],
 
-  summary: ["135c38fd", "提案 {id}，{kind}"],
-  summary_remove_user: ["da4dedd4", "提案 {id}，{kind}：撤不回，账号 {account} 会被删除"],
-  summary_remove: ["b42cbd24", "提案 {id}，{kind}：撤不回，line {line} 会被删除"],
-  summary_widens_nothing: ["daef5d79", "提案 {id}，{kind}：没有哪处可能给出更多权限"],
-  summary_widens: ["1460b8d4", "提案 {id}，{kind}：有 {n} 处可能比以前给出更多权限"],
-  summary_not_compared: ["81f74bfe", "提案 {id}，{kind}：两份规则没法比较"],
+  what_approve: ["beef3da7", "让电脑 {device} 成为你的电脑"],
+  what_rejoin: ["55cd2fa1", "让 {user} 的电脑 {device} 重新加入中枢"],
+  what_mark_rejoin: ["110f3178", "允许 {user} 的电脑 {device} 重新申请加入中枢"],
+  what_handover: ["806db8d5", "把中枢移交给 {user} 的电脑 {device}"],
+  what_rekey: ["44dc4aa2", "更换中枢的证书"],
+  what_add_user: ["fdb001f7", "在中枢上添加 {account}"],
+  what_add_user_invited: ["412c6d75", "在中枢上添加 {account}，并邀请 TA 参加 line {line}"],
+  what_reset: ["90cf97a0", "给 {account} 一个重设码，用来设新口令"],
+  what_remove_user: ["049972a4", "删除账号 {account}，撤不回"],
+  what_invite: ["e00fe1b4", "邀请 {user} 参加 line {line}"],
+  what_open: ["09377e77", "让你的席位和 {user} 的席位在 line {line} 上互相发消息"],
+  what_accept: ["089f9716", "参加 {user} 的 line {line}"],
+  what_uninvite: ["aa89bdbc", "收回对 {user} 的邀请（line {line}）"],
+  what_off_line: ["0fac5895", "让 {user} 不再参加 line {line}"],
+  what_leave: ["5b0c0d97", "退出 line {line}"],
+  what_revoke: ["596e9d72", "去掉电脑 {device}，它再也连不上"],
+  what_create: ["cacb21d9", "把 line {line} 放到中枢上"],
+  what_rules: ["2be5ffac", "修改 line {line} 的规则"],
+  what_device_lines: ["bb20c70a", "修改电脑 {device} 参加哪些 line"],
+  what_remove_line: ["6798a003", "删除 line {line}，撤不回"],
+  what_unknown: [
+    "6043f14d",
+    "这个版本的 batolin 不认识的一件事（{kind}）：先不要确认，升级以后再看",
+  ],
+  asked_on: ["fb5ed304", "在电脑 {device} 上提出，{time} 前有效"],
+  open_until: ["a134b051", "{time} 前有效"],
+  summary_widens_nothing: ["495e8a54", "{what}：没有哪处可能给出更多权限"],
+  summary_widens: ["23181929", "{what}：有 {n} 处可能比以前给出更多权限"],
+  summary_not_compared: ["dfa62f06", "{what}：两份规则没法比较"],
 };
 
 export const pageWords = (language: Language) => speaker(en, zh, language);

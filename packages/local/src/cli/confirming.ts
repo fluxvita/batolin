@@ -160,6 +160,28 @@ export async function pendingContent(
   return content;
 }
 
+/** Of a list of proposals, how many are asked for by content, and how long each is waited for. */
+export const LISTED_MAX = 20;
+const LISTED_WAIT_MS = 3_000;
+
+/**
+ * pendingContent for a list, which is not to wait for one the hub is slow with, or never gives: null
+ * for that, and for one that is not to be had (decided meanwhile, the connection lost).
+ */
+export async function listedContent(
+  control: Control,
+  id: string,
+  verb: "confirm" | "reject" | "show",
+  language: Language,
+): Promise<Record<string, unknown> | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((done) => {
+    timer = setTimeout(() => done(null), LISTED_WAIT_MS);
+  });
+  const content = pendingContent(control, id, verb, language).catch(() => null);
+  return Promise.race([content, late]).finally(() => clearTimeout(timer));
+}
+
 /** What proposal `id` is for, by its content. */
 function about(id: string, content: Record<string, unknown>): About {
   const { bind, name, line } = (content["params"] ?? {}) as Record<string, unknown>;
