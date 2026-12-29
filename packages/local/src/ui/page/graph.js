@@ -2412,13 +2412,13 @@ export function territoryLayout(opts) {
 
     const srcColW = sources.length > 0 ? T_SRC_W + 24 : 0;
     const ownInnerPad = 22;
-    const useEnclosures = ownDevices.length > 1;
     const ownCols = Math.min(ownAllCount >= 5 ? 3 : 2, Math.max(1, ownSeats.length));
     const ownGridW = ownCols * T_SEAT_W + Math.max(0, ownCols - 1) * T_GAP;
     const devMeasured = ownDevices.map((d) => ({
       d,
       m: measureEnclosure(d.seats, `${me}|${d.name}`, 2),
     }));
+    const useEnclosures = ownDevices.length > 1 || devMeasured.some((x) => x.m.pList.length > 0);
     const devRowW =
       devMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, devMeasured.length - 1) * 16;
     const ownMinW = Math.max(
