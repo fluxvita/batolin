@@ -84,7 +84,13 @@ export interface PageHostOptions {
   revoked?: () => void;
   /** A line for whoever runs this. */
   say(line: string): void;
-  words: { reused: string; expired: string; failures(n: number): string };
+  words: {
+    reused: string;
+    expired: string;
+    failures(n: number): string;
+    /** The page's own code failed, and why: for the terminal or the log, never the page. */
+    broken(why: string): string;
+  };
   /** The token is no longer usable (used or expired): the launcher file goes. */
   tokenGone?: () => void;
   now?: () => number;
@@ -156,7 +162,12 @@ export class PageHost {
   async listen(): Promise<number> {
     // A request without Host reaches the check below (421) rather than Node's own 400.
     const server = createServer({ requireHostHeader: false }, (req, res) => {
-      void this.onRequest(req, res);
+      this.onRequest(req, res).catch((err: unknown) => {
+        this.broken(err);
+        // Nothing of the error goes to the page.
+        if (res.headersSent) res.destroy();
+        else this.refuse(res, 500, "error");
+      });
     });
     // Without one, Node takes such a request as any other: there is no name "ws" for it.
     if (this.o.upgrade !== undefined) {
@@ -306,7 +317,7 @@ export class PageHost {
       // Used before: maybe by someone else first. Every session goes (4.13).
       this.o.say(this.o.words.reused);
       this.sessions = [];
-      this.o.revoked?.();
+      this.told(this.o.revoked);
       this.failed(res, "token_used");
       return;
     }
@@ -358,7 +369,24 @@ export class PageHost {
   private gone(): void {
     if (this.tokenGoneSaid) return;
     this.tokenGoneSaid = true;
-    this.o.tokenGone?.();
+    this.told(this.o.tokenGone);
+  }
+
+  /**
+   * The page's own code failed. It may run in the local process, which an error nobody takes would
+   * end, with everything it does: whatever a page is asked or told is taken here.
+   */
+  private broken(err: unknown): void {
+    this.o.say(this.o.words.broken(err instanceof Error ? err.message : String(err)));
+  }
+
+  /** Tells the page something, from a request or a timer. */
+  private told(callback: (() => void) | undefined): void {
+    try {
+      callback?.();
+    } catch (err) {
+      this.broken(err);
+    }
   }
 
   private onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -367,7 +395,14 @@ export class PageHost {
     else if (this.nameOf(req) !== "ws" || req.method !== "GET") {
       this.raw(socket, 404, "not found\n");
     } else if (!this.originOk(req)) this.raw(socket, 403, "origin\n");
-    else this.o.upgrade?.(req, socket, head);
+    else {
+      try {
+        this.o.upgrade?.(req, socket, head);
+      } catch (err) {
+        this.broken(err);
+        socket.destroy();
+      }
+    }
   }
 
   /** A refusal written on the raw socket (no WebSocket yet), then the socket goes. */

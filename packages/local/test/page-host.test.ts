@@ -20,7 +20,12 @@ async function page(t: TestContext, o: Partial<PageHostOptions> = {}) {
         : refusal(403, "not_listed");
     },
     say: (line) => said.push(line),
-    words: { reused: "reused", expired: "expired", failures: (n) => `failures ${n}` },
+    words: {
+      reused: "reused",
+      expired: "expired",
+      failures: (n) => `failures ${n}`,
+      broken: (w) => `broken: ${w}`,
+    },
     ...o,
   });
   await host.listen();
@@ -118,5 +123,51 @@ describe("a page of its own", () => {
     assert.equal((await p.enter()).ok, false);
     const r = await p.post("api", { op: "look" }, { authorization: `Bearer ${credential}` });
     assert.deepEqual([r.status, revoked, p.said], [403, 1, ["reused"]]);
+  });
+
+  // Fails if an error of the page's own code gets out: it would end the local process. Or if the
+  // page is told what it says, or nothing more is answered after it. (An error that gets out fails
+  // the test run itself.)
+  it("its own code failing: the request is refused, the rest goes on", async (t) => {
+    const boom = () => {
+      throw new Error("secret of the page");
+    };
+    let how = "throws";
+    const p = await page(t, {
+      api: async () => (how === "throws" ? boom() : { status: 200, value: { ok: true } }),
+      large: boom,
+      revoked: boom,
+      tokenGone: boom,
+      upgrade: boom,
+    });
+    const { credential } = await p.enter();
+    const auth = { authorization: `Bearer ${credential}` };
+    const failed = await p.post("api", { op: "look" }, auth);
+    assert.deepEqual(failed, { status: 500, body: '{"ok":false,"error":{"code":"error"}}' });
+    const big = await p.post("api", { text: "x".repeat(MAX_BODY_BYTES) }, auth);
+    assert.equal(big.status, 500);
+    const ws = p.call("GET", "ws", null, {
+      ...{ origin: p.origin, connection: "Upgrade", upgrade: "websocket" },
+      ...{ "sec-websocket-version": "13", "sec-websocket-key": "AAAAAAAAAAAAAAAAAAAAAA==" },
+    });
+    await assert.rejects(ws);
+    how = "answers";
+    assert.equal((await p.post("api", { op: "look" }, auth)).status, 200);
+    // The token twice: `revoked` fails too, and the session is over all the same.
+    assert.equal((await p.enter()).ok, false);
+    assert.equal((await p.post("api", { op: "look" }, auth)).status, 403);
+    assert.equal(p.said.filter((l) => l === "broken: secret of the page").length, 5);
+  });
+
+  // Fails if the launcher's removal, failing as the token's time is over, ends the process.
+  it("its own code failing on a timer", async (t) => {
+    const p = await page(t, {
+      tokenTtlMs: 1,
+      tokenGone: () => {
+        throw new Error("no such file");
+      },
+    });
+    while (p.said.length < 2) await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(p.said, ["expired", "broken: no such file"]);
   });
 });

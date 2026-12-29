@@ -229,6 +229,7 @@ export class UiServer {
           "batolin ui: WARNING: the one-time link was used a second time; someone else may have used it first. Every session is closed: run batolin ui again for a new link.",
         failures: (n) =>
           `batolin ui: ${n} failed attempts in a row to open a session; something other than your browser may be trying this address`,
+        broken: (why) => `batolin ui: a request failed: ${why}`,
         expired: "batolin ui: the link expired unused; run batolin ui again for a new one",
       },
       api: (value, session) => this.api(value, session),
