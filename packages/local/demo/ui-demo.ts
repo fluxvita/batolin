@@ -758,6 +758,7 @@ const team = line(
       account: null,
       host: "claude-code",
       waiting_for: "Check https://github.com/example/batolin/pull/999",
+      remote_reason: null,
       transparent_preview: {
         device_name: "sam-laptop",
         host: "claude-code",
@@ -780,6 +781,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "claude-code",
+      remote_reason: null,
       transparent_preview: { device_name: "sam-laptop", host: "claude-code" },
     }),
     seat("mia-web", {
@@ -787,6 +789,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "antigravity",
+      remote_reason: null,
       transparent_preview: {
         device_name: "mia-desktop",
         host: "antigravity",
@@ -807,6 +810,7 @@ const team = line(
       device_name: null,
       account: null,
       host: "codex",
+      remote_reason: null,
       transparent_preview: { device_name: "mia-desktop", host: "codex" },
     }),
     seat("mia-docs", {
@@ -816,6 +820,7 @@ const team = line(
       state: "starting",
       instance: null,
       signals: {},
+      remote_reason: null,
       transparent_preview: { device_name: "mia-desktop", host: "claude-code" },
     }),
     source("github"),
@@ -3509,7 +3514,7 @@ const backend: UiBackend = {
         onEvent({ event: "synced" });
       }, 10);
       return {
-        result: null,
+        result: params["line_breaks"] === true ? { line_breaks: true } : null,
         ended,
         close() {
           endIt({ reason: "closed" });
