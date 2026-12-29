@@ -422,7 +422,7 @@ Look at the hub's computer: if batolin start waits there, it asks about this dev
 Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
-批准要在 5 分钟内做；过了时间，再执行一次 `device join`。
+批准要在 5 分钟内做；过了时间，再执行一次 `device join`。Mac 上中枢那台明明开着、这台却一直连不上的，见 8.12 末尾。
 
 ### 8.3 批准它（在 box 上）
 
@@ -722,6 +722,21 @@ the device "desk" is revoked
 | 中枢从备份恢复过 | info | 看看有什么要重做（8.13）。 |
 
 在会话里执行时，`doctor` 不检查中枢那台电脑；要检查，在你自己的终端里执行。
+
+**Mac 上，中枢那台电脑开着，这台却连不上。** 从 macOS 15 起，程序要系统允许才能连本地网络里别的电脑，而 batolin 有没有这个许可，看它是从哪个程序里启动的。从没有许可的程序里启动，batolin 就只能在这台电脑上用：常见于更新之后，这次的 `btl start` 换了个地方执行。怎么分辨：在系统自带的「终端」里（它不需要许可）执行
+
+```sh
+nc -vz 192.168.1.20 7443
+```
+
+它通，而 batolin 连不上，就从那里把 batolin 重新启动一次：
+
+```sh
+btl local stop
+btl start
+```
+
+想从平常用的终端程序里启动，就在「系统设置 → 隐私与安全性 → 本地网络」里打开那个程序，再在它里面执行同样两条命令。那个程序试过连本地网络以后，才会出现在列表里。已经在跑的，一直是启动时的样子，所以两条都要执行。中枢那台电脑要让别人连上，用不着这些。
 
 ### 8.13 备份中枢，丢了再恢复
 
