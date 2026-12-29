@@ -34,6 +34,7 @@ import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { noSeatLines, notOnLine } from "../next-step.ts";
 import { notDeliveredLines } from "../not-delivered.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
@@ -300,6 +301,7 @@ export const status: Command = {
           out,
           upstreamForEnv(ctx.env),
           (ctx.stdout as { isTTY?: boolean } | undefined)?.isTTY === true,
+          line,
         );
     if (!ctx.json) {
       const here = await hubLines(ctx, out);
@@ -397,6 +399,8 @@ async function localLines(
   upstream: Upstream,
   /** Whether a person reads it: in a terminal. */
   read: boolean,
+  /** The line asked about; undefined: the current one. */
+  line: string | undefined,
 ): Promise<{ head: string[]; tail: string[]; waits: string[] }> {
   let s: {
     joins_refused?: unknown;
@@ -412,6 +416,7 @@ async function localLines(
     cloud?: {
       confirmable?: unknown;
       state?: unknown;
+      lines?: unknown;
       hub_waiting?: unknown;
       origin?: unknown;
       given?: unknown;
@@ -450,6 +455,10 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
+  const seatless =
+    s.cloud?.state !== "connected"
+      ? []
+      : await noSeatLines(client, line, seats, s, signal, language);
   tail.push(...(await givenLines(client, s.cloud, signal, language, read)));
   const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);
@@ -458,6 +467,8 @@ async function localLines(
     // On another computer than the hub's: that its hub waits for its person.
     waits: hub !== null ? [hubWaitsThere(hub, language)] : other === null ? [] : [other],
     tail: [
+      ...(client.caller.kind === "operator" ? notOnLine(line, seats, s.cloud, language) : []),
+      ...seatless,
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),
       ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),
