@@ -269,6 +269,8 @@ function stands({ hindrance, from, line, prefix, joined }: JoinView, say: JoinPa
       return say("other_hub", { address: joined ?? "?", from });
     case "this_hub":
       return say("this_hub", { from, line });
+    case "not_known":
+      return say("not_known", { from });
     case "this_line":
       return say("this_line", { line, prefix });
     default:

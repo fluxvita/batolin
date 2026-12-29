@@ -78,6 +78,11 @@ describe("this device on a LAN hub (5.11)", () => {
     const [known, ...none] = lanCloudChecks("en", lan({ hub_waiting: true }), NOW);
     assert.deepEqual([known?.code, none], ["hub_waiting", []]);
     assert.match(known?.message ?? "", /On the hub's computer: batolin hub superseded/);
+    // One that has no such device: as it is, not said to be off.
+    const [gone, ...more] = lanCloudChecks("en", lan({ not_known: true }), NOW);
+    assert.deepEqual([gone?.code, more], ["not_known", []]);
+    assert.match(gone?.message ?? "", /does not know this computer/);
+    assert.doesNotMatch(gone?.message ?? "", /asleep/);
     assert.deepEqual(lanCloudChecks("en", lan({ mode: "cloud" }), NOW), []);
     assert.deepEqual(lanCloudChecks("en", lan({ state: "connected" }), NOW), []);
   });

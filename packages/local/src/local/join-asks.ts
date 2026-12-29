@@ -51,6 +51,8 @@ export type Hindrance =
   | "this_hub"
   /** On this very hub, and taking part in the line. */
   | "this_line"
+  /** On this very hub by what it keeps, and the hub has no such device any more. */
+  | "not_known"
   /** It has a line of that name. */
   | "same_line"
   /** The invitation's time is over. */
@@ -107,6 +109,8 @@ export interface JoinAsksOptions {
   lines: () => string[];
   /** The hub or cloud this computer is on; null: none. */
   registered: () => { origin: string; fingerprint: string | null } | null;
+  /** The certificate of the hub it is on that says it has no such device; else null. */
+  knownNotBy: () => string | null;
   /** This computer's name, as the hub's owner sees it. */
   deviceName: () => string;
   assets: () => ReadonlyMap<string, Asset>;
@@ -400,6 +404,9 @@ export class JoinAsks {
     const on = this.o.registered();
     // By its certificate: a hub's address may have changed.
     if (on !== null && on.fingerprint === i.fingerprint) {
+      // The hub's own word, by the certificate this computer holds to. What an invitation says is
+      // somebody else's, and may not get a person to give up their hub.
+      if (this.o.knownNotBy() === i.fingerprint) return { hindrance: "not_known" };
       return { hindrance: this.o.takesPart(i.line) ? "this_line" : "this_hub" };
     }
     if (on !== null) return { hindrance: "other_hub", joined: on.origin };

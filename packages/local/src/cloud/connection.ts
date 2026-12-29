@@ -197,6 +197,18 @@ export class CloudConnection {
   /** Why the last try failed; null once connected, and before any. */
   private failure: LastFailure | null = null;
 
+  /** The hub's own last word on this device: that there is no such device. */
+  private noSuchDevice = false;
+
+  /**
+   * Whether the hub says that it has no such device, which is not that it was revoked: most likely
+   * a backup from before this device was restored (4.14 `not_known`). By what it last said itself:
+   * that it cannot be reached since does not change it.
+   */
+  notKnown(): boolean {
+    return this.noSuchDevice;
+  }
+
   lastFailure(): LastFailure | null {
     return this.failure;
   }
@@ -495,6 +507,7 @@ export class CloudConnection {
     this.helloReply = reply;
     this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
+    this.noSuchDevice = false;
     this.setState("connected");
     this.call("onHello", () => this.o.onHello(reply));
   }
@@ -504,6 +517,9 @@ export class CloudConnection {
     this.log(`cloud: renewal failed: ${why}`);
     this.failed(link, reply.kind === "error" ? undefined : reply.code);
     const code = reply.kind === "error" ? reply.batolinError : null;
+    if (reply.kind === "error") {
+      this.noSuchDevice = reply.error === "invalid_grant" && code === "bad_credential";
+    }
     const retryAfterMs =
       reply.kind === "error" && reply.retryAfterS !== null ? reply.retryAfterS * 1000 : 0;
     this.finish(link, code, retryAfterMs);

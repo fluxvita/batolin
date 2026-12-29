@@ -98,6 +98,8 @@ export const en = {
     "This computer has joined the hub at {address} already, and cannot join another. Tell {from}, and do not leave that one by yourself",
   this_hub:
     'This computer is on {from}\'s hub already, and need not join again. Have them invite you to "{line}"',
+  not_known:
+    "{from}'s hub does not know this computer any more: they have probably restored an earlier backup. Ask them first. If so, run batolin device reset-key --force in your own terminal, then go back to that session and have it run the command again",
   this_line:
     'You are in already, on "{line}". To let a session get the messages, tell it: run batolin join {line}:{prefix}desk',
   elsewhere: "This computer joined another hub meanwhile, and this request has ended",
@@ -225,6 +227,10 @@ export const zh: Chinese<typeof en> = {
   this_hub: [
     "6f6a08dc",
     "这台电脑已经在 {from} 的中枢上了，不用再加入。请 TA 直接邀请你参加「{line}」",
+  ],
+  not_known: [
+    "89579cbd",
+    "{from} 的中枢已经不认识这台电脑，多半是 TA 恢复过以前的备份。先问 TA 一句；是的话，在自己的终端里执行 batolin device reset-key --force，再回到那个会话，让它把命令再执行一次",
   ],
   this_line: [
     "5a7021e6",

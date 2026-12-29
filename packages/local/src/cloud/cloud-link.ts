@@ -98,6 +98,8 @@ export interface CloudStatus {
    * made with its key. This device stays with it, and nothing goes through meanwhile.
    */
   hub_waiting: boolean;
+  /** The LAN hub is there and says it has no such device (5.11); not that it was revoked. */
+  not_known: boolean;
   /**
    * While a LAN hub is not reached: the hubs of its network found, each well signed for and with
    * another certificate, that this device does not follow yet (0052).
@@ -150,6 +152,8 @@ export interface Link {
   takesParts?(): boolean;
   /** Whether the hub answers that it waits for a person (0052, CloudConnection). */
   hubWaits?(): boolean;
+  /** Whether the hub last said that it has no such device (connection.ts). */
+  notKnown?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -706,6 +710,13 @@ export class CloudLink {
     return this.current?.link?.takesParts?.() === true;
   }
 
+  /** The certificate of the LAN hub that says it has no such device as this one; else null. */
+  knownNotBy(): string | null {
+    const now = this.current;
+    if (now === null || now.file.mode !== "lan" || now.link.notKnown?.() !== true) return null;
+    return now.file.fingerprint ?? null;
+  }
+
   status(): CloudStatus {
     if (this.current !== null) {
       return {
@@ -723,6 +734,7 @@ export class CloudLink {
         not_followed: this.current.link.state === "connected" ? null : this.notFollowed,
         hub_waiting:
           this.current.link.state !== "connected" && this.current.link.hubWaits?.() === true,
+        not_known: this.knownNotBy() !== null,
         other_hubs:
           this.current.link.state === "connected"
             ? []
@@ -743,6 +755,7 @@ export class CloudLink {
         last_failure: null,
         not_followed: null,
         hub_waiting: false,
+        not_known: false,
         other_hubs: [],
         hub_followed: null,
       };
@@ -758,6 +771,7 @@ export class CloudLink {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     };

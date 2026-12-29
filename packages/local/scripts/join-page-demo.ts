@@ -92,12 +92,14 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
   "not-in-no-reason": () => ({ view: ask({ state: "refused" }) }),
   "not-in-expired": () => ({ view: ask({ state: "expired" }) }),
   ...Object.fromEntries(
-    (["other_hub", "this_hub", "this_line", "same_line", "expired"] as const).map((h) => [
-      `no-way-${h.replaceAll("_", "-")}`,
-      () => ({
-        view: { ...OFFERED, hindrance: h, ...(h === "other_hub" ? { joined: "10.0.0.9" } : {}) },
-      }),
-    ]),
+    (["other_hub", "this_hub", "not_known", "this_line", "same_line", "expired"] as const).map(
+      (h) => [
+        `no-way-${h.replaceAll("_", "-")}`,
+        () => ({
+          view: { ...OFFERED, hindrance: h, ...(h === "other_hub" ? { joined: "10.0.0.9" } : {}) },
+        }),
+      ],
+    ),
   ),
 };
 

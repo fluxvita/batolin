@@ -896,6 +896,7 @@ export class LocalProcess {
             home: paths.home,
             lines: () => this.knownLines(store),
             takesPart: (line) => store.cloudLines.isJoined(line),
+            knownNotBy: () => this.cloud?.knownNotBy() ?? null,
             sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
             openSessions: async () =>
               ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
@@ -1453,10 +1454,11 @@ export class LocalProcess {
             last_failure: null,
             not_followed: null,
             hub_waiting: false,
+            not_known: false,
             other_hubs: [],
             hub_followed: null,
           }),
-          ...(caller.kind === "operator" ? {} : { last_failure: null }),
+          ...(caller.kind === "operator" ? {} : { last_failure: null, not_known: false }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.
           hub_went_back_at: (() => {

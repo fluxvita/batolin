@@ -83,6 +83,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
     lines: () => ["default"],
     takesPart: () => false,
     registered: () => null,
+    knownNotBy: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
     render: (view) => view,
@@ -325,6 +326,32 @@ describe("the page", () => {
           registered: () => ({ origin: "x", fingerprint: invitation().fingerprint }),
         },
         "this_line",
+      ],
+      // The hub this computer holds to has no such device: its own word.
+      [
+        {
+          takesPart: (line: string) => line === "apps",
+          registered: () => ({ origin: "x", fingerprint: invitation().fingerprint }),
+          knownNotBy: () => invitation().fingerprint,
+        },
+        "not_known",
+      ],
+      // Another hub's invitation, at the very address of this one's: never the way out, though
+      // this computer's own hub has no such device either.
+      [
+        {
+          registered: () => ({ origin: "https://10.0.0.9:7443", fingerprint: "x" }),
+          knownNotBy: () => "x",
+        },
+        "other_hub",
+      ],
+      // Said by a hub this computer has left since.
+      [
+        {
+          registered: () => ({ origin: "x", fingerprint: invitation().fingerprint }),
+          knownNotBy: () => "x",
+        },
+        "this_hub",
       ],
       [{ lines: () => ["apps"] }, "same_line"],
     ] as const) {

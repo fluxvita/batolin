@@ -59,6 +59,7 @@ export interface LanCloud {
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
   hub_waiting?: boolean;
+  not_known?: boolean;
   other_hubs?: OtherHub[];
   hub_followed?: HubFollowed | null;
   not_followed?: { origin: string; why: string } | null;
@@ -87,6 +88,10 @@ export const hubWaits = (works: boolean, language: Language): string =>
 /** What status and doctor say on a device whose LAN hub, at `at`, waits for its person (0052). */
 export const hubWaitsThere = (at: string, language: Language): string =>
   sharedWords(language)("hub_waits_there", { hub: at });
+
+/** What status, doctor and device connect say where the hub at `at` has no such device (5.11). */
+export const hubKnowsNot = (at: string, language: Language): string =>
+  sharedWords(language)("hub_knows_not", { hub: at });
 
 /**
  * What status and doctor say on a device that is not with its LAN hub and has found another made
@@ -158,6 +163,9 @@ export function lanCloudChecks(
   if (c.hub_waiting === true) {
     const message = hubWaitsThere(visible(c.origin ?? "?"), language);
     out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
+  } else if (c.not_known === true) {
+    const message = hubKnowsNot(visible(c.origin ?? "?"), language);
+    out.push({ level: "warning", code: "not_known", host: "cloud", message });
   } else if (c.state === "offline" || (c.state === "connecting" && c.last_failure != null)) {
     const other = otherHubs(c.other_hubs, visible(c.origin ?? "?"), language);
     const refused = other === null ? (c.not_followed ?? null) : null;

@@ -23,6 +23,7 @@ export interface JoinPartsOptions {
   home: string;
   lines: () => string[];
   takesPart: (line: string) => boolean;
+  knownNotBy: JoinAsksOptions["knownNotBy"];
   /** The host session a request comes from; null: none known. */
   sessionOf: (ctx: RequestContext) => RecordedSession | null;
   /** session.list's: names and directories as the hosts give them. */
@@ -54,6 +55,7 @@ export class JoinParts {
       wait: this.wait,
       lines: o.lines,
       takesPart: o.takesPart,
+      knownNotBy: o.knownNotBy,
       registered: () => {
         const { cloud } = theRegistration(o.home);
         if (cloud.kind === "absent") return null;
