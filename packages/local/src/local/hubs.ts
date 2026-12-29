@@ -45,6 +45,9 @@ export type ReporterPort = Pick<StatusReporter, "changed">;
 export type AccountsPort = Pick<AccountLink, "remote" | "onRemoteChanged">;
 export type SyncPort = Pick<HubParts["cloudSync"], "pull" | "leave" | "gone" | "agree">;
 export type LeavingPort = Pick<LeavingLines, "has" | "add" | "problem">;
+export type ConfirmablePort = Pick<HubParts["confirmable"], "count">;
+export type WaitingInvitesPort = Pick<HubParts["waitingInvites"], "list" | "openings">;
+export type LanInboxPort = Pick<HubParts["lanInbox"], "joinsWaiting" | "inboxRev">;
 
 /** One registration's, as far as they are gone by line. */
 export type OneHub = Pick<
@@ -67,9 +70,21 @@ export type OneHub = Pick<
   hub: string;
   cloud: Pick<
     HubParts["cloud"],
-    "deviceId" | "status" | "upstream" | "takesPeople" | "takesParts" | "request" | "connectionId"
+    | "deviceId"
+    | "status"
+    | "upstream"
+    | "takesPeople"
+    | "takesParts"
+    | "request"
+    | "connectionId"
+    | "start"
+    | "stop"
+    | "connect"
   >;
   leaving: LeavingPort;
+  confirmable: ConfirmablePort & Pick<HubParts["confirmable"], "decided">;
+  waitingInvites: WaitingInvitesPort & Pick<HubParts["waitingInvites"], "refresh">;
+  lanInbox: LanInboxPort;
 };
 
 export class Hubs<H extends OneHub = OneHub> {
@@ -83,6 +98,9 @@ export class Hubs<H extends OneHub = OneHub> {
   readonly accountLink: AccountsPort;
   readonly cloudSync: SyncPort;
   readonly leaving: LeavingPort;
+  readonly confirmable: ConfirmablePort;
+  readonly waitingInvites: WaitingInvitesPort;
+  readonly lanInbox: LanInboxPort;
   private readonly all: readonly H[];
   private readonly first: H;
   private readonly lines: Pick<CloudLines, "hubOf">;
@@ -111,6 +129,16 @@ export class Hubs<H extends OneHub = OneHub> {
     this.accountLink = one?.accountLink ?? this.accounts();
     this.cloudSync = one?.cloudSync ?? this.sync();
     this.leaving = one?.leaving ?? this.left();
+    this.confirmable = one?.confirmable ?? { count: () => this.sum((h) => h.confirmable.count()) };
+    this.waitingInvites = one?.waitingInvites ?? {
+      list: () => this.all.flatMap((h) => h.waitingInvites.list()),
+      openings: () => this.all.flatMap((h) => h.waitingInvites.openings()),
+    };
+    // inboxRev is looked at for whether it changed: each only grows, and so does their sum.
+    this.lanInbox = one?.lanInbox ?? {
+      joinsWaiting: () => this.sum((h) => h.lanInbox.joinsWaiting()),
+      inboxRev: () => this.sum((h) => h.lanInbox.inboxRev()),
+    };
     this.declaredHolds = one?.declaredHolds ?? {
       state: (line, prefix) =>
         this.on(line)?.declaredHolds.state(line, prefix) ?? { hold: "pending", problem: null },
@@ -161,6 +189,26 @@ export class Hubs<H extends OneHub = OneHub> {
   /** `fn` for every registration: what is put into each of its parts. */
   each(fn: (hub: H) => void): void {
     for (const h of this.all) fn(h);
+  }
+
+  /** The registration at `place` (registrations.ts); null: there is none. */
+  place(place: string | null): H | null {
+    return this.all.find((h) => h.hub === place) ?? null;
+  }
+
+  /** Every connection begun; or ended, each whatever becomes of another. */
+  start(): void {
+    this.each((h) => h.cloud.start());
+  }
+
+  stop(): void {
+    this.each((h) => h.cloud.stop());
+  }
+
+  /** Those known, together; null: of none it is known. */
+  private sum(of: (hub: H) => number | null): number | null {
+    const known = this.all.map(of).filter((n) => n !== null);
+    return known.length === 0 ? null : known.reduce((a, b) => a + b, 0);
   }
 
   /**

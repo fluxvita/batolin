@@ -152,7 +152,7 @@ export interface AdaptersOptions {
    */
   quota?: (host: string, hostEnv: Record<string, string>, quota: unknown) => boolean;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
-  upstream?: () => Upstream;
+  upstream?: (line: string) => Upstream;
   store: Store;
   declarations: AdapterDeclarations;
   states: States | null;
@@ -1587,7 +1587,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         continue;
       }
       try {
-        notRegistered(identities, to.line, to.seat, this.o.upstream?.());
+        notRegistered(identities, to.line, to.seat, this.o.upstream?.(to.line));
       } catch {
         continue;
       }
@@ -2218,7 +2218,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const now = asItStands();
       if (now !== null) return now;
       // 4.14 as of !234: on a line on the cloud, an instance only for a name registered there.
-      notRegistered(identities, line, seat, this.o.upstream?.());
+      notRegistered(identities, line, seat, this.o.upstream?.(line));
       // A launch of batolin's whose instance came up after all: its credential is bound to
       // this session (4.14), whatever the rules or the configuration say now (a seat with
       // management rights is batolin's to start; an instance on record is claimed while
@@ -2472,7 +2472,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const fresh = record.state !== "started";
     // A new instance only for a name registered there (4.14 as of !234): this launch fails.
     if (fresh) {
-      notRegistered(this.o.store.identities, record.line, record.seat, this.o.upstream?.());
+      notRegistered(
+        this.o.store.identities,
+        record.line,
+        record.seat,
+        this.o.upstream?.(record.line),
+      );
     }
     let bound: { instance: string };
     const started = () =>

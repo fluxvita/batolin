@@ -185,7 +185,7 @@ export interface ProposalOptions {
   /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
   approved?: (proposal: string, a: Approved) => void;
   /** `proposal` was confirmed or rejected through here just now; its state by the hub's answer. */
-  decided?: (proposal: string, state: unknown) => void;
+  decided?: (proposal: string, state: unknown, hub: string) => void;
   /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
   removing?: (proposal: string, line: string) => void;
   /** When this computer's words for a line of its own were last changed; null: none (0058). */
@@ -204,7 +204,7 @@ export interface ProposalOptions {
   /** Whether a line of this name is here, whoever's (4.15): one accepted would take its place. */
   lineHere?: (line: string) => boolean;
   /** An invitation was answered here: those that wait are asked for again. */
-  invitesChanged?: () => void;
+  invitesChanged?: (hub: string) => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -484,14 +484,14 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           }
         }
         const result = await ask(channel, op, params);
-        if (op === "invite.decline") o.invitesChanged?.();
+        if (op === "invite.decline") o.invitesChanged?.(its.hub);
         if (typeof id === "string") {
           // Kept by the connection it was asked on: one that changed meanwhile has the hub's
           // nonce bound to the old one.
           if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
           else if (ANSWERS.includes(op)) {
             challenges.delete(id);
-            o.decided?.(id, (result as { state?: unknown } | null)?.state);
+            o.decided?.(id, (result as { state?: unknown } | null)?.state, its.hub);
           }
           if (op === "proposal.show") {
             joining.set(id, { line: joinedBy(result, file.device_id), at: t });

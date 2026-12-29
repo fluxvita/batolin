@@ -14,10 +14,8 @@ import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
-import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import type { CloudInbox } from "../cloud/inbox.ts";
-import type { LanInbox } from "../cloud/lan-inbox.ts";
 import { CloudNames, NameLocks } from "../cloud/names.ts";
 import { helloNotices, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
@@ -27,7 +25,6 @@ import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats } from "../cloud/status-link.ts";
 import { keepSubscriptions } from "../cloud/subscriptions.ts";
-import type { WaitingInvites } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -106,16 +103,19 @@ import { hubParts, type LineRemovedSink } from "./hub-parts.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import {
   type AccountsPort,
+  type ConfirmablePort,
   type DeclaredHoldsPort,
   type DeclaredSeatsPort,
   type ExistingSeatsPort,
   Hubs,
+  type LanInboxPort,
   type LeavingPort,
   type NamesPort,
   type OneHub,
   type RemotePort,
   type ReporterPort,
   type SubsPort,
+  type WaitingInvitesPort,
 } from "./hubs.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -251,6 +251,8 @@ export class LocalProcess {
   readonly adapters: Adapters | null;
   /** The cloud (cloud.json, 5.10); null for in-process instances built without it. */
   readonly cloud: CloudLink | null;
+  /** Every registration (#529); null: a process made without them (tests). */
+  private readonly hubs: Hubs | null;
   private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
@@ -325,6 +327,7 @@ export class LocalProcess {
     this.launcher = extra.launcher ?? null;
     this.adapters = extra.adapters ?? null;
     this.cloud = extra.cloud ?? null;
+    this.hubs = extra.hubs ?? null;
     this.addressCheck = extra.addressCheck ?? movedAddressProblem;
     this.builtin = extra.builtin ?? null;
     this.hookEntry =
@@ -1711,8 +1714,8 @@ export class LocalProcess {
                     ended: (proposal: string) => store.cloudLines.asked.ended(proposal),
                   },
                 }),
-            invitesChanged: () => extra.waitingInvites?.refresh(),
-            decided: (p, state) => extra.confirmable?.decided(p, state),
+            invitesChanged: (hub) => hubs?.place(hub)?.waitingInvites.refresh(),
+            decided: (p, state, hub) => hubs?.place(hub)?.confirmable.decided(p, state),
             unnamed: () => proposalHub(hubs?.unnamed() ?? null),
             at: (line) => proposalHub(hubs?.at(line) ?? null),
             on: (line) => {
@@ -2098,7 +2101,8 @@ export class LocalProcess {
     this.undeclared?.start();
     this.clearValues?.start();
     this.recorded?.start();
-    this.cloud?.start();
+    if (this.hubs === null) this.cloud?.start();
+    else this.hubs.start();
     this.builtin?.start();
   }
 
@@ -2344,7 +2348,14 @@ export class LocalProcess {
         return p === null || p.done ? null : p.line;
       },
       proposalState: (proposal) => {
-        const cloud = this.cloud;
+        // Of the line it is about; removed, its hub is the one it was on last.
+        const line = store.lineRemovals.proposalOf(proposal)?.line ?? null;
+        const place =
+          line === null
+            ? null
+            : (store.cloudLines.hubOf(line) ?? store.lineRemovals.lastHubOf(line));
+        const h = this.hubs?.place(place) ?? this.hubs?.unnamed() ?? null;
+        const cloud = h?.cloud ?? this.cloud;
         const channel =
           cloud === null
             ? null
@@ -2353,7 +2364,7 @@ export class LocalProcess {
                 connectionId: () => cloud.connectionId(),
                 upstream: () => cloud.upstream(),
               };
-        return proposalState(this.paths.home, channel, proposal);
+        return proposalState(h?.dir ?? this.paths.home, channel, proposal);
       },
       preflight: (line) => removalPreflight(this.paths.home, this.editsOf(config, rules), line),
       contents: (line) => {
@@ -2422,8 +2433,12 @@ export class LocalProcess {
   }
 
   private ofAsked(of: (asked: AskedLines, link: string) => string[]): string[] {
-    const link = this.store?.cloudLines.link() ?? null;
-    return link === null || this.store === null ? [] : of(this.store.cloudLines.asked, link).sort();
+    const { store } = this;
+    if (store === null) return [];
+    const links = new Set([store.cloudLines.link()]);
+    this.hubs?.each((h) => void links.add(store.cloudLines.of(h.hub).link()));
+    const { asked } = store.cloudLines;
+    return [...new Set([...links].flatMap((l) => (l === null ? [] : of(asked, l))))].sort();
   }
 
   /** `end` is called when this stops. */
@@ -2465,7 +2480,8 @@ export class LocalProcess {
     for (const end of this.ends) end();
     // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
     void this.builtin?.stop();
-    this.cloud?.stop();
+    if (this.hubs === null) this.cloud?.stop();
+    else this.hubs.stop();
     this.launcher?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
@@ -2593,10 +2609,10 @@ export interface Registry {
    */
   remote: RemotePort;
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
-  confirmable: Confirmable;
-  waitingInvites: WaitingInvites;
+  confirmable: ConfirmablePort;
+  waitingInvites: WaitingInvitesPort;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
-  lanInbox: LanInbox;
+  lanInbox: LanInboxPort;
   /** Touched when something local.follow follows changed, in the parts made with the process. */
   localChanges: ChangeSignal;
   /** The wildcard seats' prefixes held on the cloud (5.10 name.hold). */
@@ -2945,7 +2961,7 @@ export function localParts(
   const usage = new CountedUsage({ store, rules: stores.rules });
   const shared = { declarations, usage, states, accountRefs, signals, planned: new Signal() };
   const adapters = new Adapters({
-    upstream: () => upstreamIn(paths.home),
+    upstream: (line) => hubs.upstreamOn(line) ?? upstreamIn(paths.home),
     store,
     declarations,
     states,
@@ -2995,6 +3011,7 @@ export function localParts(
   const hubs = new Hubs([{ hub: "", ...hub }], store.cloudLines);
   const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
   const { remote, statusReporter, accountLink, cloudSync, leaving } = hubs;
+  const { confirmable, waitingInvites, lanInbox } = hubs;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
     notRegistered: (line, seat) => declaredSeats.notRegistered(line, seat),
@@ -3009,6 +3026,7 @@ export function localParts(
     // Asked by line, of the registration it is of.
     ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
     ...{ remote, statusReporter, accountLink, cloudSync, leaving },
+    ...{ confirmable, waitingInvites, lanInbox },
     lineRemovedSink,
     localChanges,
     ...(addressCheck === undefined ? {} : { addressCheck }),

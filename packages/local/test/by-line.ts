@@ -17,7 +17,10 @@ export function oneHub(parts: Partial<OneHub>, lines: Pick<CloudLines, "hubOf">)
     remote: { notices: { useNotify: () => {} } },
     statusReporter: { useStatus: () => {} },
   };
-  const cloud = parts.cloud ?? { deviceId: () => null, upstream: () => "the cloud" };
+  const quiet = { deviceId: () => null, upstream: () => "the cloud", start() {}, stop() {} };
+  const given = parts.cloud as object | undefined;
+  // A real one as it is: what it does is its class's, which a copy has not.
+  const cloud = given !== undefined && "start" in given ? given : { ...quiet, ...given };
   const one = { ...nothing, leaving: { has: () => false }, ...parts, cloud } as unknown as OneHub;
   return new Hubs([one], lines, { throughAlways: through.on });
 }
@@ -29,6 +32,8 @@ export function portsOf(hubs: Hubs) {
   return {
     ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
     ...{ remote, statusReporter, accountLink, cloudSync, leaving },
+    ...{ confirmable: hubs.confirmable, waitingInvites: hubs.waitingInvites },
+    lanInbox: hubs.lanInbox,
   };
 }
 
