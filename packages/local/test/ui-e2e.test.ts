@@ -7342,6 +7342,26 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await seen.cdp.send("Emulation.setDeviceMetricsOverride", size);
       await seen.cdp.screenshot("join-1-offered");
       assert.equal(await seen.cdp.eval('document.querySelector(".join-sure")'), null);
+      assert.equal(
+        await seen.cdp.eval(`(() => {
+          const styles = [...document.querySelectorAll(".join-buttons button")].map((b) => {
+            const cs = getComputedStyle(b);
+            return [cs.backgroundColor, cs.borderTopColor, cs.color, cs.fontWeight].join("|");
+          });
+          return new Set(styles).size;
+        })()`),
+        1,
+      );
+      await seen.cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 375,
+        height: 812,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      assert.equal(
+        await seen.cdp.eval("document.documentElement.scrollWidth <= window.innerWidth"),
+        true,
+      );
     } finally {
       await closePage(seen.cdp, seen.targetId);
       await plain.close();
@@ -7362,12 +7382,22 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.clickReal(first);
       assert.equal(ask, null);
       await cdp.clickReal(".join-sure input");
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...enter });
+      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+      assert.equal(ask, null);
       await cdp.clickReal(first);
       await cdp.waitFor('document.querySelector(".join-code") !== null');
       assert.match(
         await cdp.eval("document.querySelector('.join-code').textContent"),
         /EV2F6-9YDAX/,
       );
+      assert.deepEqual(
+        await cdp.eval(
+          "[...document.querySelectorAll('.join-code-group')].map((n) => n.textContent)",
+        ),
+        ["EV2F6", "9YDAX"],
+      );
+      assert.equal(await cdp.eval("document.querySelector('.join-live-card') !== null"), true);
       assert.equal((ask as Ask | null)?.seat, true);
       // Left open as the person had it, through what is drawn anew.
       await cdp.clickReal(".join summary");
@@ -7380,6 +7410,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Let in while the page is open: it says so by itself.
       ask = { ...(ask as unknown as Ask), state: "admitted" };
       await cdp.waitFor('document.querySelector(".join-code") === null');
+      assert.equal(
+        await cdp.eval("document.querySelector('.join-steps.is-complete') !== null"),
+        true,
+      );
+      assert.equal(
+        await cdp.eval("document.querySelector('.join-emblem.is-check') !== null"),
+        true,
+      );
       await cdp.screenshot("join-3-admitted");
       assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
     } finally {

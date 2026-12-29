@@ -17,8 +17,11 @@ const SHELL = `<!doctype html>
 <script type="module" src="join.js"></script>
 </head>
 <body class="join">
+<div class="join-shell">
+<header class="join-brand"><img src="icon.svg" alt="" width="20" height="20"><span>batolin</span></header>
 <main></main>
 <div id="gone" hidden><p>This page is closed. Go back to that session, and have it run the command again.</p><p lang="zh-CN">这一页已经关了。回到那个会话，让它把命令再执行一次。</p></div>
+</div>
 </body>
 </html>
 `;
