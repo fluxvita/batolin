@@ -57,7 +57,7 @@ import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
 import { whoseLines } from "./device-lines.ts";
-import { type Asked, askAboutInvites } from "./invites.ts";
+import { type Asked, accountName, askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -77,6 +77,8 @@ export interface JoinDeps {
   statusPollMs?: number;
   /** Tests only: called when the device is approved, after the command has noted it. */
   onApproved?: () => void;
+  /** For a command this one is a part of (start --several), which says itself what is next. */
+  onAsked?: (asked: Asked) => void;
   /** Tests only: the hubs found nearby (mdns/service.ts discover by default). */
   discover?: () => Promise<Found[]>;
   /** Tests only: the person's choice among `lines` (in a terminal by default); null: none. */
@@ -535,11 +537,13 @@ async function joinLanCommand(
       asked = await askAboutInvites(ctx, passphrase, { terminal, language });
     }
   } finally {
+    deps.onAsked?.(asked);
     // Last, where it is seen, whatever became of the questions: nothing else tells whose computer
     // this is. --json has it already.
     if (checked !== null && !ctx.json) {
       const broken = await lineBreaks(ctx, "stdout");
-      const lines = checkCodeLines(checked, asked, w.out, await personLooks(ctx));
+      const next = deps.onAsked === undefined ? asked : { ...asked, joined: [] };
+      const lines = checkCodeLines(checked, next, w.out, await personLooks(ctx));
       ctx.stdout.write(`\n${broken(lines.join("\n"))}\n`);
     }
   }
@@ -555,7 +559,7 @@ export function checkCodeLines(
 ): string[] {
   const say = joinWords(language);
   const shown = visible(code);
-  const who = inviters.map((i) => visible(i.replace(/^lan:/, "")));
+  const who = inviters.map(accountName);
   return [
     say("check_code", {
       code: drawn ? styleText("bold", shown, { validateStream: false }) : shown,
