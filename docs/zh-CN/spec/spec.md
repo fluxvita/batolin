@@ -2925,7 +2925,7 @@ sequenceDiagram
 
 - **邀请**：`batolin invite new <名字> --line <line>`，会话也能执行。中枢记下它（`admission.create`），命令行给出一整段发给对方 Agent 的话，写法和限制同「发给对方的一段话」，里面唯一的命令是 `batolin device join --invite <邀请>`。
   - 邀请是一个文本，`batolin-invite-1.` 加上一个 JSON 对象的 base64url：`{id, origin, fingerprint, from, name, line, prefix, open, expires}`。`id` 是 128 位随机编号，`fingerprint` 是中枢证书的指纹，`from` 是管理员的账号名，`open` 是 `{match, to, wake}`：`match`、`wake` 同 `invite.create`，`to` 是他那一侧的一个名字，只能是 `<前缀>desk`。**里面没有秘密**：拿到的人只能申请。
-  - 它是聊天里来的一段文本，**每一项核过了才用、才显示**：`from`、`name`、`line`、`prefix`、`open` 各照自己的语法，`id`、`fingerprint` 的长度要对，整段最长 4 KiB（初值），多出来的键不认；有一样不合格，整份拒收。不然谁都能在 `from` 里写一整句话，出现在那一页最上面。`origin` 只收局域网和回环的地址，同 `device join --lan`：会话填得了它，不能让人一点「加入」就连到公网上去。
+  - 它是聊天里来的一段文本，**每一项核过了才用、才显示**：`from`、`name`、`line`、`prefix`、`open` 各照自己的语法，`id`、`fingerprint` 的长度要对，整段最长 4 KiB（初值），多出来的键不认；有一样不合格，整份拒收。不然谁都能在 `from` 里写一整句话，出现在那一页最上面。`expires` 是 Unix 毫秒。`origin` 只收 IP 写的地址，在这几段里：`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`100.64.0.0/10`（常见于 Tailscale，中枢可以用 `--listen` 听在那里）、`127.0.0.0/8`、`::1`，写成标准的一种写法：会话填得了它，不能让人一点「加入」就连到公网上去。`device join --lan` 由人自己打地址，没有这一条限制。中枢听的地址不在这几段里的，`admission.create` 回 `not_allowed`，写明走不通，改用配对码。
   - 24 小时有效（初值），每条 line 没用掉的最多 10 份（初值），`batolin invite ls` 列出来，写明哪些是会话要的，`batolin invite cancel <名字>` 作废。对同一个名字再要一份，以前的作废。
   - **放开**默认是所有者一侧名字以 `-desk` 结尾的席位，对他的 `<前缀>desk`，能唤醒；写进规则的两项，他那一侧只写这一个名字，不写整个前缀。所有者一侧一个 `-desk` 都没有的，在终端里问选哪个，会话里拒绝并写明。会话要的只能是默认：带了 `--open`、`--prefix` 回 `not_allowed`，想放宽由主人在放行时改。
   - 名字要是新的：账号不存在，不是删掉以后留着不许再用的（「删除账号」），没有哪条 line 的规则写着 `lan:<名字>`。交邀请、认领（带了新的 `name` 时照新的查）和执行时各查一次。最后一条是边界要用的：不然新来的人会接住规则里早先留给另一个同名的人的权限。
