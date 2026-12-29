@@ -421,8 +421,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
-      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
-      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+      // Under the chosen button of the tool group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#tool-pan-btn"].every((sel) => {
         const button = document.querySelector(sel).getBoundingClientRect();
         const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
         return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
@@ -1432,6 +1432,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.screenshot("issue-1119-team-line-mia-qa-another-computer");
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      // Shared line blueprint hint must include `batolin rules push team-line`
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor(
+        'document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules push team-line")',
+      );
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor('document.documentElement.dataset.canvasLens === "flow"');
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
@@ -1968,8 +1979,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       await cdp.click("#lens-perm-btn");
-      await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
-      await cdp.click("#lens-flow-btn");
+      await cdp.waitFor(
+        'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules check")',
+      );
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor(
+        '!document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "flow"',
+      );
 
       // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
       await cdp.click("#tool-select-btn");
@@ -3000,7 +3020,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         assert.deepEqual(bad, [], `at ${width} px`);
       }
 
-      // Actually click both `.triage-pill` and `#lens-perm-btn` / `#lens-flow-btn` at 850 px and 480 px
+      // Actually click both `.triage-pill` and single wrench `#lens-perm-btn` at 850 px and 480 px
       for (const width of [850, 480]) {
         await cdp.send("Emulation.setDeviceMetricsOverride", {
           width,
@@ -3011,11 +3031,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await cdp.waitFor(`window.innerWidth === ${width}`);
         await cdp.clickReal("#lens-perm-btn");
         await cdp.waitFor(
-          'document.getElementById("lens-perm-btn").classList.contains("is-on") && !document.getElementById("perm-inspector").hidden',
+          'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm"',
         );
-        await cdp.clickReal("#lens-flow-btn");
+        await cdp.clickReal("#lens-perm-btn");
         await cdp.waitFor(
-          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden',
+          '!document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "flow"',
         );
         await cdp.clickReal("#triage-dock .triage-pill");
         await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
