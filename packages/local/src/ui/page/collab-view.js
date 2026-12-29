@@ -181,15 +181,6 @@ export function createCollabViewController(deps) {
     page.selectedExplicit = explicit;
     if (explicit && id !== null) {
       page.boardThreadsMobilePane = "detail";
-    }
-    if (page.boardThreadsOpen) {
-      page.highlightedThread =
-        id !== null && page.threads instanceof Map && page.threads.has(id)
-          ? rootOf(page.threads, id)
-          : id;
-    }
-    deps.draw();
-    if (explicit && id !== null) {
       const bodyEl = optEl("thread-body");
       if (prev !== id && bodyEl !== null) {
         bodyEl.scrollTop = 0;
@@ -199,6 +190,13 @@ export function createCollabViewController(deps) {
         drawerEl.setAttribute("data-mobile-pane", "detail");
       }
     }
+    if (page.boardThreadsOpen) {
+      page.highlightedThread =
+        id !== null && page.threads instanceof Map && page.threads.has(id)
+          ? rootOf(page.threads, id)
+          : id;
+    }
+    deps.draw();
   }
 
   /** @param {number} now */
@@ -314,14 +312,9 @@ export function createCollabViewController(deps) {
     }
 
     renderTasks(el("tasks"), covBanner, view);
-    renderThread(
-      {
-        head: el("thread-head"),
-        body: el("thread-body"),
-        rail: optEl("thread-jump-rail"),
-      },
-      view,
-    );
+    // Update the sibling context strip (`renderRelations`) and composer guide bar BEFORE
+    // `renderThread` so `.thread-stage` / `#thread-body` already has its final flex height when
+    // `syncMessageJumpRail` measures overflow synchronously (#1138).
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Sending happens strictly from `#seat-drawer` (decision 0042).
@@ -399,6 +392,15 @@ export function createCollabViewController(deps) {
     }
     const risksEl = optEl("composer-risks");
     if (risksEl !== null) risksEl.hidden = true;
+
+    renderThread(
+      {
+        head: el("thread-head"),
+        body: el("thread-body"),
+        rail: optEl("thread-jump-rail"),
+      },
+      view,
+    );
   }
 
   return { selectThread, renderCollabView };
