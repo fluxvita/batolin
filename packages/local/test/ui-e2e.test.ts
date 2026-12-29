@@ -5133,7 +5133,23 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+                if (m.follow === "board.follow") {
+                  const board = { ws: this, id: m.id, synced: false };
+                  window.__board = board;
+                  this.addEventListener("message", (e) => {
+                    try {
+                      const got = JSON.parse(e.data);
+                      if (
+                        got.type === "event" &&
+                        got.id === board.id &&
+                        got.event?.type === "synced" &&
+                        got.event?.line === "default"
+                      ) {
+                        board.synced = true;
+                      }
+                    } catch {}
+                  });
+                }
               } catch {}
               super.send(frame);
             }
@@ -5155,7 +5171,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.chooseLine("default");
       await cdp.waitFor(
-        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null && Boolean(window.__board)",
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null && window.__board?.synced === true",
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {

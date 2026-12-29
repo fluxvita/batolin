@@ -20517,7 +20517,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "my-fleet",
       );
 
-      // Live stream (`board.follow`) adds `live-during-status` while `status.get` is in flight.
+      // Live stream (`board.follow`) adds `live-during-status` and updates an existing seat while `status.get` is in flight.
       snap.objects.set("live-during-status", {
         seat: "live-during-status",
         state: "working",
@@ -20528,11 +20528,24 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         state: "working",
         instance: { pid: 22 },
       });
+      snap.objects.set("live-updated", {
+        seat: "live-updated",
+        state: "unknown",
+        instance: "inst-live",
+      });
+      activeObjects.set("live-updated", {
+        seat: "live-updated",
+        state: "unknown",
+        instance: "inst-live",
+      });
 
-      // `status.get` answers (omitting `stale-seat` and predating `live-during-status`), while `log.query` is still pending.
+      // `status.get` answers (omitting `stale-seat`, predating `live-during-status`, and carrying an older `live-updated` state), while `log.query` is still pending.
       resolveStatus({
         ok: true,
-        result: [{ seat: "orch", state: "working", instance: { pid: 1 } }],
+        result: [
+          { seat: "orch", state: "working", instance: { pid: 1 } },
+          { seat: "live-updated", state: "idle", instance: null },
+        ],
       });
       await new Promise((r) => setTimeout(r, 0));
 
@@ -20546,6 +20559,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       assert.equal(snap.objects.get("orch")?.["state"], "working");
       assert.equal(activeObjects.get("orch")?.["state"], "working");
+      assert.equal(
+        snap.objects.get("live-updated")?.["state"],
+        "unknown",
+        "does not clobber newer live status event with older in-flight status.get reply",
+      );
+      assert.equal(activeObjects.get("live-updated")?.["instance"], "inst-live");
       assert.equal(
         snap.objects.has("live-during-status"),
         true,

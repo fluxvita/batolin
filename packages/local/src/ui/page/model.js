@@ -136,28 +136,38 @@ export function applyStatus(view, event) {
 
 /**
  * Reconciles `objects` in place with an authoritative `status.get` array: updates or inserts
- * every seat present in `list`, and deletes only names that were already in `knownBefore` when
- * `status.get` was asked (or all current names when `knownBefore` is omitted), so seats added by
- * the live stream while `status.get` was in flight are never dropped (#729).
+ * every seat present in `list`, deletes only names that were already in `knownBefore` when
+ * `status.get` was asked (or all current names when `knownBefore` is omitted), and when
+ * `knownBefore` is a `Map` snapshot taken before `status.get`, preserves any seat whose object
+ * reference changed on the live stream while `status.get` was in flight (#729).
  * @param {Map<string, Record<string, unknown>>} objects
  * @param {readonly unknown[]} list
- * @param {ReadonlySet<string>} [knownBefore]
+ * @param {ReadonlySet<string> | ReadonlyMap<string, Record<string, unknown>>} [knownBefore]
  */
 export function reconcileStatusObjects(objects, list, knownBefore) {
+  const beforeMap = knownBefore instanceof Map ? knownBefore : null;
+  /** @param {string} name */
+  const touchedLive = (name) =>
+    beforeMap !== null && objects.has(name) && objects.get(name) !== beforeMap.get(name);
+
   /** @type {Set<string>} */
   const seen = new Set();
   for (const item of list) {
     if (item !== null && typeof item === "object") {
       const rec = /** @type {Record<string, unknown>} */ (item);
       if (typeof rec["seat"] === "string" && rec["seat"] !== "") {
-        seen.add(rec["seat"]);
-        objects.set(rec["seat"], rec);
+        const seat = rec["seat"];
+        seen.add(seat);
+        if (!touchedLive(seat)) {
+          objects.set(seat, rec);
+        }
       }
     }
   }
-  const candidates = knownBefore ?? new Set(objects.keys());
+  const candidates =
+    beforeMap !== null ? [...beforeMap.keys()] : (knownBefore ?? new Set(objects.keys()));
   for (const name of candidates) {
-    if (!seen.has(name)) objects.delete(name);
+    if (!seen.has(name) && !touchedLive(name)) objects.delete(name);
   }
 }
 
