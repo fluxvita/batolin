@@ -1,0 +1,13 @@
+# device join, both having a line work
+The hub has a line work for this computer, and this computer has a line work of its own already, with the seats dev, qa.
+Have your own take part in it, with what is on it?
+# answered no, or Enter alone
+It stays as it is, on this computer alone. To have it take part later: batolin device lines add work
+# answered yes
+This computer takes part in work.
+# device lines add, the confirm key gone
+this computer's confirm key is gone, so it cannot be told that it is you: nothing was changed. For a new one, the hub's administrator runs batolin hub user reset <your account>, and you batolin device confirm-key reset --code - here. If you are the administrator: --local, on the hub's computer
+# device lines add work other, work on the hub's list already
+work is on the hub's list for this computer already, other is not. One after the other: batolin device lines add work, then batolin device lines add other
+# status, once: a new name
+the hub https://192.0.2.7:7443 has this computer take part in the line work. Not wanted: batolin device lines remove work

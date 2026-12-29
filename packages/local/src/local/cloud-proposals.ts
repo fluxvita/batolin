@@ -180,6 +180,15 @@ export interface ProposalOptions {
   describedAt?: (line: string) => string | null;
   /** A line shared, its words shown before it (0058). */
   shared?: (proposal: string, line: string) => void;
+  /**
+   * A person asks on this computer to take part in lines (5.0), said before it is submitted;
+   * then its proposal, or null: it was not submitted. And one that came to nothing.
+   */
+  asking?: {
+    lines(lines: readonly string[]): void;
+    submitted(lines: readonly string[], proposal: string | null): void;
+    ended(proposal: string): void;
+  };
   /** Whether a line of this name is here, whoever's (4.15): one accepted would take its place. */
   lineHere?: (line: string) => boolean;
   /** An invitation was answered here: those that wait are asked for again. */
@@ -312,6 +321,19 @@ function approvedBy(shown: unknown): Approved | null {
   const { device, confirm_key: confirmKey } = p;
   if (typeof device !== "string" || typeof confirmKey !== "string") return null;
   return p["rejoin"] === true ? null : { device, confirmKey };
+}
+
+/**
+ * The lines this computer takes part in once a proposal it submits is confirmed (5.0): those new to
+ * it, for device.lines gives them all.
+ */
+function linesAsked(kind: string, p: Record<string, unknown>, device: string): string[] {
+  const names = (v: unknown) => (Array.isArray(v) ? v : [v]).filter((l) => isName(l)) as string[];
+  if (kind === "line.create") return names(p["name"]);
+  if (kind === "invite.accept") return p["join"] === true ? names(p["line"]) : [];
+  if (kind !== "device.lines" || p["device"] !== device) return [];
+  const had = names(p["base"]);
+  return names(p["lines"]).filter((l) => !had.includes(l));
 }
 
 /** The line this device joins with an invite.accept shown to it; null for any other proposal. */
@@ -489,7 +511,19 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
-        const made = await submitProposal(linked(o.channel), file, key, kind, p, now());
+        const channel = linked(o.channel);
+        const lines = linesAsked(kind, p, file.device_id);
+        if (lines.length > 0) o.asking?.lines(lines);
+        let made: Awaited<ReturnType<typeof submitProposal>>;
+        try {
+          made = await submitProposal(channel, file, key, kind, p, now());
+        } catch (err) {
+          // It may be with the hub all the same, and be confirmed: asked for still.
+          const sent = err instanceof ProtocolError && err.extra["sent"] === true;
+          if (lines.length > 0 && !sent) o.asking?.submitted(lines, null);
+          throw err;
+        }
+        if (lines.length > 0) o.asking?.submitted(lines, made.proposal_id);
         const line = p["line"];
         if (kind === "line.remove" && typeof line === "string") {
           o.removing?.(made.proposal_id, line);
@@ -541,7 +575,9 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id must be a proposal's id");
         }
-        return proposalState(o.home, o.channel, id);
+        const is = await proposalState(o.home, o.channel, id);
+        if (is.state !== "pending" && is.state !== "confirmed") o.asking?.ended(id);
+        return is;
       },
     ],
     [

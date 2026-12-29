@@ -1482,7 +1482,29 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  *   entry: TranscriptItem,
  * }} TranscriptEntrySegment
  *
- * @typedef {TranscriptFoldSegment | TranscriptEntrySegment} TranscriptSegment
+ * @typedef {{
+ *   type: "ask_question",
+ *   id: string,
+ *   entry: TranscriptItem,
+ *   status: "pending" | "answered" | "unanswered",
+ *   answered: boolean,
+ *   answerText: string | null,
+ * }} TranscriptAskSegment
+ *
+ * @typedef {TranscriptFoldSegment | TranscriptEntrySegment | TranscriptAskSegment} TranscriptSegment
+ *
+ * @typedef {{
+ *   label: string,
+ *   description: string,
+ *   recommended: boolean,
+ * }} AskQuestionOption
+ *
+ * @typedef {{
+ *   header: string,
+ *   question: string,
+ *   multiSelect: boolean,
+ *   options: AskQuestionOption[],
+ * }} AskQuestionItem
  *
  * @typedef {{
  *   id: string,
@@ -1490,6 +1512,7 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  *   raw: TranscriptItem[],
  *   segments: TranscriptSegment[],
  *   activities: TranscriptActivityStep[],
+ *   askQuestions: TranscriptAskSegment[],
  *   gaps: TranscriptItem[],
  *   promotedReply: TranscriptItem | null,
  *   finalReply: TranscriptItem | null,
@@ -1501,8 +1524,102 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  */
 
 /**
+ * Returns whether a transcript tool name is a user-facing structured question prompt
+ * (`ask_question` or Claude Code `AskUserQuestion`) that must surface outside regular tool folds.
+ * @param {string | null | undefined} tool
+ * @returns {boolean}
+ */
+export function isAskQuestionTool(tool) {
+  if (typeof tool !== "string") return false;
+  const base = tool.trim().replace(/^.*[:.]/, "");
+  return base === "ask_question" || base === "AskUserQuestion";
+}
+
+/**
+ * Parses a structured `ask_question` / `AskUserQuestion` JSON payload into normalized question items.
+ * Compatible with both Antigravity (`{ questions: [{ question, options: string[], is_multi_select }] }`)
+ * and Claude Code (`{ questions: [{ question, header, multiSelect, options: [{ label, description }] }] }`).
+ * Returns `null` if the text cannot be parsed into at least one question.
+ * @param {string} rawText
+ * @returns {AskQuestionItem[] | null}
+ */
+export function parseAskQuestionPayload(rawText) {
+  const trimmed = String(rawText ?? "").trim();
+  if (trimmed === "") return null;
+  /** @type {unknown} */
+  let parsed = null;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(trimmed.slice(start, end + 1));
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+  if (parsed === null || typeof parsed !== "object") return null;
+  const obj = /** @type {Record<string, unknown>} */ (parsed);
+  const rawQuestions = Array.isArray(obj["questions"])
+    ? obj["questions"]
+    : typeof obj["question"] === "string"
+      ? [obj]
+      : null;
+  if (rawQuestions === null) return null;
+
+  /** @param {string} raw */
+  const splitRec = (raw) => {
+    const recRe = /^\s*\(recommended\)\s*|\s*\(recommended\)\s*$/i;
+    const recommended = recRe.test(raw);
+    const label = raw.replace(recRe, "").trim() || raw.trim();
+    return { label, recommended };
+  };
+
+  /** @type {AskQuestionItem[]} */
+  const out = [];
+  for (const item of rawQuestions) {
+    if (item === null || typeof item !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (item);
+    const question = typeof rec["question"] === "string" ? rec["question"].trim() : "";
+    if (question === "") continue;
+    const header = typeof rec["header"] === "string" ? rec["header"].trim() : "";
+    const multiSelect = rec["is_multi_select"] === true || rec["multiSelect"] === true;
+    const rawOpts = Array.isArray(rec["options"]) ? rec["options"] : [];
+    /** @type {AskQuestionOption[]} */
+    const options = [];
+    for (const o of rawOpts) {
+      if (typeof o === "string") {
+        const cleaned = o.trim();
+        if (cleaned === "") continue;
+        const { label, recommended } = splitRec(cleaned);
+        options.push({ label, description: "", recommended });
+      } else if (o !== null && typeof o === "object") {
+        const oRec = /** @type {Record<string, unknown>} */ (o);
+        const rawLbl = typeof oRec["label"] === "string" ? oRec["label"].trim() : "";
+        if (rawLbl === "") continue;
+        const { label, recommended } = splitRec(rawLbl);
+        const desc = typeof oRec["description"] === "string" ? oRec["description"].trim() : "";
+        options.push({
+          label,
+          description: desc,
+          recommended: recommended || oRec["recommended"] === true,
+        });
+      }
+    }
+    out.push({ header, question, multiSelect, options });
+  }
+  return out.length > 0 ? out : null;
+}
+
+/**
  * Returns whether an earlier assistant message is substantive enough to surface directly in Chat
  * instead of being buried behind a brief closing reply (e.g. "Done.") or a stalled tool call.
+ * When `finalText` is already a substantive reply (>= 80 chars), intermediate narration stays folded.
  * @param {string} text
  * @param {string | null} finalText
  */
@@ -1511,7 +1628,9 @@ function isSubstantiveEarlierMessage(text, finalText) {
   const substantive = trimmed.length >= 80 || (trimmed.includes("\n") && trimmed.length >= 40);
   if (!substantive) return false;
   if (finalText === null) return true;
-  return trimmed.length > finalText.trim().length;
+  const finalTrimmed = finalText.trim();
+  if (finalTrimmed.length >= 80) return false;
+  return trimmed.length > finalTrimmed.length;
 }
 
 /**
@@ -1520,12 +1639,16 @@ function isSubstantiveEarlierMessage(text, finalText) {
  * - `user` and `batolin` entries open a new turn.
  * - `unknown` gap markers always stay inline as `gap` segments in their exact chronological place
  *   so skipped parts are never hidden inside collapsed folds.
- * - Intermediate tool calls, tool results, and short mid-turn assistant notes collapse into `fold`
+ * - `ask_question` / `AskUserQuestion` tool calls always surface inline as `ask_question` segments
+ *   outside regular activity folds regardless of `finalReply` or live working state. Only a
+ *   `tool_result` that explicitly names the question tool marks it `"answered"`; earlier turns
+ *   without a seen result are marked `"unanswered"` (`"No answer seen"`).
+ * - Intermediate tool calls, tool results, and mid-turn assistant notes collapse into `fold`
  *   segments with explicit `messageCount` and `toolCount` counts.
  * - On completed/non-working turns, the trailing assistant reply after the last tool becomes
- *   `finalReply`, and if an earlier mid-turn assistant message is longer and substantive (for
- *   example, a real answer followed by a tool call and a brief "Done."), the last such message is
- *   promoted inline as `promotedReply`.
+ *   `finalReply`, and if the trailing reply is brief (< 80 chars) or absent while an earlier
+ *   mid-turn assistant message is longer and substantive, the last such message is promoted inline
+ *   as `promotedReply`.
  *
  * @param {TranscriptItem[]} entries
  * @param {{ isWorking?: boolean }} [opts]
@@ -1581,10 +1704,40 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
     }
 
+    // Match each ask_question tool_call only with a tool_result that explicitly names the question
+    // tool (never a tool-less result, which could belong to another tool). Earlier turns without a
+    // seen result are marked "unanswered" rather than "answered".
+    /** @type {Map<number, { status: "pending" | "answered" | "unanswered", answered: boolean, answerText: string | null }>} */
+    const askMetaByIdx = new Map();
+    /** @type {Set<number>} */
+    const consumedAskResultIdx = new Set();
+    for (let i = 0; i < b.raw.length; i++) {
+      const it = /** @type {TranscriptItem} */ (b.raw[i]);
+      if (it.kind !== "tool_call" || !isAskQuestionTool(it.tool)) continue;
+      /** @type {"pending" | "answered" | "unanswered"} */
+      let status = isLastTurn ? "pending" : "unanswered";
+      /** @type {string | null} */
+      let answerText = null;
+      for (let j = i + 1; j < b.raw.length; j++) {
+        const nxt = /** @type {TranscriptItem} */ (b.raw[j]);
+        if (nxt.kind === "tool_call" && isAskQuestionTool(nxt.tool)) break;
+        if (nxt.kind === "tool_result" && isAskQuestionTool(nxt.tool)) {
+          status = "answered";
+          const cleanAns = nxt.text.trim();
+          answerText = cleanAns !== "" ? cleanAns : null;
+          consumedAskResultIdx.add(j);
+          break;
+        }
+      }
+      askMetaByIdx.set(i, { status, answered: status === "answered", answerText });
+    }
+
     /** @type {TranscriptSegment[]} */
     const segments = [];
     /** @type {TranscriptActivityStep[]} */
     const activities = [];
+    /** @type {TranscriptAskSegment[]} */
+    const askQuestions = [];
     /** @type {TranscriptItem[]} */
     const gaps = [];
     /** @type {Set<string>} */
@@ -1592,6 +1745,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
     /** @type {TranscriptActivityStep[]} */
     let pendingSteps = [];
     let foldOrdinal = 0;
+    let askOrdinal = 0;
     let totalToolCount = 0;
     let totalMessageCount = 0;
 
@@ -1632,8 +1786,23 @@ export function groupTranscriptTurns(entries, opts = {}) {
     };
 
     for (let i = 0; i < b.raw.length; i++) {
+      if (consumedAskResultIdx.has(i)) continue;
       const it = /** @type {TranscriptItem} */ (b.raw[i]);
-      if (i === finalIdx) {
+      const askMeta = askMetaByIdx.get(i);
+      if (askMeta !== undefined) {
+        flushFold(false);
+        /** @type {TranscriptAskSegment} */
+        const askSeg = {
+          type: "ask_question",
+          id: `${turnId}:ask-${askOrdinal++}`,
+          entry: it,
+          status: askMeta.status,
+          answered: askMeta.answered,
+          answerText: askMeta.answerText,
+        };
+        askQuestions.push(askSeg);
+        segments.push(askSeg);
+      } else if (i === finalIdx) {
         flushFold(false);
         segments.push({ type: "final", entry: it });
       } else if (i === promotedIdx) {
@@ -1650,8 +1819,9 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
     }
 
-    if (pendingSteps.length > 0 || (turnActive && finalIdx < 0)) {
-      flushFold(turnActive && finalIdx < 0);
+    const hasPendingAsk = askQuestions.some((a) => a.status === "pending");
+    if (pendingSteps.length > 0 || (turnActive && finalIdx < 0 && !hasPendingAsk)) {
+      flushFold(turnActive && finalIdx < 0 && !hasPendingAsk);
     }
 
     turns.push({
@@ -1660,6 +1830,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
       raw: b.raw,
       segments,
       activities,
+      askQuestions,
       gaps,
       promotedReply: promotedIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[promotedIdx]) : null,
       finalReply: finalIdx >= 0 ? /** @type {TranscriptItem} */ (b.raw[finalIdx]) : null,

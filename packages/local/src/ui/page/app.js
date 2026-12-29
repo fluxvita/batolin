@@ -950,7 +950,7 @@ function startBrowserApp() {
     /** @type {"now" | "collab"} */
     defaultView: loadDefaultView(),
     entryMode: false,
-    constellationMode: false,
+    constellationMode: !isOverlaySurface,
     boardThreadsOpen: false,
     /** @type {number | null} */
     boardThreadsWidth: parseBoardThreadsWidthPref(
@@ -1665,10 +1665,15 @@ function startBrowserApp() {
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
     const full = formatLineHeading(page.line, meta);
     const lbl = el("line-picker-label");
-    lbl.textContent = compact;
-    el("line-picker-btn").title = visible(
-      meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
-    );
+    if (page.constellationMode) {
+      lbl.textContent = "All lines";
+      el("line-picker-btn").title = "Switch active line (All lines)";
+    } else {
+      lbl.textContent = compact;
+      el("line-picker-btn").title = visible(
+        meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+      );
+    }
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
     syncPaletteDefaultLineButton();
@@ -2388,6 +2393,7 @@ function startBrowserApp() {
     el("overview-toggle-btn").classList.toggle("is-on", cosmos);
     el("zoom-const-btn").classList.toggle("is-on", cosmos);
     document.body.classList.toggle("is-constellation-mode", cosmos);
+    syncLinePickerButton();
   }
 
   function syncBoardThreadsVisibility() {
@@ -2496,6 +2502,7 @@ function startBrowserApp() {
     page.constellationMode = on;
     if (on) {
       page.entryMode = false;
+      if (page.canvasLens === "perm") setCanvasLens("flow");
       if (page.boardThreadsOpen) {
         page.boardThreadsOpen = false;
         page.highlightedThread = null;
@@ -2505,7 +2512,8 @@ function startBrowserApp() {
     }
     syncCanvasModeVisibility();
     syncBoardThreadsVisibility();
-    draw();
+    if (on) renderAll();
+    else draw();
   }
 
   /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
@@ -2763,13 +2771,18 @@ function startBrowserApp() {
 
   function renderAll() {
     const now = Date.now();
-    renderLineAboutBar(
-      document.getElementById("line-about-bar"),
-      page.line,
-      currentLineMeta(),
-      (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
-      { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
-    );
+    const aboutBarEl = document.getElementById("line-about-bar");
+    if (page.constellationMode) {
+      if (aboutBarEl !== null) aboutBarEl.hidden = true;
+    } else {
+      renderLineAboutBar(
+        aboutBarEl,
+        page.line,
+        currentLineMeta(),
+        (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+        { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
+      );
+    }
     drawEndingLines();
     refusedNote.draw();
     forYouCtrl.lookAtSeats();
@@ -2894,13 +2907,30 @@ function startBrowserApp() {
 
     // Line summary badges
     const badgesEl = el("line-badges");
-    const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-    badgesEl.replaceChildren(
-      t("span", `${seatCount} seats`, { className: "badge-muted" }),
-      ...(workingCount > 0
-        ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
-        : []),
-    );
+    if (page.constellationMode) {
+      const snaps = collectAllLineSnapshots();
+      let totalWorking = 0;
+      for (const s of snaps) {
+        for (const o of s.objects.values()) {
+          if (isSeat(o) && stateClass(o["state"]) === "working") totalWorking += 1;
+        }
+      }
+      const lineCount = Math.max(page.lineOrder.length, snaps.length);
+      badgesEl.replaceChildren(
+        ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+        ...(totalWorking > 0
+          ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+          : []),
+      );
+    } else {
+      const seatCount = [...page.status.objects.values()].filter(isSeat).length;
+      badgesEl.replaceChildren(
+        t("span", `${seatCount} seats`, { className: "badge-muted" }),
+        ...(workingCount > 0
+          ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+          : []),
+      );
+    }
 
     // Triage dock & top-bar needs pill
     if (page.forYouSupported && page.triageOpen) {
@@ -3456,10 +3486,24 @@ function startBrowserApp() {
     });
 
     // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-    const buildLineMenuItems = () => {
+    const buildLineMenuItems = (/** @type {boolean} */ forPalette) => {
       const activeRole =
         page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
       return [
+        ...(!forPalette
+          ? [
+              {
+                value: "__all_lines__",
+                label: "All lines",
+                meta: page.lineOrder.length > 0 ? `${page.lineOrder.length}` : "",
+                selected: page.constellationMode,
+                onSelect: () => {
+                  showView("now");
+                  if (!page.constellationMode) setConstellationMode(true);
+                },
+              },
+            ]
+          : []),
         ...page.lineOrder.map((ln) => {
           const meta = page.lineMeta.get(ln) ?? null;
           const tags = [];
@@ -3469,14 +3513,15 @@ function startBrowserApp() {
             value: ln,
             label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
             meta: tags.join(" · "),
-            selected: ln === page.line,
+            selected: forPalette ? ln === page.line : !page.constellationMode && ln === page.line,
             onSelect: () => {
               selectLine(ln);
+              if (!forPalette && page.constellationMode) setConstellationMode(false);
               if (page.paletteOpen) renderPaletteResults();
             },
           };
         }),
-        ...(page.line !== null && activeRole !== "collaborator"
+        ...(!page.constellationMode && page.line !== null && activeRole !== "collaborator"
           ? [
               {
                 value: "__describe__",
@@ -3492,18 +3537,26 @@ function startBrowserApp() {
           : []),
       ];
     };
-    const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
-      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+    const openLineMenu = (
+      /** @type {HTMLElement} */ trigger,
+      /** @type {boolean} */ forPalette,
+    ) => {
+      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems(forPalette));
       if (trigger.getAttribute("aria-expanded") !== "true") return;
       void loadLines().then(() => {
-        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems());
+        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems(forPalette));
       });
     };
-    el("line-picker-btn").addEventListener("click", () => openLineMenu(el("line-picker-btn")));
-    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn")));
+    el("line-picker-btn").addEventListener("click", () =>
+      openLineMenu(el("line-picker-btn"), false),
+    );
+    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn"), true));
     el("line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
-      if (ln) selectLine(ln);
+      if (ln) {
+        selectLine(ln);
+        if (page.constellationMode) setConstellationMode(false);
+      }
     });
     el("pal-line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
@@ -4117,6 +4170,9 @@ function startBrowserApp() {
         if (page.queueSeat !== null) void drawerCtrl.loadQueue();
       },
     );
+    if (!isOverlaySurface) {
+      syncCanvasModeVisibility();
+    }
     showView(page.view);
   }
 

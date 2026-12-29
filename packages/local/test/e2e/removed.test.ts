@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, localsUp, ownCheckCode, PASSPHRASE } from "./steps.ts";
 
 // An account removed from a LAN hub (5.11 "删除账号", decision 0053), every part a process of its own:
 // box is joseph's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
@@ -138,7 +138,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const code = await add();
     const took = await join(thief, code);
     assert.equal(took.code, 0, took.stderr);
-    const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(took.stdout)?.[1] ?? "none";
+    const check = ownCheckCode(took.stdout);
     await connected(all, thief);
     await all.wait("the administrator is told which computer, by its check code", async () => {
       const { stderr } = await box.ok(["hub", "user", "ls"], { answers: [] });

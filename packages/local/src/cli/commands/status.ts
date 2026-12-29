@@ -3,6 +3,7 @@
 // status.follow, seat.wait, the state object). A source's state object has only line, seat,
 // state, since and usage, and is shown so.
 
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { OtherHub } from "../../cloud/cloud-link.ts";
@@ -33,6 +34,7 @@ import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { noSeatLines, notOnLine } from "../next-step.ts";
 import { notDeliveredLines } from "../not-delivered.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
@@ -292,7 +294,15 @@ export const status: Command = {
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
     const { head, tail, waits } = ctx.json
       ? { head: [], tail: [], waits: [] }
-      : await localLines(client, objects, ctx.signal, out, upstreamForEnv(ctx.env));
+      : await localLines(
+          client,
+          objects,
+          ctx.signal,
+          out,
+          upstreamForEnv(ctx.env),
+          (ctx.stdout as { isTTY?: boolean } | undefined)?.isTTY === true,
+          line,
+        );
     if (!ctx.json) {
       const here = await hubLines(ctx, out);
       head.unshift(...here, ...(here.length === 0 ? waits : []));
@@ -351,6 +361,31 @@ async function hubLines(ctx: CommandContext, language: Language): Promise<string
 }
 
 /**
+ * The lines the hub had this computer take part in, not asked for here (5.0): said once, to the
+ * person alone, as the hub's notices are: in a terminal, where they read it (a script's status
+ * neither says it nor has it recorded as said; nor does a session's).
+ */
+async function givenLines(
+  client: Client,
+  cloud: { given?: unknown; origin?: unknown } | undefined,
+  signal: AbortSignal,
+  language: Language,
+  read: boolean,
+): Promise<string[]> {
+  if (!read) return [];
+  const lines = Array.isArray(cloud?.given) ? cloud.given.filter(isName) : [];
+  if (lines.length === 0) return [];
+  try {
+    await client.request("cloud.told", { lines }, { signal });
+  } catch (err) {
+    if (err instanceof RequestError) return [];
+    throw err;
+  }
+  const hub = visible(String(cloud?.origin));
+  return lines.map((line) => statusWords(language)("given", { hub, line }));
+}
+
+/**
  * What status prints beside the seats (text only), from local.status. First: how many proposals
  * wait for this device's confirmation (cloud.confirmable, 4.13), then this device's wildcard seats
  * (4.8). Last: the sessions that joined a seat and are not that seat (4.2). Nothing when
@@ -362,6 +397,10 @@ async function localLines(
   signal: AbortSignal,
   language: Language,
   upstream: Upstream,
+  /** Whether a person reads it: in a terminal. */
+  read: boolean,
+  /** The line asked about; undefined: the current one. */
+  line: string | undefined,
 ): Promise<{ head: string[]; tail: string[]; waits: string[] }> {
   let s: {
     joins_refused?: unknown;
@@ -377,8 +416,10 @@ async function localLines(
     cloud?: {
       confirmable?: unknown;
       state?: unknown;
+      lines?: unknown;
       hub_waiting?: unknown;
       origin?: unknown;
+      given?: unknown;
       other_hubs?: OtherHub[];
     };
     wildcard_seats?: unknown;
@@ -414,6 +455,11 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
+  const seatless =
+    s.cloud?.state !== "connected"
+      ? []
+      : await noSeatLines(client, line, seats, s, signal, language);
+  tail.push(...(await givenLines(client, s.cloud, signal, language, read)));
   const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);
   return {
@@ -421,6 +467,8 @@ async function localLines(
     // On another computer than the hub's: that its hub waits for its person.
     waits: hub !== null ? [hubWaitsThere(hub, language)] : other === null ? [] : [other],
     tail: [
+      ...(client.caller.kind === "operator" ? notOnLine(line, seats, s.cloud, language) : []),
+      ...seatless,
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),
       ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),

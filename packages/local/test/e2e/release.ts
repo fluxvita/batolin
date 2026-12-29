@@ -24,6 +24,8 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.4.1": "c749d456a27a48a8b47b98e47c4aaf52cffd58bd",
   "v0.4.2": "5f550d48b11ee79b3a8e4c42fd21c8d157edbe3c",
   "v0.5.0": "f0a2a962fa95a0d12ee5d3a72736c7b25d54934d",
+  "v0.5.1": "833ffeb2d6833329eae3c023eb3f33725ade8872",
+  "v0.6.0": "99c35d1ed3ce214628899f114f2036e4fcab54fa",
 };
 
 /** The release before what is here. */

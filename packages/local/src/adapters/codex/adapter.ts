@@ -555,7 +555,7 @@ export class CodexAdapter {
         return;
       }
     }
-    await this.transcripts.start(e.tid, e.tail, record?.path ?? null, codexParser, record?.framing);
+    await this.transcripts.start(e, record?.path ?? null, codexParser, record?.framing);
   }
 
   /** A session's account environment: its launch's CODEX_HOME; {} for the default account. */

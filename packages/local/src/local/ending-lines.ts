@@ -51,6 +51,8 @@ export interface EndingLinesOptions {
   /** Clears the line here (LineRemoval.remove, what stops it looked at before). */
   clear: (line: string) => Promise<unknown>;
   changed: () => void;
+  /** A person keeps the line, or it was joined again (CloudLines.asked). */
+  kept?: (line: string) => void;
   log: (line: string) => void;
   now?: () => number;
 }
@@ -166,6 +168,7 @@ export class EndingLines {
   /** A person keeps the line (line.keep), or it was joined again: nothing more is said of it. */
   keep(line: string): boolean {
     this.held.delete(line);
+    this.o.kept?.(line);
     const ended = this.o.removals.notEnding(line);
     const was = this.o.removals.notLeft(line) || ended;
     if (was) this.o.changed();

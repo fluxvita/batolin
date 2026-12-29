@@ -66,6 +66,8 @@ export interface TranscriptOpen {
   instance: string;
   session_id: string;
   tail: number;
+  /** Only when the follower asked for it: line breaks kept, longer replies. */
+  line_breaks?: boolean;
 }
 
 /** One connection to the local process, after a successful `hello`. */

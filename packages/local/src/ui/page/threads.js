@@ -3495,7 +3495,11 @@ export function normalizeDecisionInbox(raw, nowMs = Date.now()) {
       proposals.push({
         proposal_id: id,
         kind,
-        title: `${kind} (${id.slice(0, 8)})`,
+        // What it does, in words; its kind and id where that was not to be had.
+        title:
+          typeof p["title"] === "string" && p["title"] !== ""
+            ? p["title"]
+            : `${kind} (${id.slice(0, 8)})`,
         created:
           createdMs !== null
             ? new Date(createdMs).toISOString()

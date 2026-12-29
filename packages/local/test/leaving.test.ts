@@ -200,6 +200,7 @@ describe("leaving.json with this device's id not known now", () => {
       leaving,
       isJoined: () => true,
       leave: async () => false,
+      ...{ isRefused: () => false, take: () => false, told: () => {} },
     })[0] as [string, (ctx: RequestContext) => unknown];
     const r = await Promise.resolve()
       .then(() =>
@@ -383,6 +384,7 @@ describe("cloud.leave (4.14, 0035)", () => {
     const [, handler] = cloudLeaveHandlers({
       leaving,
       isJoined: (line) => line === "team" && !leaving.has(line),
+      ...{ isRefused: () => false, take: () => false, told: () => {} },
       leave: async (line) => {
         assert.ok(leaving.has(line), "recorded before it is left");
         left.push(line);
