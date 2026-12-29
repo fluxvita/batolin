@@ -453,6 +453,22 @@ describe("queue.list (4.13, 4.14)", () => {
     ]);
   });
 
+  // Fails if more of them than fit even without their bodies end the connection, or some are left
+  // out and nothing is said.
+  it("too many to be listed at all: said so, and the connection stays", async (t) => {
+    const w = await world(t, { version: 1 }, { frameBytes: FRAME_MARGIN + 2_000 });
+    const dev = await w.seat("dev", { push: [], take: [], confirms: false });
+    const orch = await w.seat("orch");
+    for (let i = 0; i < 20; i++) {
+      ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }));
+    }
+    const r = await dev.request("queue.list", { seat: "dev" });
+    const error = r["error"] as { code: string; message: string };
+    assert.equal(error.code, "limit_reached");
+    assert.match(error.message, /^the seat has 20 messages not finished: too many/);
+    assert.equal((await dev.request("status.get", {}))["ok"], true);
+  });
+
   // Fails if bodies reach anyone but the seat itself and operators.
   it("bodies for the seat itself, the sender and operators; envelopes for others", async (t) => {
     const w = await world(t);
