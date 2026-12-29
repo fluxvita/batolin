@@ -284,7 +284,9 @@ export class UiInbox {
   /** joins.list: join.list's entries, their fields only. */
   private async joins(): Promise<unknown[]> {
     const listed = await this.o.control("join.list");
-    return (Array.isArray(listed) ? listed : []).map((j: Record<string, unknown>) => ({
+    // One with an invitation is no computer of theirs to approve (batolin invite admit).
+    const own = (Array.isArray(listed) ? listed : []).filter((j) => j["admission"] === undefined);
+    return own.map((j: Record<string, unknown>) => ({
       index: j["index"],
       device_name: shown(j["device_name"]),
       address: shown(j["address"]),
@@ -354,6 +356,14 @@ export class UiInbox {
         code: "not_allowed",
         message:
           "an account is added or reset in a terminal, where its code is shown: batolin confirm",
+      });
+    }
+    // Letting somebody in is comparing the check code they read out: the page does not ask it yet.
+    if (kind === "confirm" && content["kind"] === "user.admit") {
+      throw new RequestError({
+        code: "not_allowed",
+        message:
+          "somebody is let in in a terminal, where their check code is compared: batolin invite admit",
       });
     }
     changed(content, given);

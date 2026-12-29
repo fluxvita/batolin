@@ -43,6 +43,12 @@ const changes = (what: string, previous: object, next: object, more: object = {}
   },
 });
 
+const ADMITS = {
+  ...{ join: 7, invite: "i", name: "bob", line: "team", prefix: "bob-", rules_version: "r" },
+  ...{ device_name: "laptop", device: D, check_code: "7QK2M-9XWPA", source: "192.0.2.7" },
+  asked: { device_name: "box", by_session: false },
+};
+
 export const SAMPLES: readonly Sample[] = [
   { what: "a new device", kind: "device.approve", params: { ...who, ...code } },
   {
@@ -58,6 +64,22 @@ export const SAMPLES: readonly Sample[] = [
   { what: "the hub's certificate renewed", kind: "hub.rekey", params: {} },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
   { what: "a person added", kind: "user.add", params: { name: "bob" } },
+  {
+    what: "somebody let in who asked with an invitation",
+    kind: "user.admit",
+    params: { ...ADMITS, open: { match: ["main-desk"], to: "bob-desk", wake: true }, others: [] },
+  },
+  {
+    what: "one of two let in, asked for by a session, no session woken",
+    kind: "user.admit",
+    params: {
+      ...{ ...ADMITS, asked: { device_name: "box", by_session: true } },
+      open: { match: ["api", { prefix: "qa-" }], to: "bob-desk", wake: false },
+      others: [
+        { device_name: "mini", check_code: "ABCDE-12345", address: "192.0.2.8", created: "" },
+      ],
+    },
+  },
   {
     what: "a person added and invited at the same time",
     kind: "user.add",
