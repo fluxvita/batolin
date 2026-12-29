@@ -347,6 +347,55 @@ describe("on the owner's computer", () => {
     assert.match(await r.take(), /b-two/);
   });
 
+  // Fails if one thing set by itself changes the others, or a request that says nothing is taken; if
+  // the page is not told that there is something to ask for again, or is told so for what only
+  // came to wait; or if a session sees any of it.
+  it("set in parts; and who follows this computer hears of it", async (t) => {
+    const r = await rig(t);
+    const night = { days: ["mon"], from: "22:00", to: "08:00" };
+    const set = async (p: Record<string, unknown>) => ok(await r.op.request("hours.set", p));
+    const now = async () => {
+      const { own_seats, tell_others, spans } = ok(await r.op.request("hours.get"));
+      return { own_seats, tell_others, spans };
+    };
+    await set({ own_seats: true });
+    await set({ spans: [night] });
+    await set({ tell_others: true });
+    assert.deepEqual(await now(), { own_seats: true, tell_others: true, spans: [night] });
+    await set({ own_seats: false });
+    assert.deepEqual(await now(), { own_seats: false, tell_others: true, spans: [night] });
+    for (const wrong of [{}, { line: "ops", seat: "a-dev" }, { spans: null }]) {
+      const refused = await r.op.request("hours.set", wrong);
+      assert.equal((refused["error"] as { code: string }).code, "bad_request");
+    }
+    assert.deepEqual(await now(), { own_seats: false, tell_others: true, spans: [night] });
+
+    type Shown = { closed: boolean; until: string | null; why: string | null; rev: number };
+    const status = async (conn = r.op) => ok(await conn.request("local.status"))["hours"] as Shown;
+    const before = await status();
+    assert.equal(before.closed, false);
+    assert.deepEqual(await status(), before, "asked again, nothing changed");
+    const events: Shown[] = [];
+    const follow = await r.op.request("local.follow", {});
+    assert.equal(follow["ok"], true);
+    r.clock.setNow("closed");
+    await until(async () => {
+      const f = await r.op.next((x) => x["event"] === "status");
+      const hours = (f["status"] as { hours?: Shown }).hours;
+      if (hours !== undefined) events.push(hours);
+      return events.at(-1)?.closed === true;
+    }, 10_000);
+    const { closed, why, rev } = await status();
+    assert.deepEqual([closed, why], [true, "now"]);
+    assert.ok(rev > before.rev);
+    r.from("b-two");
+    assert.equal((await status()).rev, rev, "one more waits");
+    // A setting alone, whether work is taken being the same.
+    await set({ tell_others: false });
+    assert.ok((await status()).rev > rev);
+    assert.equal(await status(r.dev), undefined);
+  });
+
   // Fails if what was set for now is lost with the process that keeps it.
   it("what is set for now is kept", async (t) => {
     const r = await rig(t);

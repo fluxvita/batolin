@@ -141,6 +141,7 @@ describe("batolin local status", () => {
         ending_lines: [],
         left_lines: [],
         notices: { waiting: 0, rev: 0 },
+        hours: { closed: false, until: null, why: null, rev: 0 },
         not_delivered: { count: 0, messages: [] },
         undeclared_seats: [],
         old_values: null,

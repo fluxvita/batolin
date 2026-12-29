@@ -88,12 +88,16 @@ export function hoursHandlers(o: HoursRequestsOptions): [string, RequestHandler]
     operatorOnly(ctx, "hours.set");
     const f = only(ctx, "hours.set", ["spans", "line", "seat", "own_seats", "tell_others"]);
     const { spans, line, seat } = f;
-    if (!Array.isArray(spans)) throw bad("spans must be an array");
+    if (spans !== undefined && !Array.isArray(spans)) throw bad("spans must be an array");
     const ofSeat = line !== undefined || seat !== undefined;
     if (ofSeat && !(isName(line) && isName(seat))) throw bad("line and seat go together, as names");
     const flags = (["own_seats", "tell_others"] as const).filter((k) => f[k] !== undefined);
     if (flags.some((k) => typeof f[k] !== "boolean")) {
       throw bad("own_seats and tell_others must be true or false");
+    }
+    if (ofSeat && spans === undefined) throw bad("a seat's hours need spans");
+    if (spans === undefined && flags.length === 0) {
+      throw bad("give spans, own_seats or tell_others: what is left out stays as it is");
     }
     if (ofSeat && flags.length > 0) throw bad(`${flags[0]} is the whole computer's, not a seat's`);
     const put = (doc: Record<string, unknown>) => {
@@ -103,9 +107,9 @@ export function hoursHandlers(o: HoursRequestsOptions): [string, RequestHandler]
         const others = ((was["seats"] ?? []) as Record<string, unknown>[]).filter(
           (s) => s["line"] !== line || s["seat"] !== seat,
         );
-        hours["seats"] = spans.length === 0 ? others : [...others, { line, seat, closed: spans }];
+        hours["seats"] = spans?.length === 0 ? others : [...others, { line, seat, closed: spans }];
       } else {
-        hours["closed"] = spans;
+        if (spans !== undefined) hours["closed"] = spans;
         for (const k of flags) hours[k] = f[k];
       }
       // Nothing is written for what is as with none (4.15).

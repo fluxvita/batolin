@@ -27,6 +27,7 @@ export const FOLLOWED_FIELDS = [
   "openings",
   "ending_lines",
   "left_lines",
+  "hours",
 ] as const;
 
 /** Changes within this long go out as one event (4.14, initial value). */

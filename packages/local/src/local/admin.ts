@@ -106,6 +106,8 @@ export interface LocalStatus {
   for_you?: ForYou;
   /** The hub's notices not said yet (4.14 notice.list). */
   notices?: { waiting: number; rev: number };
+  /** Operators only: whether this computer takes work now (0061); `rev`: hours.get says otherwise. */
+  hours?: { closed: boolean; until: string | null; why: string | null; rev: number };
   /** Operators only: what the person here wrote that did not get to a session, for a day (4.13). */
   not_delivered?: { count: number; messages: NotDelivered[] };
   /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */

@@ -901,6 +901,7 @@ export class LocalProcess {
       delivery?.hoursChanged();
       this.launcher?.poke();
       this.status?.hoursChanged();
+      this.localFollow?.touch();
     });
     // What can be pushed may change with a seat's state or its capabilities (4.14).
     if (delivery !== null) {
@@ -1329,6 +1330,7 @@ export class LocalProcess {
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
               notices: this.personNotices?.waiting() ?? { waiting: 0, rev: 0 },
+              hours: this.hoursNow(),
               not_delivered: store?.notDelivered() ?? { count: 0, messages: [] },
               invites: extra.waitingInvites?.list() ?? [],
               openings: extra.waitingInvites?.openings() ?? [],
@@ -2244,6 +2246,12 @@ export class LocalProcess {
       .map((n) => n.name);
     const seats = [...new Set([...here, ...named])].sort();
     return { subject: personSubject(user), seats, parties };
+  }
+
+  /** local.status's `hours` (0061), an operator's. */
+  private hoursNow(): { closed: boolean; until: string | null; why: string | null; rev: number } {
+    const is = this.hours?.view() ?? { closed: false, until: null, why: null, rev: 0 };
+    return { ...is, until: is.until === null ? null : new Date(is.until).toISOString() };
   }
 
   /**

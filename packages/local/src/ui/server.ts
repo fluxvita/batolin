@@ -68,6 +68,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "local.status",
   "line.list",
   "status.get",
+  // When this computer takes no work (0061): read here, and set below.
+  "hours.get",
   "queue.list",
   "msg.get",
   "msg.sent",
@@ -97,6 +99,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
 export const CHANGES: ReadonlySet<string> = new Set([
   "rules.write",
   "line.use",
+  "hours.set",
+  "hours.now",
   "account.add",
   "account.remove",
   "seat.start",

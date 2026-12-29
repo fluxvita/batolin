@@ -66,6 +66,7 @@ export class LocalHours implements HoursGate {
   private timer: NodeJS.Timeout | null = null;
   private stopped = true;
   private last = "";
+  private rev = 0;
   /** One answer a second for each seat: a queue asks for every message in it. */
   private seen: { at: number; by: string; of: Map<string, ClosedNow> } | null = null;
 
@@ -206,15 +207,24 @@ export class LocalHours implements HoursGate {
     this.last = is;
     this.later();
     if (!changed) return;
+    this.rev += 1;
     for (const listener of this.listeners) listener();
   }
 
-  /** What is closed, for whom and until when: anything that is shown or judged by. */
+  /**
+   * What local.status shows of it (4.14): `rev` is another once hours.get would answer otherwise but
+   * for how many wait, and is so by what is set, and is now, as this is asked.
+   */
+  view(): ComputerNow & { rev: number } {
+    this.look();
+    return { ...this.computer(), rev: this.rev };
+  }
+
+  /** What is set, and what is closed by it now and until when: all that is shown or judged by. */
   private signature(): string {
     const hours = this.o.hours();
-    const { own_seats, tell_others } = hours;
-    const seats = hours.seats.map((s) => [s.line, s.seat, this.of(s.line, s.seat)]);
-    return JSON.stringify([this.computer(), seats, own_seats, tell_others]);
+    const seats = hours.seats.map((s) => this.of(s.line, s.seat));
+    return JSON.stringify([hours, this.computer(), seats]);
   }
 
   private later(): void {
