@@ -153,7 +153,7 @@ const SHELL = `<!doctype html>
 </div>
 
 <!-- Interactive Pan/Zoom Board Viewport -->
-<div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom">
+<div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom" hidden>
 <div id="territory-world" class="territory-world">
 <div class="territory-stage-stack">
 <div id="territory-graph" class="territory-graph"></div>
@@ -165,7 +165,7 @@ const SHELL = `<!doctype html>
 </div>
 
 <!-- Multi-Line Constellation Overview -->
-<div id="constellation-view" class="constellation-view" hidden>
+<div id="constellation-view" class="constellation-view">
 <div class="const-head">
 <div class="const-title"><span class="btn-ic" data-icon="orbit"></span><h2>All lines</h2></div>
 <div class="const-actions">

@@ -22451,4 +22451,13 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
   });
+
+  describe("default All lines landing view", () => {
+    it("serves #constellation-view visible and #territory-viewport hidden by default in index HTML", () => {
+      const assets = uiAssets();
+      const html = Buffer.from(assets.get("")?.body ?? "").toString("utf8");
+      assert.match(html, /<div id="constellation-view" class="constellation-view">/);
+      assert.match(html, /<div id="territory-viewport" class="territory-viewport"[^>]*\bhidden>/);
+    });
+  });
 });
