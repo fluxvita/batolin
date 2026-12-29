@@ -116,13 +116,14 @@ export function admission(db: DatabaseSync, id: string, now: number): AdmissionR
  * would come into what was meant for another. Throws name_taken.
  */
 export function mustBeNew(db: DatabaseSync, name: string): void {
-  const taken = (why: string) =>
-    new ControlError("name_taken", `the name ${name} cannot be given: ${why}`);
-  if (lanUser(db, name) !== null) throw taken("there is an account of that name");
+  // `why`, for the command line, which says it in the person's language.
+  const taken = (said: string, why = "name_used") =>
+    new ControlError("name_taken", `the name ${name} cannot be given: ${said}`, { why });
+  if (lanUser(db, name) !== null) throw taken("there is an account of that name", "has_account");
   if (nameKept(db, name))
     throw taken("it was an account's that is removed, and is not given again");
-  const lines = linesOpenTo(db, `${LAN}:${name}`);
-  if (lines.length > 0) throw taken(`the rules of ${lines.join(", ")} have it already`);
+  // Not whose: they may be another's, and a session reads this too.
+  if (linesOpenTo(db, `${LAN}:${name}`).length > 0) throw taken("the rules of a line have it");
 }
 
 /** The owner's seats on `line` that are for talking with others: the names that end in -desk. */
@@ -245,6 +246,14 @@ export class Admissions implements LanOps {
       const before = db
         .prepare("SELECT id FROM lan_admissions WHERE name = ? AND ended IS NULL AND expires > ?")
         .all(name, now) as { id: string }[];
+      // A person's to replace: a session would end the one they gave, and who asks with it already.
+      if (asked && before.length > 0) {
+        throw new ControlError(
+          "not_allowed",
+          `${name} is invited already: a person cancels that first (batolin invite cancel ${name}), or invites them anew`,
+          { why: "invited" },
+        );
+      }
       for (const b of before) endAdmission(db, b.id, "invite_cancelled", now);
       const { n } = db
         .prepare(
