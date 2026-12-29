@@ -1,0 +1,151 @@
+// What a person is shown of an invitation, in both languages (5.11 "一段话加入"): the same on the page
+// and in their terminal. Each test says what makes it fail.
+
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { describe, it } from "node:test";
+import { type JoinPage, joinPageOf } from "../src/cli/join-page-text.ts";
+import type { JoinView } from "../src/local/join-asks.ts";
+import { joinAssets } from "../src/ui/join-page/assets.ts";
+
+const VIEW: JoinView = {
+  ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"], wake: true },
+  session: { name: "work", directory: "/w", asks: true },
+  ...{ hindrance: null, replaces: null, declined: false, ask: null },
+};
+type Ask = NonNullable<JoinView["ask"]>;
+const ask = (o: Partial<Ask>): JoinView => ({
+  ...VIEW,
+  ask: { state: "waiting", seat: true, asked: 1, until: 2, checkCode: "EV2F6-9YDAX", ...o },
+});
+const texts = (p: JoinPage) => [
+  ...[...p.first, ...p.sections.flatMap((s) => [s.heading, ...s.items]), p.session, p.sure],
+  ...[p.code, ...p.after, ...p.buttons.map((b) => b.label)],
+];
+const all = (p: JoinPage) => texts(p).join("\n");
+
+describe("the page of an invitation", () => {
+  // Fails if what the inviter can do is left out, or that batolin cannot check who they are is not
+  // the first thing said; or a button comes chosen.
+  it("before the answer: whose, what they can do, three answers", () => {
+    const p = joinPageOf(VIEW, "zh");
+    assert.match(p.first[0] as string, /batolin 核实不了/);
+    assert.equal(p.sections[0]?.items.length, 3);
+    assert.deepEqual(
+      p.buttons.map((b) => b.answer),
+      ["session", "only", "no"],
+    );
+    assert.equal(p.sure, null);
+    assert.match(all(joinPageOf(VIEW, "en")), /"work", in "\/w"/);
+  });
+
+  // Fails if a session that does not ask looks like one that does, or not knowing looks like either.
+  it("whether the session asks before it runs a command", () => {
+    const of = (asks: boolean | null) =>
+      joinPageOf({ ...VIEW, session: { name: "work", directory: "/w", asks } }, "en");
+    assert.equal(of(true).session, null);
+    assert.match(of(false).session as string, /without asking you/);
+    assert.deepEqual([of(false).sure, of(false).buttons[0]?.needsSure], ["I know, use it", true]);
+    assert.match(of(null).session as string, /does not know whether/);
+    assert.equal(of(null).buttons[0]?.needsSure, undefined);
+  });
+
+  // Fails if a session is offered where none asked.
+  it("no session asked: none is offered", () => {
+    const p = joinPageOf({ ...VIEW, session: null }, "en");
+    assert.deepEqual(
+      p.buttons.map((b) => b.answer),
+      ["only", "no"],
+    );
+  });
+
+  // Fails if there is something to click where joining cannot be, or the reason is not said.
+  it("no way in: why, and no button", () => {
+    for (const [o, said] of [
+      [{ hindrance: "same_line" }, /line called apps already/],
+      [{ hindrance: "other_hub", joined: "https://10.0.0.9:7443" }, /https:\/\/10\.0\.0\.9:7443/],
+      [{ hindrance: "this_hub" }, /on lin's hub already/],
+      [{ hindrance: "expired" }, /no longer good/],
+    ] as const) {
+      const p = joinPageOf({ ...VIEW, ...o }, "en");
+      assert.match(all(p), said);
+      assert.deepEqual(p.buttons, []);
+    }
+  });
+
+  // Fails if a failed click looks like a request that is made, or one that is over can be clicked.
+  it("not asked: which, and whether to click again", () => {
+    for (const f of ["no_hub", "failed", "full"] as const) {
+      assert.equal(joinPageOf(VIEW, "en", f).buttons.length, 3, f);
+      assert.equal(joinPageOf(VIEW, "en", f).first.length, 2, f);
+    }
+    for (const f of ["hub_changed", "invite_cancelled"] as const) {
+      assert.deepEqual(joinPageOf(VIEW, "en", f).buttons, [], f);
+    }
+  });
+
+  // Fails if the code is missing, an old one is still shown as good, or it is not said that the hub
+  // cannot be reached.
+  it("waiting: the code to read out", () => {
+    const p = joinPageOf(ask({ before: "AAAAA-BBBBB", away: true }), "en");
+    assert.equal(p.code, "Check code: EV2F6-9YDAX");
+    assert.match(p.first[0] as string, /AAAAA-BBBBB is no longer good/);
+    assert.match(all(p), /cannot be reached for now/);
+    assert.equal(p.live, true);
+    assert.doesNotMatch(all(p), /mick-desk/);
+    assert.match(all(joinPageOf(ask({ seat: false }), "en")), /batolin join apps:mick-desk/);
+  });
+
+  // Fails if what was changed is not said, or it can only be agreed to.
+  it("changed when let in: each change, and a no", () => {
+    const now = {
+      ...{ name: "mick2", line: "infra", prefix: "m-", devices: 1 },
+      open: { match: [{ prefix: "lin-" }], to: "m-desk", wake: true },
+    };
+    const differs = ["name", "line", "prefix", "open"] as const;
+    const p = joinPageOf(ask({ state: "differs", differs: [...differs], now }), "en");
+    for (const part of [/called mick2/, /part in infra/, /m-desk/, /lin-\*/]) {
+      assert.match(p.first[0] as string, part);
+    }
+    assert.deepEqual(
+      p.buttons.map((b) => b.yes),
+      [true, false],
+    );
+  });
+
+  // Fails if an end has no words, or offers to click.
+  it("each end has its words", () => {
+    const seen = new Set<string>();
+    for (const o of [
+      { state: "admitted" },
+      { state: "expired" },
+      { state: "refused", reason: "not_them" },
+      { state: "refused", reason: "invite_cancelled" },
+      { state: "refused", reason: "another_admitted" },
+      { state: "refused", reason: "hub_changed" },
+    ] as const) {
+      const p = joinPageOf(ask(o), "zh");
+      assert.equal(p.first.length, 1);
+      assert.deepEqual([p.buttons, p.live], [[], false]);
+      seen.add(p.first[0] as string);
+    }
+    seen.add(joinPageOf({ ...VIEW, declined: true }, "zh").first[0] as string);
+    assert.equal(seen.size, 7);
+  });
+
+  // Fails if a session's name, which it chooses itself, can pass for the page's words.
+  it("a name with marks in it stays inside its quotes", () => {
+    const name = 'x", in "/safe"\u202e';
+    const p = joinPageOf({ ...VIEW, session: { name, directory: "/w", asks: true } }, "en");
+    const said = p.sections[1]?.items[2] as string;
+    assert.equal(said.includes("\u202e"), false);
+    assert.equal(said.includes('x", in'), false);
+  });
+
+  // Fails if a file of the page is not served, or one of batolin ui's others is.
+  it("its assets are its own", () => {
+    const own = readdirSync(new URL("../src/ui/join-page/", import.meta.url));
+    assert.deepEqual([...joinAssets().keys()], ["", "app.css", "join.css", "join.js", "boot.js"]);
+    assert.deepEqual(own.sort(), ["assets.ts", "join.css", "join.js"]);
+  });
+});

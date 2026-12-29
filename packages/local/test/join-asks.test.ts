@@ -40,7 +40,7 @@ const SESSION: AskingSession = { key: "claude s1", name: "work", directory: "/w"
 
 interface Said {
   ok: boolean;
-  result: JoinView & { ask: NonNullable<JoinView["ask"]>; session: AskingSession };
+  page: JoinView & { ask: NonNullable<JoinView["ask"]>; session: AskingSession };
   error: { code: string; reason?: string };
 }
 
@@ -76,6 +76,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
     registered: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
+    render: (view) => view,
     open: async (url) => {
       opened.push(url);
       return () => {
@@ -154,7 +155,7 @@ describe("a session asks", () => {
     await page({ op: "look" });
     assert.equal((await r.asks.ask(text(), SESSION)).page, true);
     const joined = await page({ op: "answer", answer: "session" });
-    assert.equal(joined.result.ask.checkCode, "EV2F6-9YDAX");
+    assert.equal(joined.page.ask.checkCode, "EV2F6-9YDAX");
     for (const state of ["waiting", "differs", "admitted", "refused", "expired"] as const) {
       r.set({ state });
       const said = JSON.stringify(await r.asks.ask(text(), SESSION));
@@ -227,7 +228,7 @@ describe("the page", () => {
     await r.asks.ask(text(), SESSION);
     const page = await r.browser();
     const seen = await page({ op: "look" });
-    assert.deepEqual(seen.result, {
+    assert.deepEqual(seen.page, {
       ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"] },
       ...{ wake: true, session: { name: "work", directory: "/w", asks: true } },
       ...{ hindrance: null, replaces: null, declined: false, ask: null },
@@ -250,7 +251,7 @@ describe("the page", () => {
     assert.equal((await page({ op: "answer", answer: "session", sure: true })).ok, true);
     const other = rig(t);
     await other.asks.ask(text(), { ...SESSION, asks: null });
-    assert.equal((await (await other.browser())({ op: "look" })).result.session.asks, null);
+    assert.equal((await (await other.browser())({ op: "look" })).page.session.asks, null);
   });
 
   // Fails if no is told to the hub, or forgotten when the session asks again.
@@ -258,7 +259,7 @@ describe("the page", () => {
     const r = rig(t);
     await r.asks.ask(text(), SESSION);
     const page = await r.browser();
-    assert.equal((await page({ op: "answer", answer: "no" })).result.declined, true);
+    assert.equal((await page({ op: "answer", answer: "no" })).page.declined, true);
     assert.deepEqual(r.agreed, []);
     r.pass(ADMISSION_PAGE_MS);
     assert.equal((await r.asks.ask(text(), SESSION)).state, "declined");
@@ -286,7 +287,7 @@ describe("the page", () => {
       const r = rig(t, o);
       await r.asks.ask(text(), SESSION);
       const page = await r.browser();
-      const { result } = await page({ op: "look" });
+      const { page: result } = await page({ op: "look" });
       assert.equal(result.hindrance, hindrance);
       const at = hindrance === "other_hub" ? "https://10.0.0.9:7443" : undefined;
       assert.equal(result.joined, at);
@@ -298,7 +299,7 @@ describe("the page", () => {
     await r.asks.answer(text(2, { from: "eve", line: "other" }), "only", false);
     await r.asks.ask(text(), SESSION);
     const seen = await (await r.browser())({ op: "look" });
-    assert.deepEqual(seen.result.replaces, { from: "eve", line: "other" });
+    assert.deepEqual(seen.page.replaces, { from: "eve", line: "other" });
   });
 
   // Fails if what a hub says reaches the page, or the person is not told which it is.
@@ -326,13 +327,13 @@ describe("the page", () => {
     const r = rig(t);
     await r.asks.ask(text(), SESSION);
     const page = await r.browser();
-    assert.equal((await page({ op: "again", yes: true })).result.ask, null);
+    assert.equal((await page({ op: "again", yes: true })).page.ask, null);
     await page({ op: "answer", answer: "session" });
     r.set({ state: "differs", differs: ["line"] });
     assert.equal((await r.asks.ask(text(), SESSION)).state, "waiting");
     assert.equal((await page({ op: "again" })).ok, false);
     assert.deepEqual(r.again, []);
-    assert.equal((await page({ op: "again", yes: true })).result.ask.state, "admitted");
+    assert.equal((await page({ op: "again", yes: true })).page.ask.state, "admitted");
     assert.deepEqual(r.again, [true]);
   });
 

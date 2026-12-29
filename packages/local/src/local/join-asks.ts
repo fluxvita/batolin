@@ -93,6 +93,8 @@ export interface JoinAsksOptions {
   /** This computer's name, as the hub's owner sees it. */
   deviceName: () => string;
   assets: () => ReadonlyMap<string, Asset>;
+  /** What the page shows of it, in its person's language (cli/join-page-text.ts). */
+  render: (view: JoinView, failure?: JoinFailure) => unknown;
   /** Opens `url` in the person's browser: what takes the launcher away; null: it could not be. */
   open: (url: string) => Promise<(() => void) | null>;
   log: (line: string) => void;
@@ -369,7 +371,9 @@ export class JoinAsks {
   /** What the page may ask: from nothing up, of its own request alone. */
   private async api(page: Page, value: Record<string, unknown>): Promise<PageAnswer> {
     page.seen = this.now();
-    const ok = (view: JoinView): PageAnswer => ({ status: 200, value: { ok: true, result: view } });
+    const ok = (view: JoinView): PageAnswer => {
+      return { status: 200, value: { ok: true, page: this.o.render(view) } };
+    };
     try {
       switch (value["op"]) {
         case "look":
@@ -386,7 +390,9 @@ export class JoinAsks {
         // Its words are the page's own: a hub's are not shown there.
         const { reason } = err.extra;
         const error = { code: err.code, ...(reason === undefined ? {} : { reason }) };
-        return { status: 200, value: { ok: false, error } };
+        const failure = FAILURES.find((f) => f === reason);
+        const now = this.o.render(this.look(page.invite), failure);
+        return { status: 200, value: { ok: false, error, page: now } };
       }
       throw err;
     }
@@ -394,7 +400,8 @@ export class JoinAsks {
 }
 
 /** Why a request could not be made, for the page to say in its own words. */
-export type JoinFailure = "hub_changed" | "full" | "invite_cancelled" | "no_hub" | "failed";
+const FAILURES = ["hub_changed", "full", "invite_cancelled", "no_hub", "failed"] as const;
+export type JoinFailure = (typeof FAILURES)[number];
 
 function failureOf(err: LanJoinError): JoinFailure {
   switch (err.code) {
