@@ -165,6 +165,7 @@ import {
   formatSeatHeading,
   isProtectedRebindSeat,
   normalizeTranscript,
+  parseAskQuestionPayload,
   resumeTranscript,
   seatDisplayInfo,
   splitIslandMetaBits,
@@ -3894,6 +3895,487 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
         "pre-toggle collapse on fallback must stay closed after returning to live",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("surfaces ask_question cards with Decision 0055 Enter session notice, distinguishes No answer seen vs Answered, and never overwrites an existing draft", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const publishedCalls: unknown[] = [];
+      const enterCalls: unknown[] = [];
+      const receipts: string[] = [];
+      const pendingPayload = JSON.stringify({
+        questions: [
+          {
+            question: "Which target branch should receive the fix?",
+            options: ["(Recommended) main", "release-0.4"],
+            is_multi_select: false,
+          },
+        ],
+      });
+      const earlierPayload = JSON.stringify({
+        questions: [{ question: "Earlier unanswered prompt?", options: ["Yes", "No"] }],
+      });
+      const answeredPayload = JSON.stringify({
+        questions: [{ question: "Include CSS polish?", options: ["Yes", "No"] }],
+      });
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "msg.publish") {
+            publishedCalls.push(params);
+            return { ok: true as const, result: { id: `msg-ask-${publishedCalls.length}` } };
+          }
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: (m: string) => receipts.push(m),
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-compose-hint").hidden, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      page["transcriptEntries"] = [
+        // Turn 1: earlier turn with NO matching tool_result -> "No answer seen" (not "Answered")
+        { at: "2026-12-28T08:50:00Z", kind: "user", tool: null, text: "Check earlier." },
+        {
+          at: "2026-12-28T08:50:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: earlierPayload,
+        },
+        { at: "2026-12-28T08:50:02Z", kind: "tool_result", tool: null, text: "other tool stdout" },
+        // Turn 2: explicitly answered by matching tool_result -> "Answered"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Start cleanup." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: answeredPayload,
+        },
+        { at: "2026-12-28T09:00:05Z", kind: "tool_result", tool: "ask_question", text: "Yes" },
+        { at: "2026-12-28T09:00:08Z", kind: "assistant", tool: null, text: "Cleaned up styles." },
+        // Turn 3: active pending question
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Prepare PR." },
+        { at: "2026-12-28T09:01:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:01:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: pendingPayload,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const unansweredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered"),
+      );
+      assert.equal(unansweredCards.length, 1);
+      const unansweredText = dom
+        .findAll(unansweredCards[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansweredText.includes("No answer seen"), unansweredText);
+      assert.equal(unansweredText.includes("Answered"), false);
+      assert.equal(unansweredText.includes("other tool stdout"), false);
+
+      const answeredCards = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered"),
+      );
+      assert.equal(answeredCards.length, 1);
+
+      const pendingCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(pendingCard !== undefined);
+
+      // Decision 0055: card states that sending here does not answer the session prompt and offers Enter session
+      const pendingText = dom
+        .findAll(pendingCard, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        pendingText.includes(PERMISSION_WAIT_NOTE),
+        `card must include Decision 0055 warning: ${pendingText}`,
+      );
+      assert.equal(
+        pendingText.includes("nothing is sent until you press Send"),
+        false,
+        "must not imply sending answers the interactive session prompt",
+      );
+      const enterBtn = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "must offer Enter session button on pending ask card");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
+
+      // Clicking options fills when empty and updates while draft still matches card's own text, never auto-sending
+      const optBtns = dom.findAll(
+        pendingCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(optBtns.length, 2);
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      optBtns[1]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "release-0.4");
+      assert.deepEqual(publishedCalls, []);
+
+      // Existing or manually edited user draft must NEVER be overwritten by clicking an option
+      drawerCtrl.setSeatDraft("line-a", "dev", "My custom message draft");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(
+        dom.el("drawer-compose-input").value,
+        "My custom message draft",
+        "clicking an ask_question option must never overwrite an existing user draft",
+      );
+      assert.ok(receipts.some((r) => r.includes("Kept your current draft")));
+
+      // After Send, picked options on the card must clear so clicking an option again re-fills the box
+      drawerCtrl.setSeatDraft("line-a", "dev", "");
+      optBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(optBtns[0]?.attrs["aria-pressed"], "true");
+
+      await drawerCtrl.sendSeatMessage();
+      assert.equal(publishedCalls.length, 1);
+      assert.equal(dom.el("drawer-compose-input").value, "");
+
+      const postSendCard = dom.findAll(
+        list,
+        (n) => n.className.includes("tx-ask-card") && n.className.includes("is-pending"),
+      )[0];
+      assert.ok(postSendCard !== undefined);
+      const postSendOpts = dom.findAll(
+        postSendCard,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-opt"),
+      );
+      assert.equal(postSendOpts.length, 2);
+      assert.equal(postSendOpts[0]?.className.includes("is-picked"), false);
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), false);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "false");
+
+      // Clicking the same option again after Send must select it and refill, not un-pick & empty
+      postSendOpts[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.el("drawer-compose-input").value, "main");
+      assert.equal(postSendOpts[0]?.classList.contains("is-picked"), true);
+      assert.equal(postSendOpts[0]?.attrs["aria-pressed"], "true");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders truncated unparseable ask_question fallback with status, Decision 0055 warning, Enter session, and answer text", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-seat-name",
+      "drawer-seat-sub",
+      "drawer-state",
+      "drawer-host",
+      "drawer-enter",
+      "drawer-start",
+      "drawer-restart",
+      "drawer-stop",
+      "drawer-remove",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-tx-count",
+      "drawer-pane-overview",
+      "drawer-pane-transcript",
+      "drawer-tx-notice",
+      "drawer-tx-list",
+      "drawer-tx-rail",
+      "drawer-tx-f-chat",
+      "drawer-tx-f-tools",
+      "drawer-tx-f-all",
+      "drawer-waiting-sec",
+      "drawer-waiting-body",
+      "drawer-reply-blocked-sec",
+      "drawer-reply-blocked-body",
+      "drawer-queue-sec",
+      "drawer-queue-summary",
+      "drawer-queue-list",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-composer",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-at",
+      "drawer-compose-hint",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-warn",
+      "drawer-compose-perm-note",
+      "drawer-compose-now-note",
+      "drawer-sent-list",
+      "drawer-fanout-bar",
+      "drawer-attach-tray",
+      "drawer-ref-popover",
+    ]);
+    try {
+      const truncatedUnanswered = `{"questions":[{"question":"Rotate staging token before cutover?","options":["${"Long staging option ".repeat(110)}`;
+      const truncatedAnswered = `{"questions":[{"question":"Keep existing database migrations?","options":["${"Long migration option ".repeat(110)}`;
+      const truncatedPending = `{"questions":[{"question":"Choose deployment window for release?","options":["${"Long deployment window option ".repeat(100)}`;
+      assert.ok(truncatedUnanswered.length > 2048);
+      assert.ok(truncatedAnswered.length > 2048);
+      assert.ok(truncatedPending.length > 2048);
+      assert.equal(parseAskQuestionPayload(truncatedUnanswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedAnswered), null);
+      assert.equal(parseAskQuestionPayload(truncatedPending), null);
+
+      const enterCalls: unknown[] = [];
+      const devObj = {
+        name: "dev",
+        kind: "seat",
+        state: "blocked",
+        host: "claude-code",
+        instance: { pid: 101 },
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async (op: string, params: unknown) => {
+          if (op === "seat.enter") {
+            enterCalls.push(params);
+            return { ok: true as const, result: { opened: true } };
+          }
+          return { ok: true as const, result: [] };
+        }) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      page["transcriptEntries"] = [
+        // Turn 1: truncated payload with no matching result -> "No answer seen"
+        { at: "2026-12-28T09:00:00Z", kind: "user", tool: null, text: "Check staging token." },
+        {
+          at: "2026-12-28T09:00:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedUnanswered,
+        },
+        { at: "2026-12-28T09:00:02Z", kind: "tool_result", tool: null, text: "unrelated stdout" },
+        // Turn 2: truncated payload with matching ask_question result -> "Answered" + Answer text
+        { at: "2026-12-28T09:01:00Z", kind: "user", tool: null, text: "Check migrations." },
+        {
+          at: "2026-12-28T09:01:01Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: truncatedAnswered,
+        },
+        {
+          at: "2026-12-28T09:01:05Z",
+          kind: "tool_result",
+          tool: "ask_question",
+          text: "Keep existing migrations",
+        },
+        // Turn 3: latest pending truncated payload -> "Waiting in session" + 0055 warning + Enter session
+        { at: "2026-12-28T09:02:00Z", kind: "user", tool: null, text: "Pick window." },
+        {
+          at: "2026-12-28T09:02:01Z",
+          kind: "tool_call",
+          tool: "AskUserQuestion",
+          text: truncatedPending,
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+
+      const unansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-unanswered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(unansFallback.length, 1);
+      const unansText = dom
+        .findAll(unansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(unansText.includes("No answer seen"), unansText);
+      assert.equal(unansText.includes("Answered"), false);
+      assert.ok(unansText.includes("Rotate staging token"), unansText);
+      assert.equal(
+        dom.findAll(unansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const ansFallback = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "details" &&
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-answered") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(ansFallback.length, 1);
+      const ansText = dom
+        .findAll(ansFallback[0] as FakeEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(ansText.includes("Answered"), ansText);
+      assert.ok(ansText.includes("Keep existing migrations"), ansText);
+      assert.equal(
+        dom.findAll(ansFallback[0] as FakeEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+      );
+
+      const pendingFallback = dom.findAll(
+        list,
+        (n) =>
+          n.className.includes("tx-ask-card") &&
+          n.className.includes("is-pending") &&
+          n.className.includes("is-fallback"),
+      );
+      assert.equal(pendingFallback.length, 1);
+      const pendEl = pendingFallback[0] as FakeEl;
+      const pendText = dom
+        .findAll(pendEl, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(pendText.includes("Waiting in session"), pendText);
+      assert.ok(pendText.includes("Choose deployment window"), pendText);
+      assert.ok(pendText.includes(PERMISSION_WAIT_NOTE), pendText);
+      assert.equal(
+        dom.findAll(pendEl, (n) => n.className.includes("tx-ask-opt")).length,
+        0,
+        "truncated fallback must render plain text without option buttons",
+      );
+      const enterBtn = dom.findAll(
+        pendEl,
+        (n) => n.tag === "button" && n.className.includes("tx-ask-enter-btn"),
+      )[0];
+      assert.ok(enterBtn !== undefined, "pending truncated fallback must offer Enter session");
+      enterBtn.listeners["click"]?.[0]?.({});
+      await flush();
+      assert.deepEqual(enterCalls, [{ line: "line-a", seat: "dev" }]);
     } finally {
       dom.restore();
     }
