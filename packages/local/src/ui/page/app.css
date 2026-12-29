@@ -5814,8 +5814,8 @@ button.skydive-pill:not(:disabled):active {
   position: fixed;
   top: 50%;
   left: 50%;
-  width: min(920px, calc(100vw - 48px));
-  height: min(82vh, 720px);
+  width: min(960px, calc(100vw - 48px));
+  height: min(86vh, 780px);
   max-height: calc(100vh - 48px);
   z-index: 36;
   background: rgba(252, 251, 248, 0.94);
@@ -5835,31 +5835,44 @@ button.skydive-pill:not(:disabled):active {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 14px;
+  gap: 10px;
   flex: none;
+  min-width: 0;
 }
 .drawer-head-info {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 180px;
 }
 .drawer-head-right {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
   justify-content: flex-end;
+}
+.drawer-head-right > #drawer-close {
+  flex: none;
 }
 .drawer-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .drawer-title-row h2 {
   font: 700 17px var(--sans);
   color: var(--ink);
   letter-spacing: -0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#drawer-seat-sub {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .drawer-host-ic {
   display: inline-flex;
@@ -5868,8 +5881,11 @@ button.skydive-pill:not(:disabled):active {
 .drawer-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 5px;
   align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .drawer-split {
   display: grid;
@@ -6149,11 +6165,20 @@ button.skydive-pill:not(:disabled):active {
 .drawer-compose-input::placeholder {
   color: var(--ink-3);
 }
+.drawer-compose-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+.drawer-compose-hint[hidden] {
+  display: none;
+}
 .drawer-compose-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 8px 10px;
 }
 .drawer-compose-left {
@@ -6161,12 +6186,17 @@ button.skydive-pill:not(:disabled):active {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
+  flex: 1 1 auto;
   min-width: 0;
 }
-/* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
-.drawer-compose-left .hint {
-  font-size: 11px;
-  min-width: 0;
+#drawer-compose-send {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .drawer-compose-foot {
+    flex-wrap: wrap;
+  }
 }
 .drawer-compose-warn {
   padding: 6px 9px;
@@ -6244,7 +6274,7 @@ button.skydive-pill:not(:disabled):active {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 168px;
+  max-height: 112px;
   overflow-y: auto;
 }
 .drawer-sent-list[hidden] {
@@ -6355,9 +6385,10 @@ button.skydive-pill:not(:disabled):active {
 }
 @media (min-width: 720px) {
   .seat-drawer .drawer-tabs {
-    display: inline-grid;
+    display: inline-flex;
     align-self: flex-start;
-    width: 256px;
+    width: auto;
+    max-width: 100%;
   }
   .seat-drawer.is-focus-transcript .drawer-split {
     grid-template-columns: minmax(0, 1fr);
@@ -6696,8 +6727,12 @@ button.skydive-pill:not(:disabled):active {
 
 .drawer-tabs {
   position: relative;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: flex-start;
+  width: auto;
+  max-width: 100%;
   padding: 3px;
   border-radius: var(--r-md);
   background: var(--bg-well);
@@ -6715,15 +6750,17 @@ button.skydive-pill:not(:disabled):active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   gap: 5px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 0;
   border-radius: var(--r);
   background: transparent;
   color: var(--ink-2);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   transition: color 0.16s var(--ease);
 }
 .drawer-tab:hover {
@@ -6734,6 +6771,8 @@ button.skydive-pill:not(:disabled):active {
   font-weight: 600;
 }
 .drawer-tab-cnt {
+  flex: none;
+  white-space: nowrap;
   padding: 1px 5px;
   border-radius: var(--r-xs);
   background: rgba(17, 19, 24, 0.08);
@@ -7036,10 +7075,17 @@ button.skydive-pill:not(:disabled):active {
   box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
   color: var(--gold-ink);
 }
+.tx-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .tx-list {
   list-style: none;
   margin: 0;
-  padding: 0 2px 0 0;
+  padding: 0 18px 0 0;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -7059,6 +7105,11 @@ button.skydive-pill:not(:disabled):active {
 }
 .tx-turn.is-flat {
   padding: 8px 2px;
+}
+.tx-turn.is-rail-flash {
+  background: rgba(14, 165, 233, 0.08);
+  border-radius: var(--r);
+  transition: background 0.35s var(--ease);
 }
 .tx-row {
   display: flex;
@@ -14071,6 +14122,232 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   color: #047857;
 }
 
+/* Structured ask_question / AskUserQuestion cards inside transcript */
+.tx-ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 0 var(--r-md) var(--r-md) 0;
+  border-left: 2.5px solid var(--gold);
+  background: rgba(252, 250, 244, 0.96);
+  box-shadow:
+    inset 0 0 0 1px rgba(229, 161, 25, 0.22),
+    0 2px 8px -4px rgba(17, 19, 24, 0.08);
+}
+.tx-ask-card.is-answered,
+.tx-ask-card.is-unanswered {
+  gap: 8px;
+  padding: 7px 11px;
+  border-left-color: rgba(17, 19, 24, 0.24);
+  background: rgba(244, 243, 238, 0.72);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.tx-ask-card.is-fallback .tx-body {
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.tx-ask-answered-sum {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  min-width: 0;
+}
+.tx-ask-answered-sum::-webkit-details-marker {
+  display: none;
+}
+.tx-ask-answered-q {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 500 11.5px / 1.35 var(--sans);
+  color: var(--ink-2);
+}
+.tx-ask-answered-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}
+.tx-ask-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tx-ask-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: rgba(229, 161, 25, 0.16);
+  color: var(--gold-ink);
+  font: 700 9.5px / 1.4 var(--mono);
+  letter-spacing: 0.08em;
+}
+.tx-ask-badge.is-answered,
+.tx-ask-badge.is-unanswered {
+  background: rgba(17, 19, 24, 0.07);
+  color: var(--ink-3);
+}
+.tx-ask-q {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tx-ask-q-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tx-ask-idx,
+.tx-ask-hdr,
+.tx-ask-multi {
+  font: 600 10px / 1.3 var(--mono);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: rgba(17, 19, 24, 0.055);
+  color: var(--ink-3);
+}
+.tx-ask-multi {
+  background: rgba(2, 132, 199, 0.09);
+  color: var(--blue);
+}
+.tx-ask-q-text {
+  margin: 0;
+  font: 600 12.5px / 1.48 var(--sans);
+  color: var(--ink);
+}
+.tx-ask-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tx-ask-opt {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.09);
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.tx-ask-opt:hover:not(:disabled) {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(2, 132, 199, 0.42);
+}
+.tx-ask-opt.is-picked {
+  background: rgba(2, 132, 199, 0.08);
+  box-shadow: inset 0 0 0 1.5px rgba(2, 132, 199, 0.62);
+}
+.tx-ask-opt:active {
+  scale: 1;
+}
+.tx-ask-opt:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.tx-ask-opt-num {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-xs);
+  background: var(--bg-well);
+  color: var(--ink-2);
+  font: 700 10.5px / 1 var(--mono);
+  margin-top: 1px;
+}
+.tx-ask-opt.is-picked .tx-ask-opt-num {
+  background: var(--blue);
+  color: #ffffff;
+}
+.tx-ask-opt-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.tx-ask-opt-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tx-ask-opt-lbl {
+  font: 500 12px / 1.38 var(--sans);
+  color: var(--ink);
+}
+.tx-ask-rec {
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  font: 600 9.5px / 1.3 var(--mono);
+}
+.tx-ask-opt-desc {
+  font: 400 11px / 1.4 var(--sans);
+  color: var(--ink-3);
+}
+.tx-ask-opts.is-readonly {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.tx-ask-opt-ro {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 400 11.5px / 1.4 var(--sans);
+  color: var(--ink-2);
+}
+.tx-ask-answer-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--hair);
+}
+.tx-ask-answer-txt {
+  font: 500 11.5px / 1.4 var(--sans);
+  color: var(--ink);
+}
+.tx-ask-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(229, 161, 25, 0.18);
+}
+.tx-ask-foot {
+  margin: 0;
+  flex: 1 1 200px;
+  font: 400 11px / 1.4 var(--sans);
+  color: var(--gold-ink);
+}
+.tx-ask-enter-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
 .ov-inline-detail {
   margin-top: 6px;
   padding: 9px 11px;
@@ -14293,7 +14570,11 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 4px;
+  padding-right: 22px;
+  scrollbar-width: none;
+}
+.drawer-pane-right .tx-list::-webkit-scrollbar {
+  display: none;
 }
 .drawer-meta-fold[open] .detail {
   margin-top: 8px;
