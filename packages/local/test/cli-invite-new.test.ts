@@ -153,7 +153,7 @@ it("refused: why, and what to do", async () => {
     [{ code: "not_allowed", why: "address" }, /not one of a local network/],
     [
       { code: "not_allowed", why: "invited" },
-      /^RequestError: mick has an invitation from your user already/,
+      /^Error: mick has an invitation from your user already/,
     ],
     [{ code: "unknown_op" }, /batolin hub user add mick --line apps/],
   ] as const) {
