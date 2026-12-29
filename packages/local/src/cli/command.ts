@@ -101,6 +101,8 @@ export interface CommandContext {
     ignoreDisabled?: boolean;
     /** How long to wait for one that is stopping (ConnectOptions); 0: said as it is. */
     stoppingWaitMs?: number;
+    /** Given up on this too, besides the command's own signal. */
+    signal?: AbortSignal;
   }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise

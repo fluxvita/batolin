@@ -367,7 +367,8 @@ export async function main(
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
             ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
             ...slowStart(io.stderr, globals.json, say, () => ctx.language("stderr")),
-            signal,
+            signal:
+              options.signal === undefined ? signal : AbortSignal.any([signal, options.signal]),
             ...(hint === null ? {} : { sessionHint: hint }),
             ...(credential === undefined || credential === "" ? {} : { credential }),
             ...(line === undefined ? {} : { line }),
