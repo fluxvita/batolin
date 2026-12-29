@@ -27,7 +27,7 @@ const VIEW: JoinView = {
   ...{ invite: INVITE, shown: "s1" },
   ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"], wake: true },
   session: { name: "work", directory: "/w", asks: null },
-  ...{ hindrance: null, replaces: null, declined: false, ask: null },
+  ...{ hindrance: null, replaces: null, declined: false, ask: null, carries: false },
 };
 const CODE = "EV2F6-9YDAX";
 const waits = (seat = true): JoinView => ({
@@ -114,6 +114,28 @@ describe("device join --invite in a session", () => {
     const read = await run("unclaimed", () => reply({ state: "asked", page: true }));
     assert.ok(read.now >= INVITE_WAIT_MS && read.now < INVITE_WAIT_MS + 10_000);
     assert.equal(read.code, EXIT.timeout);
+  });
+
+  // Fails if the page is asked for again without the person wanting it, or the session waits on.
+  it("--show: the page once more, and no waiting", async () => {
+    const waiting = { state: "waiting", seat: true };
+    for (const [page, said, code] of [
+      [true, /open in your user's browser/, EXIT.ok],
+      [
+        false,
+        /not opened again: .*in their own terminal: batolin device join --invite/,
+        EXIT.error,
+      ],
+    ] as const) {
+      const r = await run("unclaimed", () => reply({ ...waiting, page }), { args: { show: true } });
+      assert.match(r.out, said);
+      assert.deepEqual(
+        [r.code, r.asked],
+        [code, [{ op: "join.ask", params: { invite: INVITE, show: true } }]],
+      );
+    }
+    const plain = await run("unclaimed", () => reply({ state: "declined" }));
+    assert.deepEqual(plain.asked[0]?.params, { invite: INVITE });
   });
 
   // Fails if it takes a seat the person did not give it, or asks again after a no.

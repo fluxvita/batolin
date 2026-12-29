@@ -53,21 +53,31 @@ body.join {
 .join .join-said {
   font-weight: 600;
 }
-.join .join-command {
+.join .join-steps {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 6px 6px 12px;
-  background: var(--bg-well);
-  border-radius: 8px;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0 0 20px;
+  padding: 0;
+  color: var(--ink-3);
+  font-size: 13px;
+  list-style: none;
 }
-.join .join-command code {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font: 13px / 1.6 var(--mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.join .join-steps li {
+  margin: 0;
+}
+.join .join-steps .join-step-now {
+  color: var(--ink);
+  font-weight: 600;
+}
+.join .join-steps .join-step-done::before {
+  content: "✓ ";
+}
+.join details {
+  margin: 16px 0 0;
+}
+.join summary {
+  cursor: pointer;
 }
 .join .join-code {
   margin: 20px 0;
@@ -84,8 +94,7 @@ body.join {
   gap: 8px;
   margin-top: 24px;
 }
-.join .join-buttons button,
-.join .join-command button {
+.join .join-buttons button {
   padding: 11px 16px;
   background: #ffffff;
   color: var(--ink);
@@ -94,12 +103,10 @@ body.join {
   font: 600 14px / 1.4 var(--sans);
   cursor: pointer;
 }
-.join .join-buttons button:hover:not(:disabled),
-.join .join-command button:hover {
+.join .join-buttons button:hover:not(:disabled) {
   background: var(--bg-well);
 }
-.join .join-buttons button:focus-visible,
-.join .join-command button:focus-visible {
+.join .join-buttons button:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }

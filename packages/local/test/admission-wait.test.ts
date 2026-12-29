@@ -458,6 +458,43 @@ describe("let in otherwise than agreed", () => {
     }
   });
 
+  // Fails if, after a restart, the session is given its seat a second time, or as if it were in the
+  // process it was in when that is not known; or a file that says something else is used.
+  it("the session that was chosen: kept with what became of its seat", async (t) => {
+    const r = rig(t);
+    const process = { pid: 42, start: 1000 };
+    const said = { seat: true, session: "claude-code s1", deviceName: "bogon" };
+    const invite = writeInvite(invitation());
+    await r.wait.agree(invite, { ...said, process, sure: true });
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.sure], [process, true]);
+    // Answered again, of another process: what was known of the first is not of this one.
+    await r.wait.agree(invite, said);
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.sure], [undefined, undefined]);
+    await r.wait.agree(invite, { ...said, process });
+    r.wait.seated({ how: "not" });
+    assert.equal(r.wait.current()?.desk, undefined);
+    r.answer(r.admitted());
+    await r.pass(30_000);
+    const desk = { how: "seated", seat: "mick-desk", session: null, wakes: true } as const;
+    r.wait.seated(desk);
+    await r.restart();
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.desk], [process, desk]);
+    const file = join(r.home, JOIN_ASK_FILE);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    for (const wrong of [
+      { process: { pid: "42", start: 1000 } },
+      { process: { pid: 42 } },
+      { sure: "yes" },
+      { desk: { how: "seated", seat: "Not A Seat", session: null, wakes: true } },
+      { desk: { how: "else" } },
+      { desk: null },
+    ]) {
+      writeFileSync(file, JSON.stringify({ ...kept, ...wrong }));
+      await r.restart();
+      assert.equal(r.wait.current(), null, JSON.stringify(wrong));
+    }
+  });
+
   // Fails if it was changed again meanwhile, and a yes to the earlier one counts for it.
   it("yes counts for what was shown only", async (t) => {
     const r = rig(t);

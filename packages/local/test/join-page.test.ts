@@ -12,7 +12,7 @@ const VIEW: JoinView = {
   ...{ invite: "batolin-invite-1.x", shown: "s1" },
   ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"], wake: true },
   session: { name: "work", directory: "/w", asks: true },
-  ...{ hindrance: null, replaces: null, declined: false, ask: null },
+  ...{ hindrance: null, replaces: null, declined: false, ask: null, carries: false },
 };
 type Ask = NonNullable<JoinView["ask"]>;
 const ask = (o: Partial<Ask>): JoinView => ({
@@ -94,11 +94,37 @@ describe("the page of an invitation", () => {
     assert.match(p.first[0] as string, /AAAAA-BBBBB is no longer good/);
     assert.match(all(p), /cannot be reached for now/);
     assert.equal(p.live, true);
-    // Whole: it is copied as it is.
-    assert.equal(p.command?.text, "batolin device join --invite batolin-invite-1.x");
-    assert.equal(joinPageOf(ask({}), "en", { terminal: true }).command, null);
+    assert.deepEqual(
+      p.steps.map((s) => s.at),
+      ["done", "now", "now", "next"],
+    );
+    // No command, which would be taken for one more thing to do.
+    assert.doesNotMatch(all(p) + p.aside?.text, /batolin device/);
+    assert.match(p.aside?.text as string, /open the page for joining again/);
+    assert.equal(joinPageOf(ask({}), "en", { terminal: true }).aside, null);
+    const later = joinPageOf(ask({ asked: 0, until: 60_000 }), "en", { now: 7 * 60_000 });
+    assert.match(all(later), /for 7 minutes so far/);
     assert.doesNotMatch(all(p), /mick-desk/);
     assert.match(all(joinPageOf(ask({ seat: false }), "en")), /batolin join apps:mick-desk/);
+  });
+
+  // Fails if the person is told to do what the session does by itself, or is not when it does not.
+  it("in: whether the session goes on by itself", () => {
+    const first = (v: JoinView) => joinPageOf(v, "en").first[0] as string;
+    const admitted = ask({ state: "admitted" });
+    assert.match(first({ ...admitted, carries: true }), /nothing else for you to do/);
+    // While it is given its seat: neither yet.
+    assert.equal(first(admitted), undefined);
+    const desk = (d: Ask["desk"], carries = false) =>
+      joinPageOf({ ...ask({ state: "admitted", ...(d && { desk: d }) }), carries }, "en").first;
+    assert.match(desk({ how: "not" })[0] as string, /Go back to that session/);
+    assert.match(desk({ how: "skips" }).join("|"), /^You are in, but [^|]*mick-desk$/);
+    const seated = { how: "seated", seat: "mick-desk", session: 'x"', wakes: true } as const;
+    const woken = desk(seated, true);
+    assert.match(woken[0] as string, /gets the messages on "apps" for you, as the seat mick-desk/);
+    assert.match(woken[1] as string, /nothing else for you to do/);
+    assert.match(desk({ ...seated, wakes: false })[1] as string, /Go back to that session/);
+    assert.match(first(ask({ state: "admitted", seat: false })), /batolin join apps:mick-desk/);
   });
 
   // Fails if what was changed is not said, or it can only be agreed to.
@@ -149,7 +175,7 @@ describe("the page of an invitation", () => {
   it("each end has its words", () => {
     const seen = new Set<string>();
     for (const o of [
-      { state: "admitted" },
+      { state: "admitted", desk: { how: "not" } },
       { state: "expired" },
       { state: "refused", reason: "not_them" },
       { state: "refused", reason: "invite_cancelled" },
@@ -164,7 +190,8 @@ describe("the page of an invitation", () => {
       assert.equal(p.first.length, 1);
       assert.equal(p.title, o.state === "admitted" ? "你进来了" : "没有加入 lin 的中枢");
       assert.equal(p.calm, o.state === "admitted");
-      assert.deepEqual([p.buttons, p.live], [[], false]);
+      assert.deepEqual([p.buttons, p.live], [[], o.state === "admitted"]);
+      assert.equal(p.steps.length, o.state === "admitted" ? 4 : 0);
       seen.add(p.first[0] as string);
     }
     seen.add(joinPageOf({ ...VIEW, declined: true }, "zh").first[0] as string);
