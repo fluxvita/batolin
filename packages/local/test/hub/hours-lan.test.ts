@@ -93,6 +93,16 @@ it("set, shown, waited for, and over", { timeout: 180_000 }, async (t) => {
   assert.ok(await until(async () => (await seen()) === null, 10_000));
   const json = JSON.parse(await run(laptop, ["queue", "team:dev", "--json"]));
   assert.notEqual(json[0].stage, "closed");
+  const all = ["00:00-12:00", "12:00-00:00"];
+  for (const span of all) {
+    await run(laptop, ["hours", "closed", span, "--add", "--seat", "team:dev", "--seat", "team:x"]);
+  }
+  assert.match(
+    await run(laptop, ["hours", "open"]),
+    /take no work yet: team:dev, team:x\. .*: batolin hours clear --seat team:dev --seat team:x$/m,
+  );
+  assert.match(await run(laptop, ["hours"]), /^Your other computers see that this one/m);
+  await run(laptop, ["hours", "clear", "--seat", "team:dev", "--seat", "team:x"]);
   await run(laptop, ["hours", "clear"]);
   assert.match(await run(laptop, ["hours"]), /at any time/);
   assert.deepEqual(config(), before);

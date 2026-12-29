@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { NO_PARTIES } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Batch, Delivery } from "../src/local/delivery.ts";
+import type { Notice } from "../src/local/format.ts";
 import { type HoursNow, isOthers, LocalHours } from "../src/local/hours.ts";
 import type { StoredMessage } from "../src/local/store/store.ts";
 import { type Hours, noHours } from "../src/protocol/config.ts";
@@ -175,9 +176,17 @@ const RULES = {
   limits: { queue_messages: 10 },
 };
 
+const STATES = ["b-two", "a-far"].map((n) => ({ seat: "a-dev", subject: `$sys.seat.${n}` }));
+
 describe("on the owner's computer", () => {
   async function rig(t: TestContext, hours: object = {}, capabilities?: Capabilities) {
-    const s = await serve(t, { role: "owner", rules: RULES, others: ["b-three"], hours });
+    const s = await serve(t, {
+      role: "owner",
+      rules: RULES,
+      others: ["b-three"],
+      hours,
+      subscriptions: STATES,
+    });
     const dev = await s.seat("a-dev", capabilities);
     let n = 0;
     const id = () => `01HZZZZZZZZZZZZZZZZZ${String(++n).padStart(6, "0")}`;
@@ -305,30 +314,35 @@ describe("on the owner's computer", () => {
     assert.equal(r.person(), null);
   });
 
-  // Fails if a notice of what another user's seat did wakes the session then, though it did not
-  // ask; or one it asked for (`notify`), or one of an own seat's, waits.
-  it("a notice of another's doing waits, unless it was asked for", async (t) => {
+  // Fails if another user wakes the session by their seat's state, which they can change as often as
+  // they like; if one's own seat's state waits; or if what became of a message the seat sent itself
+  // waits until the morning, whoever it was to.
+  it("another's state waits; what became of one's own message does not", async (t) => {
     const r = await rig(t);
+    ok(await r.dev.request("cap.set", { subject: "$sys.seat.*", deliver: "turn" }));
     ok(await r.dev.request("cap.set", { subject: "$sys.notice.a-dev", deliver: "turn" }));
     r.clock.setNow("closed");
-    const tell = (recipient: string) =>
-      r.messages.noticeInTransaction("ops", {
-        ...{ kind: "delivered_late", seat: "a-dev", id: "01HZZZZZZZZZZZZZZZZZ999999", recipient },
-      });
-    r.store.transaction(() => tell("b-two"));
-    assert.equal(await r.take(), "");
-    r.store.transaction(() => tell("a-far"));
-    const own = await r.take();
-    assert.match(own, /a-far/);
-    assert.doesNotMatch(own, /b-two/);
-    r.store.transaction(() =>
-      r.messages.noticeInTransaction("ops", {
-        kind: "finish",
-        seat: "a-dev",
-        items: [{ id: "01HZZZZZZZZZZZZZZZZZ999998", recipient: "b-three", how: "done" }],
-      }),
-    );
-    assert.match(await r.take(), /b-three/);
+    for (const seat of ["b-two", "a-far"]) {
+      r.messages.sendSeatState({ line: "ops", seat, state: "blocked", launcher: null });
+    }
+    const states = await r.take();
+    assert.match(states, /a-far/);
+    assert.doesNotMatch(states, /b-two/);
+    const of = { seat: "a-dev", id: "01HZZZZZZZZZZZZZZZZZ999999", recipient: "b-three" };
+    const became: Notice[] = [
+      { ...of, kind: "message_rejected", reason: "queue_full" },
+      { ...of, kind: "not_delivered", reason: null, again: false },
+      { ...of, kind: "delivered_late" },
+      { ...of, kind: "outcome", how: "expired" },
+      { kind: "expired", seat: of.seat, id: of.id, seats: ["b-three"] },
+      { kind: "limited", seat: of.seat, id: of.id, seats: ["b-three"] },
+      { kind: "sent_dropped", seat: of.seat, messages: [of] },
+      { kind: "finish", seat: of.seat, items: [{ ...of, how: "done" }] },
+    ];
+    for (const n of became) {
+      r.store.transaction(() => r.messages.noticeInTransaction("ops", n));
+      assert.match(await r.take(r.dev, "idle"), /b-three/, n.kind);
+    }
     r.clock.setNow("normal");
     assert.match(await r.take(), /b-two/);
   });

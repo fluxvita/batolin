@@ -1429,14 +1429,15 @@ export class Messages {
   }
 
   /**
-   * The sender a notice is kept with: `system`, or with the name of another user's seat whose doing
-   * it tells of, and then it waits as their messages do in the hours without work (4.6 item 6). Not
-   * what the seat asked to be told (`notify`).
+   * The sender a notice is kept with: `system`; where it tells that the state of another user's seat
+   * changed, with that seat's name, and then it waits as their messages do in the hours without work
+   * (4.6 item 6), for they can change it as often as they like. What became of a message the seat sent
+   * itself never waits: it would wait all night to hear that it did not get there.
    */
   private causeOf(line: string, n: Notice, to: string): Sender {
+    if (n.kind !== "seat_state") return "system";
     const parties = this.partiesOf(line);
-    const other = causesOf(n).find((name) => partyOf(name, parties) !== partyOf(to, parties));
-    return other === undefined ? "system" : `system:${other}`;
+    return partyOf(n.seat, parties) === partyOf(to, parties) ? "system" : `system:${n.seat}`;
   }
 
   /** Throws not_registered for a seat here whose name is not on the cloud yet (5.0). */
@@ -2126,28 +2127,6 @@ function stillReaches(
   if (isSystem(d.sender) || d.sender.startsWith("person:")) return true;
   const name = d.sender.slice(d.sender.indexOf(":") + 1);
   return reachable(rules, parties, name, d.seat);
-}
-
-/** The seats whose doing a notice tells its seat of. */
-function causesOf(n: Notice): readonly string[] {
-  switch (n.kind) {
-    case "seat_state":
-      return [n.seat];
-    case "not_delivered":
-    case "delivered_late":
-    case "outcome":
-      return [n.recipient];
-    case "message_rejected":
-      return n.recipient === undefined ? [] : [n.recipient];
-    case "sent_dropped":
-      return n.messages.map((m) => m.recipient);
-    case "expired":
-      return n.seats ?? [];
-    case "limited":
-      return n.seats;
-    default:
-      return [];
-  }
 }
 
 function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {

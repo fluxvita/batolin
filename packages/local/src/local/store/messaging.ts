@@ -34,7 +34,7 @@ export type Sender =
   | `source:${string}`
   | `person:${string}`
   | "system"
-  /** A notice of what the seat named, another user's, did (0061): waits as their messages do. */
+  /** A notice that the state of the seat named, another user's, changed (0061): waits as theirs. */
   | `system:${string}`;
 
 /** Whether it is one of batolin's own notices, whoever brought it about. */

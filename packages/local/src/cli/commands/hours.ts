@@ -3,6 +3,9 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { ownHub } from "../../cloud/own-hub.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
+import { resolveHome } from "../../home.ts";
 import type { HoursView } from "../../local/hours-requests.ts";
 import { DAYS, type Day, type Span } from "../../protocol/hours.ts";
 import { untilText } from "../closed-seat.ts";
@@ -42,7 +45,12 @@ function spansText(spans: readonly Span[], say: HoursWords): Said {
 }
 
 /** The page: now first, then the usual hours, then the seats with hours of their own. */
-export function hoursPage(h: HoursView, sources: boolean, language: Language): string {
+export function hoursPage(
+  h: HoursView,
+  sources: boolean,
+  language: Language,
+  hubAway = false,
+): string {
   const say = hoursWords(language);
   const until = untilText(h.until, say);
   const out: string[] = [];
@@ -61,6 +69,7 @@ export function hoursPage(h: HoursView, sources: boolean, language: Language): s
   }
   const any = h.closed || h.spans.length > 0 || h.seats.length > 0;
   if (any && h.tell_others) out.push(say("told"));
+  else if (any && hubAway) out.push(say("hub_away"));
   if (any && !h.own_seats && sources) out.push(say("sources"));
   return out.join("\n");
 }
@@ -134,6 +143,17 @@ async function ask(
   }
 }
 
+/** Whether this computer is of a hub that does not run on it: it is not told until when (5.10). */
+function hubAway(env: CommandContext["env"]): boolean {
+  try {
+    const home = resolveHome(env);
+    const { cloud } = theRegistration(home);
+    return cloud.kind === "present" && ownHub(home, cloud.file) === null;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a source is on any line here: only then is there something to say of them. */
 async function hasSources(ctx: CommandContext, client: Client): Promise<boolean> {
   const lines = (await client.request("line.list", {}, { signal: ctx.signal })) as {
@@ -153,7 +173,8 @@ export const hours: Command = {
     const h = await ask(ctx, "hours.get", {}, client);
     const sources = ctx.json ? false : await hasSources(ctx, client);
     const out = await ctx.language("stdout");
-    ctx.emit(h, () => hoursPage(h, sources, out));
+    const away = !ctx.json && hubAway(ctx.env);
+    ctx.emit(h, () => hoursPage(h, sources, out, away));
     return EXIT.ok;
   },
 };
@@ -260,7 +281,11 @@ function forNow(name: "close" | "open"): Command {
       ctx.emit(h, () => {
         const till = untilText(h.until, its);
         if (name === "close") return its("close", { until: till });
-        return h.until === null ? its("open_always") : its("open", { until: till });
+        const open = h.until === null ? its("open_always") : its("open", { until: till });
+        const still = h.seats.filter((s) => s.closed).map((s) => `${s.line}:${s.seat}`);
+        if (still.length === 0) return open;
+        const those = { seats: still.join(", "), seat: still.join(" --seat ") };
+        return [open, its("still", those)].join("\n");
       });
       return EXIT.ok;
     },

@@ -72,6 +72,8 @@ export async function serve(
     rules?: object;
     /** config.json's `hours` (4.15). */
     hours?: object;
+    /** The line's subscriptions, as the hub has them. */
+    subscriptions?: { seat: string; subject: string }[];
     /** Further seats of the collaborator's, known on the owner's device. */
     others?: readonly string[];
   } = {},
@@ -164,7 +166,7 @@ export async function serve(
             })),
           ]
         : [mine("dev")],
-    subscriptions: [],
+    subscriptions: (o.subscriptions ?? []).map((s) => ({ ...s, fallback: false, static: false })),
     view: shared ? "collaborator" : "owner",
     owner: ALICE,
     collaborators: shared || owner ? [{ user: BOB, name: "Bob", prefix: "b-" }] : [],

@@ -85,6 +85,14 @@ describe("batolin hours", () => {
       "每天 22:00 到 08:00 不接活，你自己的席位之间也停；你自己写的照送",
     );
     assert.match(hoursPage(view(), true, "en"), /What comes from services you connected goes thr/);
+    assert.match(
+      hoursPage(view(), false, "en", true),
+      /^Your other computers see .* not until when/m,
+    );
+    assert.doesNotMatch(
+      hoursPage(view({ tell_others: true }), false, "en", true),
+      /Your other comp/,
+    );
     const now = view({ closed: true, until: at, why: "now", waiting: 3, tell_others: true });
     const [first, , third] = hoursPage(now, false, "zh").split("\n");
     assert.equal(first, "现在不接活，到 12:00。有 3 条在等");

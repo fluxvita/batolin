@@ -43,6 +43,10 @@ export const en = {
   close: "Takes no work from now on{until}. To take it sooner: batolin hours open",
   open: "Takes work now{until}; then as usual",
   open_always: "Takes work now",
+  still:
+    "These seats have hours of their own, and take no work yet: {seats}. To change that: batolin hours clear --seat {seat}",
+  hub_away:
+    "Your other computers see that this one takes no work, and not until when. With --tell-others they do, and so do other people",
   normal: "As usual again",
 
   bad_span: "give the hours as <from>-<to>, for example 22:00-08:00",
@@ -112,6 +116,14 @@ export const zh: Chinese<typeof en> = {
   cleared_seat: ["81103010", "好了。{seat} 不再另有时段"],
   close: ["056d661a", "从现在起不接活{until}。提前接：batolin hours open"],
   open: ["d52b8140", "现在接活{until}，之后照平常的时间"],
+  still: [
+    "64b25be7",
+    "这些席位另有时段，现在还不接：{seats}。要改：batolin hours clear --seat {seat}",
+  ],
+  hub_away: [
+    "da5703a5",
+    "你别的电脑只看得到「现在不接活」，看不到几点；要让它们看到，加 --tell-others，同事也会看到",
+  ],
   open_always: ["b0211f1b", "现在接活"],
   normal: ["69c4cfda", "回到平常了"],
 
