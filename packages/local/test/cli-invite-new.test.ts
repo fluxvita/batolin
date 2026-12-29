@@ -151,6 +151,10 @@ it("refused: why, and what to do", async () => {
     [{ code: "name_taken", why: "has_account" }, /batolin invite create apps --to mick/],
     [{ code: "not_allowed", reason: "loopback" }, /hub start --listen/],
     [{ code: "not_allowed", why: "address" }, /not one of a local network/],
+    [
+      { code: "not_allowed", why: "invited" },
+      /^RequestError: mick has an invitation from your user already/,
+    ],
     [{ code: "unknown_op" }, /batolin hub user add mick --line apps/],
   ] as const) {
     const refuse = () => new RequestError({ message: "x", ...error });

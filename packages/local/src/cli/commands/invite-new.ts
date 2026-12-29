@@ -106,6 +106,8 @@ export function inviteNewCommand(deps: InviteNewDeps = {}): Command {
   };
 }
 
+const invitedAlready = (name: string) =>
+  `${name} has an invitation from your user already, and somebody may be waiting with it. Ask your user to take it back, or to send it again themselves`;
 const ONLY_A_SEAT =
   "only a seat asks for an invitation, to its own line: your user runs batolin invite new in their own terminal";
 
@@ -168,6 +170,8 @@ async function ask(
     if (reason === "loopback") throw refusal(err.code, say("listens_here"));
     if (why === "address") throw refusal(err.code, say("not_near", { command }));
     // Of what else is taken (a prefix, say), the hub's own words.
+    // Only a seat is told this: what a person asks for takes the place of the one before.
+    if (why === "invited") throw refusal(err.code, invitedAlready(name));
     if (why === "has_account") {
       throw refusal(err.code, say("has_account", { name, line: line ?? "<line>" }));
     }
