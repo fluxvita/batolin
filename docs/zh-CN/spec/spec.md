@@ -919,7 +919,7 @@ flowchart LR
 | 局域网中枢上的邀请（5.11「邀请」）：作废我发出的；列出我发出的和发给我的；接受，这台设备一并参加；谢绝；放开邀请里选好、在等我认人的那几项。只有操作者能用 | `batolin invite revoke <line> --to <名字>`、`batolin invite ls`、`batolin invite accept <line>`、`batolin invite decline <line>`、`batolin invite open <line> --to <名字>` |
 | 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
 | 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`）。自己离开在局域网中枢上不要口令（5.10 `line.leave`）：终端里问一次，默认不离开，写明这个人的**所有设备**一起离开、那边的人再也找不到他的席位、要所有者重新请才回得来，会话和队列都留在他自己的电脑上；只是这一台不参加的用 `device lines remove`。不在交互终端里要带 `--yes`；会话里执行回 `not_allowed`。中枢的版本旧时照旧要口令，没有确认密钥的写明请所有者移除 | `batolin collaborator rm <line> <用户>`、`batolin line leave <line> [--yes]` |
-| 一段话请一位同事进来：要一份邀请、列出、作废、放行（5.11「一段话加入」，只用于局域网中枢）。`new` 席位也能执行（只能是自己那条 line），`ls`、`admit`、`cancel` 只有操作者能用 | `batolin invite new <名字> --line <line> [--prefix <前缀>] [--open <席位或前缀>]…`、`batolin invite ls`、`batolin invite cancel <名字>`、`batolin invite admit [<名字>]` |
+| 一段话请一位同事进来：要一份邀请、列出、作废、放行（5.11「一段话加入」，只用于局域网中枢）。`new` 席位也能执行（只能是自己那条 line），`ls`、`admit`、`cancel` 只有操作者能用 | `batolin invite new <名字> --line <line> [--prefix <前缀>] [--open <席位或前缀>]…`、`batolin invite ls`、`batolin invite cancel <名字>`、`batolin invite admit [<名字>] [--as <新名字>]` |
 | 凭一份邀请申请加入（5.11「一段话加入」）：打开一页由人点「加入」，等主人放行。会话也能执行 | `batolin device join --invite <邀请>` |
 | 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide [--host <宿主>] [--for-session]`、`batolin guide rules`、`batolin guide skill` |
 | 给会话一个 batolin 的工具，由认 MCP 的宿主起（下面「MCP 工具」） | `batolin mcp` |
@@ -2943,7 +2943,7 @@ sequenceDiagram
   - 页上显示核对码，写明当面或打电话告诉主人，不要用聊天发。
 - **等**：由本机进程等，不由命令等。会话里的命令最多等 15 分钟（初值），过了就退出，写明在等主人放行，再执行同一条命令看此刻的样子；页上也写明，放行以后回到那个会话说一声。申请（`device_code`、核对码、邀请）存在数据目录的 `join-ask.json`，只有属主能读写；每 30 秒（初值）问一次放行了没有，电脑睡了醒来接着问，到**邀请里写的**过期时刻为止，不听中枢现报的；从人点「加入」算起最多 24 小时（初值），邀请里写得更晚的也按 24 小时算。同一条命令再执行一次，接着等、显示同一个核对码。一台电脑同时只等一份：拿另一份邀请来的，那一页写明会丢掉正在等的哪一份，**人点了「加入」才顶替**，在那之前原来那份不动。文件没了才重新申请，核对码会变：页上写明变了，请重新告诉主人，旧的划掉。
   - 中枢一侧，每份邀请最多等着 3 份申请，其中同一个来源地址只占一份；所有带邀请的合起来最多 32 份（都是初值，护栏）。不占「设备加入」的名额，平常的加入也不占它的。满了回 429，写明请找主人；中枢告诉管理员的设备有人在挤（`admission.crowded`，每份邀请一次）。同一台设备再来，以新的为准。
-- **放行**：`batolin invite admit [<名字>]`，或者 `batolin confirm`、`batolin ui` 的收件箱；只有操作者能用。管理员的设备收到 `admission.asked` 通知。
+- **放行**：`batolin invite admit [<名字>] [--as <新名字>]`，或者 `batolin confirm`；只有操作者能用。`--as` 换一个账号名（原来的这时被占了），前缀不跟着变：对方的会话要用的席位名已经写在那段话里。`batolin ui` 的收件箱列出它，先不能在那里放行：那里还没有请人比核对码的地方，界面进程回 `not_allowed`，写明到终端里做。管理员的设备收到 `admission.asked` 通知。
   - 认领一份申请（`join.claim`）建一份提案 `user.admit`：`{join, invite, name, line, prefix, open, rules_version}`，中枢加上设备名、设备指纹、核对码、来源地址、`asked`（`{device_name, by_session, seat}`，邀请是哪台设备上的谁要的，不是席位要的 `seat` 为 `null`），和 `others`：同一份邀请别的在等的申请，`[{device_name, check_code, address, created}]`。它在签的内容里，页上显示的就是签的那份，写明列的是认领那一刻的；之后又来的不影响这份提案。认领时可以带 `name`、`open`，就是主人在这里改名字、改放开。同一份申请能再认领：以前那份提案落成 `superseded`，建一份新的。
   - 确认页写明：名字、放开什么、对方写来的话会话可能照着做；核对码由主人比：**请对方把页上的念过来，主人对着看，不先念给对方听**。三项：「一样，是 TA 本人」「不一样，或者我还没有问」「改一改 TA 能和谁通」（重新认领一次）。光标停在第二项，打断、画不出选单都按它算；它什么都不做，申请还在：多半只是还没问，清掉了对方要从头来。真的不是 TA，逐台回「不是 TA」，或者作废整份邀请。有几台设备在申请时全部列出，各带核对码，写明邀请可能转给了别人，不预选。写明已经认领过、没有确认的能接着看。
   - 执行时在同一个事务里，照这个次序：建账号、登记设备（没有确认密钥，记下它是放行时登记的那台）、成为协作者、这台设备参加 line、写进放开、通知。有一样不成就整个落成 `failed`，什么都没做；放开由中枢自己再核一遍，他那一侧只能是 `<前缀>desk` 一个名字，不只信提案里写的；规则变了是 `rules_changed`，前缀或名字被占是 `name_taken`。
@@ -2953,7 +2953,7 @@ sequenceDiagram
   - **令牌能再取**：后台等的时候答复容易丢。同一把设备密钥证明过、同一个 `device_code`、申请还没过期、设备还没有第一次连上（`hello`），四样都在的，再问照样给，先前那张作废；连上以后再来照旧拒绝。写 `cloud.json` 之前再看一次登记：等的时候已经登记到别的中枢的，不盖掉它，从邀请的这个中枢 `device.withdraw`，结果是 `other_hub`。设备写好 `cloud.json` 才把 `join-ask.json` 记成放行了，令牌照旧不落盘：断在中间的，再取一次就接上了。
   - `devices` 是中枢说的，只能让设备少问一次，是护栏：中枢存心骗，本来就拦不住（8.2）。
 - **第一把确认密钥**：这样进来的设备没有确认密钥，要用时由本人在自己的终端里执行 `batolin device passphrase`，设口令、生成、登记（`confirm_key.first`）。会话里执行回 `not_allowed`。
-  - 中枢只收一把：交它的是放行时登记的那台设备此刻的连接，而且这个账号的所有设备，连吊销了的，都没有登记过确认密钥。同一台再交同一把回 `{}`，不算错：答复丢了又来一次。换一把回 `not_allowed`。登记了，通知这个人的所有设备、管理员、他参加的 line 的所有者（`confirm_key.added`，`how` 为 `first`）。
+  - 中枢只收一把：交它的是放行时登记的那台设备此刻的连接，而且这个账号的所有设备，连吊销了的，都没有登记过确认密钥。同一台再交同一把回 `{}`，不算错：答复丢了又来一次。换一把回 `not_allowed`。登记了，通知这个人的所有设备（`confirm_key.added`，`how` 为 `first`）；另用一个事件 `confirm_key.first`（`{account, device_name, check_code, at}`）通知管理员和他参加的 line 的所有者，本人不收这一份：那是别人的电脑，不能照自己账号的事说成「不是你就去吊销」。旧版本不认识它，不显示。
   - 从备份恢复到登记之前的，能再登记一次，恢复时列给管理员。
   - 没有之前做不了的：批准自己的第二台设备、参加别的 line、接受别的邀请、共享自己的 line。用到时写明先设口令，`doctor` 给 `info`。**「还没有设」和「丢了」分开说**：前者照这里，后者照旧请人重新加入。凭数据目录里的 `confirm-key-none.json` 分（`{"version": 1, "device_id": …}`，放行进来时写，设了就删；`device_id` 不是这台此刻的，不算数），里面没有秘密，本机进程也可以读；只决定说哪句话，没有一处拿它当权限用。`device reset-key` 把它和 `join-ask.json` 都清掉；`uninstall` 不带 `--purge` 时登记还在，所以只清 `join-ask.json`。不记在 `cloud.json` 里：旧版本见到不认识的键整份不收，退回去就连不上中枢了。
 - 中枢的版本旧、没有 `admission.create` 的，`invite new` 改走 `hub user add <名字> --line <line>`；那要管理员的口令，会话里只写明命令。对方的 batolin 旧，那段话先让 Agent 升级。公网部署没有这一条路。
