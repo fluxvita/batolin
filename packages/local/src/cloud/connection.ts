@@ -516,6 +516,8 @@ export class CloudConnection {
       this.finish(link, null, 0);
       return;
     }
+    // It answered: what an earlier try met is over.
+    this.failed(link, undefined);
     let code: string | null = null;
     try {
       const body = JSON.parse(r.body) as Record<string, unknown>;
