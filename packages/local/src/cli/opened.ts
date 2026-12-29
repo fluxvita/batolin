@@ -74,17 +74,17 @@ export function acceptedWaits(
 
 /** What the notice says once nothing waits for the owner any more, whichever computer it is read on. */
 export function openingOver(
-  now: "opened" | "gone",
+  now: "opened" | "lapsed" | "gone",
   o: { line: string; user: string; devices: readonly { device_name: string }[] },
   language: Language,
 ): string {
   const say = openedWords(language);
   const { line, user } = o;
-  if (now === "gone") return say("over", { line, user });
+  if (now !== "opened") return say(now, { line, user });
   if (o.devices.length === 0) return say("opened", { line, user });
   const devices = inARow(
     o.devices.map((d) => quoted(d.device_name)),
     language,
   );
-  return say("opened_on", { line, user, devices });
+  return say(o.devices.length === 1 ? "opened_on" : "opened_on_several", { line, user, devices });
 }

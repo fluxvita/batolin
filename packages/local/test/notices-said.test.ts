@@ -53,7 +53,7 @@ const OPENED = [
   { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
-  ...["waiting", "opened", "gone", null].flatMap((opening) => [
+  ...["waiting", "opened", "lapsed", "gone", null].flatMap((opening) => [
     { ...ACCEPTED, opens: "waiting", opening },
     { ...ACCEPTED, opens: "waiting", opening, devices: [MINI] },
     { ...ACCEPTED, opens: "waiting", opening, devices: [MINI, DESK], until: LONG_AGO },

@@ -28,7 +28,7 @@ import type {
 import type { RunEvent, Store } from "../local/store/store.ts";
 import type { CloudLink, HubFollowed } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
-import type { OpeningNow } from "./waiting-invites.ts";
+import type { AcceptedInvite, OpeningNow } from "./waiting-invites.ts";
 
 /** The latest `at` a Date can show (seconds). */
 const MAX_AT_S = 8.64e12;
@@ -591,7 +591,7 @@ export interface HelloNotice {
 }
 
 /** How it is now with what the invitation of a notice opens. */
-export type OpeningOf = (invite: { line: string; account: string }) => OpeningNow;
+export type OpeningOf = (invite: AcceptedInvite) => OpeningNow;
 
 /** A notice kept, as an operator is given it (4.14 `cloud_notices`, notice.list). */
 export function givenNotice(n: Notice, opening: OpeningOf): HelloNotice {

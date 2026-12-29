@@ -862,6 +862,7 @@ export class LocalProcess {
         invite,
         extra.waitingInvites?.openingsNow() ?? null,
         store?.cloudLines.get(invite.line) ?? null,
+        Date.now(),
       );
     this.personNotices =
       store === null || queries === null

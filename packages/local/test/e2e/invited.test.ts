@@ -388,7 +388,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const later = await told(desk);
     assert.match(
       later,
-      /lan:alice takes part in the line team, from "laptop"\. Checked and opened/,
+      /lan:alice takes part in the line team, on the computer "laptop"\. Your seats/,
     );
     assert.doesNotMatch(later, /invite open/);
     all.done();

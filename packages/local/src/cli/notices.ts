@@ -115,12 +115,12 @@ function inviteSaid(
         const devices = Array.isArray(notice["devices"]) ? notice["devices"] : [];
         const until = notice["until"] as number | undefined;
         const now = notice["opening"];
-        if (now === "opened" || now === "gone") {
+        if (now === "opened" || now === "lapsed" || now === "gone") {
           return openingOver(now, { line, user: account, devices }, language);
         }
         const waits = acceptedWaits(line, account, devices, until, language);
         // Not known, or not said by an earlier batolin: it may be done, on another computer (#1120).
-        return now === "waiting" ? waits : `${waits}${openedWords(language)("or_done")}`;
+        return now === "waiting" ? waits : `${openedWords(language)("if_not_done")}${waits}`;
       }
       if (notice["opens"] === "now") {
         const names = namesOpened(notice["match"], language);

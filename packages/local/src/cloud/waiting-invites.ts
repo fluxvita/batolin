@@ -6,7 +6,7 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
-import type { DeviceToAskOf } from "../local/store/cloud-notices.ts";
+import type { DeviceToAskOf, OpenedName } from "../local/store/cloud-notices.ts";
 import type { CloudHandler } from "./cloud-link.ts";
 import type { ConnectionState } from "./connection.ts";
 import { devicesToAskOf } from "./notices.ts";
@@ -176,36 +176,82 @@ export class WaitingInvites implements CloudHandler {
 }
 
 /**
- * How it is now with what an invitation of the notice opens (4.14 `opening`), as the notice is a
- * record of when it was accepted, on every computer of the owner's (#1120): `waiting` for the owner
- * still; `opened`, by the line's rules, here or on another computer; `gone`, neither: past its time,
- * or the person is off the line. Null when it cannot be told.
+ * How it is now with what an invitation opens (4.14 `opening`): the notice says how it was as it was
+ * accepted, on every computer of the owner's (#1120). `waiting` for the owner still; `opened`: the
+ * line's rules have the seats it was about open, both ways, whoever put that there: not that the
+ * check codes were compared; `lapsed`: past its time, and they are not; `gone`: the person is off
+ * the line. Null when it cannot be told.
  */
-export type OpeningNow = "waiting" | "opened" | "gone" | null;
+export type OpeningNow = "waiting" | "opened" | "lapsed" | "gone" | null;
+
+export interface AcceptedInvite {
+  line: string;
+  account: string;
+  /** The owner's names it is about. */
+  match?: OpenedName[];
+  /** Until when it waits, Unix ms. */
+  until?: number;
+}
 
 export function openingNow(
-  invite: { line: string; account: string },
+  invite: AcceptedInvite,
   waiting: readonly WaitingOpening[] | null,
-  cached: { rulesText: string | null; collaborators: readonly { user: string }[] } | null,
+  cached: {
+    rulesText: string | null;
+    collaborators: readonly { user: string; prefix: string }[];
+  } | null,
+  now: number,
 ): OpeningNow {
-  const { line, account } = invite;
+  const { line, account, match = [], until } = invite;
   if (waiting === null || cached === null) return null;
   if (waiting.some((w) => w.role === "owner" && w.line === line && w.user === account)) {
     return "waiting";
   }
-  if (!cached.collaborators.some((c) => c.user === account)) return "gone";
-  return openTo(cached.rulesText, account) ? "opened" : "gone";
+  const them = cached.collaborators.find((c) => c.user === account);
+  if (them === undefined) return "gone";
+  if (openBothWays(cached.rulesText, match, them)) return "opened";
+  // In time still: opened a moment ago, the rules not pulled yet, or taken back since.
+  return until !== undefined && until <= now ? "lapsed" : null;
 }
 
-/** Whether `open` of a line's rules (4.15) has `user` on either side. */
-function openTo(rules: string | null, user: string): boolean {
+/** Whether `open` of a line's rules (4.15) lets all of `match` and all names of `them` through. */
+function openBothWays(
+  rules: string | null,
+  match: readonly OpenedName[],
+  them: { user: string; prefix: string },
+): boolean {
+  interface Side {
+    user?: unknown;
+    match?: unknown;
+  }
   let doc: { open?: unknown } | null;
   try {
     doc = JSON.parse(rules ?? "null") as { open?: unknown } | null;
   } catch {
     return false;
   }
-  const list = Array.isArray(doc?.open) ? (doc.open as Record<string, unknown>[]) : [];
-  const of = (side: unknown) => (side as { user?: unknown } | null | undefined)?.user;
-  return list.some((o) => of(o["from"]) === user || of(o["to"]) === user);
+  const open = Array.isArray(doc?.open) ? (doc.open as { from?: Side; to?: Side }[]) : [];
+  const mine = (s: Side | undefined, name: OpenedName) =>
+    s !== undefined && s.user === undefined && covers(s.match, name);
+  const theirs = (s: Side | undefined) =>
+    s?.user === them.user && covers(s.match, { prefix: them.prefix });
+  return (
+    match.length > 0 &&
+    match.every(
+      (name) =>
+        open.some((o) => mine(o.from, name) && theirs(o.to)) &&
+        open.some((o) => theirs(o.from) && mine(o.to, name)),
+    )
+  );
+}
+
+/** Whether one entry of a name list has all that `name` stands for. */
+function covers(list: unknown, name: OpenedName): boolean {
+  const entries = Array.isArray(list) ? (list as (OpenedName | null)[]) : [];
+  const begins = typeof name === "string" ? name : name.prefix;
+  return entries.some((e) =>
+    typeof e === "string"
+      ? e === name
+      : typeof e?.prefix === "string" && begins.startsWith(e.prefix),
+  );
 }
