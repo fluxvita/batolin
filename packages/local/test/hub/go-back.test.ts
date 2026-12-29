@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
-import { aboutCopies, dropOldCopies } from "../../src/before-upgrade.ts";
+import { aboutCopies, dropOldCopies, recordCopy } from "../../src/before-upgrade.ts";
 import { addLanDevice, addLanUser, lanUser } from "../../src/hub/lan/accounts.ts";
 import { stepsTaken } from "../../src/hub/lan/before-upgrade.ts";
 import { pemOf } from "../../src/hub/lan/certificate.ts";
@@ -165,6 +165,24 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
     dropOldCopies(h.home, later);
     for (const d of ["before-upgrade", "after-upgrade"])
       assert.equal(existsSync(join(h.home, d)), false);
+  });
+
+  // Fails if the hub's key stays because this computer's own part is kept for longer.
+  it("gone by itself, where the other part's time is not over", async (t) => {
+    const h = await upgraded(t);
+    prepareGoBack(h.home);
+    putBack(h.home, []);
+    const later = Date.now() + 15 * 24 * 3600_000;
+    const at = new Date(later - 1000).toISOString();
+    for (const d of ["before-upgrade", "after-upgrade"]) {
+      recordCopy(h.home, "local", { from: "0.6.1", to: "0.8.0", at }, d);
+      writeFileSync(join(h.home, d, "local.db"), "this computer's own");
+    }
+    dropOldCopies(h.home, later);
+    for (const d of ["before-upgrade", "after-upgrade"]) {
+      assert.deepEqual(readdirSync(join(h.home, d)).sort(), ["about.json", "local.db"], d);
+      assert.deepEqual(Object.keys(aboutCopies(h.home, d)), ["local"], d);
+    }
   });
 
   // Fails if the version before does not take the hub made ready for it.
