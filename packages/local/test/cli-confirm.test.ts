@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { confirm } from "../src/cli/commands/confirm.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
@@ -311,9 +312,9 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     const id = await r.propose();
     const done = await atTerminal(["confirm", "--passphrase-file", r.passFile, "--", id], r.env);
     assert.equal(done.code, EXIT.ok, done.stderr);
-    assert.ok(done.stderr.includes(`提案 ${id}：device.revoke\n`), done.stderr);
+    assert.ok(done.stderr.includes(`编号 ${id}（device.revoke）\n`), done.stderr);
     assert.match(done.stderr, / {2}撤不回，吊销一台电脑：\n {2}电脑的名字：\n {2}│ "spare"\n/);
-    assert.ok(done.stderr.includes(`要确认的是：提案 ${id}，device.revoke\n`), done.stderr);
+    assert.ok(done.stderr.includes(`要确认的是：去掉电脑 "spare"，它再也连不上\n`), done.stderr);
     assert.equal(done.stdout, `提案 ${id}：confirmed（已确认）\n`);
     for (const l of done.stderr.split("\n").filter((x) => x.trim() !== "" && !x.includes("│"))) {
       assert.match(l, HAN, l);
@@ -514,6 +515,9 @@ async function fake(
     args?: string[];
     /** --reject. */
     reject?: boolean;
+    /** A terminal's; none by default. */
+    stdin?: Readable;
+    stdout?: PassThrough;
   } = {},
 ) {
   const sb = new Sandbox(t);
@@ -579,12 +583,12 @@ async function fake(
   writeFileSync(passFile, `${PASS}\n`, { mode: 0o600 });
   const ctx = {
     env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...o.env },
-    stdin: Readable.from([]),
-    stdout: new PassThrough(),
+    stdin: o.stdin ?? Readable.from([]),
+    stdout: o.stdout ?? new PassThrough(),
     stderr,
     signal: new AbortController().signal,
     language: async () => "en" as const,
-    json: true,
+    json: o.stdout === undefined,
     inHostSession: async () => false,
     connect: async () => {
       connected++;
@@ -776,6 +780,226 @@ describe("batolin confirm's list: what may be confirmed (5.11)", () => {
   });
 });
 
+describe("batolin confirm at a terminal, with no id (#1110)", () => {
+  const A = "A".repeat(22);
+  const B = "B".repeat(22);
+  /** A new device to approve. */
+  const N = "N".repeat(22);
+  /** A computer of somebody else's that joins again. */
+  const R = "R".repeat(22);
+  const contents: Record<string, Record<string, unknown>> = {
+    [A]: { ...contentOf(A), kind: "line.create", params: { name: "team", rules: "{}" } },
+    [B]: contentOf(B),
+    [R]: {
+      ...{ ...contentOf(R), kind: "device.approve" },
+      params: {
+        ...{ device_name: "mini", device: "x", confirm_key: "k", check_code: "7KQ2M-9XTRB" },
+        ...{ rejoin: true, account: "lan:bob", on_behalf: true },
+      },
+    },
+    [N]: {
+      ...{ ...contentOf(N), kind: "device.approve" },
+      params: { device_name: "mini", device: "x", confirm_key: "k", check_code: "7KQ2M-9XTRB" },
+    },
+  };
+  /** What is on the screen once `typed` was typed, each when its question is there. */
+  const typing = async (
+    t: TestContext,
+    ids: string[],
+    typed: [RegExp, string][],
+    o: { reject?: boolean; gone?: string; slow?: string } = {},
+  ) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const output = Object.assign(new PassThrough(), { isTTY: true, columns: 100 });
+    let screen = "";
+    const left = [...typed];
+    output.on("data", (d: Buffer) => {
+      screen += d.toString();
+      const next = left[0];
+      if (next === undefined || !next[0].test(screen)) return;
+      left.shift();
+      setImmediate(() => input.write(next[1]));
+    });
+    const f = await fake(t, {
+      args: [],
+      passFile: false,
+      ...(o.reject === true ? { reject: true } : {}),
+      stdin: input,
+      stdout: output,
+      answer: (op, params) => {
+        const of = { created: 0, expires_at: 0, may_confirm: true };
+        if (op === "proposal.list") {
+          return ids.map((id) => ({ proposal_id: id, kind: contents[id]?.["kind"], ...of }));
+        }
+        if (op !== "proposal.show") return undefined;
+        const id = String(params["proposal_id"]);
+        if (o.slow === id) return new Promise(() => {});
+        return {
+          proposal_id: id,
+          state: o.gone === id ? "rejected" : "pending",
+          content: contents[id],
+        };
+      },
+    });
+    // What is waited for and never asked is said, rather than waited for until the test's end.
+    const waited = setTimeout(() => input.end(), 5_000);
+    let late: NodeJS.Timeout | undefined;
+    const over = new Promise<string>((done) => {
+      late = setTimeout(() => done("still running after 10 s"), 10_000);
+    });
+    const code = await Promise.race([f.run(), over]).finally(() => {
+      clearTimeout(waited);
+      clearTimeout(late);
+    });
+    assert.deepEqual(left, [], screen);
+    assert.equal(code, EXIT.ok);
+    return { screen, said: f.err.join(""), ops: f.ops };
+  };
+  const PASSPHRASE = /Your batolin passphrase[\s\S]*: $/;
+
+  // Fails if the only one is asked for among one, is not shown before the passphrase, or Enter
+  // alone sends anything or does not say first that nothing has changed.
+  it("one: its page at once; Enter alone: nothing has changed, and how to go on", async (t) => {
+    const r = await typing(t, [A], [[PASSPHRASE, "\r"]]);
+    assert.doesNotMatch(r.screen, /Which one/);
+    assert.match(
+      r.said,
+      new RegExp(
+        `^Put the line "team" on the hub\n[^]*\n  Id ${A} \\(line\\.create\\)\nTo confirm: Put the line "team" on the hub\n`,
+      ),
+    );
+    assert.match(
+      r.said,
+      /\nNot confirmed: nothing has changed\. To confirm it, by [\d: -]+: batolin confirm\n$/,
+    );
+    assert.deepEqual(r.ops, ["proposal.list", "proposal.show"]);
+    const no = await typing(t, [A], [[PASSPHRASE, "\r"]], { reject: true });
+    assert.match(no.said, /\nTo drop: Put the line "team" on the hub\n/);
+    assert.match(
+      no.said,
+      /\nLeft as it is: it still waits for you to confirm it \(open until [\d: -]+\)\n$/,
+    );
+  });
+
+  // Fails if one of several cannot be told by what it does and where it was asked for, an id is
+  // among them, or another is shown than the one picked.
+  it("several: what each does and where it was asked for, without ids", async (t) => {
+    const picking: [RegExp, string][] = [
+      [/2 things wait for you to confirm\. Which one[\s\S]*Revoke/, "\u001b[B\r"],
+      [PASSPHRASE, "\r"],
+    ];
+    const r = await typing(t, [A, B], picking);
+    const menu = r.screen.slice(0, r.screen.indexOf("passphrase"));
+    assert.match(menu, /Put the line "team" on the hub/);
+    assert.match(menu, /Revoke the computer "/);
+    assert.match(menu, /asked for on "/);
+    assert.doesNotMatch(menu, /A{22}|B{22}|line\.create|device\.revoke/);
+    assert.match(r.said, new RegExp(`\n  Id ${B} \\(device\\.revoke\\)\n`));
+  });
+
+  // Fails if a new device is approved by the passphrase alone: its check code not asked about, the
+  // only thing that waits or not; or if Enter alone at the passphrase decides it.
+  it("a new device: its check code is compared first, as device approve does", async (t) => {
+    const WHOSE = /show 7KQ2M-9XTRB too, and whose is it\?[\s\S]*choose/;
+    for (const [ids, before] of [
+      [[N], []],
+      [
+        [A, N],
+        [[/2 things wait for you[\s\S]*Make the computer "mini" one of yours/, "\u001b[B\r"]],
+      ],
+    ] as [string[], [RegExp, string][]][]) {
+      const r = await typing(t, ids, [...before, [WHOSE, "m\r"], [PASSPHRASE, "\r"]]);
+      assert.ok(
+        stripVTControlCharacters(r.screen).includes(
+          "○ The same, and it is mine\n│  ○ It is somebody else's\n│  ● It is not the same, or I am not adding a computer\n",
+        ),
+        r.screen,
+      );
+      assert.match(r.said, /\nTo confirm: Make the computer "mini" one of yours\n/);
+      assert.ok(!r.ops.some((op) => /challenge|confirm|reject/.test(op)), r.ops.join());
+      // Enter alone is the last; "it is mine" has to be chosen.
+      for (const answer of ["\r", "n\r", "t\r"]) {
+        const no = await typing(t, ids, [...before, [WHOSE, answer], [PASSPHRASE, "\r"]]);
+        assert.match(no.said, /\nTo drop: Make the computer "mini" one of yours\n/);
+        assert.equal(/hub user add/.test(no.said), answer === "t\r", answer);
+        assert.match(
+          no.said,
+          answer === "t\r"
+            ? /\nNot approved\. To let .*pairing code\nIts request ends by itself at [\d: -]+\n$/
+            : /\nNot approved\. Its request ends by itself at [\d: -]+\n$/,
+        );
+        assert.ok(!no.ops.some((op) => /challenge|confirm|reject/.test(op)), no.ops.join());
+      }
+    }
+  });
+
+  // Fails if one that joins again, whoever's it is, is asked about as a new one: "mine" is not so of
+  // a colleague's that the administrator approves, and it does not become theirs.
+  it("one that joins again: at hand and the code the same, yes or no", async (t) => {
+    const AGAIN =
+      /Is that device at hand, and does it show the check code 7KQ2M-9XTRB\?[\s\S]*choose/;
+    for (const [answer, said] of [
+      ["y\r", /\nTo confirm: Let the computer "mini" of lan:bob join the hub again\n/],
+      ["\r", /\nTo drop: Let the computer "mini" of lan:bob join the hub again\n/],
+    ] as const) {
+      const r = await typing(
+        t,
+        [R],
+        [
+          [AGAIN, answer],
+          [PASSPHRASE, "\r"],
+        ],
+      );
+      assert.match(r.said, said);
+      assert.doesNotMatch(r.screen + r.said, /whose is it|one of yours|hub user add/);
+    }
+  });
+
+  // Fails if a script with the passphrase in a file approves a device nobody compared.
+  it("a new device, not in a terminal: refused, nothing sent", async (t) => {
+    const f = await fake(t, { contentFor: (_me, id) => ({ ...contents[N], proposal_id: id }) });
+    const e = (await f.run().catch((x: Error) => x)) as Error;
+    assert.ok(e instanceof UsageError, String(e));
+    assert.match(e.message, /comparing its check code, which a person does/);
+    assert.deepEqual(f.ops, ["proposal.show"]);
+  });
+
+  // Fails if a hub that does not answer for one keeps the list from being shown, or every one of
+  // many is asked for.
+  it("a slow one by its kind; no more than 20 asked for", async (t) => {
+    const Q = /things wait for you to confirm\. Which one[\s\S]*choose/;
+    const slow = await typing(
+      t,
+      [A, B],
+      [
+        [Q, "\u001b[B\r"],
+        [PASSPHRASE, "\r"],
+      ],
+      { slow: A },
+    );
+    assert.match(slow.screen, /line\.create/);
+    const many = [...Array<string>(20).fill(B), A];
+    const r = await typing(t, many, [
+      [Q, "\r"],
+      [PASSPHRASE, "\r"],
+    ]);
+    assert.match(r.screen, /21 things wait/);
+    // Those of the list, and the one picked.
+    assert.equal(r.ops.filter((op) => op === "proposal.show").length, 21);
+  });
+
+  // Fails if one decided while the list was made takes the others with it.
+  it("one of them decided meanwhile: by its kind, the others as they are", async (t) => {
+    const picking: [RegExp, string][] = [
+      [/2 things wait for you to confirm\. Which one[\s\S]*Revoke/, "\u001b[B\r"],
+      [PASSPHRASE, "\r"],
+    ];
+    const r = await typing(t, [A, B], picking, { gone: A });
+    assert.match(r.screen, /line\.create/);
+    assert.match(r.said, new RegExp(`\n  Id ${B} \\(device\\.revoke\\)\n`));
+  });
+});
+
 describe("the confirm page's devices and users (5.10)", () => {
   // Fails if a device bound by rules is shown without its name and check code, a revoked one
   // unmarked, or a user without their name; or line.create does not say what its rules give.
@@ -853,8 +1077,8 @@ describe("the confirm page's devices and users (5.10)", () => {
       );
     for (const text of [defaultRulesText(), '{ "version": 1 }']) {
       const said = page(text);
-      assert.match(said.at(-1) ?? "", /create line "team" with the default rules/);
-      assert.equal(said.length, 5, said.join("\n"));
+      assert.match(said.at(-2) ?? "", /create line "team" with the default rules/);
+      assert.equal(said.length, 6, said.join("\n"));
     }
     const doc = JSON.parse(defaultRulesText()) as { limits: Record<string, unknown> };
     const [limit] = Object.keys(doc.limits) as [string];

@@ -55,6 +55,10 @@ function rig(
     joins?: Record<string, unknown>[];
     /** proposal.list's kind (device.revoke by default). */
     listedKind?: string;
+    /** The proposals listed ([ID] by default); each has `content` with its own id. */
+    listed?: string[];
+    /** The one whose content the hub never gives. */
+    silent?: string;
     noKey?: boolean;
     /** The addresses of en0 (192.168.1.20 by default). */
     addresses?: string[];
@@ -104,10 +108,12 @@ function rig(
   const probed: string[] = [];
   const isDown = () => o.down === true && !local.some((l) => l.op === "device.connect");
   const content = o.content ?? (() => contentOf());
+  const titles = new Map<string, string>();
   const inboxFor = (session: string) =>
     new UiInbox({
       home: sb.home,
       presence,
+      titles,
       session,
       interfaces: () => ({
         en0: (o.addresses ?? ["192.168.1.20"]).map((address) => ({
@@ -138,17 +144,20 @@ function rig(
         if (isDown()) throw new RequestError({ code: "offline", message: "gone", sent: false });
         ops.push({ op, params });
         if (op === "proposal.list") {
-          return [
-            {
-              proposal_id: ID,
-              kind: o.listedKind ?? "device.revoke",
-              created: 1,
-              expires_at: 2,
-              may_confirm: true,
-            },
-          ] as unknown as Record<string, unknown>;
+          return (o.listed ?? [ID]).map((proposal_id) => ({
+            proposal_id,
+            kind: o.listedKind ?? "device.revoke",
+            created: 1,
+            expires_at: 2,
+            may_confirm: true,
+          })) as unknown as Record<string, unknown>;
         }
-        if (op === "proposal.show") return { state: "pending", content: content() };
+        if (op === "proposal.show") {
+          const { proposal_id } = params;
+          if (o.silent !== undefined && proposal_id === o.silent) return new Promise(() => {});
+          const its = o.listed === undefined ? {} : { proposal_id };
+          return { state: "pending", content: { ...content(), ...its } };
+        }
         if (op === "proposal.challenge") return { nonce: randomBytes(32).toString("base64url") };
         if (op === "join.list") {
           return (o.joins ?? [
@@ -173,6 +182,7 @@ function rig(
   return {
     inbox: inboxFor("session-a"),
     inboxFor,
+    titles,
     ops,
     sleeps,
     said,
@@ -215,9 +225,57 @@ describe("the decision inbox (4.13)", () => {
     );
     assert.equal(shown["may_confirm"], true);
     const page = shown["page"] as { title: string; widens: string[]; lines: string[] };
-    assert.match(page.title, /device\.revoke/);
+    assert.equal(page.title, 'Revoke the computer "laptop": it cannot connect any more');
     assert.ok(page.lines.some((l) => l.includes("laptop")));
+    assert.ok(!page.lines.includes(page.title), "said once");
     assert.deepEqual(page.widens, []);
+  });
+
+  // Fails if the page's list has a proposal by its id and kind alone, asks the hub for a content it
+  // has had, keeps what is not listed any more, or gives none of the list when one is not to be had.
+  it("proposals.list: what each does; by its kind where that is not to be had", async (t) => {
+    let content: Record<string, unknown> = { ...contentOf(), proposal_id: "Z".repeat(22) };
+    const { inbox, ops, titles } = rig(t, { content: () => content });
+    const list = async () => {
+      const [p] = (await inbox.request("proposals.list", {})) as Record<string, unknown>[];
+      return [p?.["proposal_id"], p?.["kind"], p?.["title"]];
+    };
+    const asked = () => ops.filter((x) => x.op === "proposal.show").length;
+    titles.set("Y".repeat(22), "of one decided since");
+    assert.deepEqual(await list(), [ID, "device.revoke", undefined], "another's content");
+    content = contentOf();
+    const revoke = 'Revoke the computer "laptop": it cannot connect any more';
+    assert.deepEqual(await list(), [ID, "device.revoke", revoke]);
+    assert.deepEqual(await list(), [ID, "device.revoke", revoke]);
+    assert.equal(asked(), 2);
+    assert.deepEqual([...titles], [[ID, revoke]]);
+  });
+
+  // Fails if a hub that never gives one content keeps the whole list from the page, so that nobody
+  // can so much as reject what is in it; or if every one of many is asked for at once.
+  it("proposals.list: there without one the hub is silent of; no more than 20 asked for", async (t) => {
+    const listed = Array.from({ length: 25 }, (_, i) => String.fromCharCode(97 + i).repeat(22));
+    const { inbox, ops } = rig(t, { listed, silent: listed[3] as string });
+    let late: NodeJS.Timeout | undefined;
+    const over = new Promise<"no list">((done) => {
+      late = setTimeout(() => done("no list"), 10_000);
+    });
+    const list = async () => {
+      const got = await Promise.race([inbox.request("proposals.list", {}), over]);
+      assert.notEqual(got, "no list");
+      return (got as { proposal_id: string; title?: string }[]).map((p) => p.title !== undefined);
+    };
+    assert.deepEqual(
+      await list(),
+      listed.map((_, i) => i < 20 && i !== 3),
+    );
+    assert.equal(ops.filter((x) => x.op === "proposal.show").length, 20);
+    // The others by and by.
+    assert.deepEqual(
+      await list(),
+      listed.map((_, i) => i !== 3),
+    );
+    clearTimeout(late);
   });
 
   // Fails if the page is not told whether a hand-over's target is this device (hub.accept is the
@@ -392,7 +450,14 @@ describe("the decision inbox (4.13)", () => {
   it("proposals.list, joins.list, join.claim, join.reject", async (t) => {
     const { inbox, ops } = rig(t);
     assert.deepEqual(await inbox.request("proposals.list", {}), [
-      { proposal_id: ID, kind: "device.revoke", created: 1, expires_at: 2, may_confirm: true },
+      {
+        ...{
+          proposal_id: ID,
+          kind: "device.revoke",
+          title: 'Revoke the computer "laptop": it cannot connect any more',
+        },
+        ...{ created: 1, expires_at: 2, may_confirm: true },
+      },
     ]);
     assert.deepEqual(await inbox.request("joins.list", {}), [
       { index: 4, device_name: "phone", address: "10.0.0.9", created: "t", rejoin: false },

@@ -60,6 +60,8 @@ function fakeBackend() {
     },
     follow: async (op, params, line, onEvent) => {
       calls.push({ op, params, line });
+      const refusal = params["refusal"] as { code: string; message: string } | undefined;
+      if (refusal !== undefined) throw new RequestError(refusal);
       let end: (r: { reason: string }) => void = () => {};
       const ended = new Promise<{ reason: string }>((r) => {
         end = r;
@@ -962,12 +964,33 @@ describe("batolin ui: the WebSocket", () => {
       { type: "event", id: 1, event: { event: "log", record: { type: "line" } } },
     ]);
     assert.deepEqual(s.fake.calls[0], { op: "log.follow", params: {}, line: "ops" });
+    c.ws.send(
+      JSON.stringify({
+        follow: "seat.transcript.follow",
+        id: 2,
+        params: {
+          seat: "dev",
+          refusal: {
+            code: "not_available",
+            message: "not served",
+            reason: "not_served",
+            unlisted: "dropped",
+          },
+        },
+      }),
+    );
+    await until(() => c.messages.length >= 4, "the refused stream");
+    assert.deepEqual(c.messages[3], {
+      type: "ended",
+      id: 2,
+      error: { code: "not_available", message: "not served", reason: "not_served" },
+    });
     s.fake.setState("disconnected");
-    await until(() => c.messages.length >= 4, "the state");
-    assert.deepEqual(c.messages[3], { type: "state", state: "disconnected" });
-    c.ws.send(JSON.stringify({ follow: "msg.get", id: 2 }));
+    await until(() => c.messages.length >= 5, "the state");
+    assert.deepEqual(c.messages[4], { type: "state", state: "disconnected" });
+    c.ws.send(JSON.stringify({ follow: "msg.get", id: 3 }));
     assert.equal((await c.closed).code, 1008);
-    assert.equal(s.fake.calls.length, 1);
+    assert.equal(s.fake.calls.length, 2);
     assert.equal(s.fake.streams[0]?.closed, true, "its stream closed with it");
   });
 
