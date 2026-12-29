@@ -222,7 +222,7 @@ line team 上的席位 dev 的会话已经改名为 team:api，但席位没有�
 line team 上的席位 dev 的会话已经改名为 team:api，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或云端不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister
 # open_unasked
 dev 不问你就执行，而它放开给了 Ann：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line team，再到规则文件里改
-dev 不问你就执行，而它放开给了 Ann, Bob：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line team，再到规则文件里改
+dev 不问你就执行，而它放开给了 Ann、Bob：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line team，再到规则文件里改
 # batches_full
 line team 上的席位 dev 从 2026-12-26 01:00 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，先执行 batolin seat stop dev --line team，再执行 batolin seat start dev --line team：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
 line team 上的席位 dev 从 2026-12-26 01:00 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，关掉这个会话再打开：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
