@@ -420,7 +420,7 @@ Look at the hub's computer: if batolin start waits there, it asks about this dev
 Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
-The approval has to come within 5 minutes; after that, run `device join` again.
+The approval has to come within 5 minutes; after that, run `device join` again. On a Mac that cannot reach the hub at all, although its computer is on: see the end of 8.12.
 
 ### 8.3 Approve it (on box)
 
@@ -720,6 +720,21 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 | The hub was restored from a backup | info | See what has to be done again (8.13). |
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
+
+**On a Mac, the hub's computer is on, and this one cannot reach it.** From macOS 15 on, a program needs the system's leave to reach other computers on the local network, and batolin has the leave of the app it was started from. Started from an app without it, batolin works on this computer only: it often shows after an update, when `btl start` was run somewhere else than before. To tell, in the system's own Terminal, which needs no leave:
+
+```sh
+nc -vz 192.168.1.20 7443
+```
+
+Does that succeed while batolin does not get through? Then start batolin from there once:
+
+```sh
+btl local stop
+btl start
+```
+
+To start it from the terminal app you usually work in, turn that app on in System Settings, under Privacy & Security, Local Network, and then run the same two commands in it. The app is in that list only once it has tried to reach the local network. What runs already keeps what it began with, so both commands are needed. The hub's computer needs none of this to be reached by others.
 
 ### 8.13 Back the hub up, and bring it back
 
