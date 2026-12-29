@@ -42,6 +42,7 @@ import { readAcceptRecord } from "./accept-record.ts";
 import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { Admissions } from "./admissions.ts";
+import { admit } from "./admitting.ts";
 import { keepAwake } from "./awake.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
@@ -460,6 +461,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkUserRemove: (by, params) => checkUserRemove(db, by, params, hubIsOn),
         toRemove: (params) => toRemove(db, params, hubIsOn),
         forgetUser: (r, by, at) => forgetUser(db, r, by, at),
+        admit: (ops, user, params, id, at) => admit(db, ops, user, params, id, at),
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),
@@ -530,7 +532,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       proposals,
       clientIpHeader: null,
       lan: {
-        tokenExtras: (device) => joining.tokenExtras(device),
+        tokenExtras: (device, hash) => joining.tokenExtras(device, hash),
+        invited: (hash) => joining.invited(hash),
         voided: (hash) => joining.voided(hash),
         grant: (grant, req, form) =>
           grant === PAIR_CODE_GRANT

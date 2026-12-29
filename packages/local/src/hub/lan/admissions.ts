@@ -134,7 +134,8 @@ export function desksOf(db: DatabaseSync, line: string, user: string): string[] 
 
 /**
  * It is good no more, and neither is any join waiting on it but `but`; each is told `why` when it
- * asks. In the caller's transaction.
+ * asks. In the caller's transaction. What was made to let one of them in is confirmed for nothing:
+ * the join is looked at as it is carried out.
  */
 export function endAdmission(
   db: DatabaseSync,

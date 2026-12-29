@@ -54,8 +54,9 @@ import {
 import { AfterReply, type DeviceConnection, type LanOps } from "../device/server.ts";
 import { readForm, sendJson } from "../http.ts";
 import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
-import type { DeviceApproveParams, Proposals } from "../proposals/proposals.ts";
+import { type DeviceApproveParams, type Proposals, SUPERSEDED } from "../proposals/proposals.ts";
 import { admission, tellAdmission } from "./admissions.ts";
+import { admitAsked, admittedBy, type WaitingJoin } from "./admitting.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
 import { ownerOf, rejoinMarked } from "./rejoins.ts";
@@ -588,6 +589,7 @@ export class Joining implements LanOps {
     created: number;
     rejoin: number;
     expires: number;
+    device: string;
     check_code: string;
     admission: string | null;
     name: string | null;
@@ -596,7 +598,7 @@ export class Joining implements LanOps {
     return this.o.db
       .prepare(
         `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires,
-           j.check_code, j.admission, i.name, i.line
+           j.device, j.check_code, j.admission, i.name, i.line
          FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
@@ -708,6 +710,57 @@ export class Joining implements LanOps {
     return r === undefined ? null : { why: isAdmissionEnd(r.ended) ? r.ended : null };
   }
 
+  /** What became of the token of a join with an invitation (0063); null: it is of another kind. */
+  invited(deviceCodeHash: string): { again: boolean } | null {
+    const r = this.o.db
+      .prepare(
+        `SELECT d.last_seen, d.id FROM lan_joins j LEFT JOIN devices d ON d.id = j.device
+         WHERE j.device_code_hash = ? AND j.admission IS NOT NULL`,
+      )
+      .get(deviceCodeHash) as { last_seen: number | null; id: string | null } | undefined;
+    return r === undefined ? null : { again: r.id !== null && r.last_seen === null };
+  }
+
+  /**
+   * join.claim of a join with an invitation (0063), by the administrator, as often as they like: the
+   * proposal made of it before is void, and what they compared for it with it.
+   */
+  private claimInvited(
+    c: DeviceConnection,
+    index: number,
+    given: { name?: unknown; open?: unknown },
+    now: number,
+  ): { proposal_id: string } {
+    const { db } = this.o;
+    const waits = this.waiting(now).filter((w) => w.admission !== null) as WaitingJoin[];
+    const its = waits.find((w) => w.index === index) as WaitingJoin;
+    const others = waits.filter((w) => w.admission === its.admission && w.index !== index);
+    const of = db
+      .prepare(
+        `SELECT a.device_code_hash AS hash, a.proposal_id, a.expires FROM lan_joins j
+         JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash WHERE j.id = ?`,
+      )
+      .get(index) as { hash: string; proposal_id: string | null; expires: number };
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const params = admitAsked(db, c.user, its, others, given, now);
+      if (of.proposal_id !== null) this.o.proposals.cancel(of.proposal_id, SUPERSEDED);
+      const made = this.o.proposals.create(
+        { kind: "user.admit", params },
+        { user: c.user, device: null },
+        of.expires,
+      );
+      db.prepare("UPDATE device_authorizations SET proposal_id = ? WHERE device_code_hash = ?").run(
+        ...[made.proposal_id, of.hash],
+      );
+      db.exec("COMMIT");
+      return { proposal_id: made.proposal_id };
+    } catch (err) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   /**
    * join.claim (5.11): by the user code the new device shows, or by join.list's index. A wrong
    * user code counts towards the lock (5 a quarter of an hour, per account and device); an index
@@ -724,6 +777,17 @@ export class Joining implements LanOps {
     const byIndex = index !== undefined;
     if (byIndex && (typeof index !== "number" || !Number.isSafeInteger(index))) {
       throw new ProtocolError("bad_request", "index must be an index from join.list");
+    }
+    const { name, open } = params;
+    if (
+      byIndex &&
+      this.isAdmin(c.user) &&
+      this.waiting(now).some((w) => w.index === index && w.admission !== null)
+    ) {
+      return this.claimInvited(c, index as number, { name, open }, now);
+    }
+    if (name !== undefined || open !== undefined) {
+      throw new ProtocolError("bad_request", "name and open are for a join with an invitation");
     }
     const keys: [string, string][] = [["lan_join_claim", `${c.user}\n${c.device}`]];
     if (!byIndex && lockedUntil(db, keys, now) > now) {
@@ -887,13 +951,15 @@ export class Joining implements LanOps {
   }
 
   /** What a token given to a joined device carries besides 5.10's (5.11 "加入的端点"). */
-  tokenExtras(device: string): Record<string, unknown> {
+  tokenExtras(device: string, deviceCodeHash?: string): Record<string, unknown> {
     const r = this.o.db
       .prepare(
         "SELECT a.name FROM devices d JOIN lan_accounts a ON a.user_id = d.user WHERE d.id = ?",
       )
       .get(device) as { name: string } | undefined;
+    const admitted = deviceCodeHash === undefined ? null : admittedBy(this.o.db, deviceCodeHash);
     return {
+      ...(admitted === null ? {} : { admitted }),
       ...(r === undefined ? {} : { account: `lan:${r.name}` }),
       network_id: this.o.networkId,
       epoch: this.o.epoch,

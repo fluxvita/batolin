@@ -70,7 +70,12 @@ export interface RegistrationOptions {
    * /oauth/device_authorization and no join key grant. A token given carries `tokenExtras`.
    */
   lan?: {
-    tokenExtras(device: string): Record<string, unknown>;
+    tokenExtras(device: string, deviceCodeHash?: string): Record<string, unknown>;
+    /**
+     * Of a device code given for a join with an invitation (0063): whether its token may be fetched
+     * once more, the device not having connected yet. Null: of any other join.
+     */
+    invited(deviceCodeHash: string): { again: boolean } | null;
     /** Whether the join this device code was given for was cleared (access_denied), and why. */
     voided(deviceCodeHash: string): { why: string | null } | null;
     /** A grant of its own (5.11 pair_code), or null when it is not one. */
@@ -388,7 +393,11 @@ export class Registration {
       if (!rememberProof(this.o.db, proof, now)) {
         throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
       }
-      if (row.consumed !== null) throw new GrantError(400, "invalid_grant", "used already");
+      const invited = this.o.lan?.invited(hash) ?? null;
+      const again = row.consumed !== null && invited?.again === true;
+      if (row.consumed !== null && !again) {
+        throw new GrantError(400, "invalid_grant", "used already");
+      }
       if (now >= row.expires) throw new GrantError(400, "expired_token", "the device code expired");
       if (row.last_poll !== null && now - row.last_poll < row.interval_s * 1000) {
         this.o.db
@@ -408,7 +417,9 @@ export class Registration {
         );
       }
       const proposal = row.proposal_id === null ? null : this.o.proposals.get(row.proposal_id);
-      const state = row.proposal_id === null ? "pending" : proposal?.state;
+      const decided = row.proposal_id === null ? "pending" : proposal?.state;
+      // Not let in this time is not refused: it waits, and may be let in yet (0063).
+      const state = invited !== null && decided !== "confirmed" ? "pending" : decided;
       if (state === "pending") {
         throw new GrantError(400, "authorization_pending", "not confirmed yet");
       }
@@ -422,6 +433,11 @@ export class Registration {
         );
       }
       const given = this.give(row.device, (db) => {
+        if (again) {
+          // The answer was lost: another token, and the one before is good no more.
+          db.prepare("DELETE FROM access_tokens WHERE device = ?").run(row.device);
+          return;
+        }
         const taken = db
           .prepare(
             "UPDATE device_authorizations SET consumed = ? WHERE device_code_hash = ? AND consumed IS NULL",
@@ -440,7 +456,7 @@ export class Registration {
       // A LAN hub's: the account, network id, epoch and fingerprint the device checks (5.11).
       return this.o.lan === undefined
         ? given
-        : { ...given, body: { ...given.body, ...this.o.lan.tokenExtras(row.device) } };
+        : { ...given, body: { ...given.body, ...this.o.lan.tokenExtras(row.device, hash) } };
     } catch (err) {
       return this.refusal(err);
     }

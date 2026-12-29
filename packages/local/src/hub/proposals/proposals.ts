@@ -46,6 +46,7 @@ import { rememberJti } from "../device/dpop.ts";
 import { addNotice } from "../device/notices.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
+import type { UserAdmitParams } from "../lan/admitting.ts";
 import { namedDevice } from "../lan/device-param.ts";
 import type { InviteOpenParams, Opened, TheirDevice, UnknownDevice } from "../lan/openings.ts";
 import type { UserAddParams } from "../lan/pairing.ts";
@@ -113,6 +114,8 @@ export const PROPOSAL_KINDS = [
   "user.reset",
   "user.remove",
   "invite.open",
+  // Made as a join that came with an invitation is claimed (join.claim), never submitted (0063).
+  "user.admit",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -314,7 +317,8 @@ export type ProposalRequest =
   | { kind: "user.add"; params: UserAddParams }
   | { kind: "user.reset"; params: UserResetParams }
   | { kind: "user.remove"; params: { name: string } }
-  | { kind: "invite.open"; params: { line: string; user: string } };
+  | { kind: "invite.open"; params: { line: string; user: string } }
+  | { kind: "user.admit"; params: UserAdmitParams };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -365,7 +369,8 @@ export type ProposalParams =
   | { kind: "user.add"; params: UserAddParams }
   | { kind: "user.reset"; params: UserResetParams }
   | { kind: "user.remove"; params: UserRemoveParams }
-  | { kind: "invite.open"; params: InviteOpenParams };
+  | { kind: "invite.open"; params: InviteOpenParams }
+  | { kind: "user.admit"; params: UserAdmitParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -476,6 +481,7 @@ export const ABOUT_ACCOUNT: Readonly<
   "user.add": "name",
   "user.reset": "name",
   "user.remove": "name",
+  "user.admit": "name",
   // Others' rules may let the account in, others' lines have it among those who take part.
   "line.create": null,
   "line.rules": null,
@@ -506,6 +512,8 @@ export const SAME_OBJECT: Readonly<Record<ProposalKind, readonly string[] | null
   "user.add": ["name"],
   "user.reset": ["name"],
   "user.remove": ["name"],
+  // One of those who asked with an invitation let in: it is used.
+  "user.admit": ["invite"],
   // By its identifier: two devices may have one name.
   "device.approve": ["device"],
   "device.revoke": ["device"],
@@ -561,6 +569,14 @@ export interface LanKinds {
   toRemove(params: UserRemoveParams): Removing;
   /** The rest of the account, its devices and lines gone. */
   forgetUser(removing: Removing, by: string | null, now: number): RemovedUser;
+  /** Carries out a confirmed user.admit (5.11 "一段话加入", admitting.ts; throws). */
+  admit(
+    ops: ConfirmedOps,
+    user: string,
+    params: UserAdmitParams,
+    proposalId: string,
+    now: number,
+  ): void;
   /** The invitations as a LAN hub has them (5.11 "邀请", invites.ts). */
   invites: LanInvites;
 }
@@ -1402,6 +1418,9 @@ export class Proposals {
       case "invite.open":
         this.lanKinds().invites.open(ops, user, content.params, now);
         return undefined;
+      case "user.admit":
+        this.lanKinds().admit(ops, user, content.params, proposalId, now);
+        return undefined;
     }
   }
 
@@ -2112,6 +2131,11 @@ export class Proposals {
         this.owned(user, line);
         return lan.invites.checkOpen(user, { line, user: them }, this.now());
       }
+      case "user.admit":
+        // The hub's own, from the join claimed: whoever submits one has no such join.
+        if (by.device !== null) throw new ControlError("not_allowed", "claimed, never submitted");
+        this.lanKinds();
+        return p.params;
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }
