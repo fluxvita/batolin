@@ -58,6 +58,14 @@
 - `SHA-256("batolin-lan-pair-v1" ‖ 0x00 ‖ 以上五项依次拼接)`：`07386987b7129f3427718da523649fc4ec9aae5f34c9de3d9075c741a08ad4b6`
 - 核对码：`0WW6K-1XQ2A`
 
+## 带邀请的加入的核对码（`batolin-lan-admit-v1`）
+
+设备指纹、中枢证书指纹、`n_d`、`n_h` 同上面「核对码（`batolin-lan-pair-v1`）」；没有确认公钥。
+
+- 邀请编号（16 字节）：`00112233445566778899aabbccddeeff`
+- `SHA-256("batolin-lan-admit-v1" ‖ 0x00 ‖ 设备指纹 ‖ 0x00 ‖ 邀请编号 ‖ 中枢证书指纹 ‖ n_d ‖ n_h)`：`76c4f327cd575cff0e84d7e0559be85af14fc83eddd9fe92ca50ae5a76acb38a`
+- 核对码：`EV2F6-9YDAX`
+
 ## `hub.moved`（`batolin-hub-moved-v1`）
 
 旧中枢的证书私钥就是上面「确认密钥」那一把（同一个 JWK，这里只是借来作向量，实际两者毫无关系）。设备钉住的是旧中枢的证书，用它的公钥验签。
