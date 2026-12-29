@@ -28,6 +28,8 @@ export interface JoinPage {
   first: string[];
   /** Nothing to beware of: `first` does not look like a warning. */
   calm: boolean;
+  /** In, and there is something they still have to do: not to be taken for done. */
+  oneMore: boolean;
   sections: { heading: string; items: string[] }[];
   /** What is to be known of the session that asked. */
   session: string | null;
@@ -67,7 +69,7 @@ export function joinPageOf(
   const page: JoinPage = {
     ...{ language, title: say("title", { from }), first: [], sections: [], session: null },
     ...{ sure: null, code: null, after: [], aside: null, buttons: [], live: false },
-    ...{ calm: false, steps: steps(0, 0, view, say), shown: view.shown },
+    ...{ calm: false, oneMore: false, steps: steps(0, 0, view, say), shown: view.shown },
   };
   const not = { ...page, steps: [], title: say("title_not", { from }) };
   if (view.declined) return { ...not, calm: true, first: [say("declined")] };
@@ -124,7 +126,7 @@ export function joinPageOf(
       const next = !ask.seat
         ? [say("seat_later", { line, prefix })]
         : desk?.how === "skips"
-          ? [sharedWords(language)("not_seated_never", { line, prefix })]
+          ? [say("skips_now", { line, prefix })]
           : [
               ...(desk?.how === "seated"
                 ? [
@@ -138,9 +140,10 @@ export function joinPageOf(
                 ? [say("carries")]
                 : [say(desk === undefined ? "being_told" : "tell_it")]),
             ];
+      const oneMore = ask.seat && !view.carries && desk !== undefined;
       return {
-        ...{ ...page, title: say("title_in"), steps: steps(4, 4, view, say), calm: true },
-        ...{ first: next, live: ask.seat },
+        ...{ ...page, title: say(oneMore ? "title_one_more" : "title_in") },
+        ...{ steps: steps(4, 4, view, say), calm: !oneMore, oneMore, first: next, live: ask.seat },
       };
     }
     case "refused": {

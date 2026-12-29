@@ -9,7 +9,7 @@ import { startSession } from "./boot.js";
  *   sections: { heading: string, items: string[] }[], session: string | null,
  *   sure: string | null, code: string | null, after: string[], buttons: Button[],
  *   steps: { label: string, at: string }[],
- *   aside: { heading: string, text: string } | null, calm: boolean, live: boolean,
+ *   aside: { heading: string, text: string } | null, calm: boolean, oneMore: boolean, live: boolean,
  *   shown: string }} Page
  */
 
@@ -71,9 +71,10 @@ function emblemOf(kind) {
  * Classifies the visual layout stage strictly from the given page shape without altering any text
  * or decision logic.
  * @param {Page} page
- * @returns {"asking" | "waiting" | "admitted" | "calm-end" | "ended"}
+ * @returns {"asking" | "waiting" | "admitted" | "one-more" | "calm-end" | "ended"}
  */
 function stageOf(page) {
+  if (page.oneMore) return "one-more";
   if (page.calm && page.steps.length > 0 && page.steps.every((s) => s.at === "done")) {
     return "admitted";
   }
