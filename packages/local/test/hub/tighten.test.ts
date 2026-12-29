@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { currentConfirmKey, revokeConfirmKeysOfDevice } from "../../src/hub/lan/confirm-keys.ts";
+import { refuseKept } from "../../src/hub/lan/removal.ts";
 import { NotComparable, tighten } from "../../src/hub/lan/tighten.ts";
 import { result } from "./lan-rig.ts";
 import { hub, RULES } from "./people.ts";
@@ -160,6 +161,25 @@ describe("a hub's storage of before, fit to be restored (4.13, 0066)", () => {
     await h.device(h.user("joseph"), "new");
     assert.deepEqual(tighten(h.db, copy).since, { accounts: ["cora"], devices: ["new"] });
     assert.equal(count(copy, "SELECT count(*) AS n FROM lan_accounts WHERE name = 'cora'"), 0);
+  });
+
+  // Fails if somebody who came in since, and is named in a rule by now, cannot be let in again by
+  // their name; or if the name of one who came and was removed can be given to somebody else.
+  it("names: of who is there now free again, of who was removed kept", async (t) => {
+    const h = await lived(t);
+    const copy = h.copied();
+    for (const name of ["bob", "cora"]) {
+      const code = await h.added(name);
+      const bind = `lan:${name}`;
+      await h.done(h.admin, "invite.create", h.invite({ prefix: `${name}-`, bind }));
+      const side = await (await h.pair(code, `${name}s`)).side();
+      await h.done(side, "invite.accept", { line: "team", join: true });
+      await h.done(h.admin, "invite.open", { line: "team", user: bind });
+    }
+    await h.done(h.admin, "user.remove", { name: "cora" });
+    tighten(h.db, copy);
+    assert.doesNotThrow(() => refuseKept(copy, "bob"));
+    assert.throws(() => refuseKept(copy, "cora"), /belonged to an account/);
   });
 
   // Fails if two that are not of one hub are taken to be, or a failure leaves it half done.

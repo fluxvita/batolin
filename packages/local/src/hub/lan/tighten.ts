@@ -76,8 +76,11 @@ function accounts(now: DatabaseSync, copy: DatabaseSync) {
     const it = theirs.find((n) => n["id"] === d["id"]);
     return it === undefined || it["revoked_at"] !== null;
   });
-  // Names nobody is to have again (0053), those of accounts made and removed since too.
-  for (const k of all(now, "SELECT stable, since FROM lan_kept_names")) {
+  // Names nobody is to have again (0053), those of accounts made and removed since too. Not of one
+  // that is there: kept as soon as a rule names it, and whoever came in since is to be let in anew.
+  const kept = `SELECT stable, since FROM lan_kept_names
+    WHERE stable NOT IN (SELECT 'lan:' || name FROM lan_accounts)`;
+  for (const k of all(now, kept)) {
     copy
       .prepare("INSERT INTO lan_kept_names (stable, since) VALUES (?, ?) ON CONFLICT DO NOTHING")
       .run(text(k["stable"]), Number(k["since"]));
