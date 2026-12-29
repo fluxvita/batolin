@@ -67,7 +67,8 @@ describe("an invitation in the local process", () => {
     // That it asks before it runs a command is never supposed.
     assert.equal((seen["session"] as { asks: unknown }).asks, null);
     assert.equal(r.asked(), 0);
-    ok(await op.request("join.answer", { invite: invite(), answer: "no" }));
+    const given = { invite: invite(), shown: seen["shown"] };
+    ok(await op.request("join.answer", { ...given, answer: "no" }));
     assert.equal(ok(await session.request("join.ask", { invite: invite() }))["state"], "declined");
     assert.equal(r.asked(), 0);
   });
@@ -77,8 +78,10 @@ describe("an invitation in the local process", () => {
     const r = await rig(t);
     const op = await r.w.open();
     const same = { invite: invite("default") };
-    assert.equal(ok(await op.request("join.answer", same))["hindrance"], "same_line");
-    assert.equal(code(await op.request("join.answer", { ...same, answer: "only" })), "not_allowed");
+    const seen = ok(await op.request("join.answer", same));
+    assert.equal(seen["hindrance"], "same_line");
+    const answer = { ...same, shown: seen["shown"], answer: "only" };
+    assert.equal(code(await op.request("join.answer", answer)), "not_allowed");
     const both = { invite: invite(), answer: "no", yes: true };
     assert.equal(code(await op.request("join.answer", both)), "bad_request");
     assert.equal(code(await op.request("join.ask", { invite: "x" })), "bad_request");

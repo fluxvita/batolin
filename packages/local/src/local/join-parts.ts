@@ -42,7 +42,7 @@ export class JoinParts {
   constructor(o: JoinPartsOptions) {
     this.o = o;
     this.wait = new AdmissionWait({
-      ...{ home: o.home, log: o.log },
+      ...{ home: o.home, lines: o.lines, log: o.log },
       ...(o.hub === undefined ? {} : { hub: o.hub }),
     });
     this.asks = new JoinAsks({
@@ -93,12 +93,14 @@ export class JoinParts {
 
   private async answer(ctx: RequestContext): Promise<unknown> {
     operatorOnly(ctx.caller, "join.answer");
-    const { invite, answer, sure, yes } = ctx.request.frame;
+    const { invite, answer, sure, yes, shown } = ctx.request.frame;
     if (answer !== undefined && yes !== undefined) {
       throw new ProtocolError("bad_request", "answer or yes, not both");
     }
-    if (yes !== undefined) return this.asks.again(invite, yes);
-    if (answer !== undefined) return this.asks.answer(invite, answer, sure === true);
+    if (yes !== undefined) return this.asks.again(invite, yes, shown);
+    if (answer !== undefined) {
+      return this.asks.answer(invite, answer, { sure: sure === true, shown });
+    }
     return this.asks.look(invite);
   }
 

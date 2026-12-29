@@ -6,6 +6,9 @@ import { type Chinese, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
   title: "Join {from}'s hub?",
+  title_waiting: "Waiting for {from} to let you in",
+  title_in: "You are in",
+  title_not: "You have not joined {from}'s hub",
   unchecked:
     "The text you were sent says that this is {from}'s hub. batolin cannot check that. Ask them first: did you send me this?",
   can_do: "What {from} can do once you have joined",
@@ -32,7 +35,8 @@ export const en = {
   read_code:
     "Read it to {from} now, in person or by phone, not by chat. You are in once they have let you in",
   may_close:
-    "You can close this page, and the computer too. Once {from} says that you are in, tell that session. To see the check code again, run in your own terminal: batolin device join --invite …",
+    "You can close this page, and the computer too. Once {from} says that you are in, tell that session. To see the check code again, run in your own terminal:",
+  copy: "Copy",
   seat_later: "To let a session get the messages, tell it: run batolin join {line}:{prefix}desk",
   code_changed:
     "The check code has changed, and {old} is no longer good. Read the new one to {from}",
@@ -51,6 +55,18 @@ export const en = {
   declined: "You have not joined, and they were not told",
   differs:
     "{from} changed this when letting you in. Look again: {changes}. Do you still want to join?",
+  now_name: "You are now called {name} there",
+  now_line: 'The line is now "{line}"',
+  now_prefix: "The names of your seats there now begin with {prefix}",
+  now_seats: "It can now exchange messages with {seats}",
+  now_wake: "You can now wake each other, which uses your usage",
+  now_no_wake:
+    "You no longer wake each other: messages come with the next thing you write in the session",
+  now_devices:
+    'The account {name} has another computer already. If that is not yours, choose "Do not join", and call {from}',
+  unclear:
+    "You have not joined: {from}'s hub did not say clearly what you were let in to. Have them upgrade batolin and send a new text",
+  session_changed: "Another session is asking now. Please look again",
 
   no_hub:
     "Not asked yet: {from}'s hub cannot be reached. You have to be on the same network, and their computer has to be on. Then click again",
@@ -74,6 +90,9 @@ export const en = {
 
 export const zh: Chinese<typeof en> = {
   title: ["d35c82fd", "加入 {from} 的中枢？"],
+  title_waiting: ["d9cb8d2a", "等 {from} 放行"],
+  title_in: ["0c6dac04", "你进来了"],
+  title_not: ["5a5fe52e", "没有加入 {from} 的中枢"],
   unchecked: [
     "03da4938",
     "这段话说，这是 {from} 的中枢。batolin 核实不了。先问 TA 一句：是你发给我的吗？",
@@ -103,9 +122,10 @@ export const zh: Chinese<typeof en> = {
   code: ["05994789", "核对码：{code}"],
   read_code: ["becdd2ff", "现在当面或打电话念给 {from}，不要用聊天发。TA 放行以后你就进去了"],
   may_close: [
-    "9ffb1f69",
-    "这一页可以关，电脑也可以合上。{from} 说放行了，就回到那个会话说一声。要再看核对码，在自己的终端里执行：batolin device join --invite …",
+    "b6dbdae2",
+    "这一页可以关，电脑也可以合上。{from} 说放行了，就回到那个会话说一声。要再看核对码，在自己的终端里执行：",
   ],
+  copy: ["e21f935f", "复制"],
   seat_later: [
     "a6c6bcc6",
     "要让哪个会话收消息，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
@@ -127,6 +147,21 @@ export const zh: Chinese<typeof en> = {
   waited: ["f05d93fe", "等了 24 小时没有放行，这次申请作废了。请 {from} 重新发一段"],
   declined: ["d9dd9d3f", "没有加入，也没有告诉对方"],
   differs: ["f7bc2c35", "{from} 放行时改了这些，再看一遍：{changes}。还加入吗？"],
+  now_name: ["04e4660c", "你在那里改叫 {name}"],
+  now_line: ["cbaef961", "参加的 line 改成「{line}」"],
+  now_prefix: ["82fafff1", "你在那里的席位，名字改成以 {prefix} 开头"],
+  now_seats: ["b00c8dd4", "能和它互发消息的改成 {seats}"],
+  now_wake: ["d04bdd99", "现在能互相叫醒，会花你的额度"],
+  now_no_wake: ["0a8feb06", "不再互相叫醒，消息等你下次在会话里说话时送到"],
+  now_devices: [
+    "b25c4945",
+    "{name} 这个账号下已经有别的电脑。那不是你的，就选「不加入」，打电话告诉 {from}",
+  ],
+  unclear: [
+    "fa83da7d",
+    "没有加入：{from} 的中枢没有说清楚放行了什么。请 TA 升级 batolin，再重新发一段",
+  ],
+  session_changed: ["1416561d", "来申请的换了一个会话，请再看一遍"],
 
   no_hub: [
     "03a80e50",

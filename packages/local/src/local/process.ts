@@ -134,6 +134,7 @@ import {
 import { PersonInbox } from "./person-inbox.ts";
 import { PersonNotices } from "./person-notices.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
+import { Presence } from "./presence.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
 import { Queries } from "./queries.ts";
@@ -226,6 +227,8 @@ export class LocalProcess {
   readonly windows: WindowListening | null;
   /** Sessions recorded for seats with no adapter serving them (4.14); null without adapters. */
   readonly recorded: RecordedSessions | null;
+  /** That it is there, noted every minute; null without a store. */
+  readonly presence: Presence | null;
   /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
   /** The wildcard seats of the lines not on the cloud (4.8); null without a store. */
@@ -1255,6 +1258,7 @@ export class LocalProcess {
           });
     const recorded = this.recorded;
     if (adapters !== null && recorded !== null) adapters.onListed = () => void recorded.check();
+    this.presence = store === null ? null : new Presence(store, (line) => log.write(line));
     this.cleanup =
       store === null || messages === null
         ? null
@@ -1629,6 +1633,7 @@ export class LocalProcess {
                 seatNames: (line) => this.status?.seatNames(line) ?? [],
                 gatherMs: (extra.gather ?? GATHER_MS).idle,
                 keptMs: () => store.retention().eventsMs,
+                beforehand: () => this.presence?.note(),
               })),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
@@ -2077,11 +2082,18 @@ export class LocalProcess {
     this.seatEndpoints.clean();
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    // Before any request is read, and in the same step: what a seat was is not known from here on.
+    try {
+      this.store?.appendEvent({ ts: this.startedAt, type: "process_started", message: VERSION });
+    } catch (err) {
+      this.log.write(`the start is not in the run log: ${String(err)}`);
+    }
     this.pointHookEntry();
     this.launcher?.start();
     // A line whose removal was cut short (4.13): from where it stopped.
     this.lineRemoval?.resume();
     this.endingLines?.start();
+    this.presence?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -2459,6 +2471,7 @@ export class LocalProcess {
     this.cloud?.stop();
     this.joining?.stop();
     this.launcher?.stop();
+    this.presence?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
     this.undeclared?.stop();

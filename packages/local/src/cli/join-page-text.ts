@@ -2,9 +2,9 @@
 // terminal alike, so that neither says less than the other. The page puts these texts into elements
 // and decides nothing.
 
+import { isDeepStrictEqual } from "node:util";
 import type { JoinAnswer, JoinFailure, JoinView } from "../local/join-asks.ts";
 import { quoted } from "../names.ts";
-import { deskOf } from "../protocol/admission.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type JoinPageWords, joinPageWords } from "./words/join-page.ts";
 
@@ -22,6 +22,8 @@ export interface JoinPage {
   title: string;
   /** Said before all else, to be seen first. */
   first: string[];
+  /** Nothing to beware of: `first` does not look like a warning. */
+  calm: boolean;
   sections: { heading: string; items: string[] }[];
   /** What is to be known of the session that asked. */
   session: string | null;
@@ -30,10 +32,14 @@ export interface JoinPage {
   /** The check code, to be read out. */
   code: string | null;
   after: string[];
+  /** After those: a command to copy, and what the button for that is called. */
+  command: { text: string; copy: string } | null;
   /** None of them is chosen beforehand, and none stands out. */
   buttons: JoinButton[];
   /** Whether it may still change by itself. */
   live: boolean;
+  /** Sent back with an answer (JoinView). */
+  shown: string;
 }
 
 const seatsOf = (seats: JoinView["seats"]) =>
@@ -52,14 +58,17 @@ export function joinPageOf(
   const { from, line, ask } = view;
   const page: JoinPage = {
     ...{ language, title: say("title", { from }), first: [], sections: [], session: null },
-    ...{ sure: null, code: null, after: [], buttons: [], live: false },
+    ...{ sure: null, code: null, after: [], command: null, buttons: [], live: false },
+    ...{ calm: false, shown: view.shown },
   };
-  if (view.declined) return { ...page, first: [say("declined")] };
+  const not = { ...page, title: say("title_not", { from }) };
+  if (view.declined) return { ...not, calm: true, first: [say("declined")] };
   if (ask === null) return offered(page, view, say, failure);
   switch (ask.state) {
     case "waiting":
       return {
         ...page,
+        title: say("title_waiting", { from }),
         ...(ask.before === undefined
           ? {}
           : { first: [say("code_changed", { old: ask.before, from })] }),
@@ -67,41 +76,52 @@ export function joinPageOf(
         after: [
           say("read_code", { from }),
           ...(ask.away === true ? [say("away", { from })] : []),
-          ...(terminal ? [] : [say("may_close", { from })]),
           ...(ask.seat ? [] : [say("seat_later", { line, prefix: view.prefix })]),
+          ...(terminal ? [] : [say("may_close", { from })]),
         ],
+        command: terminal
+          ? null
+          : { text: `batolin device join --invite ${view.invite}`, copy: say("copy") },
         live: true,
       };
     case "differs": {
       const now = ask.now ?? null;
-      const changes = now === null ? [] : changed(view, ask.differs ?? [], now, say, language);
+      const changes = now === null ? [] : changed(view, now, say, language);
+      const no = { yes: false, label: say("answer_no") };
+      // Nothing to agree to that could be shown: a way out, and none in.
+      if (changes.length === 0) {
+        return { ...not, first: [say("unclear", { from })], buttons: [no], live: true };
+      }
       return {
         ...page,
         first: [
           say("differs", { from, changes: ours(changes.join(language === "zh" ? "；" : "; ")) }),
         ],
-        buttons: [
-          { yes: true, label: say(ask.seat ? "answer_session" : "answer_only") },
-          { yes: false, label: say("answer_no") },
-        ],
+        buttons: [{ yes: true, label: say(ask.seat ? "answer_session" : "answer_only") }, no],
         live: true,
       };
     }
     case "admitted": {
       const { line, prefix } = ask.now ?? view;
       const later = ask.seat ? [] : [say("seat_later", { line, prefix })];
-      return { ...page, first: [say("admitted")], after: later };
+      return {
+        ...{ ...page, title: say("title_in"), calm: true },
+        ...{ first: [say("admitted")], after: later },
+      };
     }
     case "refused": {
       const { reason } = ask;
-      if (reason === undefined) return { ...page, first: [say("no_reason", { from })] };
-      if (reason === "other_hub") return { ...page, first: [say("elsewhere")] };
-      return { ...page, first: [say(reason, { from })] };
+      if (reason === undefined) return { ...not, first: [say("no_reason", { from })] };
+      if (reason === "other_hub") return { ...not, first: [say("elsewhere")] };
+      if (reason === "line_here") {
+        return { ...not, first: [say("same_line", { line: ask.now?.line ?? line, from })] };
+      }
+      return { ...not, first: [say(reason, { from })] };
     }
     case "expired":
-      return { ...page, first: [say("waited", { from })] };
+      return { ...not, first: [say("waited", { from })] };
     case "declined":
-      return { ...page, first: [say("declined")] };
+      return { ...not, calm: true, first: [say("declined")] };
   }
 }
 
@@ -113,10 +133,16 @@ function offered(
   failure: JoinFailure | undefined,
 ): JoinPage {
   const { from, name, line, hindrance, session } = view;
-  if (hindrance !== null) return { ...page, first: [stands(view, say)] };
+  if (hindrance !== null) {
+    const first = [stands(view, say)];
+    // On that hub already: neither let in now, nor kept out.
+    if (hindrance === "this_hub") return { ...page, calm: true, first };
+    if (hindrance === "this_line") return { ...page, title: say("title_in"), calm: true, first };
+    return { ...page, title: say("title_not", { from }), first };
+  }
   // These two are ends: with this invitation it will not work any more.
   if (failure === "hub_changed" || failure === "invite_cancelled") {
-    return { ...page, first: [say(failure, { from })] };
+    return { ...page, title: say("title_not", { from }), first: [say(failure, { from })] };
   }
   const seats = inARow(seatsOf(view.seats), page.language);
   const desk =
@@ -133,6 +159,7 @@ function offered(
     ...page,
     first: [
       ...(failure === undefined ? [] : [say(failure, { from })]),
+      ...(view.changed === true ? [say("session_changed")] : []),
       say("unchecked", { from }),
       ...(replaces === null ? [] : [say("replaces", { from: replaces.from, line: replaces.line })]),
     ],
@@ -190,20 +217,19 @@ function stands({ hindrance, from, line, prefix, joined }: JoinView, say: JoinPa
 
 type Now = NonNullable<NonNullable<JoinView["ask"]>["now"]>;
 
-/** What the owner changed, as it is now: in the sentences it was agreed to in. */
-function changed(
-  view: JoinView,
-  differs: readonly string[],
-  now: Now,
-  say: JoinPageWords,
-  language: Language,
-): string[] {
-  const out: string[] = [];
-  if (differs.includes("name")) out.push(say("name", { name: now.name }));
-  if (differs.includes("line")) out.push(say("line", { line: now.line }));
-  if (differs.includes("prefix")) out.push(deskOf(now.prefix));
-  if (differs.includes("open")) {
-    out.push(say("reach", { from: view.from, seats: inARow(seatsOf(now.open.match), language) }));
-  }
-  return out;
+/**
+ * What the owner changed, a sentence for each. Compared here, and not taken from `differs`: what is
+ * not said would be agreed to unseen.
+ */
+function changed(view: JoinView, now: Now, say: JoinPageWords, language: Language): string[] {
+  const { match, wake } = now.open;
+  const seats = inARow(seatsOf(match), language);
+  return [
+    ...(now.name === view.name ? [] : [say("now_name", { name: now.name })]),
+    ...(now.line === view.line ? [] : [say("now_line", { line: now.line })]),
+    ...(now.prefix === view.prefix ? [] : [say("now_prefix", { prefix: now.prefix })]),
+    ...(isDeepStrictEqual(match, view.seats) ? [] : [say("now_seats", { seats })]),
+    ...(wake === view.wake ? [] : [say(wake ? "now_wake" : "now_no_wake")]),
+    ...(now.devices === 1 ? [] : [say("now_devices", { name: now.name, from: view.from })]),
+  ];
 }
