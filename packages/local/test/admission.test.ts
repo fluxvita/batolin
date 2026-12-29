@@ -117,12 +117,24 @@ describe("an invitation", () => {
   // in a spelling that reads as another.
   it("where the hub is: a local network or this computer, in one spelling", () => {
     const at = (host: string) => `https://${host}:7443`;
-    for (const yes of ["10.0.0.1", "172.16.0.9", "172.31.255.1", "192.168.1.20", "127.0.0.1"])
+    for (const yes of [
+      ...["10.0.0.1", "172.16.0.9", "172.31.255.1", "192.168.1.20", "127.0.0.1"],
+      // Tailscale's and the like (RFC 6598).
+      ...["100.64.0.1", "100.127.255.254"],
+    ])
       assert.ok(isLocalOrigin(at(yes)), yes);
     assert.ok(isLocalOrigin("https://[::1]:7443"));
     assert.ok(isLocalOrigin("https://192.168.1.20:443"));
     for (const no of [
-      ...["8.8.8.8", "172.32.0.1", "192.169.0.1", "100.64.0.1", "0.0.0.0", "hub.local"].map(at),
+      ...[
+        "8.8.8.8",
+        "172.32.0.1",
+        "192.169.0.1",
+        "100.63.255.255",
+        "100.128.0.1",
+        "0.0.0.0",
+        "hub.local",
+      ].map(at),
       ...["localhost", "127.0.0.1.example.com", "[2001:db8::1]", "[::ffff:127.0.0.1]"].map(at),
       ...["0x7f.0.0.1", "127.1", "2130706433", "192.168.001.020"].map(at),
       ...["https://192.168.1.20", "https://a@192.168.1.20:7443", "https://192.168.1.20:7443/"],

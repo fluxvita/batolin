@@ -48,7 +48,7 @@ export interface AdmissionOpen {
 export interface Invitation {
   /** 128 random bits, base64url: which one it is. No secret: with it one can only ask. */
   id: string;
-  /** Where the hub is: https://<address>:<port>, on a local network or this computer. */
+  /** Where the hub is: https://<address>:<port>, on a private network or this computer. */
   origin: string;
   /** The SHA-256 of the hub's certificate, base64url: the connection is pinned to it. */
   fingerprint: string;
@@ -86,6 +86,12 @@ const isId = (v: unknown, bytes: number): v is string => {
   }
 };
 
+/** 100.64.0.0/10 (RFC 6598): Tailscale's and the like. Nothing on the internet is there. */
+const isShared = (ip: string): boolean => {
+  const [a, b] = ip.split(".").map(Number) as [number, number];
+  return a === 100 && b >= 64 && b <= 127;
+};
+
 /** A hub's address of a local network or of this computer, written in the one way there is. */
 export function isLocalOrigin(v: unknown): v is string {
   if (typeof v !== "string") return false;
@@ -99,7 +105,8 @@ export function isLocalOrigin(v: unknown): v is string {
   // Compared with the text: another spelling of an address, or anything beside it, is not taken.
   // The port stands there even where it is https's own.
   if (v !== `https://${host}:${url.port === "" ? 443 : url.port}`) return false;
-  return host === "[::1]" || (isIPv4(host) && (isPrivateIPv4(host) || host.startsWith("127.")));
+  if (host === "[::1]") return true;
+  return isIPv4(host) && (isPrivateIPv4(host) || isShared(host) || host.startsWith("127."));
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
