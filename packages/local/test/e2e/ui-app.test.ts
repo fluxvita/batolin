@@ -16,7 +16,9 @@ import { describe, it, type TestContext } from "node:test";
 import { hookEntryPath, hookEntryScript } from "../../src/hook-entry.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { VERSION } from "../../src/version.ts";
+import { pidsWithEnv } from "../helpers.ts";
 import { type Device, type Devices, devices, ENTRY } from "./devices.ts";
+import { E2E_ROOT_ENV } from "./root.ts";
 
 // `batolin ui --app` (4.13 "桌面应用", decision 0060), as the desktop app runs it: from the data
 // directory's fixed entry, by a program that stands in for the app and is killed as one that crashes.
@@ -174,8 +176,8 @@ describe("batolin ui --app", () => {
     all.done();
   });
 
-  // Fails if an app gone while the local process is started for it leaves `batolin ui` behind, or is
-  // given the address after all.
+  // Fails if an app gone while the local process is started for it leaves `batolin ui` behind, or
+  // anything but that local process, or is given the address after all.
   it("the app gone before it is ready: over, and nothing written", async (t) => {
     const all = devices(t);
     const box = all.device("box");
@@ -188,8 +190,16 @@ describe("batolin ui --app", () => {
     ui.stdin.end();
     const [code] = await once(ui, "exit");
     assert.deepEqual([code, out], [0, ""]);
-    // The local process it had begun, if it had, is no part of it: up, and ended with the test.
-    await box.ok(["line", "ls"]);
+    // The local process it had begun, if it had, is no part of it, and goes on starting. Nothing else
+    // is left; and no command is run meanwhile, which could begin a second one, that gives way.
+    const left = pidsWithEnv(E2E_ROOT_ENV, all.root);
+    assert.ok(left.length <= 1, `left: ${left.join(", ")}`);
+    const lock = join(box.home, "local.pid");
+    for (const pid of left) {
+      await all.wait("what is left is the local process", async () =>
+        existsSync(lock) && Number.parseInt(readFileSync(lock, "utf8"), 10) === pid ? true : null,
+      );
+    }
     all.done();
   });
 
