@@ -4,7 +4,7 @@
 
 ## 结论
 
-- **流水线改用 GitHub Actions**（`.github/workflows/check.yml`），检查和 0002 定的一样，只调用 `package.json` 里的脚本：`typecheck`、`lint` 在 Node 24 上跑，`test` 在 Node 24 和 26 上各跑一次，都在 Linux 上，不用 root 跑（权限相关的测试遇到 root 会拒绝运行）。
+- **流水线改用 GitHub Actions**（`.github/workflows/check.yml`），检查和 0002 定的一样，只调用 `package.json` 里的脚本：`typecheck`、`lint` 在 Node 24 上跑，`test` 在 Node 24 和 26 上各跑一次，都在 Linux 上，不用 root 跑（权限相关的测试遇到 root 会拒绝运行）。2026-12-29 起，拉取请求上 `test` 只在 Node 26 上跑，草稿不跑，转为待审查时才跑；`main` 和发布分支照旧两个都跑，发布前必须都通过。
 - **触发**：pull request，以及推到 `main` 和发布分支（`release/**`，0017：发布工作流在它通过之后才发布）。同一个 pull request 有新的推送时，取消旧的那次运行；推送触发的不取消。
 - **DCO 署名**（0002 说「以后再加」）现在加上：pull request 自己的每一个提交都要有一条 `Signed-off-by`，而且邮箱要和这个提交的作者一致（大小写不论）。合并提交，以及 `origin/main` 上已有的提交，不算这个 pull request 自己的（和 saveslot 的检查一样）。由仓库里的脚本 `scripts/check-dco.ts` 检查，不用现成的 action。
 - **第三方 action 一律钉到提交 SHA**，旁边注明对应的 tag；令牌只读（`contents: read`），checkout 不把令牌留在工作目录里。
