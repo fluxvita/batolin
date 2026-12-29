@@ -20,6 +20,7 @@ import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
 import { notDelivered } from "./not-delivered.ts";
+import { PresenceRow } from "./presence.ts";
 import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
 import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -180,6 +181,8 @@ export class Store {
   readonly lineGone: LineGoneNotes;
   /** The conversations that wait for their messages in their window (4.11). */
   readonly windowListens: WindowListens;
+  /** When the local process was last there (4.14 `away`). */
+  readonly presence: PresenceRow;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
   readonly startValues: StartValues;
   /** The launcher's records (4.8). */
@@ -232,6 +235,7 @@ export class Store {
     this.joins = new Joins(db);
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
+    this.presence = new PresenceRow(db);
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);
@@ -486,9 +490,10 @@ export class Store {
 
   /**
    * What log.stats goes through (stats.ts): a line's messages since `from`, and its seats' states.
+   * `seats`: those whose state is needed from `from` on, besides the ones handed something.
    * Some seconds' worth of messages may come meanwhile: between two readings the others have a turn.
    */
-  async statsLog(line: string, from: string): Promise<StatsLog> {
+  async statsLog(line: string, from: string, seats: readonly string[]): Promise<StatsLog> {
     const rows = async (sql: string, ...args: string[]) => {
       await new Promise((next) => setImmediate(next));
       return this.db.prepare(sql).all(...args) as Record<string, unknown>[];
@@ -505,7 +510,7 @@ export class Store {
     ))
       answers.set(`${r["reply_to"]}\u0000${r["from_name"]}`, r["ts"] as string);
     const accepted = new Map<string, string>();
-    const writers = new Map<string, { from: StoredMessage["from"]; subject: string; n: number }>();
+    const writers = new Map<string, StatsLog["accepted"][number]>();
     for (const r of await rows(
       `SELECT ts, message_id, subject, from_json FROM events
        WHERE line = ? AND ts >= ? AND type = 'accepted' AND from_json IS NOT NULL`,
@@ -515,8 +520,12 @@ export class Store {
       const subject = r["subject"] as string;
       const k = `${r["from_json"]}\u0000${subject}`;
       const w = writers.get(k);
-      if (w !== undefined) w.n++;
-      else writers.set(k, { from: parsed(r["from_json"]) as StoredMessage["from"], subject, n: 1 });
+      const ts = r["ts"] as string;
+      if (w !== undefined) w.at.push(ts);
+      else
+        writers.set(k, {
+          ...{ from: parsed(r["from_json"]) as StoredMessage["from"], subject, at: [ts] },
+        });
     }
     const handed = (
       await rows(
@@ -543,7 +552,7 @@ export class Store {
     const first = handed.reduce((t, h) => ((h.queued ?? h.ts) < t ? (h.queued ?? h.ts) : t), from);
     const STATES = "type IN ('state', 'claimed', 'started', 'exited') AND seat IS NOT NULL";
     const before: Record<string, unknown>[] = [];
-    for (const seat of new Set(handed.map((h) => h.seat)))
+    for (const seat of new Set([...handed.map((h) => h.seat), ...seats]))
       before.push(
         ...(await rows(
           `SELECT ts, seat, type, reason FROM events
@@ -561,26 +570,31 @@ export class Store {
        WHERE line = ? AND ts >= ? AND type IN ('limited', 'failed') AND message_id IS NOT NULL`,
       ...[line, first],
     );
-    const lost = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
-    for (const r of await rows(
+    const lost = await rows(
       `SELECT CASE WHEN e.type = 'expired' AND e.reason = '${DROPPED}' THEN 'dropped' ELSE e.type END
-                AS what,
-              count(DISTINCT coalesce(e.message_id, e.seq) || coalesce(e.seat, '')) AS n
+                AS what, min(e.ts) AS ts
        FROM events e LEFT JOIN messages m ON m.id = e.message_id
        WHERE e.line = ? AND e.ts >= ? AND e.type IN ('rejected', 'expired', 'not_sent')
          AND e.subject IS NOT NULL AND coalesce(m.from_kind, '') <> 'system'
-         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system' GROUP BY what`,
+         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system'
+       GROUP BY what, coalesce(e.message_id, e.seq) || coalesce(e.seat, '')`,
       ...[line, from],
-    ))
-      lost[r["what"] as Exclude<keyof typeof lost, "failed">] = Number(r["n"]);
-    lost.failed = Number(
-      (
-        await rows(
-          `SELECT count(*) AS n FROM deliveries
-         WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
-          ...[line, from],
-        )
-      )[0]?.["n"] ?? 0,
+    );
+    const failed = await rows(
+      `SELECT 'failed' AS what, updated AS ts FROM deliveries
+       WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+      ...[line, from],
+    );
+    const gone = await rows(
+      `SELECT 1 FROM events e
+       WHERE e.line = ? AND e.ts >= ? AND e.type IN ('accepted', 'handed')
+         AND json_extract(e.from_json, '$.kind') <> 'system'
+         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id) LIMIT 1`,
+      ...[line, from],
+    );
+    const away = await rows(
+      `SELECT action AS "from", ts AS "to" FROM events WHERE type = 'away' AND ts >= ? ORDER BY seq`,
+      from,
     );
     return {
       handed,
@@ -590,7 +604,10 @@ export class Store {
         messageId: text(r["message_id"]),
       })),
       accepted: [...writers.values()],
-      notDelivered: lost,
+      lost: [...lost, ...failed] as unknown as StatsLog["lost"],
+      gone: gone.length > 0,
+      away: away as unknown as StatsLog["away"],
+      awayKnownFrom: this.presence.read()?.since ?? null,
     };
   }
 
