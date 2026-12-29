@@ -52,6 +52,7 @@ export function eventText(e: Record<string, unknown>): string {
   }
   if (e["from"] !== undefined) parts.push(`from=${fromText(e["from"] as From).replace(" ", ":")}`);
   if (e["type"] === "setup") parts.push(...setupParts(e));
+  else if (typeof e["message"] === "string") parts.push(`message=${JSON.stringify(e["message"])}`);
   if (e["reason"] !== undefined && e["reason"] !== null)
     parts.push(`reason=${String(e["reason"])}`);
   // The whole line: a reason, a file or a name may be a session's or come from outside, and JSON
