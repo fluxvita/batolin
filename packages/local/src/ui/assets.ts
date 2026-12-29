@@ -105,6 +105,20 @@ const SHELL = `<!doctype html>
 <div class="board-stage-row">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
+<div id="blueprint-tide" class="blueprint-tide" aria-hidden="true">
+<svg class="bt-defs" width="1" height="1" focusable="false"><defs><filter id="bt-edge-rough" x="-10%" y="-25%" width="120%" height="150%"><feTurbulence type="fractalNoise" baseFrequency="0.018 0.058" numOctaves="3" seed="7" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="30" xChannelSelector="R" yChannelSelector="G"/></filter><filter id="bt-foam-lace" x="-10%" y="-30%" width="120%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.044 0.11" numOctaves="4" seed="19" result="f"/><feDisplacementMap in="SourceGraphic" in2="f" scale="20" xChannelSelector="R" yChannelSelector="G"/></filter><linearGradient id="bt-back-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.46"/><stop offset="48%" stop-color="#60a5fa" stop-opacity="0.28"/><stop offset="100%" stop-color="#dbeafe" stop-opacity="0"/></linearGradient><linearGradient id="bt-front-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.54"/><stop offset="32%" stop-color="#38bdf8" stop-opacity="0.44"/><stop offset="68%" stop-color="#93c5fd" stop-opacity="0.28"/><stop offset="100%" stop-color="#dbeafe" stop-opacity="0"/></linearGradient></defs></svg>
+<div class="bt-wet-afterglow"></div>
+<div class="bt-swell-sheet">
+<svg class="bt-crest bt-crest-back" viewBox="0 0 1440 180" preserveAspectRatio="none"><path filter="url(#bt-edge-rough)" fill="url(#bt-back-grad)" d="M-40,118 C90,54 190,136 330,72 C460,18 560,126 710,58 C850,12 960,124 1110,64 C1240,14 1340,108 1480,48 L1480,180 L-40,180 Z"></path></svg>
+</div>
+<div class="bt-sheet">
+<svg class="bt-crest bt-crest-front" viewBox="0 0 1440 180" preserveAspectRatio="none"><path filter="url(#bt-edge-rough)" fill="url(#bt-front-grad)" d="M-40,94 C110,148 230,36 380,88 C520,138 640,28 790,82 C930,136 1050,34 1200,86 C1320,128 1400,52 1480,78 L1480,180 L-40,180 Z"></path></svg>
+<svg class="bt-crest bt-crest-foam" viewBox="0 0 1440 180" preserveAspectRatio="none"><g filter="url(#bt-foam-lace)"><path class="bt-foam-under" d="M-40,96 C110,150 230,38 380,90 C520,140 640,30 790,84 C930,138 1050,36 1200,88 C1320,130 1400,54 1480,80"></path><path class="bt-foam-main" d="M-40,92 C110,146 230,34 380,86 C520,136 640,26 790,80 C930,134 1050,32 1200,84 C1320,126 1400,50 1480,76"></path><path class="bt-foam-lace-line" d="M20,106 C155,152 255,58 410,104 C555,148 670,48 820,98 C960,146 1085,54 1235,102 C1345,136 1410,72 1460,92"></path><ellipse class="bt-spray" cx="156" cy="96" rx="22" ry="4.5"/><ellipse class="bt-spray" cx="274" cy="48" rx="14" ry="3.5"/><ellipse class="bt-spray" cx="445" cy="92" rx="26" ry="5"/><ellipse class="bt-spray" cx="618" cy="42" rx="18" ry="4"/><ellipse class="bt-spray" cx="765" cy="76" rx="24" ry="4.5"/><ellipse class="bt-spray" cx="955" cy="112" rx="20" ry="4"/><ellipse class="bt-spray" cx="1095" cy="48" rx="16" ry="3.5"/><ellipse class="bt-spray" cx="1295" cy="98" rx="24" ry="4.5"/></g></svg>
+<div class="bt-flood-pigment"></div>
+<div class="bt-caustic"></div>
+<div class="bt-body"></div>
+</div>
+</div>
 
 <!-- Entry desk surface -->
 <section id="entry-desk" class="entry-desk" aria-label="Entry overview" hidden>

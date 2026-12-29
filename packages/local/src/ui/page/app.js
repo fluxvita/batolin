@@ -3372,7 +3372,11 @@ function startBrowserApp() {
 
   /** @param {"flow" | "perm"} lens */
   function setCanvasLens(lens) {
+    const prev = page.canvasLens;
     page.canvasLens = lens;
+    if (prev !== lens) {
+      document.documentElement.dataset["tidePhase"] = lens === "perm" ? "rising" : "ebbing";
+    }
     if (lens === "perm") {
       const curExists =
         page.permActor !== "__person__" &&

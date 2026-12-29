@@ -3916,58 +3916,282 @@ button.skydive-pill:not(:disabled):active {
   color: #059669;
 }
 
-/* Soft light-blueprint wash + fine architectural drafting grid with smooth fade */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0;
-  background: linear-gradient(155deg, rgba(224, 240, 255, 0.72) 0%, rgba(212, 232, 253, 0.68) 100%);
-  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1);
-}
-html[data-canvas-lens="perm"] body::before {
-  opacity: 1;
-}
-#canvas-stage::before {
-  content: "";
+/* Ocean-tide cyanotype blueprint view: ragged turbulent surf surge on enter, receding ebb on exit */
+.blueprint-tide {
   position: absolute;
   inset: 0;
-  pointer-events: none;
   z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.bt-defs {
+  position: absolute;
+  width: 1px;
+  height: 1px;
   opacity: 0;
-  transform: scale(1.012);
-  background-color: rgba(219, 237, 254, 0.42);
+  overflow: hidden;
+  pointer-events: none;
+}
+.bt-wet-afterglow {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: linear-gradient(
+    to top,
+    rgba(56, 189, 248, 0.24) 0%,
+    rgba(147, 197, 253, 0.16) 52%,
+    rgba(219, 237, 254, 0.08) 100%
+  );
+}
+html[data-tide-phase="ebbing"] .bt-wet-afterglow {
+  animation: bt-wet-dry 0.98s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes bt-wet-dry {
+  0% {
+    opacity: 0.42;
+  }
+  38% {
+    opacity: 0.24;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.bt-swell-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(100% + 220px);
+  transform: translate3d(0, 102%, 0);
+  visibility: hidden;
+  will-change: transform;
+  transition:
+    transform 0.92s cubic-bezier(0.36, 0.04, 0.22, 1),
+    visibility 0s linear 0.92s;
+}
+html[data-canvas-lens="perm"] .bt-swell-sheet {
+  transform: translate3d(0, -196px, 0);
+  visibility: visible;
+  transition:
+    transform 0.82s cubic-bezier(0.16, 0.92, 0.28, 1),
+    visibility 0s linear 0s;
+}
+.bt-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(100% + 220px);
+  transform: translate3d(0, 104%, 0);
+  visibility: hidden;
+  will-change: transform;
+  transition:
+    transform 0.84s cubic-bezier(0.42, 0.04, 0.22, 1),
+    visibility 0s linear 0.84s;
+}
+html[data-canvas-lens="perm"] .bt-sheet {
+  transform: translate3d(0, -184px, 0);
+  visibility: visible;
+  transition:
+    transform 0.92s cubic-bezier(0.18, 0.88, 0.24, 1),
+    visibility 0s linear 0s;
+}
+.bt-crest {
+  position: absolute;
+  top: 0;
+  left: -16%;
+  width: 132%;
+  height: 180px;
+  display: block;
+  overflow: visible;
+  will-change: transform;
+}
+.bt-crest-back {
+  transform: translate3d(-6%, 8px, 0) scaleY(1.06);
+  transition: transform 0.96s cubic-bezier(0.36, 0.04, 0.22, 1);
+}
+html[data-canvas-lens="perm"] .bt-crest-back {
+  transform: translate3d(5.5%, -8px, 0) scaleY(0.94);
+  transition: transform 0.98s cubic-bezier(0.18, 0.88, 0.26, 1);
+}
+.bt-crest-front {
+  transform: translate3d(5%, 4px, 0) scaleY(1.04);
+  transition: transform 0.88s cubic-bezier(0.42, 0.04, 0.22, 1);
+}
+html[data-canvas-lens="perm"] .bt-crest-front {
+  transform: translate3d(-5%, -2px, 0) scaleY(0.96);
+  transition: transform 0.96s cubic-bezier(0.18, 0.88, 0.24, 1);
+}
+.bt-crest-foam {
+  transform: translate3d(6.5%, 2px, 0);
+  transition: transform 0.86s cubic-bezier(0.42, 0.04, 0.22, 1);
+}
+html[data-canvas-lens="perm"] .bt-crest-foam {
+  transform: translate3d(-6%, -4px, 0);
+  transition: transform 0.92s cubic-bezier(0.16, 0.9, 0.24, 1);
+}
+.bt-foam-under {
+  fill: none;
+  stroke: rgba(14, 165, 233, 0.42);
+  stroke-width: 14;
+  stroke-linecap: round;
+  stroke-dasharray: 42 14 26 10 54 16;
+}
+.bt-foam-main {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  stroke-dasharray: 34 8 18 6 48 11 14 7;
+  filter: drop-shadow(0 2px 8px rgba(14, 165, 233, 0.48));
+}
+.bt-foam-lace-line {
+  fill: none;
+  stroke: rgba(240, 249, 255, 0.78);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-dasharray: 12 16 24 12 8 18 30 14;
+}
+.bt-spray {
+  fill: rgba(255, 255, 255, 0.88);
+}
+.bt-flood-pigment {
+  position: absolute;
+  top: 76px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(
+    to bottom,
+    rgba(14, 165, 233, 0.46) 0%,
+    rgba(56, 189, 248, 0.34) 22%,
+    rgba(96, 165, 250, 0.22) 56%,
+    rgba(191, 219, 254, 0.16) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.65) 42px,
+    #000 84px
+  );
+  mask-image: linear-gradient(to bottom, transparent 0px, rgba(0, 0, 0, 0.65) 42px, #000 84px);
+  opacity: 0.92;
+  transition: opacity 0.65s ease;
+}
+html[data-canvas-lens="perm"][data-tide-phase="rising"] .bt-flood-pigment {
+  animation: bt-pigment-soak 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes bt-pigment-soak {
+  0% {
+    opacity: 1;
+  }
+  58% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0.36;
+  }
+}
+.bt-caustic {
+  position: absolute;
+  top: 84px;
+  left: -20%;
+  right: -20%;
+  bottom: 0;
+  opacity: 0;
+  background: linear-gradient(
+    118deg,
+    transparent 18%,
+    rgba(255, 255, 255, 0.38) 38%,
+    rgba(56, 189, 248, 0.24) 50%,
+    rgba(255, 255, 255, 0.28) 60%,
+    transparent 78%
+  );
+  transform: translate3d(-24%, 0, 0);
+}
+html[data-canvas-lens="perm"][data-tide-phase="rising"] .bt-caustic {
+  animation: bt-caustic-sweep 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes bt-caustic-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28%, 12%, 0);
+  }
+  32% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(28%, -8%, 0);
+  }
+}
+.bt-body {
+  position: absolute;
+  top: 86px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(212, 234, 254, 0.56);
   background-image:
     radial-gradient(
-      60% 56% at 50% 42%,
-      rgba(239, 246, 255, 0.48) 0%,
-      rgba(191, 219, 254, 0.32) 100%
+      64% 58% at 50% 42%,
+      rgba(239, 246, 255, 0.52) 0%,
+      rgba(186, 224, 255, 0.38) 100%
     ),
-    linear-gradient(to right, rgba(37, 99, 235, 0.075) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(37, 99, 235, 0.075) 1px, transparent 1px),
-    linear-gradient(to right, rgba(37, 99, 235, 0.15) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(37, 99, 235, 0.15) 1px, transparent 1px);
+    linear-gradient(to right, rgba(29, 78, 216, 0.085) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(29, 78, 216, 0.085) 1px, transparent 1px),
+    linear-gradient(to right, rgba(29, 78, 216, 0.17) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(29, 78, 216, 0.17) 1px, transparent 1px);
   background-size:
     100% 100%,
     22px 22px,
     22px 22px,
     110px 110px,
     110px 110px;
-  transition:
-    opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0px,
+    rgba(0, 0, 0, 0.52) 48px,
+    #000 92px
+  );
+  mask-image: linear-gradient(to bottom, transparent 0px, rgba(0, 0, 0, 0.52) 48px, #000 92px);
 }
 #canvas-ambient {
-  transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-html[data-canvas-lens="perm"] #canvas-stage::before {
-  opacity: 1;
-  transform: scale(1);
+  transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 html[data-canvas-lens="perm"] #canvas-ambient {
-  opacity: 0.25;
+  opacity: 0.2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bt-swell-sheet,
+  .bt-wet-afterglow,
+  .bt-caustic {
+    display: none;
+  }
+  .bt-sheet {
+    transform: translate3d(0, -184px, 0);
+    opacity: 0;
+    transition:
+      opacity 0.18s ease,
+      visibility 0s linear 0.18s;
+  }
+  html[data-canvas-lens="perm"] .bt-sheet {
+    opacity: 1;
+    transition:
+      opacity 0.18s ease,
+      visibility 0s linear 0s;
+  }
+  .bt-crest-back,
+  .bt-crest-front,
+  .bt-crest-foam,
+  .bt-flood-pigment {
+    transition: none;
+    animation: none;
+  }
+  .bt-flood-pigment {
+    opacity: 0.36;
+  }
 }
 
 .perm-inspector {

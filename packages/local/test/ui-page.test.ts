@@ -22532,6 +22532,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(mixedMat.outgoing.get("sam-desk")?.boundary, "cross_user");
       assert.equal(mixedMat.outgoing.get("sam-desk")?.effect, "allow");
       assert.equal(mixedMat.outgoing.get("sam-desk")?.maxDeliver, "passive");
+
+      // 3. Index HTML includes the CSP-safe inline SVG ocean-tide blueprint layer
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="blueprint-tide"'));
+      assert.ok(html.includes('id="bt-edge-rough"'));
     });
   });
 });
