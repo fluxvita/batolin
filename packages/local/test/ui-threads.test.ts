@@ -1533,24 +1533,29 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
   });
 
-  it("normalizes 0036 transcript entries including #388 unknown markers and role-aware length caps", () => {
+  it("normalizes 0036 transcript entries including #388 unknown markers, truncated flag, and role-aware length caps", () => {
     const longTool = "x".repeat(2500);
-    const longReply = "y".repeat(3200);
+    const longReply = "y".repeat(16_384);
     const entries = normalizeTranscript([
       { at: "2026-12-19T10:00:00Z", kind: "batolin", text: "batch 1" },
       { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longTool },
       { at: "2026-12-19T10:00:06Z", kind: "assistant", text: longReply },
+      { at: "2026-12-19T10:00:06Z", kind: "assistant", text: "cut batch", truncated: true },
       { at: "2026-12-19T10:00:07Z", kind: "internal_noise", text: "skipped" },
     ]);
-    assert.equal(entries.length, 4);
+    assert.equal(entries.length, 5);
     assert.equal(entries[0]?.kind, "batolin");
+    assert.equal(entries[0]?.truncated, undefined);
     assert.equal(entries[1]?.tool, "shell_exec");
     assert.equal(entries[1]?.text.length, 2048);
     assert.ok(entries[1]?.text.endsWith("…"));
+    assert.equal(entries[1]?.truncated, true);
     assert.equal(entries[2]?.kind, "assistant");
-    assert.equal(entries[2]?.text.length, 3200);
+    assert.equal(entries[2]?.text.length, 16_384);
+    assert.equal(entries[2]?.truncated, undefined);
     assert.equal("phase" in (entries[2] ?? {}), false, "protocol entries do not carry phase");
-    assert.equal(entries[3]?.kind, "unknown");
+    assert.equal(entries[3]?.truncated, true);
+    assert.equal(entries[4]?.kind, "unknown");
   });
 
   it("formats same-day transcript timestamps as HH:MM:SS and cross-day timestamps with YYYY-MM-DD", () => {
