@@ -106,6 +106,8 @@ export interface Ask {
   before?: string;
   /** While waiting: the hub could not be reached at the last try, or another is at its address. */
   away?: true;
+  /** Of `away`: another certificate is at its address, by the last try. */
+  otherHub?: true;
   /** Of `refused`: why, when the hub said it in one of its fixed words, or this computer knows. */
   reason?: AskEnd;
   /** Of `differs`: what is not as agreed, and how it is now. */
@@ -237,8 +239,13 @@ export class AdmissionWait {
     }
     const { version: _v, invite, deviceName: _n, device: _d, code: _c, ...rest } = k;
     const { networkId: _i, pin: _p, interval: _s, ...ask } = rest;
-    const away = this.pending(k) && this.away ? { away: true as const } : {};
-    return { ...ask, ...away, invitation: readInvite(invite) };
+    const away = this.pending(k) && this.away;
+    return {
+      ...ask,
+      ...(away ? { away: true } : {}),
+      ...(away && this.otherHub ? { otherHub: true } : {}),
+      invitation: readInvite(invite),
+    };
   }
 
   /**
@@ -371,9 +378,11 @@ export class AdmissionWait {
     return deviceKey(dir);
   }
 
-  private reached(yes: boolean): void {
-    const changed = this.away === yes;
+  /** `other`: not reached, for another certificate is at the address. */
+  private reached(yes: boolean, other = false): void {
+    const changed = this.away === yes || this.otherHub !== other;
     this.away = !yes;
+    this.otherHub = other;
     if (changed) this.o.changed?.();
   }
 
@@ -428,11 +437,9 @@ export class AdmissionWait {
     if (reply.kind === "unreachable") {
       // Another certificate at the address is not the end: away from the office, the same address
       // may be somebody else's. The hub itself may be there again.
-      this.otherHub = reply.untrusted === true;
-      this.reached(false);
+      this.reached(false, reply.untrusted === true);
       return again(k.interval * 1000);
     }
-    this.otherHub = false;
     this.reached(true);
     if (reply.kind === "error") {
       if (reply.error === "slow_down") {

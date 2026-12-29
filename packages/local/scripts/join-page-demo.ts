@@ -54,6 +54,7 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
   waiting: () => ({ view: ask() }),
   "waiting-join-only": () => ({ view: ask({ seat: false }) }),
   "waiting-hub-away": () => ({ view: ask({ away: true }) }),
+  "waiting-other-hub": () => ({ view: ask({ away: true, otherHub: true }) }),
   "waiting-code-changed": () => ({ view: ask({ before: "K7M2Q-4XRTB" }) }),
   "changed-by-owner": () => ({
     view: ask({
