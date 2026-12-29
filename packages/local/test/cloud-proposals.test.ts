@@ -16,6 +16,7 @@ import {
 } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
 import type { CachedLine } from "../src/local/store/cloud-lines.ts";
+import { soleHub } from "./by-line.ts";
 import { assertNotRoot, LAN_PIN, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
@@ -83,8 +84,7 @@ function rig(
   };
   const handlers = new Map<string, RequestHandler>(
     proposalHandlers({
-      home,
-      channel,
+      ...soleHub(home, channel),
       now: () => NOW,
       ...(lines === undefined ? {} : { lines }),
       ...(connected === undefined ? {} : { connected }),
@@ -324,7 +324,7 @@ describe("without a cloud link", () => {
     const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
     const key = deviceKey(home);
     writeCloudFile(home, { origin: ORIGIN, device_id: key.thumbprint, device_name: "box" });
-    const handlers = new Map(proposalHandlers({ home, channel: null }));
+    const handlers = new Map(proposalHandlers(soleHub(home, null)));
     for (const [op, frame] of [
       ["cloud.propose", { kind: "device.revoke", params: {} }],
       ["cloud.proposal", { proposal_id: ID }],
@@ -378,7 +378,7 @@ describe("collaborator.list", () => {
               collaborators: [],
               ...o,
             } as CachedLine),
-      selfUser: () => self,
+      selfUserOn: () => self,
     };
   }
 

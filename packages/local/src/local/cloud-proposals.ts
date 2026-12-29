@@ -160,16 +160,28 @@ interface Approved {
   confirmKey: string;
 }
 
-export interface ProposalOptions {
-  /** The checked data directory (cloud.json, the device key). */
-  home: string;
-  /** The control channel; null when this local process has no cloud link (not_found). */
+/** One registration, as far as proposals go: its hub's channel, and what is signed for it. */
+export interface ProposalHub {
+  /** Its place (registrations.ts), which what is kept of its proposals is kept under. */
+  hub: string;
+  /** Where its cloud.json and device key are. */
+  dir: string;
+  /** Null when this local process has no cloud link (not_found). */
   channel: ProposalChannel | null;
+}
+
+export interface ProposalOptions {
+  /** The registration asked where no line and no proposal says which (Hubs.unnamed). */
+  unnamed: () => ProposalHub;
+  /** The one `line` is on; throws not_joined when it is on none. */
+  at: (line: string) => ProposalHub;
+  /** The one `line` is on, or null; for those of a list, which need not be here. */
+  on: (line: string) => ProposalHub | null;
   now?: () => number;
   /** The cache of the lines on the cloud (collaborator.list); absent: no store. */
-  lines?: Pick<CloudLines, "get" | "selfUser">;
-  /** Whether the control channel is connected (collaborator.list's `stale`). */
-  connected?: () => boolean;
+  lines?: Pick<CloudLines, "get" | "selfUserOn">;
+  /** Whether the hub `line` is on is connected (collaborator.list's `stale`). */
+  connected?: (line: string) => boolean;
   /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
   approved?: (proposal: string, a: Approved) => void;
   /** `proposal` was confirmed or rejected through here just now; its state by the hub's answer. */
@@ -178,15 +190,15 @@ export interface ProposalOptions {
   removing?: (proposal: string, line: string) => void;
   /** When this computer's words for a line of its own were last changed; null: none (0058). */
   describedAt?: (line: string) => string | null;
-  /** A line shared, its words shown before it (0058). */
-  shared?: (proposal: string, line: string) => void;
+  /** A line shared with `hub`, its words shown before it (0058). */
+  shared?: (proposal: string, line: string, hub: string) => void;
   /**
    * A person asks on this computer to take part in lines (5.0), said before it is submitted;
    * then its proposal, or null: it was not submitted. And one that came to nothing.
    */
   asking?: {
-    lines(lines: readonly string[]): void;
-    submitted(lines: readonly string[], proposal: string | null): void;
+    lines(lines: readonly string[], hub: string): void;
+    submitted(lines: readonly string[], proposal: string | null, hub: string): void;
     ended(proposal: string): void;
   };
   /** Whether a line of this name is here, whoever's (4.15): one accepted would take its place. */
@@ -305,8 +317,8 @@ export async function submitProposal(
 }
 
 /**
- * What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). `dir`: where
- * the files of the registration it was submitted by are.
+ * What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). `dir`: the
+ * files of the registration it was submitted by.
  */
 export async function proposalState(
   dir: string,
@@ -350,6 +362,31 @@ function linesAsked(kind: string, p: Record<string, unknown>, device: string): s
   return names(p["lines"]).filter((l) => !had.includes(l));
 }
 
+/** The kinds about a line taken part in here: its hub's, whatever others there are. */
+const OF_A_LINE: readonly string[] = [
+  "invite.create",
+  "invite.revoke",
+  "invite.open",
+  "collaborator.remove",
+  "line.remove",
+];
+
+/**
+ * The registration a proposal of `kind` is submitted to. device.lines: that of the lines it was made
+ * against, as far as this computer takes part in them; of two hubs' it is no one's.
+ */
+function hubOf(o: ProposalOptions, kind: string, p: Record<string, unknown>): ProposalHub {
+  if (OF_A_LINE.includes(kind) && isName(p["line"])) return o.at(p["line"]);
+  if (kind !== "device.lines" || !Array.isArray(p["base"])) return o.unnamed();
+  const its = p["base"].flatMap((l) => (isName(l) ? (o.on(l) ?? []) : []));
+  const [one] = its;
+  if (one === undefined) return o.unnamed();
+  if (its.some((h) => h.hub !== one.hub)) {
+    throw new ProtocolError("bad_request", "base has lines of more than one hub");
+  }
+  return one;
+}
+
 /** The line this device joins with an invite.accept shown to it; null for any other proposal. */
 function joinedBy(shown: unknown, device: string): string | null {
   const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
@@ -367,9 +404,15 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
   const approving = new Map<string, Approved & { at: number }>();
   // proposal_id → the line this device joins with it, as last shown here; null: none.
   const joining = new Map<string, { line: string | null; at: number }>();
+  // proposal_id → the registration it was submitted to from here: no other hub knows it.
+  const submittedTo = new Map<string, ProposalHub & { at: number }>();
+  /** Not submitted here since this started: as one that nothing says the hub of. */
+  const hubOfProposal = (id: unknown): ProposalHub =>
+    (typeof id === "string" ? submittedTo.get(id) : undefined) ?? o.unnamed();
   const forget = (t: number) => {
     for (const [id, j] of joining) if (t - j.at > SHOWN_KEPT_MS) joining.delete(id);
     while (joining.size > CHALLENGES_KEPT) joining.delete(joining.keys().next().value as string);
+    for (const [id, s] of submittedTo) if (t - s.at > SHOWN_KEPT_MS) submittedTo.delete(id);
     for (const [id, c] of challenges) {
       if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
     }
@@ -399,14 +442,19 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           throw new ProtocolError("bad_request", "params must be an object");
         }
         const params = given as Record<string, unknown>;
-        const { file } = joined(o.home);
+        const { line } = params;
+        const its =
+          op === "line.contents" && isName(line)
+            ? o.at(line)
+            : hubOfProposal(params["proposal_id"]);
+        const { file } = joinedIn(its.dir);
         if ((file.mode ?? "cloud") !== "lan") {
           throw new ProtocolError(
             "not_allowed",
             `${op} is a LAN hub's: this device is joined to a public cloud`,
           );
         }
-        const channel = linked(o.channel);
+        const channel = linked(its.channel);
         const t = now();
         forget(t);
         const id = params["proposal_id"];
@@ -496,8 +544,9 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
-        const { file, key } = joined(o.home);
         const p = params as Record<string, unknown>;
+        const its = hubOf(o, kind, p);
+        const { file, key } = joinedIn(its.dir);
         if (kind === "invite.accept" && p["join"] === true) {
           const line = String(p["line"]);
           if (o.lineHere?.(line) === true) {
@@ -525,24 +574,27 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
-        const channel = linked(o.channel);
+        const channel = linked(its.channel);
         const lines = linesAsked(kind, p, file.device_id);
-        if (lines.length > 0) o.asking?.lines(lines);
+        if (lines.length > 0) o.asking?.lines(lines, its.hub);
         let made: Awaited<ReturnType<typeof submitProposal>>;
         try {
           made = await submitProposal(channel, file, key, kind, p, now());
         } catch (err) {
           // It may be with the hub all the same, and be confirmed: asked for still.
           const sent = err instanceof ProtocolError && err.extra["sent"] === true;
-          if (lines.length > 0 && !sent) o.asking?.submitted(lines, null);
+          if (lines.length > 0 && !sent) o.asking?.submitted(lines, null, its.hub);
           throw err;
         }
-        if (lines.length > 0) o.asking?.submitted(lines, made.proposal_id);
+        const t = now();
+        forget(t);
+        submittedTo.set(made.proposal_id, { ...its, at: t });
+        if (lines.length > 0) o.asking?.submitted(lines, made.proposal_id, its.hub);
         const line = p["line"];
         if (kind === "line.remove" && typeof line === "string") {
           o.removing?.(made.proposal_id, line);
         }
-        if (shown !== undefined) o.shared?.(made.proposal_id, named as string);
+        if (shown !== undefined) o.shared?.(made.proposal_id, named as string, its.hub);
         return made;
       },
     ],
@@ -556,28 +608,27 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         }
         // Not given: the current line (an operator's connection is on it unless --line).
         const line = given ?? ("line" in caller ? caller.line : "default");
-        joined(o.home);
+        const its = o.on(line) ?? o.unnamed();
+        joinedIn(its.dir);
+        const up = its.channel?.upstream?.() ?? upstreamIn(its.dir);
         const cached = o.lines?.get(line) ?? null;
         if (cached === null) {
           throw new ProtocolError(
             "not_found",
-            `${line} is not a line on ${upstreamIn(o.home)} taken part in: it has no collaborators`,
+            `${line} is not a line on ${up} taken part in: it has no collaborators`,
           );
         }
         if (cached.pulledAt === null) {
-          throw new ProtocolError(
-            "offline",
-            `${line} has not been pulled from ${upstreamIn(o.home)} yet`,
-          );
+          throw new ProtocolError("offline", `${line} has not been pulled from ${up} yet`);
         }
         return {
           line,
           // A cloud before collaborators says neither: the line is this device's user's.
           view: cached.view ?? "owner",
           owner: cached.owner,
-          self: o.lines?.selfUser() ?? null,
+          self: o.lines?.selfUserOn(line) ?? null,
           collaborators: cached.collaborators,
-          stale: o.connected?.() !== true,
+          stale: o.connected?.(line) !== true,
         };
       },
     ],
@@ -589,7 +640,8 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         if (typeof id !== "string" || !PROPOSAL_ID.test(id)) {
           throw new ProtocolError("bad_request", "proposal_id must be a proposal's id");
         }
-        const is = await proposalState(o.home, o.channel, id);
+        const its = hubOfProposal(id);
+        const is = await proposalState(its.dir, its.channel, id);
         if (is.state !== "pending" && is.state !== "confirmed") o.asking?.ended(id);
         return is;
       },
@@ -599,8 +651,9 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
       "cloud.devices",
       async ({ caller }: RequestContext) => {
         operatorOnly(caller, "cloud.devices");
-        joined(o.home);
-        const r = await ask(linked(o.channel), "device.list", {});
+        const its = o.unnamed();
+        joinedIn(its.dir);
+        const r = await ask(linked(its.channel), "device.list", {});
         if (!Array.isArray(r)) {
           throw new ProtocolError("internal", "the cloud's reply to device.list is not a list");
         }

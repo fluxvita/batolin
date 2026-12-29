@@ -79,7 +79,12 @@ import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { ClearValues } from "./clear-values.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
+import {
+  operatorOnly,
+  type ProposalHub,
+  proposalHandlers,
+  proposalState,
+} from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -107,6 +112,7 @@ import {
   Hubs,
   type LeavingPort,
   type NamesPort,
+  type OneHub,
   type RemotePort,
   type ReporterPort,
   type SubsPort,
@@ -341,6 +347,21 @@ export class LocalProcess {
     this.envReader = extra.envReader ?? platformEnvReader();
     if (store !== null) store.cloudLines.lineHere = (line, hub) => this.ownLine(line, hub);
     const cloud = this.cloud;
+    /** A registration for a proposal; null: a process given a connection alone (tests), or none. */
+    const proposalHub = (h: OneHub | null): ProposalHub => {
+      const link = h?.cloud ?? cloud;
+      return {
+        ...{ hub: h?.hub ?? "", dir: h?.dir ?? this.paths.home },
+        channel:
+          link === null
+            ? null
+            : {
+                request: (op, params) => link.request(op, params),
+                connectionId: () => link.connectionId(),
+                upstream: () => link.upstream(),
+              },
+      };
+    };
     const { hubs } = extra;
     const upstreamOn = (line: string) =>
       hubs?.upstreamOn(line) ?? this.cloud?.upstream() ?? upstreamIn(this.paths.home);
@@ -1654,8 +1675,12 @@ export class LocalProcess {
                     : hubs.listing(line) !== null,
                 take: (line) => extra.cloudSync?.agree?.(line) === true,
                 told: (lines) => {
-                  const link = store.cloudLines.link();
-                  if (link !== null) store.cloudLines.asked.told(link, lines);
+                  // Each forgets what was given by it: a line is of one of them.
+                  const links = [store.cloudLines.link()];
+                  hubs?.each((h) => void links.push(store.cloudLines.of(h.hub).link()));
+                  for (const link of new Set(links)) {
+                    if (link !== null) store.cloudLines.asked.told(link, lines);
+                  }
                 },
                 log: (l) => this.log.write(l),
               })),
@@ -1666,19 +1691,19 @@ export class LocalProcess {
                   approved: (p, a) => store.cloudNotices.recordApproval(p, a),
                   removing: (p, line) => store.lineRemovals.proposed(p, line),
                   describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
-                  shared: (p, line) => store.lineDescriptions.shared(p, line),
+                  shared: (p, line, hub) => store.lineDescriptions.shared(p, line, hub),
                 }),
             lineHere: (line) => line === "default" || this.lineExists(line),
             ...(store === null
               ? {}
               : {
                   asking: {
-                    lines: (lines: readonly string[]) => {
-                      const link = store.cloudLines.link();
+                    lines: (lines: readonly string[], hub: string) => {
+                      const link = store.cloudLines.of(hub).link();
                       if (link !== null) store.cloudLines.asked.ask(link, lines);
                     },
-                    submitted: (lines: readonly string[], proposal: string | null) => {
-                      const link = store.cloudLines.link();
+                    submitted: (lines: readonly string[], proposal: string | null, hub: string) => {
+                      const link = store.cloudLines.of(hub).link();
                       if (link === null) return;
                       if (proposal === null) store.cloudLines.asked.unask(link, lines);
                       else store.cloudLines.asked.asked(link, lines, proposal);
@@ -1688,20 +1713,18 @@ export class LocalProcess {
                 }),
             invitesChanged: () => extra.waitingInvites?.refresh(),
             decided: (p, state) => extra.confirmable?.decided(p, state),
-            home: this.paths.home,
-            channel:
-              cloud === null
-                ? null
-                : {
-                    request: (op, params) => cloud.request(op, params),
-                    connectionId: () => cloud.connectionId(),
-                    upstream: () => cloud.upstream(),
-                  },
+            unnamed: () => proposalHub(hubs?.unnamed() ?? null),
+            at: (line) => proposalHub(hubs?.at(line) ?? null),
+            on: (line) => {
+              const h = hubs?.on(line) ?? null;
+              return h === null && hubs !== undefined ? null : proposalHub(h);
+            },
             ...(store === null ? {} : { lines: store.cloudLines }),
             ...(extra.leaving === undefined
               ? {}
               : { leaving: (line: string) => (extra.leaving as LeavingPort).has(line) }),
-            connected: () => cloud?.status().state === "connected",
+            connected: (line) =>
+              hubs === undefined ? cloud?.status().state === "connected" : hubs.connected(line),
           }),
           // hub.accept (5.11): the target's half of a LAN hub's hand-over, on this process's own
           // connection to the old hub; without a cloud link, not_found.

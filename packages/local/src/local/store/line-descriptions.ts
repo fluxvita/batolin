@@ -29,7 +29,7 @@ export const LINE_SHARES = `
   ) STRICT;
 `;
 
-/** Which registration's hub each was submitted to, by its place (HUBS in schema.ts): no other knows it. */
+/** Which registration's hub each was submitted to, by its place: no other knows of it. */
 export const LINE_SHARES_HUB = `
   ALTER TABLE line_shares ADD COLUMN hub TEXT NOT NULL DEFAULT '';
 `;

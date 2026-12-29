@@ -603,13 +603,14 @@ export class CloudLines {
 
   /** Forgets every line, and whose cache it was. */
   clear(): void {
+    const link = this.link();
     const mine = this.of(this.writes);
     const before = mine.joined();
     if (before.length > 0) this.beforeLeft(before);
     const dropped = mine.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.asked.left();
+      if (link !== null) this.asked.left(link);
       this.forget(this.writes);
       this.db.prepare("DELETE FROM cloud_owners WHERE hub = ?").run(this.writes);
       this.db.exec("COMMIT");

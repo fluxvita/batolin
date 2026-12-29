@@ -9,6 +9,7 @@ import { cloudLeaveHandlers } from "../src/local/cloud-leave.ts";
 import { proposalHandlers } from "../src/local/cloud-proposals.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { Store } from "../src/local/store/store.ts";
+import { soleHub } from "./by-line.ts";
 import { removeTree } from "./helpers.ts";
 
 // Leaving a line on the cloud without the hub (4.13 `device lines remove`, 5.10
@@ -408,8 +409,7 @@ describe("cloud.leave (4.14, 0035)", () => {
 // one keeping a line it is not adding is refused.
 it("cloud.propose: not back into a line being left", async (t) => {
   const handler = proposalHandlers({
-    home: home(t),
-    channel: null,
+    ...soleHub(home(t), null),
     leaving: (line) => line === "team",
   }).find(([op]) => op === "cloud.propose")?.[1];
   assert.ok(handler);

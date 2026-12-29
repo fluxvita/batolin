@@ -23,14 +23,14 @@ interface Asked {
 
 interface Kept {
   asked: Asked[];
-  /** Taken part in at `link` as the registration there was made anew, until its next hello. */
-  before: { link: string; lines: string[] } | null;
+  /** Taken part in at each as the registration there was made anew, until its next hello. */
+  before: { link: string; lines: string[] }[];
   /** On a hub's list and not taken part in, said once. */
   refused: { link: string; line: string }[];
   /** Taken part in by the hub's word alone, and its person not told yet. */
   given: { link: string; line: string }[];
-  /** Whose list was had since this computer is registered there: what it began with is not news. */
-  known: string | null;
+  /** Whose lists were had since this computer is registered there: what each began with is no news. */
+  known: string[];
 }
 
 const KEY = "lines_asked";
@@ -51,7 +51,7 @@ export class AskedLines {
     const k = this.read();
     return (
       k.asked.some((a) => a.link === link && a.line === line) ||
-      (k.before?.link === link && k.before.lines.includes(line))
+      k.before.some((b) => b.link === link && b.lines.includes(line))
     );
   }
 
@@ -126,7 +126,7 @@ export class AskedLines {
   /** `lines`, none of them here, are taken part in as `link` lists them, not asked for here. */
   given(link: string, lines: readonly string[]): void {
     this.change((k) => {
-      if (k.known !== link) return;
+      if (!k.known.includes(link)) return;
       k.given.push(...lines.map((line) => ({ link, line })));
     });
   }
@@ -153,47 +153,51 @@ export class AskedLines {
     if (link === null || lines.length === 0) return;
     this.change((k) => {
       k.asked = k.asked.filter((a) => a.link !== link || !lines.includes(a.line));
-      if (k.before?.link === link)
-        k.before.lines = k.before.lines.filter((l) => !lines.includes(l));
+      for (const b of k.before) {
+        if (b.link === link) b.lines = b.lines.filter((l) => !lines.includes(l));
+      }
     });
   }
 
   /**
    * This computer is registered at `link` from now on, where it took part in `lines` until then:
-   * they are taken again. Another hub's before that: nothing is, there or back at the first.
+   * they are taken again. Another hub's (`was`) before that: nothing is, there or back at the first.
+   * What there is of other registrations stays.
    */
   registered(link: string, was: string | null, lines: readonly string[]): void {
     this.change((k) => {
-      const had = k.before?.link === link ? k.before.lines : [];
+      const had = k.before.find((b) => b.link === link)?.lines ?? [];
       const its = was === link ? [...new Set([...had, ...lines])].sort() : had;
-      k.before = its.length > 0 ? { link, lines: its } : null;
-      k.known = null;
+      k.before = k.before.filter((b) => b.link !== link && b.link !== was);
+      if (its.length > 0) k.before.push({ link, lines: its });
+      k.known = k.known.filter((l) => l !== link && l !== was);
     });
   }
 
   /** Its person keeps `line`, which was to be cleared here (line.keep): this computer's own. */
   kept(line: string): void {
     this.change((k) => {
-      if (k.before !== null) k.before.lines = k.before.lines.filter((l) => l !== line);
+      for (const b of k.before) b.lines = b.lines.filter((l) => l !== line);
     });
   }
 
-  /** Its person left the hub: the lines are this computer's own from now on. */
-  left(): void {
+  /** Its person left the hub `link`: the lines are this computer's own from now on. */
+  left(link: string): void {
     this.change((k) => {
-      k.before = null;
-      k.known = null;
-      k.asked = [];
-      k.refused = [];
-      k.given = [];
+      const others = <T extends { link: string }>(all: T[]) => all.filter((x) => x.link !== link);
+      k.before = others(k.before);
+      k.known = k.known.filter((l) => l !== link);
+      k.asked = others(k.asked);
+      k.refused = others(k.refused);
+      k.given = others(k.given);
     });
   }
 
   /** A hello of `link` was taken in: what it did not list of those before is void too. */
   greeted(link: string): void {
     this.change((k) => {
-      if (k.before?.link === link) k.before = null;
-      k.known = link;
+      k.before = k.before.filter((b) => b.link !== link);
+      if (!k.known.includes(link)) k.known.push(link);
       const old = this.now() - UNKNOWN_KEPT_MS;
       k.asked = k.asked.filter(
         (a) => a.link !== link || (a.proposal === null ? a.at > old : a.confirmed !== true),
@@ -206,9 +210,11 @@ export class AskedLines {
       | { value: string }
       | undefined;
     const v = r === undefined ? null : parseJson(r.value);
-    if (v === null || !v.ok)
-      return { asked: [], before: null, refused: [], given: [], known: null };
-    return v.value as unknown as Kept;
+    if (v === null || !v.ok) return { asked: [], before: [], refused: [], given: [], known: [] };
+    const kept = v.value as unknown as Kept;
+    // One of each at most, or null, as batolin 0.5.1 to 0.6 wrote them.
+    const each = <T>(x: T[] | T | null): T[] => (x === null ? [] : Array.isArray(x) ? x : [x]);
+    return { ...kept, before: each(kept.before), known: each(kept.known) };
   }
 
   /** Written only when it changed: this is asked at every connection. */

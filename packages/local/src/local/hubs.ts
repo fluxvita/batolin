@@ -1,7 +1,7 @@
 // The registrations' connections, each with its parts (hub-parts.ts), and which one a line is asked
 // of (decision 0043). What works with a line's names goes on asking one object, of the shape it
 // always had; that object asks the hub the line is on. With one registration, as there is still, it
-// is that one's own part, nothing in between. By and by for every part (#529): the names so far.
+// is that one's own part, nothing in between (#529).
 //
 // Something put into every part (a callback) goes through `each`: the objects given out have no
 // such fields, for one set on them would reach nobody.
@@ -180,6 +180,14 @@ export class Hubs<H extends OneHub = OneHub> {
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     return this.at(line).cloud.request(op, params);
+  }
+
+  /**
+   * The one asked where nothing says which: a person who joins, an account, a new line. With several
+   * it is to be named (4.13 `--hub`); until it can be, the first.
+   */
+  unnamed(): H {
+    return this.first;
   }
 
   /** The one to send a request about `line` to: its connection, and what is signed for it. */

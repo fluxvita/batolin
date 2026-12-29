@@ -3,6 +3,7 @@
 // same.
 
 import type { CloudNames } from "../src/cloud/names.ts";
+import type { ProposalChannel, ProposalHub } from "../src/local/cloud-proposals.ts";
 import { Hubs, type NamesPort, type OneHub } from "../src/local/hubs.ts";
 import type { CloudLines } from "../src/local/store/cloud-lines.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -46,6 +47,12 @@ export function partsByLine<P extends { hubs: Hubs }>(
   if (!through.on) return parts;
   const hubs = oneHub(parts as unknown as Partial<OneHub>, store.cloudLines);
   return { ...parts, ...portsOf(hubs) };
+}
+
+/** What proposalHandlers asks, with one registration whose files are in `dir`: that one, always. */
+export function soleHub(dir: string, channel: ProposalChannel | null) {
+  const its = (): ProposalHub => ({ hub: "", dir, channel });
+  return { unnamed: its, at: its, on: its };
 }
 
 export function byLine(
