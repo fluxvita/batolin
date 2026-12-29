@@ -727,14 +727,19 @@ Run in a session, `doctor` does not check the hub's computer; run it in your own
 nc -vz 192.168.1.20 7443
 ```
 
-Does that succeed while batolin does not get through? Then start batolin from there once:
+If that succeeds and batolin does not get through:
 
-```sh
-btl local stop
-btl start
-```
+1. In System Settings, under Privacy & Security, Local Network, turn on every app you run sessions in: your terminal app (Ghostty, for example), an editor, the desktop app. While batolin is not running, any `batolin` command starts it, one that a session runs too, and it then goes by the app that session is in.
+2. Start batolin again, in one of those apps. What runs already keeps what it began with, so the switch alone changes nothing:
 
-That may not last: should batolin be started again by a command or a hook in some other app, it goes by that one. To make it last, turn on every app you run sessions in (your terminal app, an editor, the desktop app) in System Settings, under Privacy & Security, Local Network, and then run the same two commands in one of them. An app is in that list only once it has tried to reach the local network. What runs already keeps what it began with, so both commands are needed. The hub's computer needs none of this to be reached by others. Whether batolin keeps Terminal's leave after Terminal is closed has not been tried. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
+   ```sh
+   btl local stop
+   btl start
+   ```
+
+An app is in that list only once it has tried to reach the local network. If yours is not there, run the same two commands in the system's own Terminal. That holds until batolin is started from elsewhere, after the computer was restarted at the latest. Whether it holds once Terminal is closed has not been tried.
+
+The hub's computer needs none of this to be reached by others. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
 
 ### 8.13 Back the hub up, and bring it back
 
