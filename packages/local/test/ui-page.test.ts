@@ -23141,4 +23141,186 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.match(html, /<div id="territory-viewport" class="territory-viewport"[^>]*\bhidden>/);
     });
   });
+
+  describe("dismissible sent receipts above seat drawer composer", () => {
+    it("renders a dismiss button on each receipt row, hides dismissed receipts across syncs and reloads via sessionStorage, and keeps line history intact", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-rail",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-hint",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-send",
+      ]);
+      const store = new Map<string, string>();
+      const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+      Object.defineProperty(globalThis, "sessionStorage", {
+        configurable: true,
+        value: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+        },
+      });
+      try {
+        const msgId = "01JDISMISSTURNEND000000001";
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              state: "idle",
+              host: "antigravity",
+              instance: "inst-dev-1",
+              user: "alice",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            msgId,
+            {
+              id: msgId,
+              ts: "2026-12-29T07:50:00.000Z",
+              subject: "seat.dev",
+              from: { kind: "person", name: "alice" },
+              body: "Is the background task holding up messages?",
+            },
+          ],
+        ]);
+        const handedMessages = new Map([[msgId, { seat: "dev", ts: "2026-12-29T07:50:02.000Z" }]]);
+        const turnEndedMessages = new Map();
+        recordTurnEnded(turnEndedMessages, {
+          messageId: msgId,
+          line: "team",
+          seat: "dev",
+          instance: "inst-dev-1",
+          ts: "2026-12-29T07:51:00.000Z",
+        });
+        const makePage = () => ({
+          connected: true,
+          me: "alice",
+          localDevice: "macbook",
+          line: "team",
+          queueLine: null as string | null,
+          queueSeat: null as string | null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null as string | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          status: { objects },
+          messages,
+          threads: new Map(),
+          allLines: new Map(),
+          rules: null,
+          rulesText: "",
+          localRawStatus: { adapters: [{ host: "antigravity", transcript: true }] },
+          rejectedMessages: new Map(),
+          handedMessages,
+          turnEndedMessages,
+          cannotAnswerByLine: new Map(),
+        });
+        const makeCtrl = (page: ReturnType<typeof makePage>) =>
+          createSeatDrawerController({
+            page: page as never,
+            el: (id: string) => dom.el(id) as never,
+            ask: async () => ({ ok: true, result: [] }),
+            sendWs: () => true,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            closeMenus: () => {},
+            copyText: async () => true,
+            showReceipt: () => {},
+            recordHistory: () => {},
+            draw: () => {},
+          });
+
+        const page1 = makePage();
+        const ctrl1 = makeCtrl(page1);
+        ctrl1.openSeatDrawer("dev", { line: "team" });
+        const sentList = dom.el("drawer-sent-list");
+        assert.equal(sentList.hidden, false);
+        const dismissBtn = dom.findAll(
+          sentList,
+          (n) => n.getAttribute("data-dismiss-sent-id") === msgId,
+        )[0];
+        assert.ok(dismissBtn !== undefined, "expected .drawer-sent-dismiss button");
+
+        await dismissBtn.dispatch("click");
+        assert.equal(sentList.hidden, true);
+        assert.equal(
+          dom.findAll(sentList, (n) => n.className.includes("drawer-sent-row")).length,
+          0,
+        );
+        // Line history and turn_ended tracking remain intact for Threads
+        assert.equal(messages.has(msgId), true);
+        assert.notEqual(getTurnEndedForSeat(turnEndedMessages, msgId, "dev", "team"), null);
+        ctrl1.closeDrawer();
+
+        // Reloading (new controller reading sessionStorage) keeps the dismissed receipt hidden
+        const page2 = makePage();
+        const ctrl2 = makeCtrl(page2);
+        ctrl2.openSeatDrawer("dev", { line: "team" });
+        assert.equal(sentList.hidden, true);
+        ctrl2.closeDrawer();
+      } finally {
+        if (prevStorage !== undefined) {
+          Object.defineProperty(globalThis, "sessionStorage", prevStorage);
+        } else {
+          delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+        }
+        dom.restore();
+      }
+    });
+  });
 });

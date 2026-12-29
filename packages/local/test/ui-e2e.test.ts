@@ -5543,6 +5543,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
       );
 
+      // 5. Clicking the receipt row's dismiss button hides it from #drawer-sent-list while keeping the thread in Threads.
+      const dismissSel = `#drawer-sent-list button.drawer-sent-dismiss[data-dismiss-sent-id=${JSON.stringify(sentInfo.msgId)}]`;
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(dismissSel)}) !== null`);
+      await cdp.click(dismissSel);
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(dismissSel)}) === null`);
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-sent-list").hidden'),
+        true,
+        "#drawer-sent-list hides once its last receipt is dismissed",
+      );
+
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
