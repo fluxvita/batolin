@@ -92,6 +92,7 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { neverSet } from "../no-confirm-key.ts";
 import { putAwayOfLate } from "../notices.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
@@ -357,6 +358,13 @@ export function connectsNoMore(language: Language, c: CloudStatus): Finding | nu
     };
   }
   return null;
+}
+
+/** Let in with an invitation, and no passphrase set yet (5.11 "第一把确认密钥"): nothing is wrong. */
+export function noPassphraseYet(home: string, language: Language): Finding[] {
+  if (!neverSet(theRegistration(home).dir)) return [];
+  const message = doctorWords(language)("no_passphrase_yet");
+  return [{ level: "info", code: "no_passphrase_yet", host: "cloud", message }];
 }
 
 /** The cloud checks of 4.13 on local.status's cloud. */
@@ -1814,6 +1822,7 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
+    ...noPassphraseYet(home, language),
     ...putAway.map(({ time, text, advice }) => ({
       ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
       message:

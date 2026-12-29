@@ -361,6 +361,8 @@ the LAN hub: it runs version 0.3.0, this batolin is 0.4.0: batolin start restart
 the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended
 # hub_idle_sleep
 the hub could not ask the system not to sleep while idle: permission denied
+# no_passphrase_yet
+you have set no batolin passphrase on this computer yet. A second computer of yours, another line, and sharing a line of yours take one. In your own terminal: batolin device passphrase
 # hub_listen_lost
 the hub's LAN address 192.0.2.7 (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>
 # hub_address_lost
