@@ -378,7 +378,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const first = await told(box);
     assert.match(first, /ask them whether it is theirs, then: batolin invite open team --to alice/);
     assert.doesNotMatch(first, /another computer of yours/);
+    // Asleep meanwhile: what it kept of the line is from before.
+    await desk.ok(["local", "stop"]);
     await box.ok(["invite", "open", "team", "--to", "alice"], { answers: MINE });
+    await localsUp(all, [desk]);
     await all.wait("desk has the rules that open it", async () =>
       (await waits(desk)) === 0 &&
       (await desk.ok(["rules", "show", "--line", "team"])).stdout.includes("lan:alice")

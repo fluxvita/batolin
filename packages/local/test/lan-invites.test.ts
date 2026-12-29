@@ -569,8 +569,8 @@ describe("the notices of invitations", () => {
     const wait = { line: "ops", user: "lan:bob", role: "owner", until: UNTIL } as const;
     const open = line(both(["api", { prefix: "qa-" }]));
     const now = (waiting: Parameters<typeof openingNow>[1], l: ReturnType<typeof line> | null) => [
-      openingNow(invite, waiting, l, UNTIL - 1),
-      openingNow(invite, waiting, l, UNTIL),
+      openingNow(invite, waiting, l, true, UNTIL - 1),
+      openingNow(invite, waiting, l, true, UNTIL),
     ];
     assert.deepEqual(now([wait], line([])), ["waiting", "waiting"]);
     assert.deepEqual(now([wait], open), ["waiting", "waiting"], "opened before, and more of it");
@@ -598,7 +598,13 @@ describe("the notices of invitations", () => {
     assert.deepEqual(now([], { ...open, collaborators: [] }), ["gone", "gone"]);
     assert.deepEqual(now(null, open), [null, null]);
     assert.deepEqual(now([], null), [null, null]);
-    assert.equal(openingNow({ line: "ops", account: "lan:bob" }, [], open, 0), null);
+    assert.equal(openingNow({ line: "ops", account: "lan:bob" }, [], open, true, 0), null);
+    // Kept from before this connection, and the line not pulled on it yet: neither that they are
+    // off the line nor that it was not opened in time is known. What was open already was opened.
+    const kept = (l: ReturnType<typeof line>) => openingNow(invite, [], l, false, UNTIL);
+    assert.equal(kept({ ...line([]), collaborators: [] }), null);
+    assert.equal(kept(line([])), null);
+    assert.equal(kept(open), "opened");
   });
 
   it("taken only when they name a line and an account", () => {

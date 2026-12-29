@@ -862,6 +862,7 @@ export class LocalProcess {
         invite,
         extra.waitingInvites?.openingsNow() ?? null,
         store?.cloudLines.get(invite.line) ?? null,
+        extra.cloudSync?.isCurrent?.(invite.line) === true,
         Date.now(),
       );
     this.personNotices =
@@ -2593,6 +2594,8 @@ export interface CloudSyncPort {
   gone?(line: string): void;
   /** Its person has `line`, on the hub's list, take part (5.0); absent in some tests. */
   agree?(line: string): boolean;
+  /** Whether what is kept of `line` is as the hub has it now; absent in some tests. */
+  isCurrent?(line: string): boolean;
 }
 
 /** Something that happened, for whoever listens. */

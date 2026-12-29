@@ -200,6 +200,8 @@ export function openingNow(
     rulesText: string | null;
     collaborators: readonly { user: string; prefix: string }[];
   } | null,
+  /** Whether `cached` is as the hub has it now: from before, it has not what was opened since. */
+  current: boolean,
   now: number,
 ): OpeningNow {
   const { line, account, match = [], until } = invite;
@@ -208,10 +210,10 @@ export function openingNow(
     return "waiting";
   }
   const them = cached.collaborators.find((c) => c.user === account);
-  if (them === undefined) return "gone";
+  if (them === undefined) return current ? "gone" : null;
   if (openBothWays(cached.rulesText, match, them)) return "opened";
   // In time still: opened a moment ago, the rules not pulled yet, or taken back since.
-  return until !== undefined && until <= now ? "lapsed" : null;
+  return current && until !== undefined && until <= now ? "lapsed" : null;
 }
 
 /** Whether `open` of a line's rules (4.15) lets all of `match` and all names of `them` through. */
