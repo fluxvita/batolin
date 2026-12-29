@@ -3833,41 +3833,6 @@ button.skydive-pill:not(:disabled):active {
     inset 0 1px 0 rgba(255, 255, 255, 0.45),
     0 2px 6px rgba(229, 161, 25, 0.34);
 }
-.lens-btn.is-edit-sub {
-  color: var(--ink-2);
-}
-.lens-btn.is-edit-sub.is-active,
-.lens-btn.is-edit-sub:hover {
-  background: rgba(17, 19, 24, 0.08);
-  color: var(--ink);
-}
-.rules-widen-confirm {
-  position: fixed;
-  top: 96px;
-  right: 16px;
-  z-index: 70;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(440px, calc(100vw - 32px));
-  padding: 7px 10px;
-  border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.97);
-  box-shadow:
-    var(--el-3),
-    0 0 0 1px rgba(229, 161, 25, 0.34);
-  font-size: 12px;
-  color: var(--ink);
-}
-.rules-widen-confirm[hidden] {
-  display: none;
-}
-.rwc-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .t-perm-edge {
   pointer-events: stroke;
 }

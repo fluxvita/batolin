@@ -1,5 +1,5 @@
 ---
-"@fluxvita/batolin": minor
+"@fluxvita/batolin": patch
 ---
 
-Replace the two-button canvas lens switch and permission sidebar with a single wrench toggle that enters a soft blueprint edit mode directly on the board. Line owners can block or restore seat and group messaging straight from canvas edges or seat badges (one-way or mutual): narrowing blocks save immediately with one-click undo, while widening restores ask for inline confirmation via `rules.check` before writing. Collaborators see the same rules view read-only.
+Replace the board permission sidebar with a read-only light-blueprint communication rules view toggled from a single toolbar button, allowing you to click any seat, device group, or pool to inspect who it can reach and see how to update the line's rules file.

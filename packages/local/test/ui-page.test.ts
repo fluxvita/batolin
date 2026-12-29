@@ -22452,78 +22452,86 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
-  describe("blueprint edit mode and direct communication rule mutation", () => {
-    it("toggles same-owner publish.deny and cross-user open[] cleanly and validates against protocol rules", async () => {
-      const { validateRules } = await import("@fluxvita/batolin-protocol/rules.ts");
-      const { evaluatePermissions, mutateRulesCommunication } = await import(
-        "../src/ui/page/threads.js"
-      );
+  describe("read-only blueprint permission view evaluation", () => {
+    it("evaluates §4.15 seats[].publish deny/allow, array open[].match, mesh default allow, and treats unknown off-computer seats as cross-user (§4.13)", async () => {
+      const { evaluatePermissions, resolveSeatUser } = await import("../src/ui/page/threads.js");
 
-      // 1. Same-owner block writes seats[].publish.deny without synthesizing allow (preserves person.*)
-      const blocked = mutateRulesCommunication("", {
-        fromSeats: ["dev-ui"],
-        toSeats: ["pm"],
-        action: "block",
-      });
-      assert.equal(blocked.changed, true);
-      const v1 = validateRules(blocked.text, "demo", "rules.json");
-      assert.deepEqual(
-        v1.problems.filter((p) => p.severity === "error"),
-        [],
-      );
-      const states = new Map([
+      // 1. §4.15 seats[].publish.deny overrides default mesh allow for local seats
+      const localStates = new Map<string, Record<string, unknown>>([
         ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
         ["pm", { seat: "pm", instance: "2", state: "idle" }],
+        ["qa", { seat: "qa", instance: "3", state: "idle" }],
       ]);
-      const matBlocked = evaluatePermissions(JSON.parse(blocked.text), states, "me", "dev-ui");
-      assert.equal(matBlocked.outgoing.get("pm")?.effect, "deny");
-
-      // 2. Restore removes the deny and returns to default mesh allow
-      const restored = mutateRulesCommunication(blocked.text, {
-        fromSeats: ["dev-ui"],
-        toSeats: ["pm"],
-        action: "restore",
+      const denyRules = {
+        version: 4,
+        seats: [{ match: ["dev-ui"], publish: { deny: ["seat.pm"] } }],
+      };
+      const mat = evaluatePermissions(denyRules, localStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
       });
-      assert.equal(restored.changed, true);
-      const v2 = validateRules(restored.text, "demo", "rules.json");
-      assert.deepEqual(
-        v2.problems.filter((p) => p.severity === "error"),
-        [],
-      );
-      const matRestored = evaluatePermissions(JSON.parse(restored.text), states, "me", "dev-ui");
-      assert.equal(matRestored.outgoing.get("pm")?.effect, "allow");
+      assert.equal(mat.outgoing.get("pm")?.effect, "deny");
+      assert.equal(mat.outgoing.get("qa")?.effect, "allow");
 
-      // 3. Cross-user bidirectional open[] restore and block validate cleanly
-      const owners = new Map<string, string | null>([
-        ["dev-api", null],
-        ["jasper-desk", "lan:jasper"],
+      // 2. §4.13: a seat whose `user` is absent or null and is NOT on this computer is somebody else's
+      const mixedStates = new Map<string, Record<string, unknown>>([
+        ["dev-ui", { seat: "dev-ui", instance: "1", state: "idle" }],
+        [
+          "unknown-remote",
+          {
+            seat: "unknown-remote",
+            instance: "2",
+            state: "idle",
+            user: null,
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
+        [
+          "other-box-unknown",
+          { seat: "other-box-unknown", instance: "3", state: "idle", device_name: "other-mac" },
+        ],
+        [
+          "sam-desk",
+          {
+            seat: "sam-desk",
+            instance: "4",
+            state: "idle",
+            user: "lan:sam",
+            device_name: null,
+            remote_reason: null,
+          },
+        ],
       ]);
-      const opened = mutateRulesCommunication("", {
-        fromSeats: ["dev-api"],
-        toSeats: ["jasper-desk"],
-        action: "restore",
-        bidirectional: true,
-        seatOwners: owners,
-      });
-      assert.equal(opened.changed, true);
-      const v3 = validateRules(opened.text, "demo", "rules.json");
-      assert.deepEqual(
-        v3.problems.filter((p) => p.severity === "error"),
-        [],
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("unknown-remote"), "alice", "mac-studio"),
+        "alice",
       );
-      const closed = mutateRulesCommunication(opened.text, {
-        fromSeats: ["dev-api"],
-        toSeats: ["jasper-desk"],
-        action: "block",
-        bidirectional: true,
-        seatOwners: owners,
-      });
-      assert.equal(closed.changed, true);
-      const v4 = validateRules(closed.text, "demo", "rules.json");
-      assert.deepEqual(
-        v4.problems.filter((p) => p.severity === "error"),
-        [],
+      assert.notEqual(
+        resolveSeatUser(mixedStates.get("other-box-unknown"), "alice", "mac-studio"),
+        "alice",
       );
+      assert.equal(resolveSeatUser(mixedStates.get("dev-ui"), "alice", "mac-studio"), "alice");
+
+      const openRules = {
+        version: 4,
+        open: [
+          {
+            from: { match: ["dev-ui"] },
+            to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+            deliver: "passive",
+          },
+        ],
+      };
+      const mixedMat = evaluatePermissions(openRules, mixedStates, "alice", "dev-ui", {
+        localDevice: "mac-studio",
+      });
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("unknown-remote")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("other-box-unknown")?.effect, "isolated");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.boundary, "cross_user");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.effect, "allow");
+      assert.equal(mixedMat.outgoing.get("sam-desk")?.maxDeliver, "passive");
     });
   });
 });

@@ -120,7 +120,6 @@ const TOOLTIP_STATE = new WeakMap();
  *   lens: "flow" | "perm",
  *   permActor: string,
  *   permActorMembers?: readonly string[],
- *   permBidirectional?: boolean,
  *   permReadOnly?: boolean,
  *   permAnimateDraw?: boolean,
  *   permDryTarget?: string,
@@ -150,7 +149,7 @@ const TOOLTIP_STATE = new WeakMap();
  *   onImportSeats?: () => void,
  *   onSelectPermActor: (actor: string, dryTarget?: string) => void,
  *   onSelectPermGroup?: (groupKey: string, members: string[]) => void,
- *   onToggleRuleEdge?: (fromSeats: string[], toSeats: string[], action: "block" | "restore") => void,
+ *   onInspectRuleAction?: (fromSeats: string[], toSeat: string) => void,
  *   onInspectAirlock: (gate: { fromUser: string, toUser: string, maxDeliver: string, seats: string[] }) => void,
  *   onToggleNodeSelect: (key: string) => void,
  *   onPortConnect: (fromSeat: string, toSeat: string) => void,
@@ -276,7 +275,6 @@ export function renderTerritoryCanvas(ctx) {
       c.lens,
       c.permActor,
       (c.permActorMembers ?? []).join(","),
-      c.permBidirectional ? 1 : 0,
       c.permReadOnly ? 1 : 0,
       c.permAnimateDraw ? 1 : 0,
       c.permDryTarget ?? "",
@@ -510,7 +508,9 @@ export function renderTerritoryCanvas(ctx) {
     viewportEl.addEventListener("mouseleave", hideTip);
   }
   const permMatrix = isPerm
-    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor)
+    ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
+        localDevice: ctx.localDevice,
+      })
     : null;
 
   ctx.clearFocusBtn.hidden =
@@ -1510,7 +1510,7 @@ export function renderTerritoryCanvas(ctx) {
     }
     svg.append(rulesLayer);
 
-    // 5. Flow Layer (Flow mode) OR Direct Canvas Communication Edit Layer (Blueprint Edit Mode)
+    // 5. Flow Layer (Flow mode) OR Read-Only Blueprint Rules Layer (Rules View)
     const flowLayer = svgEl(doc, "g", { class: "t-layer-flow" });
     const pillLayer = svgEl(doc, "g", { class: "t-layer-pills" });
 
@@ -1520,11 +1520,8 @@ export function renderTerritoryCanvas(ctx) {
         : isPerm && ctx.permActor !== "__person__" && ctx.objects.has(ctx.permActor)
           ? [ctx.permActor]
           : [];
-    const canEditRules =
-      isPerm &&
-      !ctx.permReadOnly &&
-      editActorSeats.length > 0 &&
-      typeof ctx.onToggleRuleEdge === "function";
+    const showPeerRuleHints =
+      isPerm && editActorSeats.length > 0 && typeof ctx.onInspectRuleAction === "function";
 
     const editRelForTarget = (/** @type {string} */ toName) => {
       if (
@@ -1540,7 +1537,9 @@ export function renderTerritoryCanvas(ctx) {
       let anyIso = false;
       let ruleSource = "";
       for (const src of editActorSeats) {
-        const m = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, src);
+        const m = evaluatePermissions(ctx.rules, ctx.objects, ctx.me, src, {
+          localDevice: ctx.localDevice,
+        });
         const r = m.outgoing.get(toName);
         if (!r) continue;
         ruleSource = r.ruleSource;
@@ -1580,7 +1579,7 @@ export function renderTerritoryCanvas(ctx) {
               : (permMatrix?.outgoing.get(toName) ?? null);
           if (rel === null) continue;
           const isBlocked = rel.effect === "deny" || rel.effect === "isolated";
-          if (!canEditRules && rel.effect === "isolated") continue;
+          if (editActorSeats.length === 0 && rel.effect === "isolated") continue;
           const toBox = lay.anchors.get(toName);
           if (toBox === undefined || toBox === fromBox) continue;
           const tcx = toBox.x + toBox.w / 2;
@@ -1654,7 +1653,7 @@ export function renderTerritoryCanvas(ctx) {
               rx: 11,
             }),
           );
-          const icName = isBlocked ? "ban" : ctx.permBidirectional ? "arrows-lr" : "arrow-right";
+          const icName = isBlocked ? "ban" : "arrow-right";
           appendSvgIcon(doc, bg, icName, mx - 6, my - 6, 12, "t-perm-ic");
 
           const actorLbl =
@@ -1663,31 +1662,24 @@ export function renderTerritoryCanvas(ctx) {
               : ctx.permActor === "__person__"
                 ? "you"
                 : `@${ctx.permActor}`;
-          const dirSym = ctx.permBidirectional ? "⇄" : "→";
-          const permTipHead = `${actorLbl} ${dirSym} @${toName}`;
+          const permTipHead = `${actorLbl} → @${toName}`;
           const permTipSub = ctx.permReadOnly
-            ? "Read-only collaborator view · only the line owner can edit rules"
-            : isBlocked
-              ? "Blocked · click to restore"
-              : "Allowed · click to block";
+            ? `${rel.ruleSource} · only the line owner can change rules`
+            : `${rel.ruleSource} · click for how to change rules`;
           bg.addEventListener("mouseenter", (e) => showTip(e, permTipHead, permTipSub));
           bg.addEventListener("mousemove", (e) => showTip(e, permTipHead, permTipSub));
           bg.addEventListener("mouseleave", hideTip);
-          if (editActorSeats.length > 0 && typeof ctx.onToggleRuleEdge === "function") {
-            const onToggle = (/** @type {Event} */ ev) => {
+          if (editActorSeats.length > 0 && typeof ctx.onInspectRuleAction === "function") {
+            const onInspect = (/** @type {Event} */ ev) => {
               ev.stopPropagation();
               hideTip();
-              live().onToggleRuleEdge?.(
-                [...editActorSeats],
-                [toName],
-                isBlocked ? "restore" : "block",
-              );
+              live().onInspectRuleAction?.([...editActorSeats], toName);
             };
             bg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-            bg.addEventListener("click", onToggle);
+            bg.addEventListener("click", onInspect);
             edgeEl.style.cursor = "pointer";
             edgeEl.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-            edgeEl.addEventListener("click", onToggle);
+            edgeEl.addEventListener("click", onInspect);
           }
           pillLayer.append(bg);
           permEdgeRefs.push({
@@ -2824,8 +2816,8 @@ export function renderTerritoryCanvas(ctx) {
         },
       });
 
-      // Direct 1-click icon toggle on peer seat corner in Blueprint Edit Mode
-      if (canEditRules && !editActorSeats.includes(n.name)) {
+      // Read-only rule status badge on peer seat corner in Blueprint Rules View
+      if (showPeerRuleHints && !editActorSeats.includes(n.name)) {
         const peerRel = editRelForTarget(n.name);
         const peerBlocked =
           peerRel === null || peerRel.effect === "deny" || peerRel.effect === "isolated";
@@ -2833,34 +2825,29 @@ export function renderTerritoryCanvas(ctx) {
         const rby = n.y + 4;
         const rbg = svgEl(doc, "g", {
           class: `t-seat-rule-btn ${peerBlocked ? "is-blocked" : "is-allowed"}`,
-          "data-seat-rule-toggle": n.name,
+          "data-seat-rule-hint": n.name,
         });
         rbg.append(svgEl(doc, "circle", { cx: rbx, cy: rby, r: 9, class: "t-rule-btn-bg" }));
         appendSvgIcon(
           doc,
           rbg,
-          peerBlocked ? "restore" : "ban",
+          peerBlocked ? "ban" : "arrow-right",
           rbx - 5.5,
           rby - 5.5,
           11,
           "t-rule-btn-ic",
         );
-        const dirSym = ctx.permBidirectional ? "⇄" : "→";
         const rTipHead = peerBlocked
-          ? `Restore ${dirSym} @${n.name}`
-          : `Block ${dirSym} @${n.name}`;
-        const rTipSub = peerBlocked
-          ? "Click to confirm restoring communication"
-          : "Click to block immediately (auto-saved)";
+          ? `Blocked · → @${n.name}`
+          : `Allowed (${peerRel?.maxDeliver ?? "turn"}) · → @${n.name}`;
+        const rTipSub = ctx.permReadOnly
+          ? `${peerRel?.ruleSource ?? "No direct route"} · only the line owner can change rules`
+          : `${peerRel?.ruleSource ?? "No direct route"} · click for how to change rules`;
         rbg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         rbg.addEventListener("click", (ev) => {
           ev.stopPropagation();
           hideTip();
-          live().onToggleRuleEdge?.(
-            [...editActorSeats],
-            [n.name],
-            peerBlocked ? "restore" : "block",
-          );
+          live().onInspectRuleAction?.([...editActorSeats], n.name);
         });
         rbg.addEventListener("mouseenter", (ev) => {
           ev.stopPropagation();

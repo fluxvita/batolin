@@ -40,6 +40,7 @@ import {
   formatSeatHeading,
   hostCapabilities,
   isSeat,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -87,7 +88,7 @@ import {
   recordDecisionHistory,
   showLiveNudgeBar,
 } from "./notify.js";
-import { applyLogRecord, createOpsViewController, parseRulesCheckJudged } from "./ops-view.js";
+import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
   emitTargetRipple,
@@ -119,7 +120,6 @@ import {
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
   isSystemNoticeThread,
-  mutateRulesCommunication,
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
@@ -971,14 +971,6 @@ function startBrowserApp() {
     permDryTarget: "",
     /** @type {string[]} */
     permActorMembers: [],
-    rulesEditBidirectional: false,
-    /** @type {{ line: string, prevText: string, label: string }[]} */
-    rulesUndoStack: [],
-    /** @type {Map<string, "passive" | "turn" | "now">} */
-    rulesRemovedDeliver: new Map(),
-    /** @type {{ line: string, text: string, prevText: string, baseHash: string | null, widens: string[], widensSha: string, label: string, isUndo: boolean, undoIdx?: number, deliverKey?: string, removedDeliver?: "passive" | "turn" | "now" | null } | null} */
-    pendingCanvasWiden: null,
-    rulesMutating: false,
     /** @type {"passive" | "turn" | "now"} */
     permDryTier: "turn",
     /** @type {"allow" | "warn" | "deny" | null} */
@@ -3107,7 +3099,6 @@ function startBrowserApp() {
           lens: page.canvasLens,
           permActor: page.permActor,
           permActorMembers: page.permActorMembers,
-          permBidirectional: page.rulesEditBidirectional,
           permReadOnly: page.lineRoles.get(page.line ?? "") === "collaborator",
           permDryTarget: page.permDryTarget,
           permDryVerdict: page.permDryVerdict,
@@ -3161,8 +3152,8 @@ function startBrowserApp() {
             page.permDryVerdict = null;
             draw();
           },
-          onToggleRuleEdge: (fromSeats, toSeats, action) => {
-            void toggleCanvasRuleEdge(fromSeats, toSeats, action);
+          onInspectRuleAction: () => {
+            showRuleChangeGuidance();
           },
           onInspectAirlock: (gate) => {
             showReceipt(
@@ -3336,278 +3327,47 @@ function startBrowserApp() {
     draw();
   }
 
-  function renderWidenConfirmBubble() {
-    const host = document.getElementById("rules-widen-confirm");
-    if (host === null) return;
-    const p = page.pendingCanvasWiden;
-    if (p === null || page.canvasLens !== "perm" || p.line !== page.line) {
-      host.hidden = true;
-      host.replaceChildren();
-      return;
-    }
-    host.hidden = false;
-    const msg = textElement(
-      document,
-      "span",
-      p.widens.length === 1
-        ? `Allow widening: ${p.widens[0]}`
-        : `Allow ${p.widens.length} rule widenings (${p.label})`,
-      { className: "rwc-text" },
-    );
-    const okBtn = document.createElement("button");
-    okBtn.type = "button";
-    okBtn.id = "rules-widen-ok";
-    okBtn.className = "btn-gold sm";
-    okBtn.textContent = "Confirm";
-    okBtn.addEventListener("click", () => void confirmPendingCanvasWiden());
-    const cancelBtn = document.createElement("button");
-    cancelBtn.type = "button";
-    cancelBtn.id = "rules-widen-cancel";
-    cancelBtn.className = "btn-subtle sm";
-    cancelBtn.textContent = "Cancel";
-    cancelBtn.addEventListener("click", () => {
-      page.pendingCanvasWiden = null;
-      renderWidenConfirmBubble();
-    });
-    host.replaceChildren(msg, okBtn, cancelBtn);
-  }
-
   function syncRulesEditChrome() {
-    const isEdit = page.canvasLens === "perm";
-    const isReadOnly = page.lineRoles.get(page.line ?? "") === "collaborator";
-    document.documentElement.dataset["canvasLens"] = isEdit ? "perm" : "flow";
+    const isPerm = page.canvasLens === "perm";
+    const isCollaborator = page.lineRoles.get(page.line ?? "") === "collaborator";
+    document.documentElement.dataset["canvasLens"] = isPerm ? "perm" : "flow";
     const editBtn = document.getElementById("lens-perm-btn");
     if (editBtn !== null) {
-      editBtn.classList.toggle("is-on", isEdit);
-      editBtn.setAttribute("aria-pressed", String(isEdit));
-      editBtn.title = isReadOnly
-        ? "View communication rules (read-only · owner manages rules)"
-        : isEdit
-          ? "Exit rule edit mode (P / Esc)"
-          : "Edit communication rules (P)";
-    }
-    const dirBtn = document.getElementById("rules-dir-btn");
-    if (dirBtn !== null) {
-      dirBtn.hidden = !isEdit || isReadOnly;
-      dirBtn.classList.toggle("is-active", page.rulesEditBidirectional);
-      dirBtn.title = page.rulesEditBidirectional
-        ? "Mutual (⇄) — click to switch to one-way (→)"
-        : "One-way (→) — click to switch to mutual (⇄)";
-      const icHost = dirBtn.querySelector(".btn-ic");
-      if (icHost !== null) {
-        icHost.replaceChildren(
-          iconEl(document, page.rulesEditBidirectional ? "arrows-lr" : "arrow-right", { size: 13 }),
-        );
-      }
-    }
-    const undoBtn = document.getElementById("rules-undo-btn");
-    if (undoBtn !== null) {
-      const hasUndo = page.line !== null && page.rulesUndoStack.some((u) => u.line === page.line);
-      undoBtn.hidden = !isEdit || isReadOnly || !hasUndo;
-    }
-    renderWidenConfirmBubble();
-  }
-
-  /** @param {string} line */
-  async function reloadLineRules(line) {
-    const rulesRes = await ask("rules.show", { line }, line);
-    if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
-      const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
-      const snap = ensureLineSnap(line);
-      snap.rules = rObj.rules ?? null;
-      if (page.line === line) page.rules = snap.rules;
-      page.lineRoles.set(line, classifyLineRole(rulesRes.result));
+      editBtn.classList.toggle("is-on", isPerm);
+      editBtn.setAttribute("aria-pressed", String(isPerm));
+      editBtn.title = isPerm
+        ? "Exit communication rules view (P / Esc)"
+        : isCollaborator
+          ? "View communication rules (P · read-only)"
+          : "View communication rules (P)";
     }
   }
 
   /**
-   * Writes a checked canvas rule edit. Tightening writes auto-save immediately;
-   * widening writes require explicit operator review of `rules.check`'s `widens` (#439/#441).
-   * @param {{ line: string, text: string, prevText: string, baseHash: string | null, label: string, isUndo: boolean, undoIdx?: number, deliverKey?: string, removedDeliver?: "passive" | "turn" | "now" | null }} op
+   * Read-only guidance shown when a user clicks a rule edge or seat badge in the blueprint view.
+   * Direct on-canvas rule editing waits for `rules.edit` (#1150).
    */
-  async function submitCheckedCanvasRule(op) {
-    const chk = await ask(
-      "rules.check",
-      { line: op.line, text: op.text, base_hash: op.baseHash },
-      op.line,
-    );
-    if (!chk.ok) {
-      showReceipt(chk.error.message ?? `Rule check failed (${chk.error.code})`, true);
-      return;
-    }
-    const judged = parseRulesCheckJudged(chk.result);
-    if (judged === null || !judged.ok) {
-      const firstErr = judged?.problems.find((p) => p.severity === "error")?.message;
-      showReceipt(firstErr ?? "Rule check failed", true);
-      return;
-    }
-    const widens = judged.widens ?? [];
-    if (widens.length > 0) {
-      if (judged.widens_sha256 === null) {
-        showReceipt("Widening check unavailable on this server", true);
-        return;
-      }
-      page.pendingCanvasWiden = {
-        ...op,
-        widens,
-        widensSha: judged.widens_sha256,
-      };
-      renderWidenConfirmBubble();
-      return;
-    }
-    const wr = await ask(
-      "rules.write",
-      { line: op.line, text: op.text, base_hash: op.baseHash },
-      op.line,
-    );
-    if (!wr.ok) {
-      showReceipt(wr.error.message ?? `Could not save rules (${wr.error.code})`, true);
-      return;
-    }
-    await finishCanvasRuleWrite(op);
-  }
-
-  /** @param {{ line: string, prevText: string, label: string, isUndo: boolean, undoIdx?: number, deliverKey?: string, removedDeliver?: "passive" | "turn" | "now" | null }} op */
-  async function finishCanvasRuleWrite(op) {
-    if (op.deliverKey && op.removedDeliver) {
-      page.rulesRemovedDeliver.set(op.deliverKey, op.removedDeliver);
-    }
-    if (op.isUndo && typeof op.undoIdx === "number") {
-      page.rulesUndoStack.splice(op.undoIdx, 1);
-    } else if (!op.isUndo) {
-      page.rulesUndoStack.push({ line: op.line, prevText: op.prevText, label: op.label });
-      if (page.rulesUndoStack.length > 20) page.rulesUndoStack.shift();
-    }
-    page.pendingCanvasWiden = null;
-    await reloadLineRules(op.line);
-    syncRulesEditChrome();
-    draw();
-    showReceipt(op.isUndo ? `Undid: ${op.label}` : op.label);
-  }
-
-  async function confirmPendingCanvasWiden() {
-    const p = page.pendingCanvasWiden;
-    if (p === null || page.rulesMutating) return;
-    page.rulesMutating = true;
-    try {
-      const wr = await ask(
-        "rules.write",
-        { line: p.line, text: p.text, base_hash: p.baseHash, widens_sha256: p.widensSha },
-        p.line,
-      );
-      if (!wr.ok) {
-        showReceipt(wr.error.message ?? `Could not save rules (${wr.error.code})`, true);
-        page.pendingCanvasWiden = null;
-        renderWidenConfirmBubble();
-        return;
-      }
-      await finishCanvasRuleWrite(p);
-    } finally {
-      page.rulesMutating = false;
-    }
-  }
-
-  /**
-   * Direct on-canvas communication block/restore.
-   * @param {string[]} fromSeats
-   * @param {string[]} toSeats
-   * @param {"block" | "restore"} action
-   */
-  async function toggleCanvasRuleEdge(fromSeats, toSeats, action) {
+  function showRuleChangeGuidance() {
     const line = page.line;
-    if (line === null || page.rulesMutating) return;
-    if (page.lineRoles.get(line) === "collaborator") {
-      showReceipt("Read-only collaborator view: only the line owner can edit rules", true);
+    if (line === null) return;
+    const role = page.lineRoles.get(line) ?? "unknown";
+    if (role === "collaborator") {
+      showReceipt(`Only the line owner can change rules on ${line}.`);
       return;
     }
-    page.rulesMutating = true;
-    try {
-      const rr = await ask("rules.read", { line }, line);
-      if (!rr.ok) {
-        showReceipt(rr.error.message ?? `Could not read rules (${rr.error.code})`, true);
-        return;
-      }
-      const raw = /** @type {{ text?: unknown, hash?: unknown }} */ (rr.result);
-      const baseHash = typeof raw?.hash === "string" ? raw.hash : null;
-      const prevText = typeof raw?.text === "string" ? raw.text : "";
-
-      /** @type {Map<string, string | null>} */
-      const seatOwners = new Map();
-      for (const [nm, obj] of page.status.objects) {
-        const u = typeof obj["user"] === "string" && obj["user"] !== "" ? obj["user"] : null;
-        seatOwners.set(nm, u !== null && u !== page.me ? u : null);
-      }
-      const deliverKey = `${line}\0${fromSeats[0] ?? ""}\0${toSeats[0] ?? ""}`;
-      const defaultDeliver = page.rulesRemovedDeliver.get(deliverKey) ?? "turn";
-
-      const mut = mutateRulesCommunication(prevText, {
-        fromSeats,
-        toSeats,
-        action,
-        bidirectional: page.rulesEditBidirectional,
-        seatOwners,
-        defaultDeliver,
-      });
-      if (mut.unsupportedCollaboratorPair && !mut.changed) {
-        showReceipt("Protocol rules do not isolate seats inside a collaborator's own grant", true);
-        return;
-      }
-      if (!mut.changed) return;
-
-      const fromLbl = fromSeats.length > 1 ? `${fromSeats.length} seats` : `@${fromSeats[0]}`;
-      const toLbl = toSeats.length > 1 ? `${toSeats.length} seats` : `@${toSeats[0]}`;
-      const dirSym = page.rulesEditBidirectional ? "⇄" : "→";
-      const label = `${action === "block" ? "Blocked" : "Restored"} ${fromLbl} ${dirSym} ${toLbl}`;
-      await submitCheckedCanvasRule({
-        line,
-        text: mut.text,
-        prevText,
-        baseHash,
-        label,
-        isUndo: false,
-        deliverKey,
-        removedDeliver: mut.removedDeliver,
-      });
-    } finally {
-      page.rulesMutating = false;
-    }
-  }
-
-  async function undoLastCanvasRule() {
-    const line = page.line;
-    if (line === null || page.rulesMutating) return;
-    let idx = -1;
-    for (let i = page.rulesUndoStack.length - 1; i >= 0; i--) {
-      if (page.rulesUndoStack[i]?.line === line) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx < 0) return;
-    const entry = page.rulesUndoStack[idx];
-    if (!entry) return;
-    page.rulesMutating = true;
-    try {
-      const rr = await ask("rules.read", { line }, line);
-      if (!rr.ok) {
-        showReceipt(rr.error.message ?? `Could not undo rules (${rr.error.code})`, true);
-        return;
-      }
-      const raw = /** @type {{ hash?: unknown }} */ (rr.result);
-      const baseHash = typeof raw?.hash === "string" ? raw.hash : null;
-      const targetText = entry.prevText.trim() === "" ? '{\n  "version": 4\n}\n' : entry.prevText;
-      await submitCheckedCanvasRule({
-        line,
-        text: targetText,
-        prevText: entry.prevText,
-        baseHash,
-        label: entry.label,
-        isUndo: true,
-        undoIdx: idx,
-      });
-    } finally {
-      page.rulesMutating = false;
-    }
+    const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
+    const hasNonLocalSeat = [...page.status.objects.values()].some(
+      (o) =>
+        isSeat(o) &&
+        !isSeatOnThisComputer(o, page.localDevice) &&
+        !(typeof o["user"] === "string" && o["user"] === page.me),
+    );
+    const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
+    showReceipt(
+      isShared
+        ? `Rules are read-only here. Edit the rules file for ${line}, then run: batolin rules check (and batolin rules push to share it).`
+        : `Rules are read-only here. Edit the rules file for ${line}, then run: batolin rules check.`,
+    );
   }
 
   /** @param {"flow" | "perm"} lens */
@@ -3619,9 +3379,9 @@ function startBrowserApp() {
         (page.status.objects.has(page.permActor) || page.permActorMembers.length > 0);
       if (!curExists) {
         const ownSeat = [...page.status.objects.values()].find(
-          (o) => "instance" in o && o["remote_reason"] === undefined,
+          (o) => isSeat(o) && isSeatOnThisComputer(o, page.localDevice),
         );
-        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => "instance" in o);
+        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => isSeat(o));
         if (anySeat !== undefined) {
           page.permActor = String(anySeat["seat"]);
           page.permActorMembers = [];
@@ -3629,7 +3389,6 @@ function startBrowserApp() {
       }
     } else {
       page.permActorMembers = [];
-      page.pendingCanvasWiden = null;
     }
     document.getElementById("lens-flow-btn")?.classList.toggle("is-on", lens === "flow");
     syncRulesEditChrome();
@@ -3912,21 +3671,13 @@ function startBrowserApp() {
       }
     });
 
-    // Canvas lens & tools (single wrench icon toggles blueprint edit mode)
+    // Canvas lens & tools (single wrench icon toggles read-only blueprint rules view)
     document
       .getElementById("lens-flow-btn")
       ?.addEventListener("click", () => setCanvasLens("flow"));
     el("lens-perm-btn").addEventListener("click", () =>
       setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm"),
     );
-    document.getElementById("rules-dir-btn")?.addEventListener("click", () => {
-      page.rulesEditBidirectional = !page.rulesEditBidirectional;
-      syncRulesEditChrome();
-      draw();
-    });
-    document.getElementById("rules-undo-btn")?.addEventListener("click", () => {
-      void undoLastCanvasRule();
-    });
     el("ctrl-rules").addEventListener("click", () => {
       page.showRules = !page.showRules;
       el("ctrl-rules").classList.toggle("is-on", page.showRules);
@@ -4357,10 +4108,6 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
-        } else if (page.pendingCanvasWiden !== null) {
-          e.preventDefault();
-          page.pendingCanvasWiden = null;
-          renderWidenConfirmBubble();
         } else if (page.canvasLens === "perm") {
           e.preventDefault();
           setCanvasLens("flow");
@@ -4370,18 +4117,6 @@ function startBrowserApp() {
         } else {
           popoversCtrl.closeAllTopPopovers();
         }
-        return;
-      }
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "z" &&
-        page.canvasLens === "perm" &&
-        !isEditableTarget(e.target)
-      ) {
-        e.preventDefault();
-        void undoLastCanvasRule();
         return;
       }
       if (isEditableTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;

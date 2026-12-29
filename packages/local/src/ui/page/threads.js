@@ -18,9 +18,12 @@ import {
   context,
   floorSubHundredPercent,
   isSeat,
+  isSeatOnThisComputer,
   normalizePriority,
   seatQuestion,
 } from "./graph.js";
+
+export { isSeatOnThisComputer };
 
 /** Fast deterministic lexicographic comparator (1000x faster than ICU localeCompare on ISO/ASCII).
  * @param {string} a @param {string} b */
@@ -2541,205 +2544,20 @@ function matchesSeatTargetPattern(pat, targetSeat) {
 }
 
 /**
- * Pure JSON mutator for direct on-canvas communication block/restore rules (`rules.check` + `rules.write`).
- * - Same-owner seats mutate `seats[].publish.deny` (never synthesizing `allow`, preserving default `person.*` & `t.>`).
- * - Cross-user pairs mutate `open[]` allowlist entries.
- *
- * @param {string} rawText
- * @param {{
- *   fromSeats: readonly string[],
- *   toSeats: readonly string[],
- *   action: "block" | "restore",
- *   bidirectional?: boolean,
- *   seatOwners?: Map<string, string | null>,
- *   defaultDeliver?: "passive" | "turn" | "now",
- * }} opts
- * @returns {{ changed: boolean, text: string, unsupportedCollaboratorPair: boolean, removedDeliver: "passive" | "turn" | "now" | null }}
+ * Resolves the user identifier a seat state object belongs to (spec §4.13, §4.14 `user`).
+ * Neither `user: null` nor an absent `user` (from an older local process) may be taken for `me`
+ * unless the seat is on this computer.
+ * @param {Record<string, unknown> | null | undefined} seatObj
+ * @param {string} me
+ * @param {string | null | undefined} [localDevice]
+ * @returns {string}
  */
-export function mutateRulesCommunication(rawText, opts) {
-  /** @type {Record<string, unknown>} */
-  const doc =
-    rawText.trim() === ""
-      ? { version: 4 }
-      : /** @type {Record<string, unknown>} */ (JSON.parse(rawText));
-  const owners = opts.seatOwners ?? new Map();
-  /** @type {[string, string][]} */
-  const pairs = [];
-  /** @type {Set<string>} */
-  const seenPair = new Set();
-  const pushPair = (/** @type {string} */ a, /** @type {string} */ b) => {
-    if (a === "" || b === "" || a === b) return;
-    const k = `${a}\0${b}`;
-    if (seenPair.has(k)) return;
-    seenPair.add(k);
-    pairs.push([a, b]);
-  };
-  for (const f of opts.fromSeats) {
-    for (const t of opts.toSeats) {
-      pushPair(f, t);
-      if (opts.bidirectional) pushPair(t, f);
-    }
-  }
-
-  let changed = false;
-  let unsupportedCollaboratorPair = false;
-  /** @type {"passive" | "turn" | "now" | null} */
-  let removedDeliver = null;
-
-  /** @param {unknown} rawUser @param {string | null} owner */
-  const sideMatchesOwner = (rawUser, owner) => {
-    const u = typeof rawUser === "string" && rawUser !== "" ? rawUser : null;
-    return u === owner;
-  };
-
-  for (const [from, to] of pairs) {
-    const fromOwner = owners.get(from) ?? null;
-    const toOwner = owners.get(to) ?? null;
-
-    if (fromOwner !== null && toOwner !== null && fromOwner === toOwner) {
-      unsupportedCollaboratorPair = true;
-      continue;
-    }
-
-    if (fromOwner === null && toOwner === null) {
-      if (!Array.isArray(doc["seats"])) doc["seats"] = [];
-      const seatsArr = /** @type {Record<string, unknown>[]} */ (doc["seats"]);
-      const pat = `seat.${to}`;
-
-      if (opts.action === "block") {
-        let rule = seatsArr.find(
-          (r) =>
-            r !== null &&
-            typeof r === "object" &&
-            Array.isArray(r["match"]) &&
-            r["match"].length === 1 &&
-            r["match"][0] === from,
-        );
-        if (rule === undefined) {
-          rule = { match: [from], publish: { deny: [] } };
-          seatsArr.push(rule);
-        }
-        if (rule["publish"] === null || typeof rule["publish"] !== "object") {
-          rule["publish"] = { deny: [] };
-        }
-        const pub = /** @type {Record<string, unknown>} */ (rule["publish"]);
-        if (!Array.isArray(pub["deny"])) pub["deny"] = [];
-        const denyArr = /** @type {string[]} */ (pub["deny"]);
-        if (!denyArr.includes(pat)) {
-          denyArr.push(pat);
-          changed = true;
-        }
-      } else {
-        for (let i = seatsArr.length - 1; i >= 0; i--) {
-          const r = seatsArr[i];
-          if (r === null || typeof r !== "object" || !Array.isArray(r["match"])) continue;
-          if (!r["match"].some((e) => matchesRulesNameEntry(e, from))) continue;
-          const pub =
-            r["publish"] !== null && typeof r["publish"] === "object"
-              ? /** @type {Record<string, unknown>} */ (r["publish"])
-              : null;
-          if (pub === null || !Array.isArray(pub["deny"])) continue;
-          const idx = pub["deny"].indexOf(pat);
-          if (idx < 0) continue;
-          const exactOnly = r["match"].length === 1 && r["match"][0] === from;
-          if (exactOnly) {
-            pub["deny"].splice(idx, 1);
-            changed = true;
-            if (pub["deny"].length === 0) delete pub["deny"];
-            if (Object.keys(pub).length === 0) delete r["publish"];
-            const extraKeys = Object.keys(r).filter(
-              (k) => k !== "match" && !k.startsWith("$comment"),
-            );
-            if (extraKeys.length === 0) seatsArr.splice(i, 1);
-          } else {
-            const exactIdx = r["match"].indexOf(from);
-            if (exactIdx >= 0) {
-              r["match"].splice(exactIdx, 1);
-              const remainingDeny = pub["deny"].filter((p) => p !== pat);
-              if (remainingDeny.length > 0) {
-                seatsArr.push({ match: [from], publish: { deny: remainingDeny } });
-              }
-              changed = true;
-            }
-          }
-        }
-        if (seatsArr.length === 0) delete doc["seats"];
-      }
-      continue;
-    }
-
-    // Cross-user open[]
-    const curVer = typeof doc["version"] === "number" ? doc["version"] : 1;
-    if (curVer < 3) doc["version"] = 3;
-    if (!Array.isArray(doc["open"])) doc["open"] = [];
-    const openArr = /** @type {Record<string, unknown>[]} */ (doc["open"]);
-
-    if (opts.action === "block") {
-      /** @type {Record<string, unknown>[]} */
-      const nextOpen = [];
-      for (const op of openArr) {
-        if (op === null || typeof op !== "object") {
-          nextOpen.push(op);
-          continue;
-        }
-        const f = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["from"]);
-        const t = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["to"]);
-        const fList = Array.isArray(f?.match) ? f.match : [];
-        const tList = Array.isArray(t?.match) ? t.match : [];
-        const hit =
-          sideMatchesOwner(f?.user, fromOwner) &&
-          sideMatchesOwner(t?.user, toOwner) &&
-          fList.some((e) => matchesRulesNameEntry(e, from)) &&
-          tList.some((e) => matchesRulesNameEntry(e, to));
-        if (!hit) {
-          nextOpen.push(op);
-          continue;
-        }
-        const deliv =
-          op["deliver"] === "now" ? "now" : op["deliver"] === "turn" ? "turn" : "passive";
-        removedDeliver = deliv;
-        changed = true;
-        const otherFrom = fList.filter((e) => !matchesRulesNameEntry(e, from));
-        const otherTo = tList.filter((e) => !matchesRulesNameEntry(e, to));
-        if (otherFrom.length > 0) {
-          nextOpen.push({ ...op, from: { ...f, match: otherFrom } });
-        }
-        if (otherTo.length > 0) {
-          nextOpen.push({ ...op, from: { ...f, match: [from] }, to: { ...t, match: otherTo } });
-        }
-      }
-      doc["open"] = nextOpen;
-    } else {
-      const already = openArr.some((op) => {
-        if (op === null || typeof op !== "object") return false;
-        const f = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["from"]);
-        const t = /** @type {{ user?: unknown, match?: unknown } | undefined} */ (op["to"]);
-        return (
-          sideMatchesOwner(f?.user, fromOwner) &&
-          sideMatchesOwner(t?.user, toOwner) &&
-          Array.isArray(f?.match) &&
-          f.match.some((e) => matchesRulesNameEntry(e, from)) &&
-          Array.isArray(t?.match) &&
-          t.match.some((e) => matchesRulesNameEntry(e, to))
-        );
-      });
-      if (!already) {
-        openArr.push({
-          from: { ...(fromOwner !== null ? { user: fromOwner } : {}), match: [from] },
-          to: { ...(toOwner !== null ? { user: toOwner } : {}), match: [to] },
-          deliver: opts.defaultDeliver ?? "turn",
-        });
-        changed = true;
-      }
-    }
-  }
-
-  return {
-    changed,
-    text: `${JSON.stringify(doc, null, 2)}\n`,
-    unsupportedCollaboratorPair,
-    removedDeliver,
-  };
+export function resolveSeatUser(seatObj, me, localDevice = null) {
+  if (seatObj === null || seatObj === undefined) return `\0unknown`;
+  const u = seatObj["user"];
+  if (typeof u === "string" && u !== "") return u;
+  if (isSeatOnThisComputer(seatObj, localDevice)) return me;
+  return `\0unknown:${String(seatObj["seat"] ?? "")}`;
 }
 
 /**
@@ -2747,17 +2565,17 @@ export function mutateRulesCommunication(rawText, opts) {
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
  * @param {string} actor `"__person__"` for human operator or a seat name
+ * @param {{ localDevice?: string | null }} [opts]
  * @returns {PermissionMatrix}
  */
-export function evaluatePermissions(rules, states, me, actor) {
+export function evaluatePermissions(rules, states, me, actor, opts = {}) {
   const isPerson = actor === "__person__";
   const allSeats = [...states.values()].filter(isSeat);
   const star = /** @type {{ hub?: unknown } | undefined} */ (rules?.["star"]);
   const hubName = typeof star?.hub === "string" && star.hub !== "" ? star.hub : null;
-  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) => {
-    const u = o?.["user"];
-    return typeof u === "string" && u !== "" ? u : me;
-  };
+  const localDevice = opts.localDevice ?? null;
+  const userOf = (/** @type {Record<string, unknown> | undefined} */ o) =>
+    resolveSeatUser(o, me, localDevice);
   const actorObj = isPerson ? undefined : states.get(actor);
   const actorUser = isPerson ? me : userOf(actorObj);
 
@@ -3077,10 +2895,11 @@ export function evaluatePermissions(rules, states, me, actor) {
  * @param {string} fromActor `"__person__"` or seat name
  * @param {string} toSeat
  * @param {"passive" | "turn" | "now"} deliver
+ * @param {{ localDevice?: string | null }} [opts]
  * @returns {{ verdict: "allow" | "warn" | "deny", headline: string, detail: string, ruleSource: string }}
  */
-export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver) {
-  const mat = evaluatePermissions(rules, states, me, fromActor);
+export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver, opts = {}) {
+  const mat = evaluatePermissions(rules, states, me, fromActor, opts);
   const rel = mat.outgoing.get(toSeat);
   const fromLabel = fromActor === "__person__" ? "you" : `@${fromActor}`;
   if (rel === undefined) {

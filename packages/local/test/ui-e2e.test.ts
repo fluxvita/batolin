@@ -1940,7 +1940,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor(
-        'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm"',
+        'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules check")',
       );
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor(
