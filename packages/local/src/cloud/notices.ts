@@ -51,16 +51,23 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.declined",
   "invite.expired",
   "invite.opened",
+  "admission.asked",
+  "admission.crowded",
+  "confirm_key.first",
   "user.removed",
   "collaborator.left",
   "collaborator.removed",
 ];
 
-/** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
+/**
+ * To a LAN hub's administrator, of a code they gave: whose, and on which device (0053); and of the
+ * first confirm key of somebody let in with an invitation, to the owners of their lines too (0063).
+ */
 export const CODE_EVENTS: readonly string[] = [
   "pair_code.used",
   "reset_code.used",
   "reset_code.spoilt",
+  "confirm_key.first",
 ];
 
 /**
@@ -258,6 +265,16 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (!isStableUser(account)) return `${event} ${seq}: account is not a user`;
     return { seq, event, at, device_name: null, method: null, invite: { line, account } };
   }
+  // Of who asked with an invitation (0063): whom it is for, who has no account yet.
+  if (event === "admission.asked" || event === "admission.crowded") {
+    const { line, name } = f;
+    const account = `lan:${String(name)}`;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (typeof name !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: name is not an account's`;
+    }
+    return { seq, event, at, device_name: null, method: null, invite: { line, account } };
+  }
   if (event.startsWith("invite.")) {
     const { line, account } = f;
     if (!isName(line)) return `${event} ${seq}: line is not a line name`;
@@ -291,7 +308,8 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
       return `${event} ${seq}: check_code is not one`;
     }
-    const pairing = { account, check_code };
+    const admin = event === "confirm_key.first" && f["admin"] === true;
+    const pairing = { account, check_code, ...(admin ? { admin: true as const } : {}) };
     return { seq, event: event as NoticeEvent, at, device_name: device, method: null, pairing };
   }
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {

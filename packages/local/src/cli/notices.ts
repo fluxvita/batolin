@@ -67,6 +67,10 @@ function saysOf(
       return say("reset_used", { account: n.account, device, code: n.code });
     case "reset_code.spoilt":
       return say("reset_spoilt", { account: n.account, device, code: n.code, name });
+    case "confirm_key.first":
+      return say(n.notice["admin"] === true ? "first_key" : "first_key_owner", {
+        ...{ name, device, code: n.code },
+      });
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
@@ -107,6 +111,10 @@ function inviteSaid(
   switch (action) {
     case "invite.waiting":
       return say("invite_waiting", { account, line });
+    case "admission.asked":
+      return say("asks_to_join", { name: account.replace(/^lan:/, ""), line });
+    case "admission.crowded":
+      return say("too_many_ask", { name: account.replace(/^lan:/, "") });
     case "invite.opened":
       return say("invite_opened", { account, line });
     case "invite.accepted":
@@ -131,12 +139,12 @@ function inviteSaid(
 /** Something done on another person's account, or by them, not on this person's own. */
 const ofAnother = (n: Record<string, unknown>) =>
   ofOthers(n) ||
-  /^(?:pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
+  /^(?:pair_code\.used|confirm_key\.first|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
   (n["action"] === "line.removed" && plain(n["account"]) !== "");
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>
   (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
-  /^(?:invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
+  /^(?:admission\.(?:asked|crowded)|invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
     plain(n["action"]),
   );
 

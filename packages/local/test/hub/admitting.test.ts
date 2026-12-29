@@ -1,58 +1,12 @@
 import assert from "node:assert/strict";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it } from "node:test";
 import { keepName } from "../../src/hub/lan/removal.ts";
-import { DESK, hub, idOf, type Row } from "./admission-rig.ts";
-import type { FakeDevice } from "./fake-device.ts";
+import { DESK, type Row, waiting } from "./admission-rig.ts";
 import { code, result } from "./lan-rig.ts";
 
 // Letting somebody in who asked with an invitation (5.11 "一段话加入", decision 0063): claimed and
 // confirmed by the administrator, done all of it or none, and waiting still when it was not.
 
-const DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
-
-/** joseph's hub with `n` computers asking with the invitation for bob. */
-async function waiting(t: TestContext, n = 1) {
-  const h = await hub(t);
-  const id = await idOf(h);
-  const all = [];
-  for (let i = 0; i < n; i++) all.push(await h.asked(id, `192.0.2.${i + 1}`));
-  const indexes = (await h.joins()).map((j) => j["index"] as number);
-  const claim = (over: object = {}, index = indexes[0]) =>
-    h.ch.ask("join.claim", { index, ...over });
-  const show = async (claimed: Row) => {
-    const { proposal_id } = result(claimed);
-    const shown = result(await h.ch.ask("proposal.show", { proposal_id }));
-    return (shown["content"] as { params: Row }).params;
-  };
-  const confirm = async (claimed: Row) => result(await h.decide(h.admin, claimed));
-  const token = async (a: { device: FakeDevice; deviceCode: string }) => {
-    h.later(31_000);
-    const form = { grant_type: DEVICE_CODE, client_id: "batolin", device_code: a.deviceCode };
-    return (await h.r.post("/oauth/token", form, a.device)).json;
-  };
-  const count = (sql: string) => (h.db.prepare(sql).get() as { n: number }).n;
-  /** All that letting somebody in makes. */
-  const made = () => ({
-    accounts: count("SELECT count(*) AS n FROM lan_accounts WHERE name NOT IN ('joseph', 'maria')"),
-    devices: count("SELECT count(*) AS n FROM devices") - 3,
-    collaborators: count("SELECT count(*) AS n FROM collaborators"),
-    invites: count("SELECT count(*) AS n FROM invites"),
-    open: h.rules().open?.length ?? 0,
-    admitted: count("SELECT count(*) AS n FROM lan_admitted"),
-  });
-  return {
-    ...h,
-    id,
-    all,
-    a: all[0] as (typeof all)[0],
-    claim,
-    show,
-    confirm,
-    token,
-    made,
-    indexes,
-  };
-}
 const NOTHING = {
   ...{ accounts: 0, devices: 0, collaborators: 0, invites: 0, open: 0, admitted: 0 },
 };

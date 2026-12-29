@@ -34,6 +34,7 @@ async function run(
     joins?: object[];
     keys?: [string, string][];
     argv?: string[];
+    as?: string;
     terminal?: boolean;
     outcome?: object;
     /** By `batolin confirm <id>` in place of `invite admit`. */
@@ -130,7 +131,10 @@ async function run(
   } as unknown as CommandContext;
   const [command, positionals] =
     o.byConfirm === true ? [confirm, [idOf(9)]] : [inviteAdmit, o.argv ?? []];
-  const code = await command.run(ctx, { values: {} as never, positionals });
+  const code = await command.run(ctx, {
+    values: (o.as === undefined ? {} : { as: o.as }) as never,
+    positionals,
+  });
   return {
     code,
     said,
@@ -208,9 +212,18 @@ describe("batolin invite admit (5.11, 0063)", () => {
       ],
     });
     const again = r.ops.filter((x) => x.op === "join.claim")[1]?.params;
-    assert.deepEqual(again, { index: 1, open: { match: ["api"], to: "bob-desk", wake: false } });
-    assert.match(r.screen, /Their bob-desk and your api can write to each other\. It wakes no/);
+    const open = { match: ["api"], to: "bob-desk", wake: false };
+    assert.deepEqual(again, { index: 1, name: "bob", open });
+    assert.match(r.screen, /Their bob-desk and your api can write to each other without waking/);
     assert.ok(!sent(r).includes("proposal.confirm"));
+  });
+
+  // Fails if the other name is not what they are let in by, or one that is no account's is sent.
+  it("--as: by another name", async (t) => {
+    const r = await run(t, { as: "robert", keys: [[CODE, "\r"]] });
+    const claimed = r.ops.find((x) => x.op === "join.claim")?.params;
+    assert.deepEqual(claimed, { index: 1, name: "robert" });
+    await assert.rejects(run(t, { as: "Not a name" }), UsageError);
   });
 
   // Fails if one of several is taken for the person, or another's name brings theirs.
