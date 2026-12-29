@@ -46,6 +46,19 @@ export interface WaitingInvitesOptions {
 /** Those known are asked for again, once somebody looks, after this long (an initial value). */
 export const LOOK_AGAIN_MS = 60_000;
 
+/**
+ * The invitations of a hub's answer, without those whose names are none: a person is told to say
+ * them to their agent, so a prefix that is a sentence would be the hub's own words to it.
+ */
+export function receivedInvites(given: unknown): WaitingInvite[] {
+  return (Array.isArray(given) ? given : []).flatMap((i: Record<string, unknown> | null) => {
+    const { line, inviter, prefix, expires } = i ?? {};
+    return isName(line) && isStableUser(inviter) && isName(prefix) && Number.isFinite(expires)
+      ? [{ line, inviter, prefix, expires: expires as number }]
+      : [];
+  });
+}
+
 export class WaitingInvites implements CloudHandler {
   private readonly o: WaitingInvitesOptions;
   private readonly now: () => number;
@@ -128,12 +141,7 @@ export class WaitingInvites implements CloudHandler {
     }
     const r = (reply["result"] ?? {}) as { received?: unknown; opening?: unknown };
     if (reply["ok"] !== true || !Array.isArray(r.received)) return { received: [], opening: [] };
-    const received = r.received.flatMap((i: Record<string, unknown> | null) => {
-      const { line, inviter, prefix, expires } = i ?? {};
-      return isName(line) && isStableUser(inviter) && isName(prefix) && Number.isFinite(expires)
-        ? [{ line, inviter, prefix, expires: expires as number }]
-        : [];
-    });
+    const received = receivedInvites(r.received);
     const list = Array.isArray(r.opening) ? r.opening : [];
     const opening = list.flatMap((o: Record<string, unknown> | null): WaitingOpening[] => {
       const { line, user, role, until, devices } = o ?? {};
