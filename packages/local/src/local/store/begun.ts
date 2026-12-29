@@ -12,18 +12,20 @@ const KEY = "begun";
 /** A host may be busy with itself as it opens: a turn seen from outside counts after this. */
 export const OPENING_MS = 15_000;
 /**
- * How long after a session came to its seat what is pushed to it gets into the conversation, though
- * nobody has written there yet. NOT MEASURED YET (#1154): null, if it never does before that.
+ * How long after a session came to its seat nothing is pushed to it, unless it has begun a turn
+ * (4.6, initial value): fewer messages are lost so, and it is not said that none are. Those that were
+ * reported lost were pushed within 0.1 s; another version, with a short conversation, lost none.
  */
-export const TAKES_AFTER_MS: number | null = 5_000;
+export const OPENING_WAIT_MS = 5_000;
 
+/** What a queued message waits for (4.14 `waits_for`): some seconds, or somebody writing there. */
 export type WaitsFor = "opening" | "first_words";
 
 export class Begun {
   private readonly db: DatabaseSync;
   private readonly identities: Identities;
-  /** TAKES_AFTER_MS; tests that are not about it say 0. */
-  takesAfterMs: number | null = TAKES_AFTER_MS;
+  /** OPENING_WAIT_MS; tests that are not about it say 0. */
+  openingWaitMs = OPENING_WAIT_MS;
 
   constructor(db: DatabaseSync, identities: Identities) {
     this.db = db;
@@ -31,31 +33,15 @@ export class Begun {
   }
 
   /**
-   * How long still until a push to the seat's session gets into it: 0, now; infinite, once it has
-   * begun a turn and not before. Counted from when it came to the seat: when its process began is
-   * not known of one taken by its name, and is earlier.
+   * How long still nothing is pushed to the seat's session; 0: it may be now. Counted from when it
+   * came to the seat: when its process began is not known of one taken by its name, and is earlier.
    */
-  opening(line: string, seat: string, now: number): number {
-    if (this.hasTurn(line, seat)) return 0;
-    if (this.takesAfterMs === null) return Number.POSITIVE_INFINITY;
+  opening(line: string, seat: string, now: number = Date.now()): number {
+    if (this.has(line, seat)) return 0;
     const i = this.identities.seat(line, seat)?.instance ?? null;
     const age = i === null ? 0 : now - Date.parse(i.created);
     // A clock set back since: from now on, and no longer than that.
-    return age < 0 ? this.takesAfterMs : Math.max(0, this.takesAfterMs - age);
-  }
-
-  /**
-   * What a message that would be pushed to the seat's session waits for (4.14 `waits_for`):
-   * `opening`, some seconds; `first_words`, somebody writing there; null, neither.
-   */
-  waitsFor(line: string, seat: string, now: number = Date.now()): WaitsFor | null {
-    const left = this.opening(line, seat, now);
-    return left === 0 ? null : Number.isFinite(left) ? "opening" : "first_words";
-  }
-
-  /** Whether what is pushed to the seat's session gets into it now. */
-  has(line: string, seat: string, now: number = Date.now()): boolean {
-    return this.opening(line, seat, now) === 0;
+    return age < 0 ? this.openingWaitMs : Math.max(0, this.openingWaitMs - age);
   }
 
   /**
@@ -63,7 +49,7 @@ export class Begun {
    * a process for each batch. By its hook, which tells what it can take with each prompt and never
    * sooner; by what was noted; or, for one without a hook, by the run log.
    */
-  private hasTurn(line: string, seat: string): boolean {
+  has(line: string, seat: string): boolean {
     const i = this.identities.seat(line, seat)?.instance ?? null;
     if (i === null || i.ended !== null || i.host === null) return true;
     if (this.identities.perBatch(i.host)) return true;

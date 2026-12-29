@@ -23,13 +23,13 @@ import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
-import { waitingMode } from "./messages.ts";
+import { waitsFor } from "./messages.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { Attention, HostNote, SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
-import { type UsageLeft, type UsageLimits, wakes } from "./usage.ts";
+import type { UsageLeft, UsageLimits } from "./usage.ts";
 
 /**
  * A host id that can go into a command line as one word (4.14 `attach`): never read as an option
@@ -837,10 +837,10 @@ export class Status {
   /** Something waits that would wake the seat, until somebody writes in its session (#1154). */
   private waitsForWords(line: string, seat: string, instance: InstanceRecord | null): boolean {
     const { store } = this.o;
-    if (instance === null || store.begun.waitsFor(line, seat) !== "first_words") return false;
+    if (instance === null || store.begun.has(line, seat)) return false;
     return store.messaging
       .queueOf(line, seat, ["queued"])
-      .some((d) => wakes(waitingMode(instance.capabilities, d.ceiling, true)));
+      .some((d) => waitsFor(instance.capabilities, d.ceiling, false, 0) === "first_words");
   }
 
   /**

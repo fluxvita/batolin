@@ -878,7 +878,7 @@ export class Delivery {
       // Urgent ones too. Its first turn, or the end of that time, has it looked at again.
       const opening = this.o.store.begun.opening(line, seat, this.now());
       if (opening > 0) {
-        this.lookLater(k, Number.isFinite(opening) ? opening : null);
+        this.lookLater(k, opening);
         return;
       }
       // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
