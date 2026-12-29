@@ -24,7 +24,7 @@ import type { CloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { lookForIt, type Upstream, upstreamIn } from "../cloud/deployment.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
-import { theRegistration } from "../cloud/registrations.ts";
+import { type Registration, registrationIn, theRegistration } from "../cloud/registrations.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
@@ -203,7 +203,18 @@ export function operatorOnly(caller: Caller, op: string): void {
 
 /** The cloud this device joined and its key; not_found when it has not, or they are refused. */
 export function joined(home: string): { file: CloudFile; key: DeviceKey } {
-  const { dir, cloud } = theRegistration(home);
+  return usable(theRegistration(home));
+}
+
+/**
+ * That of the registration whose files are in `dir`: what is sent to one hub is signed with the key
+ * this computer has there, and names that hub (0043).
+ */
+export function joinedIn(dir: string): { file: CloudFile; key: DeviceKey } {
+  return usable(registrationIn(dir));
+}
+
+function usable({ dir, cloud }: Registration): { file: CloudFile; key: DeviceKey } {
   if (cloud.kind === "absent") {
     throw new ProtocolError(
       "not_found",
@@ -293,13 +304,16 @@ export async function submitProposal(
   return { proposal_id: id, confirm_url: url };
 }
 
-/** What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). */
+/**
+ * What became of a proposal of this device's, asked of the hub now (5.10 proposal.get). `dir`: where
+ * the files of the registration it was submitted by are.
+ */
 export async function proposalState(
-  home: string,
+  dir: string,
   channel: ProposalChannel | null,
   id: string,
 ): Promise<{ state: string; reason?: string }> {
-  joined(home);
+  joinedIn(dir);
   const r = await ask(linked(channel), "proposal.get", { proposal_id: id });
   const state = r["state"];
   const reason = r["reason"];

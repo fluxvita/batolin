@@ -29,6 +29,11 @@ export const LINE_SHARES = `
   ) STRICT;
 `;
 
+/** Which registration's hub each was submitted to, by its place (HUBS in schema.ts): no other knows it. */
+export const LINE_SHARES_HUB = `
+  ALTER TABLE line_shares ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+`;
+
 /** How long one not decided is remembered: as long as the hub keeps its notice (5.10). */
 const SHARE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -82,19 +87,23 @@ export class LineDescriptions {
     return mine;
   }
 
-  /** `proposal`, submitted just now, shares `line`, whose words the person has seen. */
-  shared(proposal: string, line: string, now = Date.now()): void {
+  /** `proposal`, submitted just now to `hub`, shares `line`, whose words the person has seen. */
+  shared(proposal: string, line: string, hub = "", now = Date.now()): void {
     this.db.prepare("DELETE FROM line_shares WHERE at < ?").run(now - SHARE_KEPT_MS);
     this.db
-      .prepare("INSERT OR REPLACE INTO line_shares (proposal_id, line, at) VALUES (?, ?, ?)")
-      .run(proposal, line, now);
+      .prepare(
+        "INSERT OR REPLACE INTO line_shares (proposal_id, line, at, hub) VALUES (?, ?, ?, ?)",
+      )
+      .run(proposal, line, now, hub);
   }
 
-  /** Those not known to be decided, the oldest first. */
-  shares(): { proposal: string; line: string }[] {
+  /** Those submitted to `hub` and not known to be decided, the oldest first. */
+  shares(hub = ""): { proposal: string; line: string }[] {
     return this.db
-      .prepare("SELECT proposal_id AS proposal, line FROM line_shares ORDER BY at, rowid")
-      .all() as unknown as { proposal: string; line: string }[];
+      .prepare(
+        "SELECT proposal_id AS proposal, line FROM line_shares WHERE hub = ? ORDER BY at, rowid",
+      )
+      .all(hub) as unknown as { proposal: string; line: string }[];
   }
 
   /** `proposal` is decided: the words of `line` are to be sent; null: it was not confirmed. */

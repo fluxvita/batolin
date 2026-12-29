@@ -21,6 +21,7 @@ import { canonicalize } from "../hub/proposals/jcs.ts";
 import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../rules-text.ts";
 import {
   joined,
+  joinedIn,
   linked,
   operatorOnly,
   type ProposalChannel,
@@ -35,8 +36,11 @@ import type { CachedLine } from "./store/cloud-lines.ts";
 export interface RulesDraftOptions {
   /** The checked data directory (cloud.json, the device key, lines/). */
   home: string;
-  /** The control channel; null when this local process has no cloud link. */
-  channel: ProposalChannel | null;
+  /**
+   * The hub `line` is on: its control channel, and where the files of the registration there are,
+   * whose key signs what is submitted. Null when this local process has no cloud link.
+   */
+  hub: ((line: string) => { channel: ProposalChannel; dir: string }) | null;
   /** The cache of the cloud's lines (CloudLines). */
   lines: {
     isJoined(line: string): boolean;
@@ -159,7 +163,7 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
       "rules.push",
       async (ctx: RequestContext) => {
         operatorOnly(ctx.caller, "rules.push");
-        const { file, key } = joined(o.home);
+        joined(o.home);
         const line = lineOf(ctx, o);
         if (o.lines.get(line)?.view === "collaborator") {
           throw new ProtocolError("not_allowed", collaboratorOnly(line));
@@ -182,9 +186,11 @@ export function rulesDraftHandlers(o: RulesDraftOptions): [string, RequestHandle
           });
         }
         let submitted: { proposal_id: string; confirm_url: string | null };
+        const hub = o.hub?.(line) ?? null;
+        const { file, key } = joinedIn(hub?.dir ?? o.home);
         try {
           submitted = await submitProposal(
-            linked(o.channel),
+            linked(hub?.channel ?? null),
             file,
             key,
             "line.rules",

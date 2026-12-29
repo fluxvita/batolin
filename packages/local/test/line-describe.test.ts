@@ -78,7 +78,7 @@ function onHub(t: TestContext, answer: (p: Reply) => Reply | Promise<Reply> = ()
   const lines = new LineDescribe({
     store,
     listed: () => true,
-    request: async (op, p) => {
+    request: async (_line, op, p) => {
       asked.push({ op, ...p });
       return answer(p);
     },

@@ -376,6 +376,12 @@ export class CloudSync {
     this.retries.clear();
   }
 
+  /** Whether the hub lists `line` for this computer, which has one of its own (5.0). */
+  lists(line: string): boolean {
+    const link = this.o.lines.link();
+    return link !== null && this.o.lines.asked.refused(link).includes(line);
+  }
+
   /**
    * The person of this computer has its own `line`, on the hub's list already, take part in it
    * (5.0): nothing is asked of the hub. False: not connected to it, or not on its list; nothing done.

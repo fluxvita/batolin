@@ -42,7 +42,7 @@ function rig(t: TestContext) {
   };
   const make = () =>
     new LineSender({
-      store,
+      ...{ store, hub: "" },
       log: () => {},
       proposalState: async (id) => {
         if (!h.up) throw new ProtocolError("offline", "not now");
@@ -52,7 +52,11 @@ function rig(t: TestContext) {
       },
       request,
     });
-  const lines = new LineDescribe({ store, listed: () => true, request });
+  const lines = new LineDescribe({
+    store,
+    listed: () => true,
+    request: (_, op, p) => request(op, p),
+  });
   const change = (p: object) =>
     lines.handlers()[0]?.[1]({
       caller: { kind: "operator", line: "team" },

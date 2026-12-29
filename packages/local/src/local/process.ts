@@ -18,7 +18,6 @@ import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
 import type { CloudInbox } from "../cloud/inbox.ts";
 import type { LanInbox } from "../cloud/lan-inbox.ts";
-import type { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames, NameLocks } from "../cloud/names.ts";
 import { helloNotices, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
@@ -106,6 +105,7 @@ import {
   type DeclaredSeatsPort,
   type ExistingSeatsPort,
   Hubs,
+  type LeavingPort,
   type NamesPort,
   type RemotePort,
   type ReporterPort,
@@ -848,7 +848,11 @@ export class LocalProcess {
         : new LineDescribe({
             store,
             listed: (line) => this.lineExists(line) || store.cloudLines.isJoined(line),
-            request: cloud === null ? null : (op, params) => cloud.request(op, params),
+            request:
+              cloud === null
+                ? null
+                : (line, op, params) =>
+                    hubs === undefined ? cloud.request(op, params) : hubs.request(line, op, params),
           });
     this.personInbox =
       store === null || queries === null
@@ -1644,7 +1648,10 @@ export class LocalProcess {
                 leaving: extra.leaving,
                 isJoined: (line) => store.cloudLines.isJoined(line),
                 leave: (line) => extra.cloudSync?.leave?.(line) ?? Promise.resolve(false),
-                isRefused: (line) => this.ofAsked((a, link) => a.refused(link)).includes(line),
+                isRefused: (line) =>
+                  hubs === undefined
+                    ? this.ofAsked((a, link) => a.refused(link)).includes(line)
+                    : hubs.listing(line) !== null,
                 take: (line) => extra.cloudSync?.agree?.(line) === true,
                 told: (lines) => {
                   const link = store.cloudLines.link();
@@ -1693,7 +1700,7 @@ export class LocalProcess {
             ...(store === null ? {} : { lines: store.cloudLines }),
             ...(extra.leaving === undefined
               ? {}
-              : { leaving: (line: string) => (extra.leaving as LeavingLines).has(line) }),
+              : { leaving: (line: string) => (extra.leaving as LeavingPort).has(line) }),
             connected: () => cloud?.status().state === "connected",
           }),
           // hub.accept (5.11): the target's half of a LAN hub's hand-over, on this process's own
@@ -1789,8 +1796,15 @@ export class LocalProcess {
             ? []
             : rulesDraftHandlers({
                 home: this.paths.home,
-                channel:
-                  cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+                hub:
+                  cloud === null
+                    ? null
+                    : (line) => {
+                        const at = hubs?.at(line) ?? { cloud, dir: this.paths.home };
+                        const request = (op: string, params: Record<string, unknown>) =>
+                          at.cloud.request(op, params);
+                        return { channel: { request }, dir: at.dir };
+                      },
                 lines: store.cloudLines,
                 pull:
                   extra.cloudSync === undefined
@@ -2549,7 +2563,7 @@ export interface Registry {
   /** Where the hub's notices of lines gone go: set by the local process (5.0). */
   lineRemovedSink: LineRemovedSink;
   /** The lines this device is leaving without the hub (0035). */
-  leaving: LeavingLines;
+  leaving: LeavingPort;
   /**
    * Seats on other devices (5.10): asked of and followed on the cloud link, one stream each
    * shared; and the $sys.seat notices of those a seat here subscribes to (4.7).
@@ -2957,7 +2971,7 @@ export function localParts(
   });
   const hubs = new Hubs([{ hub: "", ...hub }], store.cloudLines);
   const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
-  const { remote, statusReporter, accountLink } = hubs;
+  const { remote, statusReporter, accountLink, cloudSync, leaving } = hubs;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
     notRegistered: (line, seat) => declaredSeats.notRegistered(line, seat),
@@ -2971,7 +2985,7 @@ export function localParts(
     ...hub,
     // Asked by line, of the registration it is of.
     ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
-    ...{ remote, statusReporter, accountLink },
+    ...{ remote, statusReporter, accountLink, cloudSync, leaving },
     lineRemovedSink,
     localChanges,
     ...(addressCheck === undefined ? {} : { addressCheck }),

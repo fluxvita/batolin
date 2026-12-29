@@ -24,10 +24,10 @@ export function oneHub(parts: Partial<OneHub>, lines: Pick<CloudLines, "hubOf">)
 /** What a local process is given of `hubs` (process.ts localParts). */
 export function portsOf(hubs: Hubs) {
   const { cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs } = hubs;
-  const { remote, statusReporter, accountLink } = hubs;
+  const { remote, statusReporter, accountLink, cloudSync, leaving } = hubs;
   return {
     ...{ hubs, cloudNames, declaredSeats, existingSeats, declaredHolds, cloudSubs },
-    ...{ remote, statusReporter, accountLink },
+    ...{ remote, statusReporter, accountLink, cloudSync, leaving },
   };
 }
 

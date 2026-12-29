@@ -12,6 +12,7 @@ import type { DeclaredSeats } from "../cloud/declared.ts";
 import type { DeclaredHolds } from "../cloud/declared-holds.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { ExistingSeats } from "../cloud/existing.ts";
+import type { LeavingLines } from "../cloud/leaving.ts";
 import type { CloudNames, NameLocks } from "../cloud/names.ts";
 import type { RemoteFollows } from "../cloud/remote-follow.ts";
 import type { RemoteSeatNotices } from "../cloud/remote-notices.ts";
@@ -42,6 +43,8 @@ export interface RemotePort {
 }
 export type ReporterPort = Pick<StatusReporter, "changed">;
 export type AccountsPort = Pick<AccountLink, "remote" | "onRemoteChanged">;
+export type SyncPort = Pick<HubParts["cloudSync"], "pull" | "leave" | "gone" | "agree">;
+export type LeavingPort = Pick<LeavingLines, "has" | "add" | "problem">;
 
 /** One registration's, as far as they are gone by line. */
 export type OneHub = Pick<
@@ -57,10 +60,16 @@ export type OneHub = Pick<
   | "statusReporter"
   | "accountLink"
 > & {
+  /** Where its files are: cloud.json, the device key it signs with (registrations.ts). */
+  dir: string;
+  cloudSync: SyncPort & Pick<HubParts["cloudSync"], "lists">;
   /** Its place (registrations.ts), which its rows in the store are kept under. */
   hub: string;
-  cloud: Pick<HubParts["cloud"], "deviceId" | "status" | "upstream" | "takesPeople" | "takesParts">;
-  leaving: Pick<HubParts["leaving"], "has">;
+  cloud: Pick<
+    HubParts["cloud"],
+    "deviceId" | "status" | "upstream" | "takesPeople" | "takesParts" | "request" | "connectionId"
+  >;
+  leaving: LeavingPort;
 };
 
 export class Hubs<H extends OneHub = OneHub> {
@@ -72,6 +81,8 @@ export class Hubs<H extends OneHub = OneHub> {
   readonly remote: RemotePort;
   readonly statusReporter: ReporterPort;
   readonly accountLink: AccountsPort;
+  readonly cloudSync: SyncPort;
+  readonly leaving: LeavingPort;
   private readonly all: readonly H[];
   private readonly first: H;
   private readonly lines: Pick<CloudLines, "hubOf">;
@@ -98,6 +109,8 @@ export class Hubs<H extends OneHub = OneHub> {
       changed: (o) => this.on(o.line)?.statusReporter.changed(o),
     };
     this.accountLink = one?.accountLink ?? this.accounts();
+    this.cloudSync = one?.cloudSync ?? this.sync();
+    this.leaving = one?.leaving ?? this.left();
     this.declaredHolds = one?.declaredHolds ?? {
       state: (line, prefix) =>
         this.on(line)?.declaredHolds.state(line, prefix) ?? { hold: "pending", problem: null },
@@ -150,11 +163,47 @@ export class Hubs<H extends OneHub = OneHub> {
     for (const h of this.all) fn(h);
   }
 
-  /** The one to send a request about `line` to. */
-  private at(line: string): H {
+  /**
+   * The registration whose hub lists `line` for this computer, which has one of its own (5.0): its
+   * person may have it take part, or leave it. Null: none, or more than one, of which a name alone
+   * says nothing.
+   */
+  listing(line: string): H | null {
+    const all = this.all.filter((h) => h.cloudSync.lists(line));
+    return all.length === 1 ? (all[0] as H) : null;
+  }
+
+  /** Asks the hub `line` is on. */
+  request(
+    line: string,
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.at(line).cloud.request(op, params);
+  }
+
+  /** The one to send a request about `line` to: its connection, and what is signed for it. */
+  at(line: string): H {
     const h = this.on(line);
     if (h !== null) return h;
     throw new ProtocolError("not_joined", `this device does not take part in line ${line}`);
+  }
+
+  private sync(): SyncPort {
+    return {
+      pull: async (line) => this.at(line).cloudSync.pull(line),
+      leave: async (line) => (await this.on(line)?.cloudSync.leave(line)) === true,
+      gone: (line) => this.on(line)?.cloudSync.gone(line),
+      agree: (line) => this.listing(line)?.cloudSync.agree(line) === true,
+    };
+  }
+
+  private left(): LeavingPort {
+    return {
+      has: (line) => this.all.some((h) => h.leaving.has(line)),
+      add: (line) => (this.on(line) ?? this.listing(line) ?? this.at(line)).leaving.add(line),
+      problem: () => this.all.map((h) => h.leaving.problem()).find((p) => p !== null) ?? null,
+    };
   }
 
   private names(): NamesPort {

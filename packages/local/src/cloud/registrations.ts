@@ -24,8 +24,13 @@ export interface UsableRegistration {
 
 /** Every registration there is a cloud.json of, one that cannot be used too; none: not joined. */
 export function registrations(home: string): Registration[] {
-  const first = { dir: home, cloud: readCloudFile(home) };
+  const first = registrationIn(home);
   return first.cloud.kind === "absent" ? [] : [first];
+}
+
+/** The one whose files are in `dir`, as they are now. */
+export function registrationIn(dir: string): Registration {
+  return { dir, cloud: readCloudFile(dir) };
 }
 
 /** Those that can be used. */

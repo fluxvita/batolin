@@ -254,9 +254,9 @@ export function hubParts(o: HubPartsOptions) {
   sync.onReady(() => statusReporter.ready());
   // A line shared from here: its name and description, once it is on the hub (0058).
   const lineSender = new LineSender({
-    store,
+    ...{ store, hub: o.hub },
     proposalState: (id) =>
-      proposalState(home, { request: (op, params) => cloud.request(op, params) }, id),
+      proposalState(dir, { request: (op, params) => cloud.request(op, params) }, id),
     request: (op, params) => cloud.request(op, params),
     log,
   });
@@ -266,7 +266,7 @@ export function hubParts(o: HubPartsOptions) {
   sync.onReady(async () => {
     for (const id of store.cloudLines.asked.open(lines.link() ?? "")) {
       const { state } = await proposalState(
-        home,
+        dir,
         { request: (op, params) => cloud.request(op, params) },
         id,
       );
@@ -435,6 +435,7 @@ export function hubParts(o: HubPartsOptions) {
   });
   existingSeats = existing;
   return {
+    dir,
     cloud,
     cloudNames,
     declaredSeats,

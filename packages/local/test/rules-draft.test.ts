@@ -94,7 +94,7 @@ function rig(t: TestContext, { joinCloud = true } = {}) {
   const handlers = new Map<string, RequestHandler>(
     rulesDraftHandlers({
       home,
-      channel,
+      hub: () => ({ channel, dir: home }),
       lines: store.cloudLines,
       pull,
       now: () => 1_800_000_000_000,

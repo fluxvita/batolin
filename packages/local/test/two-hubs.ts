@@ -22,6 +22,8 @@ type Hold = { prefix: string; device: string; max_names: number };
 
 export interface TestHub {
   hub: string;
+  /** Where the files of the registration are. */
+  dir: string;
   /** This device's id there: another at each. */
   device: string;
   parts: ReturnType<typeof hubParts>;
@@ -68,6 +70,7 @@ export function hubsOver(
     writeCloudFile(dir, { origin, device_id: device, device_name: "box" });
     const its = {
       hub,
+      dir,
       device,
       up: true,
       asked: [],
@@ -129,5 +132,11 @@ export function hubsOver(
     lines.setJoined([...lines.joined(), line]);
     pulled(h, line, ...more);
   };
-  return { sb, store, config, logs, a, b, hubs, joined, pulled };
+  /** A hello of `h`'s hub that lists `lines`, by default those taken part in; done once all is. */
+  const connect = (h: TestHub, lines = store.cloudLines.of(h.hub).joined()) =>
+    h.parts.cloudSync.connected(
+      { request: (op, params) => h.parts.cloud.request(op, params) },
+      { lines },
+    );
+  return { sb, store, config, logs, a, b, hubs, joined, pulled, connect };
 }

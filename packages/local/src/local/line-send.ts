@@ -10,6 +10,8 @@ import type { Store } from "./store/store.ts";
 
 export interface LineSenderOptions {
   store: Store;
+  /** The registration it sends to: of its lines and of what was submitted to it, nothing else. */
+  hub: string;
   /** What became of a proposal of this computer's (5.10 proposal.get); throws offline. */
   proposalState(id: string): Promise<{ state: string }>;
   /** Asks the hub (CloudLink.request: throws offline). */
@@ -33,9 +35,14 @@ export class LineSender {
   private waits(line: string): boolean {
     const { lineDescriptions } = this.o.store;
     return (
-      lineDescriptions.get(line)?.toSend === true ||
-      lineDescriptions.shares().some((s) => s.line === line)
+      (lineDescriptions.get(line)?.toSend === true && this.isMine(line)) ||
+      lineDescriptions.shares(this.o.hub).some((s) => s.line === line)
     );
+  }
+
+  /** Whether `line` is taken part in at this hub: another's of that name is not. */
+  private isMine(line: string): boolean {
+    return this.o.store.cloudLines.of(this.o.hub).isJoined(line);
   }
 
   /** Looks at what is to be sent: at each connection, and when a line's snapshot came. */
@@ -51,14 +58,14 @@ export class LineSender {
     for (const line of lineDescriptions.toSend()) {
       if (!cloudLines.isJoined(line)) lineDescriptions.notToSend(line);
     }
-    for (const { proposal, line } of lineDescriptions.shares()) {
+    for (const { proposal, line } of lineDescriptions.shares(this.o.hub)) {
       const state = await this.stateOf(proposal);
       if (state === "pending") continue;
       // Confirmed, and not on this computer yet: its snapshot is on the way.
-      if (state === "confirmed" && !cloudLines.isJoined(line)) continue;
+      if (state === "confirmed" && !this.isMine(line)) continue;
       lineDescriptions.decided(proposal, state === "confirmed" ? line : null);
     }
-    for (const line of lineDescriptions.toSend()) {
+    for (const line of lineDescriptions.toSend().filter((l) => this.isMine(l))) {
       await lineDescriptions.inTurn(line, () => this.send(line));
     }
   }
@@ -88,7 +95,7 @@ export class LineSender {
     // Read only now: changed by the person while this waited its turn (they went with that), or the
     // line left meanwhile.
     const own = lineDescriptions.get(line);
-    if (own?.toSend !== true || !cloudLines.isJoined(line)) return;
+    if (own?.toSend !== true || !this.isMine(line)) return;
     if (there !== null) return cloudLines.setDescribed(line, there);
     const reply = await this.o.request("line.describe", {
       ...{ line, title: own.title, about: own.about },

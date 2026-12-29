@@ -24,8 +24,10 @@ export interface LineDescribeOptions {
   store: Store;
   /** Whether the line is one of this computer's (line.list). */
   listed(line: string): boolean;
-  /** Asks the hub (CloudLink.request: throws offline); null without one. */
-  request: ((op: string, p: Record<string, unknown>) => Promise<Record<string, unknown>>) | null;
+  /** Asks the hub `line` is on (CloudLink.request: throws offline); null without one. */
+  request:
+    | ((line: string, op: string, p: Record<string, unknown>) => Promise<Record<string, unknown>>)
+    | null;
   now?: () => number;
 }
 
@@ -126,7 +128,7 @@ export class LineDescribe {
   private async ask(line: string, change: object): Promise<HubDescription | null> {
     const { request } = this.o;
     if (request === null) throw new ProtocolError("offline", "not connected to the hub");
-    const reply = await request("line.describe", { line, ...change });
+    const reply = await request(line, "line.describe", { line, ...change });
     if (reply["ok"] !== true) {
       const error = (reply["error"] ?? {}) as Record<string, unknown>;
       const code = String(error["code"] ?? "internal");
