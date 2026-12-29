@@ -89,6 +89,17 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
     }
   });
 
+  // Fails if a page says again, further down, what its first line says.
+  it("what it does is said once", () => {
+    for (const s of SAMPLES) {
+      for (const language of ["en", "zh"] as const) {
+        const [first = "", ...rest] = confirmPage(contentOf(s), language);
+        const again = rest.filter((l) => l.trim().toLowerCase() === first.toLowerCase());
+        assert.deepEqual(again, [], s.what);
+      }
+    }
+  });
+
   // Fails if a text of the page is drawn by no sample: nobody would have seen it in either language.
   it("every text is in a sample", () => {
     for (const [language, texts] of [

@@ -341,8 +341,8 @@ the LAN hub was last backed up at 2026-12-26 01:00: should this machine be lost,
 # hub_offline_long
 the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # proposals_expire
-1 proposal waits for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
-3 proposals wait for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+1 thing waits for you to confirm: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+3 things wait for you to confirm: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
 # user_reset
 the administrator's confirm key was reset locally on the hub's machine (2026-12-26 01:00): if it was not you, look at that machine
 # hub_unchecked
