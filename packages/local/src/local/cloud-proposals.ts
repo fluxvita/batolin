@@ -75,6 +75,9 @@ export const CONTROL_OPS: readonly string[] = [
   "invite.list",
   "invite.decline",
   "confirm_key.reset",
+  "confirm_key.first",
+  "admission.list",
+  "admission.cancel",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */

@@ -236,6 +236,8 @@ export interface AdmissionCreate {
   prefix?: string;
   open?: AdmissionOpen;
   by_session?: boolean;
+  /** With `by_session`: the seat that asked. */
+  seat?: string;
 }
 
 /** Its answer: all of an invitation but where the hub is, which the computer knows. */
@@ -249,6 +251,7 @@ export interface AdmissionListed {
   created: number;
   expires: number;
   by_session: boolean;
+  seat?: string | null;
   /** The device it was asked for on. */
   device_name: string;
   /** How many joins wait on it. */

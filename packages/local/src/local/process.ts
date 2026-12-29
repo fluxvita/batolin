@@ -111,6 +111,7 @@ import {
   type ReporterPort,
   type SubsPort,
 } from "./hubs.ts";
+import { inviteNewHandlers } from "./invite-new.ts";
 import { JoinParts, type JoinPartsOptions } from "./join-parts.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -1606,6 +1607,13 @@ export class LocalProcess {
           ...(this.personInbox?.handlers() ?? []),
           ...(this.personNotices?.handlers() ?? []),
           ...(this.joining?.handlers() ?? []),
+          ...(store === null
+            ? []
+            : inviteNewHandlers({
+                home: this.paths.home,
+                channel: cloud,
+                takesPart: (line) => store.cloudLines.isJoined(line),
+              })),
           ...(this.seatDescribe?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
           ...(store === null
