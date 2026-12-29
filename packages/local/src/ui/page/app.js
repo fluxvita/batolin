@@ -40,6 +40,7 @@ import {
   formatSeatHeading,
   hostCapabilities,
   isSeat,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -643,6 +644,24 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 }
 
 /**
+ * Formats read-only guidance when clicking a rule edge or seat badge in the blueprint view.
+ * `batolin rules check` takes no line argument; `batolin rules push <line>` requires the line name.
+ * @param {string} line
+ * @param {string} role
+ * @param {boolean} isShared
+ * @returns {string}
+ */
+export function formatRuleChangeGuidance(line, role, isShared) {
+  const safeLine = visible(line);
+  if (role === "collaborator") {
+    return `Only the line owner can change rules on ${safeLine}.`;
+  }
+  return isShared
+    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
+    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
+}
+
+/**
  * Filters and ranks cross-line seats, threads, and lines for `#cmd-palette` (⌘K).
  * When `query` is empty, lists every seat on `activeLine` without truncation (seats needing
  * attention first), followed by urgent seats from other lines (noting `"and N more"` when capped),
@@ -1027,6 +1046,8 @@ function startBrowserApp() {
     canvasLens: "flow",
     permActor: "__person__",
     permDryTarget: "",
+    /** @type {string[]} */
+    permActorMembers: [],
     /** @type {"passive" | "turn" | "now"} */
     permDryTier: "turn",
     /** @type {"allow" | "warn" | "deny" | null} */
@@ -2131,6 +2152,11 @@ function startBrowserApp() {
       if (m["result"] !== null && typeof m["result"] === "object") {
         applyLocalStatus(/** @type {Record<string, unknown>} */ (m["result"]));
       }
+      return;
+    }
+
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
       return;
     }
 
@@ -3240,6 +3266,8 @@ function startBrowserApp() {
           localAccounts: liveQuotaAccounts,
           lens: page.canvasLens,
           permActor: page.permActor,
+          permActorMembers: page.permActorMembers,
+          permReadOnly: page.lineRoles.get(page.line ?? "") === "collaborator",
           permDryTarget: page.permDryTarget,
           permDryVerdict: page.permDryVerdict,
           showRules: page.showRules,
@@ -3268,6 +3296,7 @@ function startBrowserApp() {
           onClickOperator: () => openPalette(),
           onSelectPermActor: (actor, dryTarget) => {
             page.permActor = actor;
+            page.permActorMembers = [];
             page.permDryTarget = dryTarget ?? "";
             if (dryTarget) {
               const v = dryRunDispatch(
@@ -3283,6 +3312,16 @@ function startBrowserApp() {
               page.permDryVerdict = null;
             }
             draw();
+          },
+          onSelectPermGroup: (groupKey, members) => {
+            page.permActor = groupKey;
+            page.permActorMembers = members;
+            page.permDryTarget = "";
+            page.permDryVerdict = null;
+            draw();
+          },
+          onInspectRuleAction: () => {
+            showRuleChangeGuidance();
           },
           onInspectAirlock: (gate) => {
             showReceipt(
@@ -3322,7 +3361,7 @@ function startBrowserApp() {
         const permRes = renderPermissionInspector({
           doc: document,
           el: el("perm-inspector"),
-          visible: page.canvasLens === "perm",
+          visible: false,
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
@@ -3363,6 +3402,7 @@ function startBrowserApp() {
           page.permDryTarget = permRes.target;
           page.permDryVerdict = permRes.verdict;
         }
+        syncRulesEditChrome();
         if (
           pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)
         ) {
@@ -3456,12 +3496,67 @@ function startBrowserApp() {
     draw();
   }
 
+  function syncRulesEditChrome() {
+    const isPerm = page.canvasLens === "perm";
+    const isCollaborator = page.lineRoles.get(page.line ?? "") === "collaborator";
+    document.documentElement.dataset["canvasLens"] = isPerm ? "perm" : "flow";
+    const editBtn = document.getElementById("lens-perm-btn");
+    if (editBtn !== null) {
+      editBtn.classList.toggle("is-on", isPerm);
+      editBtn.setAttribute("aria-pressed", String(isPerm));
+      editBtn.title = isPerm
+        ? "Exit communication rules view (P / Esc)"
+        : isCollaborator
+          ? "View communication rules (P · read-only)"
+          : "View communication rules (P)";
+    }
+  }
+
+  /**
+   * Read-only guidance shown when a user clicks a rule edge or seat badge in the blueprint view.
+   * Direct on-canvas rule editing waits for `rules.edit` (#1150).
+   */
+  function showRuleChangeGuidance() {
+    const line = page.line;
+    if (line === null) return;
+    const role = page.lineRoles.get(line) ?? "unknown";
+    const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
+    const hasNonLocalSeat = [...page.status.objects.values()].some(
+      (o) =>
+        isSeat(o) &&
+        !isSeatOnThisComputer(o, page.localDevice) &&
+        !(typeof o["user"] === "string" && o["user"] === page.me),
+    );
+    const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
+    showReceipt(formatRuleChangeGuidance(line, role, isShared));
+  }
+
   /** @param {"flow" | "perm"} lens */
   function setCanvasLens(lens) {
+    const prev = page.canvasLens;
     page.canvasLens = lens;
-    el("lens-flow-btn").classList.toggle("is-on", lens === "flow");
-    el("lens-perm-btn").classList.toggle("is-on", lens === "perm");
-    requestAnimationFrame(() => updateSegmentedSlider("lens-slider", `#lens-${lens}-btn`, ""));
+    if (prev !== lens) {
+      document.documentElement.dataset["tidePhase"] = lens === "perm" ? "rising" : "ebbing";
+    }
+    if (lens === "perm") {
+      const curExists =
+        page.permActor !== "__person__" &&
+        (page.status.objects.has(page.permActor) || page.permActorMembers.length > 0);
+      if (!curExists) {
+        const ownSeat = [...page.status.objects.values()].find(
+          (o) => isSeat(o) && isSeatOnThisComputer(o, page.localDevice),
+        );
+        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => isSeat(o));
+        if (anySeat !== undefined) {
+          page.permActor = String(anySeat["seat"]);
+          page.permActorMembers = [];
+        }
+      }
+    } else {
+      page.permActorMembers = [];
+    }
+    document.getElementById("lens-flow-btn")?.classList.toggle("is-on", lens === "flow");
+    syncRulesEditChrome();
     draw();
   }
 
@@ -3557,7 +3652,7 @@ function startBrowserApp() {
   function wire() {
     hydrateStaticIcons();
     popoversCtrl.wireGlobalTooltips();
-    updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+    syncRulesEditChrome();
     updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
     // View nav tabs
@@ -3764,9 +3859,13 @@ function startBrowserApp() {
       }
     });
 
-    // Canvas lens & tools
-    el("lens-flow-btn").addEventListener("click", () => setCanvasLens("flow"));
-    el("lens-perm-btn").addEventListener("click", () => setCanvasLens("perm"));
+    // Canvas lens & tools (single wrench icon toggles read-only blueprint rules view)
+    document
+      .getElementById("lens-flow-btn")
+      ?.addEventListener("click", () => setCanvasLens("flow"));
+    el("lens-perm-btn").addEventListener("click", () =>
+      setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm"),
+    );
     el("ctrl-rules").addEventListener("click", () => {
       page.showRules = !page.showRules;
       el("ctrl-rules").classList.toggle("is-on", page.showRules);
@@ -4197,6 +4296,9 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.canvasLens === "perm") {
+          e.preventDefault();
+          setCanvasLens("flow");
         } else if (page.boardThreadsOpen) {
           e.preventDefault();
           closeBoardThreadsDrawer();

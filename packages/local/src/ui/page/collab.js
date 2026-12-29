@@ -505,17 +505,8 @@ function jumpToRailAnchor(scrollEl, targetEl) {
 }
 
 /**
- * Mounts and live-syncs the right-edge dotted drafting jump rail (`.tx-jump-rail`) alongside a
- * message scroll container (`#thread-body`).
- *
- * - Hides automatically when fewer than 2 message anchors exist OR when the container needs no
- *   vertical scrolling (`scrollHeight <= clientHeight + 4`).
- * - Preserves `.tx-rail-dot` button DOM instances across live redraws via `keyedList` so hover
- *   previews never flicker and keyboard focus is never dropped.
- * - Samples lists above 40 messages (keeping every question/ask message + spaced checkpoints) and
- *   exposes the rail as a single `Tab` stop (`roving tabindex`) navigable with arrow/Home/End keys.
- * - Uses plain-text `visible()` escaping for all hover tooltips and `aria-label` attributes.
- *
+ * Mounts and live-syncs the right-edge dotted jump rail (`.tx-jump-rail`) alongside `#thread-body`
+ * (`keyedList`, roving `tabindex`, `> 40` downsampling keeping question anchors, `visible()` tooltips).
  * @param {Document} doc
  * @param {HTMLElement} scrollEl
  * @param {HTMLElement | null | undefined} railEl
@@ -771,7 +762,8 @@ export function renderThread(target, v) {
   const th = v.selected === null ? undefined : v.threads.get(v.selected);
   if (th === undefined) {
     const hub = hubOf(v);
-    target.head.replaceChildren(
+    const emptyHead = h("div", "thread-head");
+    emptyHead.append(
       t("p", "New thread", { className: "eyebrow" }),
       t("h2", hub === null ? "Message a seat" : `Message hub ${hub}`),
       t(
@@ -782,6 +774,7 @@ export function renderThread(target, v) {
         { className: "hint" },
       ),
     );
+    target.head.replaceChildren(emptyHead);
     target.body.replaceChildren();
     syncMessageJumpRail(document, target.body, target.rail, []);
     return;
