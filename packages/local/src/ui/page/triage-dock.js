@@ -80,6 +80,7 @@ function closeTriageStackAnimated(dockEl, keepPill, hideDockAfter) {
  *   objects: Map<string, Record<string, unknown>>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
+ *   me?: string,
  *   localAccounts?: readonly Record<string, unknown>[],
  *   adapters?: readonly unknown[],
  *   archivedAlerts: Set<string>,
@@ -117,7 +118,7 @@ export function renderTriageDock(ctx) {
     ctx.localDevice,
     ctx.priorityOverrides,
     ctx.localAccounts,
-    { skipPersonMessages: fySupported },
+    { skipPersonMessages: fySupported, me: ctx.me ?? "" },
   );
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;

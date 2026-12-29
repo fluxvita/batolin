@@ -455,6 +455,7 @@ export function createOverlayController(deps) {
         page.localDevice,
         page.priorityOverrides,
         liveQuotaAccounts,
+        { me: page.me },
       );
       for (const it of items) {
         const thObj = it.threadId !== undefined ? s.threads.get(it.threadId) : undefined;
