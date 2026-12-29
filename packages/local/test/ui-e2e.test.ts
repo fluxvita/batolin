@@ -6820,7 +6820,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       registered: () => null,
       deviceName: () => "bogon",
       assets: joinAssets,
-      render: (view, failure) => joinPageOf(view, "zh", failure),
+      render: (view, failure) => joinPageOf(view, "zh", { failure }),
       open: async (at) => {
         url = at;
         return () => {};
@@ -6832,6 +6832,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(url);
     try {
       await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 3');
+      const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
+      await cdp.send("Emulation.setDeviceMetricsOverride", size);
       await cdp.screenshot("join-1-offered");
       const first = ".join-buttons button:first-child";
       assert.equal(await cdp.eval("document.activeElement === document.body"), true);

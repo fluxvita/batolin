@@ -39,8 +39,15 @@ export interface JoinPage {
 const seatsOf = (seats: JoinView["seats"]) =>
   seats.map((s) => (typeof s === "string" ? s : `${s.prefix}*`));
 
-/** `failure`: why the answer just given could not be carried out. */
-export function joinPageOf(view: JoinView, language: Language, failure?: JoinFailure): JoinPage {
+/**
+ * `failure`: why the answer just given could not be carried out. `terminal`: said there, where there
+ * is no page to close.
+ */
+export function joinPageOf(
+  view: JoinView,
+  language: Language,
+  { failure, terminal = false }: { failure?: JoinFailure | undefined; terminal?: boolean } = {},
+): JoinPage {
   const say = joinPageWords(language);
   const { from, line, ask } = view;
   const page: JoinPage = {
@@ -60,7 +67,7 @@ export function joinPageOf(view: JoinView, language: Language, failure?: JoinFai
         after: [
           say("read_code", { from }),
           ...(ask.away === true ? [say("away", { from })] : []),
-          say("may_close", { from }),
+          ...(terminal ? [] : [say("may_close", { from })]),
           ...(ask.seat ? [] : [say("seat_later", { line, prefix: view.prefix })]),
         ],
         live: true,

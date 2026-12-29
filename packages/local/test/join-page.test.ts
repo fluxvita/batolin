@@ -77,11 +77,11 @@ describe("the page of an invitation", () => {
   // Fails if a failed click looks like a request that is made, or one that is over can be clicked.
   it("not asked: which, and whether to click again", () => {
     for (const f of ["no_hub", "failed", "full"] as const) {
-      assert.equal(joinPageOf(VIEW, "en", f).buttons.length, 3, f);
-      assert.equal(joinPageOf(VIEW, "en", f).first.length, 2, f);
+      assert.equal(joinPageOf(VIEW, "en", { failure: f }).buttons.length, 3, f);
+      assert.equal(joinPageOf(VIEW, "en", { failure: f }).first.length, 2, f);
     }
     for (const f of ["hub_changed", "invite_cancelled"] as const) {
-      assert.deepEqual(joinPageOf(VIEW, "en", f).buttons, [], f);
+      assert.deepEqual(joinPageOf(VIEW, "en", { failure: f }).buttons, [], f);
     }
   });
 

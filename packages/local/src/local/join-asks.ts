@@ -406,7 +406,7 @@ export class JoinAsks {
         // Its words are the page's own: a hub's are not shown there.
         const { reason } = err.extra;
         const error = { code: err.code, ...(reason === undefined ? {} : { reason }) };
-        const failure = FAILURES.find((f) => f === reason);
+        const failure = JOIN_FAILURES.find((f) => f === reason);
         const now = this.o.render(this.look(page.invite), failure);
         return { status: 200, value: { ok: false, error, page: now } };
       }
@@ -416,8 +416,14 @@ export class JoinAsks {
 }
 
 /** Why a request could not be made, for the page to say in its own words. */
-const FAILURES = ["hub_changed", "full", "invite_cancelled", "no_hub", "failed"] as const;
-export type JoinFailure = (typeof FAILURES)[number];
+export const JOIN_FAILURES = [
+  "hub_changed",
+  "full",
+  "invite_cancelled",
+  "no_hub",
+  "failed",
+] as const;
+export type JoinFailure = (typeof JOIN_FAILURES)[number];
 
 function failureOf(err: LanJoinError): JoinFailure {
   switch (err.code) {

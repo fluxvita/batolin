@@ -63,7 +63,7 @@ export class JoinParts {
       assets: joinAssets,
       // Looked at each time: they may have chosen another since.
       render: (view, failure) =>
-        joinPageOf(view, chosenLanguage(process.env, o.home).language, failure),
+        joinPageOf(view, chosenLanguage(process.env, o.home).language, { failure }),
       open: o.open ?? ((url) => openInBrowser(o.home, url)),
       log: o.log,
     });
