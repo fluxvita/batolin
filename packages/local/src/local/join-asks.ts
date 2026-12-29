@@ -304,8 +304,9 @@ export class JoinAsks {
 
   private view(invite: string, invitation: Invitation): JoinView {
     const session = this.askers.get(invitation.id) ?? null;
-    const { from, name, line, prefix, open } = invitation;
     const ask = this.current(invitation);
+    // Once agreed to, that is what is shown and compared: another text can have the same id.
+    const { from, name, line, prefix, open } = ask?.invitation ?? invitation;
     const other = this.o.wait.current();
     const waits = other !== null && (other.state === "waiting" || other.state === "differs");
     const replaces = ask === null && waits ? other.invitation : null;
