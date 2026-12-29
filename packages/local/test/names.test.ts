@@ -8,6 +8,7 @@ import { whoConfirms } from "../src/cli/confirming.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import { width } from "../src/cli/picker.ts";
+import { CONFIRM_HANG, inWindow } from "../src/cli/window-lines.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import { mismatch, mismatchError } from "../src/hub/lan/hub-schema.ts";
 import type { JoinRefused } from "../src/local/joined-sessions.ts";
@@ -77,8 +78,9 @@ describe("a name in quotes", () => {
 });
 
 describe("the confirmation page's names", () => {
-  // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any
-  // kind that names one; or the device that asks is not said by its name.
+  // Fails if a device's name is in a sentence of the page's but its first (what it does; the test
+  // of narrow windows below), or not as a name in quotes, for any kind that names one; or the
+  // device that asks is not said by its name.
   it("a device's on a line of its own, after a label", () => {
     const of = { device_name: NAME, user: "lan:maria", account: "lan:maria" };
     for (const [kind, params, times] of [
@@ -89,7 +91,8 @@ describe("the confirmation page's names", () => {
       ["hub.handover", of, 2],
       ["device.lines", { ...of, lines: ["a"], base: [] }, 2],
     ] as const) {
-      const lines = page(kind, params);
+      const [first = "", ...lines] = page(kind, params);
+      assert.ok(first.includes(` "${SHOWN}"`), first);
       const named = lines.flatMap((l, i) => (l.includes(SHOWN) ? [i] : []));
       assert.equal(named.length, times, `${kind}: ${lines.join("\n")}`);
       for (const i of named) {
@@ -143,8 +146,31 @@ describe("the confirmation page's names", () => {
       assert.ok(!rest.includes("compared x"), rest);
     }
     // And no name in the question after it, in either language.
-    for (const question of [approve.en.at_hand, approve.zh.at_hand[1]]) {
+    const { en, zh } = approve;
+    for (const question of [en.at_hand, zh.at_hand[1], en.whose, zh.whose[1]]) {
       assert.deepEqual(question.match(/\{\w+\}/g), ["{code}"], question);
+    }
+  });
+
+  // Fails if what a proposal does, said with a name its own computer chose, has a row that begins in
+  // the middle of that name, as if it were the page's word; or if the name is not cut short there.
+  it("in what it does: whole and in its quotes on one row, from 34 columns on", () => {
+    const LURE = "x check code: 7K3QF-2M9XB same";
+    const cut = '"x check code: 7K3QF-2M9X\u2026"';
+    for (const kind of ["device.approve", "device.revoke", "device.rejoin", "hub.handover"]) {
+      const content = { proposal_id: "p", kind, params: { device_name: LURE, user: "lan:maria" } };
+      for (const language of ["en", "zh"] as const) {
+        const first = confirmPage(content, language)[0] as string;
+        const summary = `To confirm: ${confirmSummary(content, language)}`;
+        for (let columns = 34; columns <= 100; columns++) {
+          for (const text of [inWindow(first, columns, CONFIRM_HANG), inWindow(summary, columns)]) {
+            assert.ok(
+              text.split("\n").some((row) => row.includes(cut)),
+              `${columns} ${text}`,
+            );
+          }
+        }
+      }
     }
   });
 
@@ -199,8 +225,9 @@ describe("the confirmation page's names", () => {
       collaborators_shown: [{ user: NAME, name: NAME, prefix: NAME, devices: 1 }],
       names_released: [{ name: NAME, kind: "seat" }],
     });
-    // Who asks by their device, the line, the device, the collaborator's three, the seat's.
-    assert.equal(quotedOnly(removed), 7, removed.join("\n"));
+    // The line in what it does and below, who asks by their device, the device, the collaborator's
+    // three, the seat's.
+    assert.equal(quotedOnly(removed), 8, removed.join("\n"));
     const rules = (o: object) => JSON.stringify({ version: 3, ...o });
     const changed = page("line.rules", {
       line: "team",
@@ -215,7 +242,7 @@ describe("the confirmation page's names", () => {
       rules: "{}",
       joining: { device: D, name: NAME },
     });
-    assert.equal(quotedOnly(made), 3, made.join("\n"));
+    assert.equal(quotedOnly(made), 4, made.join("\n"));
     const summary = confirmSummary(
       {
         proposal_id: "p",

@@ -70,8 +70,6 @@ export const en = {
     "this computer does not take part in {line}: nothing was done. Run this on one that does, or: batolin device lines add {line}",
   not_yours:
     "{line} is not yours, so you cannot invite to it: nothing was done, and no account was added. Add the account alone (batolin hub user add {name}); the line's owner invites them",
-  invited_too:
-    "They are invited to {line}, too: once they have joined with this code, the same command asks them whether they accept, until {time}.",
 
   administrator: "administrator",
   devices: { one: "{n} device", other: "{n} devices" },
@@ -299,10 +297,6 @@ export const zh: Chinese<typeof en> = {
   not_yours: [
     "0f838ce0",
     "line {line} 不是你的，你不能邀请别人参加。什么都没有做，也没有添加账号。可以只添加账号（batolin hub user add {name}），由 line 的所有者邀请对方",
-  ],
-  invited_too: [
-    "39b37832",
-    "同时邀请了对方参加 line {line}：对方用这个配对码加入之后，同一条命令会问要不要接受，{time} 之前有效。",
   ],
 
   administrator: ["4194d170", "管理员"],

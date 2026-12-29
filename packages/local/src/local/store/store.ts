@@ -6,6 +6,7 @@ import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import type { StatsLog } from "../stats.ts";
+import { Begun } from "./begun.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
@@ -180,6 +181,8 @@ export class Store {
   readonly lineGone: LineGoneNotes;
   /** The conversations that wait for their messages in their window (4.11). */
   readonly windowListens: WindowListens;
+  /** Which sessions have begun a turn (#1154). */
+  readonly begun: Begun;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
   readonly startValues: StartValues;
   /** The launcher's records (4.8). */
@@ -232,6 +235,7 @@ export class Store {
     this.joins = new Joins(db);
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
+    this.begun = new Begun(db, this.identities);
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);

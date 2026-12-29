@@ -36,6 +36,7 @@ import {
   stateClass,
 } from "./graph.js";
 import { iconEl } from "./icons.js";
+import { ANOTHER_COMPUTER, isElsewhereUnnamed } from "./not-delivered.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
@@ -1112,7 +1113,13 @@ function decision(seat, o, v) {
   const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
   const isFailed = st === "failed" || st === "start_failed";
   const isQuestion = !isFailed && attention?.kind === "question";
-  const where = typeof o["device_name"] === "string" ? o["device_name"] : v.localDevice;
+  const here = !isElsewhereUnnamed(o);
+  const where =
+    typeof o["device_name"] === "string"
+      ? o["device_name"]
+      : here
+        ? v.localDevice
+        : ANOTHER_COMPUTER;
 
   card.append(
     t(
@@ -1218,7 +1225,7 @@ function decision(seat, o, v) {
     className: "btn-line sm",
   });
   done.addEventListener("click", () => v.onClear(seat));
-  row.append(done);
+  if (here) row.append(done);
   card.append(row);
   li.append(card);
   return li;

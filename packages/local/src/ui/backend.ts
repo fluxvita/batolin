@@ -118,6 +118,8 @@ export class CliBackend implements UiBackend {
   private stopped = false;
 
   private readonly presence: Presence;
+  /** What the proposals listed do (UiInbox `titles`). */
+  private readonly titles = new Map<string, string>();
 
   constructor(options: CliBackendOptions) {
     this.o = options;
@@ -675,6 +677,7 @@ export class CliBackend implements UiBackend {
     return new UiInbox({
       home: this.o.home,
       presence: this.presence,
+      titles: this.titles,
       session,
       control,
       local: async (op, params) => {

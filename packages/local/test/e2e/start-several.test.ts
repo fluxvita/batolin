@@ -92,10 +92,10 @@ async function two(t: TestContext) {
         ...CONFIRM,
         CURRENT,
         {
-          when: /does it show the check code (\S+)\?[^◇]*$/,
+          when: /Does that computer show (\S+) too, and whose is it\?[^◇]*$/,
           type: (m) => {
             shown = m[1] as string;
-            return "y";
+            return "m";
           },
         },
         pass("Your batolin passphrase on this computer, to confirm it"),
