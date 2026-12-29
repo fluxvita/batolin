@@ -1,5 +1,18 @@
 # @fluxvita/batolin
 
+## 0.6.1
+
+### Patch Changes
+
+- cfbfa56: `batolin device approve` says what an approved computer may do, and asks whose it is: "The same, and it is mine", "It is somebody else's", or neither, which Enter alone takes. Only the first approves it; for somebody else's it says how to let them in with an account of their own. To say no, no passphrase is needed: Enter alone leaves the request, which ends by itself. A computer that joins again is still asked about with yes or no.
+- af2103d: `batolin hub user add <name> --line <line>` gives you, beside the pairing code, a text to send to your colleague for their agent: it installs batolin, waits until they have joined and takes a seat, and leaves them one command to run. That command ends with their computer's check code and whom to read it to.
+- be0ec30: `batolin confirm` says what each thing that waits for you does and on which computer it was asked for, in place of its id and kind; with only one waiting, it is shown at once. The same words are the first line of the page to confirm, stand before the passphrase, and are in the list of `batolin ui`. After Enter alone at the passphrase, it says that nothing has changed, and how to go on. A new computer is no longer approved there without comparing its check code, as in `batolin device approve`: only in a terminal, so a script with `--passphrase-file` that did this is refused (it can still reject one).
+- ec6994f: A message that may wake a seat wakes an idle Claude Code session of any version. On versions batolin had not measured, messages between two people waited until somebody wrote in that session. And what waited for a usage limit goes by itself once that frees up.
+- 222ccc6: A message to be delivered as `turn` that waited for a closed Claude Code session is no longer pushed the moment the session is opened again, where it could be lost: it goes in with the first thing written there. A session that comes back to its seat is told how many messages may not have reached it, and how to read them (#1154).
+- c6e7ca6: Once somebody has accepted your invitation, both sides are told what is left: `batolin status <line>` names whoever takes part with no seat yet, and `batolin invite open` and `batolin invite accept` say what to tell which session. `batolin join` typed in a terminal says that too.
+- 12b3594: A seat whose session joined without its host adapter tracking it (such as an ordinary-titled conversation in Antigravity's app) now says calmly in `batolin ui` and `batolin seat show --follow --transcript` that its conversation cannot be read there, instead of retrying over and over, and stays untracked when its adapter reconnects.
+- @fluxvita/batolin-protocol@0.6.1
+
 ## 0.6.0
 
 ### Minor Changes
