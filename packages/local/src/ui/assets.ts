@@ -102,6 +102,7 @@ const SHELL = `<!doctype html>
 <div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
 </div>
 <div id="view-now" class="workspace-shell">
+<div id="solar-sky-backdrop" class="solar-sky-backdrop" aria-hidden="true"></div>
 <div class="board-stage-row">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -465,6 +466,10 @@ const ICON_ALERT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 </svg>
 `;
 
+// Intentional one-time 8-line overview Easter egg (see constellation.js);
+// keep out of user-facing changelogs/public docs and leave intact unless explicitly asked.
+const SOLAR_IMAGES = ["solar-sky.webp", "solar-nebula.webp"] as const;
+
 /** The page and its assets, loaded once from disk. */
 export function uiAssets(): ReadonlyMap<string, Asset> {
   const map = new Map<string, Asset>([
@@ -481,6 +486,12 @@ export function uiAssets(): ReadonlyMap<string, Asset> {
     ["icon-question.svg", { type: "image/svg+xml", body: Buffer.from(ICON_QUESTION) }],
     ["icon-alert.svg", { type: "image/svg+xml", body: Buffer.from(ICON_ALERT) }],
   ]);
+  for (const name of SOLAR_IMAGES) {
+    map.set(name, {
+      type: "image/webp",
+      body: readFileSync(new URL(`./page/${name}`, import.meta.url)),
+    });
+  }
   for (const name of SCRIPTS) {
     map.set(name, {
       type: "text/javascript; charset=utf-8",

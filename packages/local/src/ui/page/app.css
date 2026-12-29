@@ -1871,6 +1871,7 @@ body.has-depth-layer main {
 }
 
 .workspace-shell {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -15557,6 +15558,7 @@ body.is-panning.is-panning .c-sat-pulse {
   display: flex;
   align-items: stretch;
   position: relative;
+  z-index: 1;
   overflow: hidden;
 }
 .board-stage-row > .canvas-stage {
@@ -17039,5 +17041,777 @@ button.who-pill.is-seat:hover {
   .hn-text,
   .hn-not-you {
     flex-basis: 100%;
+  }
+}
+
+/* =====================================================================
+   8-LINE OVERVIEW OBSERVATORY MODE (Diffuse Starry Sky + Fast-Cut Overshoot + Line Board)
+   ===================================================================== */
+.solar-sky-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  background:
+    radial-gradient(circle, rgba(164, 198, 240, 0.22) 0.85px, transparent 1.05px) 0 0 / 20px 20px,
+    linear-gradient(to right, rgba(164, 198, 240, 0.085) 1px, transparent 1px) 0 0 / 80px 80px,
+    linear-gradient(to bottom, rgba(164, 198, 240, 0.085) 1px, transparent 1px) 0 0 / 80px 80px,
+    radial-gradient(
+      90% 80% at 28% 55%,
+      rgba(16, 26, 48, 0.14) 0%,
+      rgba(7, 13, 26, 0.32) 62%,
+      rgba(4, 8, 18, 0.54) 100%
+    ),
+    url("solar-sky.webp") center / cover no-repeat,
+    #060b16;
+  will-change: opacity, mask-image, -webkit-mask-image;
+}
+body.is-solar-cosmos .solar-sky-backdrop,
+body.is-solar-cosmos-leaving .solar-sky-backdrop {
+  visibility: visible;
+  opacity: 1;
+}
+.constellation-view {
+  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.constellation-view.is-solar-easter:not(.has-shell-sky) {
+  background:
+    radial-gradient(circle, rgba(164, 198, 240, 0.22) 0.85px, transparent 1.05px) 0 0 / 20px 20px,
+    linear-gradient(to right, rgba(164, 198, 240, 0.085) 1px, transparent 1px) 0 0 / 80px 80px,
+    linear-gradient(to bottom, rgba(164, 198, 240, 0.085) 1px, transparent 1px) 0 0 / 80px 80px,
+    radial-gradient(
+      90% 80% at 28% 55%,
+      rgba(16, 26, 48, 0.16) 0%,
+      rgba(7, 13, 26, 0.34) 62%,
+      rgba(4, 8, 18, 0.56) 100%
+    ),
+    url("solar-sky.webp") center / cover no-repeat,
+    #060b16;
+}
+.constellation-view.is-solar-easter .cosmos-viewport {
+  overflow: hidden;
+}
+.c-solar-layer {
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.62s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.c-solar-layer.is-solar-fading {
+  opacity: 0;
+}
+.c-solar-film-veil {
+  opacity: 0.065;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+}
+.c-solar-reg-corner {
+  fill: none;
+  stroke: rgba(226, 232, 240, 0.58);
+  stroke-width: 1.15;
+}
+.c-solar-bodies-3d {
+  isolation: auto;
+}
+.c-solar-body {
+  transition: opacity 0.28s linear;
+}
+.c-solar-sun-body {
+  pointer-events: none;
+}
+.c-solar-nebula-img {
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+.c-solar-sun-cl {
+  stroke: rgba(226, 232, 240, 0.2);
+  stroke-width: 0.75;
+  stroke-dasharray: 12 4 2 4;
+}
+.c-solar-sun-ring-star {
+  fill: none;
+  stroke: rgba(254, 236, 196, 0.36);
+  stroke-width: 0.75;
+}
+.c-solar-sun-ring-bloom {
+  fill: none;
+  stroke: rgba(245, 186, 98, 0.44);
+  stroke-width: 9;
+}
+.c-solar-sun-ring-core {
+  fill: none;
+  stroke: rgba(254, 234, 188, 0.94);
+  stroke-width: 2.2;
+}
+.c-solar-sun-ring-spec {
+  fill: none;
+  stroke: #fffdf5;
+  stroke-width: 0.75;
+}
+.c-solar-sun-ring-outer {
+  fill: none;
+  stroke: rgba(246, 200, 128, 0.34);
+  stroke-width: 0.85;
+}
+.c-solar-sun-ring-inner {
+  fill: none;
+  stroke: rgba(246, 200, 128, 0.2);
+  stroke-width: 0.7;
+  stroke-dasharray: 3 4;
+}
+.c-solar-sol-lbl {
+  font: 600 9px var(--mono);
+  fill: rgba(254, 240, 205, 0.88);
+  letter-spacing: 0.1em;
+}
+.c-solar-gold-halo {
+  fill: none;
+  stroke: rgba(244, 182, 98, 0.22);
+  stroke-width: 5.5;
+}
+.c-solar-compass-ring,
+.c-solar-compass-outer {
+  fill: none;
+}
+.c-solar-compass-ring.is-back {
+  stroke: rgba(228, 178, 112, 0.38);
+  stroke-width: 1.05;
+}
+.c-solar-compass-ring.is-front {
+  stroke: rgba(253, 224, 168, 0.82);
+  stroke-width: 1.45;
+}
+.c-solar-compass-outer.is-back {
+  stroke: rgba(228, 178, 112, 0.22);
+  stroke-width: 0.85;
+}
+.c-solar-compass-outer.is-front {
+  stroke: rgba(248, 206, 138, 0.54);
+  stroke-width: 1.1;
+}
+.c-solar-glint-halo {
+  fill: rgba(253, 224, 158, 0.32);
+}
+.c-solar-glint-star {
+  fill: #fffdf5;
+}
+.c-solar-centerline {
+  stroke: rgba(186, 230, 253, 0.24);
+  stroke-width: 0.8;
+  stroke-dasharray: 16 5 2.5 5;
+}
+.c-solar-centerline.is-pole {
+  stroke: rgba(186, 230, 253, 0.34);
+  stroke-dasharray: 12 4 2 4;
+}
+.c-solar-dim-line {
+  fill: none;
+  stroke: rgba(238, 194, 134, 0.78);
+  stroke-width: 1;
+}
+.c-solar-dim-line.is-axis {
+  stroke: rgba(238, 194, 134, 0.7);
+}
+.c-solar-dim-tick {
+  stroke: rgba(245, 204, 146, 0.86);
+  stroke-width: 1;
+}
+.c-solar-dim-lbl {
+  font: 500 8.5px var(--mono);
+  fill: rgba(248, 218, 172, 0.84);
+  letter-spacing: 0.06em;
+}
+.c-solar-dim-lbl.is-sm {
+  font-size: 8px;
+}
+.c-solar-orbit-bloom {
+  fill: none;
+  stroke: rgba(242, 176, 92, 0.16);
+  stroke-width: 4.8;
+  transition: stroke 0.2s var(--ease);
+}
+.c-solar-orbit-arc {
+  fill: none;
+  transition:
+    stroke 0.2s var(--ease),
+    stroke-width 0.2s var(--ease);
+}
+.c-solar-orbit-arc.is-back {
+  stroke: rgba(218, 168, 108, 0.3);
+  stroke-width: 0.85;
+}
+.c-solar-orbit-arc.is-front {
+  stroke: rgba(252, 218, 158, 0.74);
+  stroke-width: 1.15;
+}
+.c-solar-orbit-spec {
+  fill: none;
+  stroke: rgba(255, 250, 232, 0.38);
+  stroke-width: 0.55;
+}
+.c-solar-orbit-group.is-hi .c-solar-orbit-bloom {
+  stroke: rgba(251, 191, 96, 0.36);
+}
+.c-solar-orbit-group.is-hi .c-solar-orbit-arc.is-front,
+.c-solar-orbit-group.is-hi .c-solar-orbit-arc.is-back {
+  stroke: #fef0c7;
+  stroke-width: 1.55;
+}
+.c-solar-title-box {
+  fill: rgba(6, 13, 28, 0.72);
+  stroke: rgba(226, 232, 240, 0.26);
+  stroke-width: 0.85;
+}
+.c-solar-title-accent {
+  fill: #e8b878;
+}
+.c-solar-bp-lbl {
+  font: 500 8px var(--mono);
+  fill: rgba(203, 213, 225, 0.64);
+  letter-spacing: 0.06em;
+}
+.c-solar-bp-lbl.is-sub {
+  fill: rgba(203, 213, 225, 0.52);
+}
+.c-solar-bp-stamp {
+  font: 500 7.6px var(--mono);
+  fill: rgba(203, 213, 225, 0.68);
+  letter-spacing: 0.08em;
+}
+.c-solar-bp-stamp.is-head {
+  font-weight: 700;
+  fill: rgba(248, 250, 252, 0.9);
+}
+.c-solar-polar-ray {
+  stroke: rgba(186, 230, 253, 0.1);
+  stroke-width: 0.7;
+  stroke-dasharray: 2 5;
+  transition: stroke 0.2s var(--ease);
+}
+.c-solar-polar-ray.is-hi {
+  stroke: rgba(252, 218, 158, 0.52);
+  stroke-width: 1;
+}
+.c-solar-homing-trail {
+  fill: none;
+  stroke: rgba(252, 218, 158, 0.72);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+.c-solar-plumb {
+  stroke: rgba(186, 214, 244, 0.16);
+  stroke-width: 0.75;
+  stroke-dasharray: 2 3;
+  transition: stroke 0.2s var(--ease);
+}
+.c-solar-plumb.is-hi {
+  stroke: #fde68a;
+  stroke-width: 1.15;
+}
+.c-solar-foot-ring {
+  fill: none;
+  stroke: rgba(186, 214, 244, 0.16);
+  stroke-width: 0.7;
+  transition:
+    stroke 0.2s var(--ease),
+    fill 0.2s var(--ease);
+}
+.c-solar-foot-ring.is-docking {
+  stroke: #fde68a;
+  stroke-width: 1.4;
+  fill: rgba(251, 191, 96, 0.16);
+}
+.c-solar-foot-cross {
+  stroke: rgba(186, 214, 244, 0.14);
+  stroke-width: 0.65;
+  transition: stroke 0.2s var(--ease);
+}
+.c-solar-foot-ring.is-hi,
+.c-solar-foot-cross.is-hi {
+  stroke: #fde68a;
+}
+.c-solar-elev-lbl {
+  font: 500 7.5px var(--mono);
+  fill: rgba(203, 213, 225, 0.44);
+  letter-spacing: 0.04em;
+  transition: fill 0.2s var(--ease);
+}
+.c-solar-elev-lbl.is-hi {
+  fill: #fef0c7;
+}
+.c-solar-eclipse-body {
+  pointer-events: none;
+}
+.c-solar-eclipse-rim-glow {
+  stroke-width: 3.6;
+  pointer-events: none;
+  transition: stroke-width 0.2s var(--ease);
+}
+.c-solar-eclipse-rim {
+  stroke-width: 1.45;
+  pointer-events: none;
+  transition: stroke-width 0.2s var(--ease);
+}
+.c-solar-eclipse-rim-spec {
+  stroke-width: 0.75;
+  pointer-events: none;
+}
+.c-solar-orb.is-hi .c-solar-eclipse-rim {
+  stroke-width: 1.95;
+}
+.c-solar-orb.is-hi .c-solar-eclipse-rim-glow {
+  stroke-width: 5.2;
+}
+.c-solar-alert-ring {
+  fill: none;
+  stroke: rgba(246, 186, 108, 0.78);
+  stroke-width: 1.35;
+}
+.c-solar-alert-ring-outer {
+  fill: none;
+  stroke: rgba(244, 178, 96, 0.26);
+  stroke-width: 0.85;
+}
+.c-solar-alert-ring.is-fail {
+  stroke: rgba(248, 113, 113, 0.86);
+}
+.c-solar-alert-ring-outer.is-fail {
+  stroke: rgba(248, 113, 113, 0.34);
+}
+.c-solar-callout-line {
+  fill: none;
+  stroke: rgba(226, 232, 240, 0.62);
+  stroke-width: 0.9;
+  transition: stroke 0.2s var(--ease);
+}
+.c-solar-callout-dot {
+  fill: #f8fafc;
+  transition: fill 0.2s var(--ease);
+}
+.c-solar-callout-lbl {
+  font: 500 10.5px var(--sans);
+  letter-spacing: 0.01em;
+}
+.c-solar-callout-name {
+  fill: rgba(248, 250, 252, 0.94);
+  font-weight: 600;
+}
+.c-solar-callout-meta {
+  fill: rgba(203, 213, 225, 0.76);
+}
+.c-solar-orb.is-hi .c-solar-callout-line {
+  stroke: #fde68a;
+  stroke-width: 1.25;
+}
+.c-solar-orb.is-hi .c-solar-callout-dot {
+  fill: #fde68a;
+}
+.c-solar-orb.is-hi .c-solar-callout-name {
+  fill: #ffffff;
+}
+.c-solar-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s var(--ease);
+}
+.c-island:hover .c-solar-actions,
+.c-island.is-hi .c-solar-actions,
+.c-island:focus .c-solar-actions,
+.c-island:focus-within .c-solar-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.c-solar-actions-bridge {
+  fill: transparent;
+  pointer-events: inherit;
+}
+.c-solar-quick-btn rect {
+  fill: rgba(15, 26, 48, 0.94);
+  stroke: rgba(250, 218, 158, 0.62);
+  stroke-width: 1;
+  transition:
+    fill 0.16s var(--ease),
+    stroke 0.16s var(--ease);
+}
+.c-solar-quick-btn text {
+  font: 600 9.5px var(--sans);
+  fill: #f8fbff;
+}
+.c-solar-quick-btn .c-isl-edit-ic {
+  color: #f8fbff;
+}
+.c-solar-quick-btn:hover rect,
+.c-solar-quick-btn:focus-visible rect {
+  fill: rgba(248, 214, 148, 0.28);
+  stroke: #fef0c7;
+}
+.c-solar-quick-btn:hover text,
+.c-solar-quick-btn:focus-visible text,
+.c-solar-quick-btn:hover .c-isl-edit-ic,
+.c-solar-quick-btn:focus-visible .c-isl-edit-ic {
+  fill: #ffffff;
+  color: #ffffff;
+}
+.c-solar-ring-band {
+  fill: none;
+  stroke: rgba(232, 200, 152, 0.22);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+.c-solar-ring-outer {
+  fill: none;
+  stroke: rgba(250, 224, 176, 0.86);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.c-solar-ring-inner {
+  fill: none;
+  stroke: rgba(248, 218, 164, 0.64);
+  stroke-width: 1.1;
+  stroke-linecap: round;
+}
+.constellation-view.is-solar-easter .const-title h2,
+.constellation-view.is-solar-easter .const-title .btn-ic {
+  color: rgba(226, 238, 255, 0.92);
+}
+.constellation-view.is-solar-easter .const-actions .btn-glass {
+  background: rgba(12, 22, 44, 0.66);
+  color: rgba(226, 238, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.14),
+    0 0 0 1px rgba(125, 204, 255, 0.22);
+}
+.constellation-view.is-solar-easter .const-actions .btn-glass:hover {
+  background: rgba(18, 34, 66, 0.84);
+  color: #ffffff;
+}
+.constellation-view.is-solar-easter .c-spine-lbl {
+  fill: rgba(147, 210, 255, 0.68);
+}
+.constellation-view.is-solar-easter .c-res-box {
+  fill: rgba(10, 18, 36, 0.78);
+  stroke: rgba(125, 204, 255, 0.24);
+  stroke-width: 1;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.42));
+}
+.constellation-view.is-solar-easter .c-res:hover .c-res-box,
+.constellation-view.is-solar-easter .c-res.is-hi .c-res-box {
+  fill: rgba(14, 26, 52, 0.92);
+  stroke: rgba(125, 211, 252, 0.65);
+}
+.constellation-view.is-solar-easter .c-res-name {
+  fill: #e2ecf9;
+}
+.constellation-view.is-solar-easter .c-res-sub {
+  fill: #94a9c4;
+}
+.constellation-view.is-solar-easter .c-res.is-near .c-res-sub {
+  fill: #fbbf24;
+}
+.constellation-view.is-solar-easter .c-res.is-at .c-res-sub {
+  fill: #f87171;
+}
+.constellation-view.is-solar-easter .c-tether {
+  stroke: rgba(125, 204, 255, 0.48);
+}
+.constellation-view.is-solar-easter .c-tether.is-hi {
+  stroke: #7dd3fc;
+}
+.constellation-view.is-solar-easter .c-ghost-island .c-ghost-pebble {
+  fill: rgba(12, 22, 44, 0.62);
+  stroke: rgba(125, 204, 255, 0.36);
+}
+.constellation-view.is-solar-easter .c-ghost-island .c-ghost-ic,
+.constellation-view.is-solar-easter .c-ghost-island .c-ghost-lbl {
+  color: rgba(186, 230, 253, 0.84);
+  fill: rgba(214, 232, 252, 0.86);
+}
+.constellation-view.is-solar-easter .c-ghost-island .c-isl-meta {
+  fill: rgba(148, 179, 214, 0.78);
+}
+.constellation-view.is-solar-easter .c-ghost-island:hover .c-ghost-pebble {
+  fill: rgba(18, 34, 66, 0.86);
+  stroke: rgba(125, 211, 252, 0.74);
+}
+.constellation-view.is-solar-easter .c-orbit-sat {
+  stroke: #070d1e;
+}
+.const-title h2,
+.const-title .btn-ic,
+.const-actions .btn-glass,
+.c-res-box,
+.c-res-name,
+.c-res-sub,
+.c-ghost-island .c-ghost-pebble,
+.top-left,
+.top-plus-btn,
+.views,
+.top-right,
+.skydive-pill,
+.timeline-dock,
+.canvas-tools,
+.zoom-hud,
+.canvas-minimap,
+.lens-switch,
+.canvas-controls .ctrl-btn,
+.canvas-controls .btn-subtle {
+  transition:
+    background 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    fill 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    stroke 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.68s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.78s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s var(--ease);
+}
+body.is-solar-cosmos .top-left,
+body.is-solar-cosmos .top-plus-btn,
+body.is-solar-cosmos .views,
+body.is-solar-cosmos .top-right,
+body.is-solar-cosmos .skydive-pill,
+body.is-solar-cosmos .canvas-tools,
+body.is-solar-cosmos .zoom-hud,
+body.is-solar-cosmos .canvas-minimap,
+body.is-solar-cosmos .lens-switch,
+body.is-solar-cosmos .canvas-controls .ctrl-btn,
+body.is-solar-cosmos .canvas-controls .btn-subtle,
+body.is-solar-cosmos .triage-dock,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .top-left,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .top-plus-btn,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .views,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .top-right,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .skydive-pill {
+  background: rgba(10, 18, 36, 0.76);
+  color: rgba(226, 238, 255, 0.92);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.14),
+    0 0 0 1px rgba(148, 190, 238, 0.2),
+    0 8px 24px -8px rgba(0, 0, 0, 0.56);
+}
+body.is-solar-cosmos .line-picker-btn,
+body.is-solar-cosmos .brand h1,
+body.is-solar-cosmos .views button:not(.selected),
+body.is-solar-cosmos .hdr-btn,
+body.is-solar-cosmos .conn,
+body.is-solar-cosmos .zh-btn,
+body.is-solar-cosmos .zh-pct,
+body.is-solar-cosmos .lens-btn,
+body.is-solar-cosmos .sk-label,
+body.is-solar-cosmos .ui-picker-chev,
+body.is-solar-cosmos .cv-chev,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .line-picker-btn,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .views button:not(.selected),
+body:has(#constellation-view.is-solar-easter:not([hidden])) .hdr-btn,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .conn {
+  color: rgba(214, 232, 252, 0.88);
+}
+body.is-solar-cosmos .sk-kbd,
+body.is-solar-cosmos .tl-hint kbd {
+  background: rgba(148, 190, 238, 0.14);
+  color: rgba(214, 232, 252, 0.88);
+  box-shadow: inset 0 0 0 1px rgba(148, 190, 238, 0.22);
+}
+body.is-solar-cosmos .views .nav-slider,
+body.is-solar-cosmos .canvas-tools .seg-slider,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .views .nav-slider {
+  background: rgba(125, 204, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(186, 230, 253, 0.34);
+}
+body.is-solar-cosmos .views button.selected,
+body.is-solar-cosmos .zh-btn.is-on,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .views button.selected {
+  color: #f8fbff;
+}
+body.is-solar-cosmos .badge-muted,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .badge-muted {
+  background: rgba(125, 204, 255, 0.14);
+  color: rgba(186, 230, 253, 0.92);
+}
+body.is-solar-cosmos .zh-sep {
+  background: rgba(148, 190, 238, 0.2);
+}
+body.is-solar-cosmos .canvas-controls .ctrl-btn:hover,
+body.is-solar-cosmos .canvas-controls .btn-subtle:hover,
+body.is-solar-cosmos .zh-btn:hover,
+body.is-solar-cosmos .lens-btn:hover {
+  background: rgba(20, 34, 62, 0.9);
+  color: #ffffff;
+}
+body.is-solar-cosmos .timeline-dock,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .timeline-dock {
+  background: rgba(9, 16, 32, 0.8);
+  color: rgba(226, 238, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.12),
+    0 0 0 1px rgba(148, 190, 238, 0.18),
+    0 12px 30px -10px rgba(0, 0, 0, 0.62);
+}
+body.is-solar-cosmos .timeline-dock:hover,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .timeline-dock:hover {
+  background: rgba(12, 22, 42, 0.88);
+}
+body.is-solar-cosmos .tl-head,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .tl-head {
+  border-bottom-color: rgba(148, 190, 238, 0.14);
+}
+body.is-solar-cosmos .tl-title-ic,
+body.is-solar-cosmos .tl-fbtn,
+body.is-solar-cosmos .tl-hint,
+body.is-solar-cosmos .tl-cov,
+body.is-solar-cosmos .timeline-dock .btn-subtle,
+body.is-solar-cosmos .timeline-dock .ic-btn,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .tl-title-ic,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .tl-fbtn,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .tl-hint,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .timeline-dock .btn-subtle,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .timeline-dock .ic-btn {
+  color: rgba(203, 222, 246, 0.84);
+}
+body.is-solar-cosmos .tl-fbtn.is-on,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .tl-fbtn.is-on {
+  background: rgba(246, 206, 138, 0.18);
+  color: #fef3d2;
+  box-shadow: inset 0 0 0 1px rgba(246, 206, 138, 0.34);
+}
+body.is-solar-cosmos .timeline-dock .btn-subtle,
+body:has(#constellation-view.is-solar-easter:not([hidden])) .timeline-dock .btn-subtle {
+  background: rgba(148, 190, 238, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(148, 190, 238, 0.18);
+}
+body.is-solar-cosmos .timeline-dock .tl-row:hover {
+  background: rgba(148, 190, 238, 0.08);
+}
+body.is-solar-cosmos .timeline-dock .tl-row-title {
+  color: rgba(241, 246, 255, 0.94);
+}
+body.is-solar-cosmos .timeline-dock .tl-row-meta,
+body.is-solar-cosmos .timeline-dock .tl-row-time {
+  color: rgba(164, 188, 218, 0.78);
+}
+body.is-solar-cosmos #canvas-ambient {
+  opacity: 0;
+}
+body.is-solar-cosmos .t-encl {
+  fill: rgba(10, 18, 36, 0.42);
+  stroke: rgba(148, 190, 238, 0.24);
+}
+body.is-solar-cosmos .t-encl.is-local {
+  fill: rgba(12, 22, 44, 0.48);
+  stroke: rgba(244, 198, 128, 0.26);
+}
+body.is-solar-cosmos .t-encl-name {
+  fill: rgba(226, 238, 255, 0.88);
+}
+body.is-solar-cosmos .t-encl-tag,
+body.is-solar-cosmos .t-encl-ic {
+  fill: rgba(164, 192, 226, 0.72);
+  color: rgba(164, 192, 226, 0.72);
+}
+body.is-solar-cosmos .t-node-box {
+  fill: rgba(11, 20, 38, 0.88);
+  stroke: rgba(176, 206, 242, 0.24);
+}
+body.is-solar-cosmos .t-state-sheen {
+  opacity: 0.1;
+  mix-blend-mode: screen;
+}
+body.is-solar-cosmos .ar-label {
+  color: rgba(164, 192, 226, 0.72);
+}
+body.is-solar-cosmos .ar-chip {
+  background: rgba(11, 20, 38, 0.84);
+  color: rgba(218, 234, 252, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.12),
+    0 0 0 1px rgba(148, 190, 238, 0.2);
+}
+body.is-solar-cosmos .ar-chip:hover,
+body.is-solar-cosmos .ar-chip.is-active {
+  background: rgba(18, 32, 60, 0.92);
+  color: #ffffff;
+}
+body.is-solar-cosmos .ar-quota,
+body.is-solar-cosmos .ar-cnt {
+  color: rgba(158, 184, 218, 0.82);
+}
+body.is-solar-cosmos .t-node:hover .t-node-box {
+  fill: rgba(16, 28, 52, 0.94);
+  stroke: rgba(250, 218, 158, 0.68);
+}
+body.is-solar-cosmos .t-node.is-selected .t-node-box,
+body.is-solar-cosmos .t-node.is-hub .t-node-box {
+  fill: rgba(15, 26, 48, 0.94);
+  stroke: rgba(250, 218, 158, 0.72);
+}
+body.is-solar-cosmos .t-node.st-working .t-node-box {
+  fill: rgba(13, 24, 46, 0.92);
+  stroke: rgba(125, 211, 252, 0.48);
+}
+body.is-solar-cosmos .t-node.st-blocked .t-node-box,
+body.is-solar-cosmos .t-node.is-unread-ask .t-node-box {
+  fill: rgba(34, 24, 14, 0.9);
+  stroke: rgba(246, 186, 108, 0.68);
+}
+body.is-solar-cosmos .t-node.st-failed .t-node-box {
+  fill: rgba(38, 16, 22, 0.9);
+  stroke: rgba(248, 113, 113, 0.68);
+}
+body.is-solar-cosmos .t-node.st-stopped .t-node-box,
+body.is-solar-cosmos .t-node.is-offline .t-node-box {
+  fill: rgba(10, 16, 30, 0.72);
+  stroke: rgba(148, 174, 208, 0.16);
+}
+body.is-solar-cosmos .t-node-name {
+  fill: #f1f5f9;
+}
+body.is-solar-cosmos .t-node.is-hub .t-node-name {
+  fill: #fef4d8;
+}
+body.is-solar-cosmos .t-node-sub {
+  fill: rgba(168, 192, 222, 0.84);
+}
+body.is-solar-cosmos .t-op-core {
+  fill: #0d162a;
+  stroke: rgba(250, 220, 162, 0.85);
+}
+body.is-solar-cosmos .t-op-halo {
+  stroke: rgba(245, 194, 112, 0.42);
+}
+body.is-solar-cosmos .t-op-label {
+  fill: #fef0c7;
+}
+body.is-solar-cosmos .t-op-link {
+  stroke: rgba(245, 204, 142, 0.46);
+}
+body.is-solar-cosmos .t-bus,
+body.is-solar-cosmos .t-rule {
+  stroke: rgba(186, 214, 244, 0.28);
+}
+body.is-solar-cosmos .t-flow {
+  stroke: rgba(248, 212, 148, 0.72);
+}
+body.is-solar-cosmos .t-cond-pill rect {
+  fill: rgba(10, 18, 36, 0.9);
+  stroke: rgba(186, 214, 244, 0.28);
+}
+body.is-solar-cosmos .t-cond-pill text {
+  fill: #e2ecf9;
+}
+body.is-solar-cosmos .canvas-tooltip {
+  background: rgba(10, 18, 36, 0.92);
+  color: #e8f1fc;
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.14),
+    0 0 0 1px rgba(148, 190, 238, 0.24),
+    0 12px 28px -8px rgba(0, 0, 0, 0.65);
+}
+body.is-solar-cosmos .canvas-tooltip .tt-sub {
+  color: rgba(176, 198, 226, 0.84);
+}
+@media (prefers-reduced-motion: reduce) {
+  .c-solar-layer,
+  .c-solar-body {
+    transition: none;
   }
 }

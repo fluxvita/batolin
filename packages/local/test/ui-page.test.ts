@@ -1234,12 +1234,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           return idx >= 0 ? (node.parentNode.children[idx + 1] ?? null) : null;
         },
         appendChild: (n) => {
+          n.remove();
           n.parentNode = node;
           node.children.push(n);
           return n;
         },
         append: (...ns) => {
           for (const n of ns) {
+            n.remove();
             n.parentNode = node;
             node.children.push(n);
           }
@@ -25435,6 +25437,248 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.match(dom.el("drawer-compose-hint").textContent, /another user's seat/);
         assert.equal(dom.findAll(dom.el("drawer-actions"), (n) => n.tag === "button").length, 0);
         drawerCtrl.closeDrawer();
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("8-hue overview palette and spatial transitions", () => {
+    it("exposes 8 distinct Morandi hues and preserves hover actions and pointer tracking across overview transitions", async () => {
+      const { MORANDI_HUE_KEYS, MORANDI_HUES } = await import("../src/ui/page/graph.js");
+      const {
+        computeSolarSystemGeometry,
+        easeFastCutOvershoot,
+        projectSolar3D,
+        projectSolarPlanet,
+        shouldActivateSolarEaster,
+        SOLAR_EASTER_DISMISSED_KEY,
+        SOLAR_ORBITS,
+      } = await import("../src/ui/page/constellation.js");
+
+      assert.equal(easeFastCutOvershoot(0), 0);
+      assert.equal(easeFastCutOvershoot(1), 1);
+      assert.ok(
+        easeFastCutOvershoot(0.46) > 1.08,
+        `expected clear overshoot past 1.0 (got ${easeFastCutOvershoot(0.46).toFixed(3)})`,
+      );
+      assert.ok(
+        easeFastCutOvershoot(0.2) > 0.65,
+        `expected fast-cut initial launch (got ${easeFastCutOvershoot(0.2).toFixed(3)})`,
+      );
+
+      assert.equal(MORANDI_HUE_KEYS.length, 8);
+      assert.equal(new Set(MORANDI_HUE_KEYS).size, 8);
+      for (const k of MORANDI_HUE_KEYS) {
+        assert.ok(Object.hasOwn(MORANDI_HUES, k), `MORANDI_HUES missing ${k}`);
+      }
+      const assets = uiAssets();
+      assert.equal(assets.get("solar-sky.webp")?.type, "image/webp");
+      assert.equal(assets.get("solar-nebula.webp")?.type, "image/webp");
+      assert.ok((assets.get("solar-sky.webp")?.body.length ?? 0) > 10_000);
+      assert.ok((assets.get("solar-nebula.webp")?.body.length ?? 0) > 10_000);
+
+      assert.equal(shouldActivateSolarEaster(7, false), false);
+      assert.equal(shouldActivateSolarEaster(8, false), true);
+      assert.equal(shouldActivateSolarEaster(8, true), false);
+      assert.equal(shouldActivateSolarEaster(9, false), false);
+      assert.equal(SOLAR_EASTER_DISMISSED_KEY, "batolin.cosmos.solarEasterDismissed");
+
+      const geom = computeSolarSystemGeometry({ left: 140, right: 1060, top: 20, bottom: 560 });
+      assert.equal(geom.orbitRadii.length, 8);
+      const nearPt = projectSolar3D(0, 0, -geom.maxR, geom);
+      const farPt = projectSolar3D(0, 0, geom.maxR, geom);
+      assert.ok(
+        nearPt.persp > farPt.persp * 1.35,
+        `expected strong 3D perspective foreshortening (near=${nearPt.persp.toFixed(2)}, far=${farPt.persp.toFixed(2)})`,
+      );
+      const pts = SOLAR_ORBITS.map((o, k) => projectSolarPlanet(k, o.phase, geom, 52));
+      assert.ok(pts.some((p) => Math.abs(p.zOffset) >= 6));
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const d = Math.hypot(
+            (pts[i]?.x ?? 0) - (pts[j]?.x ?? 0),
+            (pts[i]?.y ?? 0) - (pts[j]?.y ?? 0),
+          );
+          assert.ok(d > 50, `bodies ${i} and ${j} start well-separated (d=${d.toFixed(1)})`);
+        }
+      }
+
+      const dom = installFakeDom([
+        "constellation-view",
+        "cosmos-viewport",
+        "cosmos-stage",
+        "cosmos-tooltip",
+      ]);
+      try {
+        const viewEl = dom.el("constellation-view");
+        viewEl.classList.add("constellation-view");
+        const vp = dom.el("cosmos-viewport");
+        const stage = dom.el("cosmos-stage");
+        const tip = dom.el("cosmos-tooltip");
+        viewEl.append(vp);
+        vp.append(stage, tip);
+        (vp as unknown as Record<string, unknown>)["clientWidth"] = 1200;
+        (vp as unknown as Record<string, unknown>)["clientHeight"] = 640;
+        (vp as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+          left: 0,
+          top: 0,
+          width: 1200,
+          height: 640,
+        });
+
+        const eightIslands = Array.from({ length: 8 }, (_, i) => ({
+          line: `planet-${i + 1}`,
+          mode: "star" as const,
+          team: false,
+          hubName: "lead",
+          seats: [{ seat: "lead", state: "working", instance: "1" }],
+          blockedCount: 0,
+          workingCount: 1,
+          waitCount: 0,
+          doneTasks: 0,
+          totalTasks: 1,
+        }));
+        const selected: string[] = [];
+        const edited: string[] = [];
+        const savedSnapshots: Map<string, { x: number; y: number }>[] = [];
+        let solarDismissed = false;
+        let dismissOrigin: { originX: string; originY: string } | undefined;
+        const render8 = () =>
+          renderConstellationCosmos({
+            doc: (globalThis as Record<string, unknown>)["document"] as never,
+            constellationViewEl: viewEl as never,
+            viewportEl: vp as never,
+            stageEl: stage as never,
+            tooltipEl: tip as never,
+            currentLine: "planet-1",
+            islands: eightIslands,
+            resources: { devices: [], quotas: [] },
+            offsets: new Map(),
+            focusKey: null,
+            solarEasterDismissed: solarDismissed,
+            onDismissSolarEaster: (origin) => {
+              solarDismissed = true;
+              dismissOrigin = origin;
+            },
+            onPositionsChange: (m) => savedSnapshots.push(m),
+            onFocusChange: () => {},
+            onSelectLine: (ln) => selected.push(ln),
+            onQuickDispatchLine: () => {},
+            onEditProject: (ln) => edited.push(ln),
+          });
+
+        render8();
+        assert.ok(viewEl.classList.contains("is-solar-easter"));
+        assert.equal(
+          dom.findAll(stage, (n) => n.getAttribute("data-solar-easter") === "1").length,
+          1,
+        );
+        assert.equal(
+          dom.findAll(stage, (n) => (n.getAttribute("class") ?? "").includes("c-solar-plumb"))
+            .length,
+          8,
+        );
+        assert.equal(
+          dom.findAll(stage, (n) =>
+            (n.getAttribute("class") ?? "").includes("c-solar-eclipse-body"),
+          ).length,
+          8,
+        );
+
+        const p1 = dom.findAll(stage, (n) => n.getAttribute("data-const-line") === "planet-1")[0];
+        assert.ok(p1 !== undefined);
+        const solarEditBtn = dom.findAll(
+          p1,
+          (n) =>
+            (n.getAttribute("class") ?? "").includes("c-solar-quick-btn") &&
+            (n.getAttribute("class") ?? "").includes("c-isl-edit"),
+        )[0];
+        assert.ok(solarEditBtn !== undefined);
+        solarEditBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} } as never);
+        assert.deepEqual(edited, ["planet-1"]);
+        assert.equal(solarDismissed, false);
+
+        p1.listeners["pointerdown"]?.[0]?.({
+          button: 0,
+          pointerId: 1,
+          pointerType: "mouse",
+          buttons: 1,
+          clientX: 400,
+          clientY: 300,
+          target: p1,
+          stopPropagation: () => {},
+          preventDefault: () => {},
+        } as never);
+        p1.listeners["pointerup"]?.[0]?.({
+          pointerId: 1,
+          pointerType: "mouse",
+          buttons: 0,
+          clientX: 401,
+          clientY: 300,
+        } as never);
+        assert.deepEqual(selected, ["planet-1"]);
+        assert.equal(solarDismissed, false);
+        assert.ok(viewEl.classList.contains("is-solar-easter"));
+
+        p1.listeners["pointerdown"]?.[0]?.({
+          button: 0,
+          pointerId: 2,
+          pointerType: "mouse",
+          buttons: 1,
+          clientX: 400,
+          clientY: 300,
+          target: p1,
+          stopPropagation: () => {},
+          preventDefault: () => {},
+        } as never);
+        p1.listeners["pointermove"]?.[0]?.({
+          pointerId: 2,
+          pointerType: "mouse",
+          buttons: 1,
+          clientX: 440,
+          clientY: 320,
+        } as never);
+        p1.listeners["lostpointercapture"]?.[0]?.({
+          pointerId: 2,
+          pointerType: "mouse",
+          buttons: 0,
+        } as never);
+        p1.listeners["pointermove"]?.[0]?.({
+          pointerId: 2,
+          pointerType: "mouse",
+          buttons: 1,
+          clientX: 620,
+          clientY: 420,
+        } as never);
+        assert.equal(solarDismissed, true);
+        assert.ok(dismissOrigin?.originX.endsWith("%") && dismissOrigin?.originY.endsWith("%"));
+        assert.equal(viewEl.classList.contains("is-solar-easter"), false);
+        const solarLayer = dom.findAll(
+          stage,
+          (n) => n.getAttribute("data-solar-easter") === "1",
+        )[0];
+        assert.ok(solarLayer?.classList.contains("is-solar-fading"));
+        p1.listeners["pointerup"]?.[0]?.({
+          pointerId: 2,
+          pointerType: "mouse",
+          buttons: 0,
+          clientX: 620,
+          clientY: 420,
+        } as never);
+        assert.ok(savedSnapshots.length >= 1);
+        const finalP1 = savedSnapshots[savedSnapshots.length - 1]?.get("planet-1");
+        assert.ok(
+          finalP1 !== undefined && finalP1.x > 550,
+          `dragged pebble kept following cursor past lostpointercapture (final x=${finalP1?.x})`,
+        );
+
+        render8();
+        assert.equal(viewEl.classList.contains("is-solar-easter"), false);
+        assert.equal(
+          dom.findAll(stage, (n) => n.getAttribute("data-solar-easter") === "1").length,
+          0,
+        );
       } finally {
         dom.restore();
       }

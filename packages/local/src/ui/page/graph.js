@@ -3047,6 +3047,8 @@ export const MORANDI_HUE_KEYS = /** @type {const} */ ([
   "gold",
   "coral",
   "slate",
+  "teal",
+  "rose",
 ]);
 
 /** Luminous, airy single-theme frosted-glass palettes for soft-body cosmos pebbles. */
@@ -3134,6 +3136,34 @@ export const MORANDI_HUES = {
     hi: "#3c5d82",
     dragStroke: "rgba(60, 93, 130, 0.50)",
     hubAccent: "#496c94",
+  },
+  teal: {
+    fillA: "#e4f7f6",
+    fillMid: "#b6e6e4",
+    fillB: "#7fc6c7",
+    bloom: "#a8efe4",
+    depth: "#56a3aa",
+    mist: "#f2fcfc",
+    pod: "rgba(22, 114, 122, 0.12)",
+    podStroke: "rgba(22, 114, 122, 0.24)",
+    orbit: "#39929c",
+    hi: "#177682",
+    dragStroke: "rgba(23, 118, 130, 0.52)",
+    hubAccent: "#1f8591",
+  },
+  rose: {
+    fillA: "#fcecf2",
+    fillMid: "#f3c7d8",
+    fillB: "#e19cb8",
+    bloom: "#ffd9e8",
+    depth: "#c47498",
+    mist: "#fff6fa",
+    pod: "rgba(154, 58, 98, 0.12)",
+    podStroke: "rgba(154, 58, 98, 0.24)",
+    orbit: "#b85c84",
+    hi: "#9e3f6a",
+    dragStroke: "rgba(158, 63, 106, 0.52)",
+    hubAccent: "#ad4b77",
   },
 };
 

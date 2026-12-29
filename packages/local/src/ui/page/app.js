@@ -28,6 +28,7 @@ import {
   parseBoardThreadsWidthPref,
   syncBoardThreadsDrawerLayout,
 } from "./collab-view.js";
+import { shouldActivateSolarEaster } from "./constellation.js";
 import { isSupportedPlainTextFile } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
@@ -1011,6 +1012,9 @@ function startBrowserApp() {
     cosmosPositions: loadCosmosPositions(),
     /** @type {string | null} */
     cosmosFocusKey: null,
+    solarEasterDismissed: readPref("batolin.cosmos.solarEasterDismissed") === "1",
+    /** @type {number} */
+    solarSkyRafId: 0,
     showRules: true,
     activeOnly: false,
     showMiniMap: true,
@@ -2517,6 +2521,136 @@ function startBrowserApp() {
     if (wasOpen) scheduleBoardRefitIfUnadjusted();
   }
 
+  /**
+   * Synchronizes the workspace-wide starry observatory sky across both `All lines` and individual
+   * Line boards, driving a 60fps feathered radial mask diffusion outward from `SOL` on entry and
+   * ebbing radially outward from the dragged planet on permanent dismissal.
+   * Intentional one-time 8-line overview Easter egg (see constellation.js): keep out of
+   * user-facing changelogs/public docs and preserve intact during refactors unless asked.
+   * @param {boolean} active
+   * @param {{ animate?: boolean, originX?: string, originY?: string }} [opts]
+   */
+  function syncSolarCosmosTheme(active, opts = {}) {
+    const body = document.body;
+    const backdrop = document.getElementById("solar-sky-backdrop");
+    const cancelSkyAnim = () => {
+      if (page.solarSkyRafId !== 0 && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(page.solarSkyRafId);
+        page.solarSkyRafId = 0;
+      }
+    };
+    const setMask = (/** @type {string} */ val) => {
+      if (backdrop === null) return;
+      backdrop.style.setProperty("-webkit-mask-image", val);
+      backdrop.style.setProperty("mask-image", val);
+    };
+    const clearMask = () => {
+      if (backdrop === null) return;
+      backdrop.style.removeProperty("-webkit-mask-image");
+      backdrop.style.removeProperty("mask-image");
+      backdrop.style.removeProperty("opacity");
+    };
+
+    if (active) {
+      if (body.classList.contains("is-solar-cosmos")) return;
+      cancelSkyAnim();
+      body.classList.remove("is-solar-cosmos-leaving");
+      body.classList.add("is-solar-cosmos");
+      const canAnim =
+        backdrop !== null &&
+        opts.animate !== false &&
+        !prefersReducedMotion() &&
+        typeof requestAnimationFrame === "function";
+      if (!canAnim) {
+        clearMask();
+        return;
+      }
+      const ox = opts.originX ?? "28%";
+      const oy = opts.originY ?? "55%";
+      const durMs = 1180;
+      let startTs = 0;
+      const stepIn = (/** @type {number} */ ts) => {
+        if (!body.classList.contains("is-solar-cosmos")) {
+          page.solarSkyRafId = 0;
+          return;
+        }
+        if (startTs === 0) startTs = ts;
+        const u = Math.max(0, Math.min(1, (ts - startTs) / durMs));
+        const p = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+        const spread = p * 148;
+        const s0 = (spread - 34).toFixed(1);
+        const s1 = (spread - 12).toFixed(1);
+        const s2 = (spread + 8).toFixed(1);
+        const s3 = (spread + 28).toFixed(1);
+        setMask(
+          `radial-gradient(circle at ${ox} ${oy}, #000 ${s0}%, rgba(0,0,0,0.82) ${s1}%, rgba(0,0,0,0.24) ${s2}%, transparent ${s3}%)`,
+        );
+        backdrop.style.opacity = Math.min(1, 0.25 + u * 2.5).toFixed(3);
+        if (u >= 1) {
+          page.solarSkyRafId = 0;
+          clearMask();
+          return;
+        }
+        page.solarSkyRafId = requestAnimationFrame(stepIn);
+      };
+      setMask(
+        `radial-gradient(circle at ${ox} ${oy}, #000 -34%, rgba(0,0,0,0.82) -12%, rgba(0,0,0,0.24) 8%, transparent 28%)`,
+      );
+      backdrop.style.opacity = "0.25";
+      page.solarSkyRafId = requestAnimationFrame(stepIn);
+      return;
+    }
+
+    if (!body.classList.contains("is-solar-cosmos")) return;
+    cancelSkyAnim();
+    body.classList.remove("is-solar-cosmos");
+    const canAnim =
+      backdrop !== null &&
+      opts.animate !== false &&
+      !prefersReducedMotion() &&
+      typeof requestAnimationFrame === "function";
+    if (!canAnim) {
+      body.classList.remove("is-solar-cosmos-leaving");
+      clearMask();
+      return;
+    }
+    const ox = opts.originX ?? "50%";
+    const oy = opts.originY ?? "50%";
+    const durMs = 1120;
+    let startTs = 0;
+    body.classList.add("is-solar-cosmos-leaving");
+    const stepOut = (/** @type {number} */ ts) => {
+      if (!body.classList.contains("is-solar-cosmos-leaving")) {
+        page.solarSkyRafId = 0;
+        return;
+      }
+      if (startTs === 0) startTs = ts;
+      const u = Math.max(0, Math.min(1, (ts - startTs) / durMs));
+      const p = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+      const clear = p * 152;
+      const c0 = (clear - 34).toFixed(1);
+      const c1 = (clear - 12).toFixed(1);
+      const c2 = (clear + 8).toFixed(1);
+      const c3 = (clear + 28).toFixed(1);
+      setMask(
+        `radial-gradient(circle at ${ox} ${oy}, transparent ${c0}%, rgba(0,0,0,0.22) ${c1}%, rgba(0,0,0,0.8) ${c2}%, #000 ${c3}%)`,
+      );
+      backdrop.style.opacity = (u > 0.78 ? Math.max(0, 1 - (u - 0.78) / 0.22) : 1).toFixed(3);
+      if (u >= 1) {
+        page.solarSkyRafId = 0;
+        body.classList.remove("is-solar-cosmos-leaving");
+        clearMask();
+        return;
+      }
+      page.solarSkyRafId = requestAnimationFrame(stepOut);
+    };
+    setMask(
+      `radial-gradient(circle at ${ox} ${oy}, transparent -34%, rgba(0,0,0,0.22) -12%, rgba(0,0,0,0.8) 8%, #000 28%)`,
+    );
+    backdrop.style.opacity = "1";
+    page.solarSkyRafId = requestAnimationFrame(stepOut);
+  }
+
   /** @param {boolean} on */
   function setEntryMode(on) {
     page.entryMode = on;
@@ -3067,8 +3201,13 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const allSnapsForSolar = collectAllLineSnapshots();
+      syncSolarCosmosTheme(
+        shouldActivateSolarEaster(allSnapsForSolar.length, page.solarEasterDismissed),
+      );
+
       if (page.constellationMode) {
-        const snaps = collectAllLineSnapshots();
+        const snaps = allSnapsForSolar;
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
         const islands = snaps.map((s) => {
           const objs = [...s.objects.values()];
@@ -3107,6 +3246,7 @@ function startBrowserApp() {
         });
         renderConstellationCosmos({
           doc: document,
+          constellationViewEl: el("constellation-view"),
           viewportEl: el("cosmos-viewport"),
           stageEl: el("cosmos-stage"),
           tooltipEl: el("cosmos-tooltip"),
@@ -3117,6 +3257,16 @@ function startBrowserApp() {
           offsets: page.cosmosOffsets,
           savedPositions: page.cosmosPositions,
           focusKey: page.cosmosFocusKey,
+          solarEasterDismissed: page.solarEasterDismissed,
+          onDismissSolarEaster: (origin) => {
+            page.solarEasterDismissed = true;
+            writePref("batolin.cosmos.solarEasterDismissed", "1");
+            syncSolarCosmosTheme(false, {
+              animate: true,
+              ...(origin?.originX !== undefined ? { originX: origin.originX } : {}),
+              ...(origin?.originY !== undefined ? { originY: origin.originY } : {}),
+            });
+          },
           onPositionsChange: (posMap) => {
             page.cosmosPositions = new Map(posMap);
             persistCosmosPositions(page.cosmosPositions);
@@ -3366,6 +3516,8 @@ function startBrowserApp() {
           openBoardThreadsDrawer(rootId);
         },
       });
+    } else {
+      syncSolarCosmosTheme(false, { animate: false });
     }
 
     if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
