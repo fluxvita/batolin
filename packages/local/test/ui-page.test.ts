@@ -22517,11 +22517,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         }
       };
 
-      // 3-person Y-split
+      // 3-person Y-split (with star hub and inbound source)
       const lay3 = territoryLayout({
         objects: [
           { seat: "me-1", user: "alice", state: "working", instance: "1" },
           { seat: "me-2", user: "alice", state: "idle", instance: "2" },
+          { seat: "github", state: "connected" },
           {
             seat: "bob-1",
             user: "bob",
@@ -22547,7 +22548,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             instance: "5",
           },
         ],
-        rules: { version: 3 },
+        rules: { version: 3, star: { hub: "me-1" } },
         localDevice: "mac",
         me: "alice",
         width: 1200,
@@ -22556,6 +22557,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(lay3.divider, null);
       assert.equal(lay3.dividerRays.length, 3);
       assert.equal(lay3.foreignOperators.length, 2);
+      assert.equal(lay3.sources.length, 1);
+      assert.equal(lay3.nodes.find((n) => n.name === "me-1")?.isHub, true);
       assertNoOverlap(lay3.nodes);
 
       // 4-person radial sectors

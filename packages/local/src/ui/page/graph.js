@@ -2457,27 +2457,35 @@ export function territoryLayout(opts) {
     const fu2 = /** @type {string} */ (foreignUsers[1]);
     const f1Seats = seats.filter((s) => userOf(s) === fu1).sort(byName);
     const f2Seats = seats.filter((s) => userOf(s) === fu2).sort(byName);
-    const ownList = [...(hubObj !== null ? [hubObj] : []), ...ownSeats].sort(byName);
-    const w0 = Math.max(1, ownList.length);
+    const sortedOwn = [...ownSeats].sort(byName);
+    const w0 = Math.max(1, sortedOwn.length + (hubObj !== null ? 1 : 0));
     const w1 = Math.max(1, f1Seats.length);
     const w2 = Math.max(1, f2Seats.length);
 
     const topShare = Math.min(0.66, Math.max(0.34, w0 / (w0 + w1)));
     const vertShare = Math.min(0.66, Math.max(0.44, (w0 + w1) / (w0 + w1 + w2)));
 
-    const c0 = Math.min(2, w0);
+    const srcColW = sources.length > 0 ? T_SRC_W + 28 : 0;
+    const c0 = Math.min(2, Math.max(1, sortedOwn.length));
     const c1 = Math.min(2, w1);
     const c2 = Math.min(3, w2);
-    const r0 = Math.ceil(ownList.length / Math.max(1, c0));
+    const r0 = Math.ceil(sortedOwn.length / Math.max(1, c0));
     const r1 = Math.ceil(f1Seats.length / Math.max(1, c1));
     const r2 = Math.ceil(f2Seats.length / Math.max(1, c2));
 
-    const minLeftW = Math.max(280, c0 * T_SEAT_W + (c0 - 1) * T_GAP + 64);
+    const ownGridW0 = Math.max(
+      hubObj !== null ? T_HUB_W : 0,
+      c0 * T_SEAT_W + Math.max(0, c0 - 1) * T_GAP,
+    );
+    const minLeftW = Math.max(280, srcColW + ownGridW0 + 64);
     const minRightW = Math.max(280, c1 * T_SEAT_W + (c1 - 1) * T_GAP + 64);
     const minBotW = Math.max(360, c2 * T_SEAT_W + (c2 - 1) * T_GAP + 140);
     const fullW = Math.max(totalW, minLeftW + minRightW + 96, minBotW + T_PAD * 2);
 
-    const topH = Math.max(230, 126 + Math.max(r0, r1) * (T_SEAT_H + T_GAP) + 32);
+    const ownHubExtra = hubObj !== null ? T_HUB_H + 28 : 0;
+    const srcH = sources.length > 0 ? sources.length * T_SRC_H + (sources.length - 1) * 8 : 0;
+    const ownSeatsH = ownHubExtra + r0 * (T_SEAT_H + T_GAP);
+    const topH = Math.max(230, 126 + Math.max(ownSeatsH, r1 * (T_SEAT_H + T_GAP), srcH) + 32);
     const botH = Math.max(210, 118 + r2 * (T_SEAT_H + T_GAP) + 32);
     const fullH = Math.max(topH + botH + T_PAD * 2, Math.round(topH / vertShare));
     const jx = Math.max(
@@ -2507,7 +2515,6 @@ export function territoryLayout(opts) {
       const sx = Math.round(cx - gridW / 2);
       for (let i = 0; i < list.length; i++) {
         const s = /** @type {StateObject} */ (list[i]);
-        const isH = !isForeign && hubName !== null && s["seat"] === hubName;
         const node = withOffset({
           x: sx + (i % cols) * (T_SEAT_W + T_GAP),
           y: startY + Math.floor(i / cols) * (T_SEAT_H + T_GAP),
@@ -2517,21 +2524,82 @@ export function territoryLayout(opts) {
           obj: s,
           device: isForeign ? null : ownDeviceName(s),
           user: ownerUser,
-          isHub: isH,
+          isHub: false,
           isForeign,
           isBlackbox: isForeign && (visMap.get(ownerUser) ?? "blackbox") === "blackbox",
         });
-        if (isH) placedHub = node;
         nodes.push(node);
         anchorOf.set(node.name, node);
       }
     };
 
-    // Sector 0: Top-Left (YOU)
-    const leftCx = Math.round((T_PAD + jx) / 2);
+    // Sector 0: Top-Left (YOU + inbound Sources + optional star Hub)
+    const leftCx = Math.round(T_PAD + srcColW + (jx - T_PAD - srcColW) / 2);
     defaultOpX = leftCx - 26;
     defaultOpY = T_PAD + 20;
-    placeSectorSeats(ownList, me, false, leftCx, defaultOpY + 82, c0);
+    let ownCurY = defaultOpY + 82;
+
+    if (hubObj !== null) {
+      const hubNode = withOffset({
+        x: Math.round(leftCx - T_HUB_W / 2),
+        y: ownCurY,
+        w: T_HUB_W,
+        h: T_HUB_H,
+        name: String(hubObj["seat"]),
+        obj: hubObj,
+        device: ownDeviceName(hubObj),
+        user: me,
+        isHub: true,
+        isForeign: false,
+        isBlackbox: false,
+      });
+      placedHub = hubNode;
+      nodes.push(hubNode);
+      anchorOf.set(hubNode.name, hubNode);
+
+      for (let i = 0; i < sources.length; i++) {
+        const s = /** @type {StateObject} */ (sources[i]);
+        const sb = applyBoxOffset(
+          {
+            x: T_PAD + 14,
+            y: ownCurY + i * (T_SRC_H + 8),
+            w: T_SRC_W,
+            h: T_SRC_H,
+            name: String(s["seat"]),
+            obj: s,
+          },
+          `src:${String(s["seat"])}`,
+        );
+        srcBoxes.push(sb);
+        anchorOf.set(sb.name, sb);
+        const y1 = sb.y + sb.h / 2;
+        const y2 = hubNode.y + hubNode.h / 2 + (i - (sources.length - 1) / 2) * 12;
+        const midX = (sb.x + sb.w + hubNode.x) / 2;
+        busPaths.push({
+          key: `src-${sb.name}`,
+          d: `M ${sb.x + sb.w} ${y1} C ${midX} ${y1} ${midX} ${y2} ${hubNode.x} ${y2}`,
+        });
+      }
+      ownCurY += T_HUB_H + 28;
+    } else {
+      for (let i = 0; i < sources.length; i++) {
+        const s = /** @type {StateObject} */ (sources[i]);
+        const sb = applyBoxOffset(
+          {
+            x: T_PAD + 14,
+            y: ownCurY + i * (T_SRC_H + 8),
+            w: T_SRC_W,
+            h: T_SRC_H,
+            name: String(s["seat"]),
+            obj: s,
+          },
+          `src:${String(s["seat"])}`,
+        );
+        srcBoxes.push(sb);
+        anchorOf.set(sb.name, sb);
+      }
+    }
+    placeSectorSeats(sortedOwn, me, false, leftCx, ownCurY, c0);
 
     // Sector 1: Top-Right (Collaborator 1)
     const rightCx = Math.round((jx + fullW - T_PAD) / 2);
