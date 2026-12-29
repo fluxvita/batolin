@@ -33,6 +33,10 @@ const ask = (o: Partial<Ask> = {}, view: Partial<JoinView> = {}): JoinView => ({
     ...o,
   },
 });
+const SEATED = {
+  how: "seated" as const,
+  ...{ seat: "mick-desk", session: "work", wakes: false },
+};
 const session = (asks: boolean) => ({ name: "work", directory: "/Users/mick/apps", asks });
 
 const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = {
@@ -61,7 +65,15 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
     }),
   }),
   "in-session-goes-on": () => ({ view: ask({ state: "admitted" }, { carries: true }) }),
-  "in-tell-session": () => ({ view: ask({ state: "admitted" }) }),
+  "in-being-told": () => ({ view: ask({ state: "admitted" }) }),
+  "in-seated": () => ({
+    view: ask({ state: "admitted", desk: { ...SEATED, wakes: true } }, { carries: true }),
+  }),
+  "in-seated-not-woken": () => ({ view: ask({ state: "admitted", desk: SEATED }) }),
+  "in-session-never-asks-now": () => ({
+    view: ask({ state: "admitted", desk: { how: "skips" } }),
+  }),
+  "in-tell-session": () => ({ view: ask({ state: "admitted", desk: { how: "not" } }) }),
   "in-join-only": () => ({ view: ask({ state: "admitted", seat: false }) }),
   declined: () => ({ view: { ...OFFERED, declined: true } }),
   ...Object.fromEntries(

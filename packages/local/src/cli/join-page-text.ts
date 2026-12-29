@@ -124,7 +124,7 @@ export function joinPageOf(
       const next = !ask.seat
         ? [say("seat_later", { line, prefix })]
         : desk?.how === "skips"
-          ? [say("skips_now", { line, prefix })]
+          ? [sharedWords(language)("not_seated_never", { line, prefix })]
           : [
               ...(desk?.how === "seated"
                 ? [
@@ -133,8 +133,10 @@ export function joinPageOf(
                     }),
                   ]
                 : []),
-              // Nothing yet while it is given its seat: not that they need do nothing, unless so.
-              ...(view.carries ? [say("carries")] : desk === undefined ? [] : [say("tell_it")]),
+              // While it is given its seat: not yet that they need do nothing.
+              ...(view.carries
+                ? [say("carries")]
+                : [say(desk === undefined ? "being_told" : "tell_it")]),
             ];
       return {
         ...{ ...page, title: say("title_in"), steps: steps(4, 4, view, say), calm: true },

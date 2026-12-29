@@ -51,8 +51,7 @@ export const en = {
 
   carries:
     "There is nothing else for you to do. That session goes on from here, and tells you when it is done",
-  skips_now:
-    "You are in, but that session now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{prefix}desk",
+  being_told: "That session is being told to go on",
   tell_it: "Go back to that session and tell it that you are in",
   not_them: "{from} said that this is not you. Call them, and have them send a new text",
   invite_cancelled:
@@ -155,10 +154,7 @@ export const zh: Chinese<typeof en> = {
   ],
 
   carries: ["3509c751", "不用再做什么。那个会话会接着做，好了会告诉你"],
-  skips_now: [
-    "420dbe93",
-    "你进来了，但那个会话现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
-  ],
+  being_told: ["149c46ae", "正在叫那个会话接着做"],
   tell_it: ["9e60e3f3", "回到那个会话说一声「放行了」"],
   not_them: ["3d30e0d4", "{from} 说这不是你。打电话问一声，请 TA 重新发一段"],
   invite_cancelled: ["93b69061", "{from} 撤回了这份邀请。还要加入的，请 TA 重新发一段"],

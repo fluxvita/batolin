@@ -113,8 +113,8 @@ describe("the page of an invitation", () => {
     const first = (v: JoinView) => joinPageOf(v, "en").first[0] as string;
     const admitted = ask({ state: "admitted" });
     assert.match(first({ ...admitted, carries: true }), /nothing else for you to do/);
-    // While it is given its seat: neither yet.
-    assert.equal(first(admitted), undefined);
+    // While it is given its seat: neither yet, and nothing for them to do.
+    assert.match(first(admitted), /is being told to go on/);
     const desk = (d: Ask["desk"], carries = false) =>
       joinPageOf({ ...ask({ state: "admitted", ...(d && { desk: d }) }), carries }, "en").first;
     assert.match(desk({ how: "not" })[0] as string, /Go back to that session/);
