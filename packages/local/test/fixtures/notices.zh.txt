@@ -21,6 +21,7 @@ batolin: !! 2026-12-26 10:00: 账号 lan:bob 从这个中枢上删掉了（在�
 batolin: !! 2026-12-26 10:00: 通知 newer.kind
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
 
+batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。不想让它收，就跟它说：执行 batolin leave
 batolin: !! 中枢的通知：
 batolin: !! 2026-12-26 10:00: lan:bob 邀请你参加 line ops：接受用 batolin invite accept ops，谢绝用 batolin invite decline ops
 batolin: !! 2026-12-26 10:00: lan:bob 接受了你的邀请，参加了 line ops。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开

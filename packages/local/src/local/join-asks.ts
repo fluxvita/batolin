@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import type { AdmissionWait, Ask } from "../cloud/admission-wait.ts";
+import type { AdmissionWait, Ask, AskingProcess } from "../cloud/admission-wait.ts";
 import { LanJoinError } from "../cloud/lan-join.ts";
 import {
   ADMISSION_MS,
@@ -35,6 +35,8 @@ export interface AskingSession {
   directory: string | null;
   /** Whether it asks its person before it runs a command; null: not known. */
   asks: boolean | null;
+  /** The host's process it is in; null or not there: not known. */
+  process?: AskingProcess | null;
 }
 
 /** The person's answers: join and let the session that asked take the seat, join only, or not. */
@@ -73,7 +75,9 @@ export interface JoinView {
   /** The person said no; the hub was told nothing. */
   declined: boolean;
   /** How the request stands once they said yes; null before. */
-  ask: Omit<Ask, "invitation" | "session"> | null;
+  ask: Omit<Ask, "invitation" | "session" | "carried" | "process" | "sure"> | null;
+  /** Of a session that is to take the seat: it knows, or will at once; the person tells it nothing. */
+  carries: boolean;
   /** What an answer is to: given back with it, so that it counts for what was read and no more. */
   shown: string;
   /** The answer was to something else than there is now: nothing was done, and it is asked again. */
@@ -96,7 +100,7 @@ export interface AskReply {
 }
 
 export interface JoinAsksOptions {
-  wait: Pick<AdmissionWait, "current" | "agree" | "answer">;
+  wait: Pick<AdmissionWait, "current" | "agree" | "answer" | "carried">;
   /** Whether this computer takes part in that line on its hub. */
   takesPart: (line: string) => boolean;
   /** The lines there are on this computer. */
@@ -117,6 +121,15 @@ export interface JoinAsksOptions {
 
 /** The page is looked at every few seconds while it is open: this long without, it was closed. */
 export const PAGE_IDLE_MS = 10 * 60_000;
+/**
+ * An open page is looked at at least once a minute, which is what a browser leaves to one in the
+ * background: this long without, and not said to be closed, it is taken to be.
+ */
+export const PAGE_CLOSED_MS = 90_000;
+/** A page that was closed is opened again (`--show`) this often at most. */
+export const PAGE_AGAIN_MS = 60_000;
+/** The command of a session that waits asks every few seconds: this long without, it does not wait. */
+export const ASKED_LATELY_MS = 10_000;
 /** How long the person has to come to the page before the session is told to use a terminal. */
 export const PAGE_WAIT_MS = 60_000;
 
@@ -127,6 +140,8 @@ interface Page {
   opened: number;
   /** When it was looked at last; null: nobody has come yet. */
   seen: number | null;
+  /** It said that it was closed, and was not looked at since. */
+  closed: boolean;
   host: PageHost | null;
   gone: (() => void) | null;
   timer: unknown;
@@ -139,6 +154,9 @@ export class JoinAsks {
   private page: Page | null = null;
   /** The last session's page, whichever invitation it was for. */
   private lastPage = Number.NEGATIVE_INFINITY;
+  /** When a page was last opened again, and when each session last asked. */
+  private lastAgain = Number.NEGATIVE_INFINITY;
+  private readonly lastAsked = new Map<string, number>();
   /** Invitations the person said no to, by id, and when. */
   private readonly declined = new Map<string, number>();
   /** Who asked with an invitation, for an answer in a terminal: kept as long as batolin runs. */
@@ -154,13 +172,24 @@ export class JoinAsks {
 
   /**
    * join.ask from `session`; null: from one that is not known, which is not offered. `person`: the
-   * person themself, in a terminal, for whom no page opens.
+   * person themself, in a terminal, for whom no page opens. `show`: they closed the page and want to see
+   * it again. Never without: a session asks again and again how things stand.
    */
-  async ask(invite: unknown, session: AskingSession | null | "person"): Promise<AskReply> {
+  async ask(
+    invite: unknown,
+    session: AskingSession | null | "person",
+    show = false,
+  ): Promise<AskReply> {
     const { text, invitation } = this.read(invite);
     if (session === "person") return this.reply(invitation, null);
     const key = session?.key ?? null;
     const known = this.reply(invitation, key);
+    if (key !== null) {
+      this.lastAsked.set(key, this.now());
+      // It goes on from here by itself.
+      if (known.state === "admitted" && known.seat === true) this.o.wait.carried();
+    }
+    if (show && known.state === "waiting") return this.showAgain(text, invitation, key, known);
     if (known.state !== "asked") return known;
     const page = this.page;
     if (page?.id === invitation.id && page.session?.key === session?.key && this.isOpen(page)) {
@@ -180,6 +209,33 @@ export class JoinAsks {
     else this.askers.set(invitation.id, session);
     await this.openPage(text, invitation, session);
     return this.reply(invitation, key);
+  }
+
+  /** Its command waits for the person or the hub, and will ask again in a moment. */
+  askedLately(session: string): boolean {
+    const at = this.lastAsked.get(session);
+    return at !== undefined && this.now() - at < ASKED_LATELY_MS;
+  }
+
+  /** For the session the person's page named alone: another cannot bring it up. */
+  private async showAgain(
+    text: string,
+    invitation: Invitation,
+    key: string | null,
+    known: AskReply,
+  ): Promise<AskReply> {
+    const page = this.page;
+    if (
+      key === null ||
+      this.current(invitation)?.session !== key ||
+      (page?.id === invitation.id && this.isLookedAt(page)) ||
+      this.now() - this.lastAgain < PAGE_AGAIN_MS
+    ) {
+      return { ...known, page: false };
+    }
+    this.lastAgain = this.now();
+    await this.openPage(text, invitation, page?.session ?? null);
+    return { ...known, page: this.page !== null };
   }
 
   /** What the person is shown in their terminal: as the page has it. */
@@ -223,9 +279,12 @@ export class JoinAsks {
     }
     this.declined.delete(invitation.id);
     const seat = answer === "session";
-    const taker = seat ? (session?.key ?? null) : null;
-    const deviceName = this.o.deviceName();
-    await this.one(this.o.wait.agree(text, { seat, session: taker, deviceName }));
+    const asked = {
+      ...{ seat, session: session?.key ?? null, deviceName: this.o.deviceName() },
+      ...(session?.process == null ? {} : { process: session.process }),
+      ...(seat && session?.asks === false ? { sure: true as const } : {}),
+    };
+    await this.one(this.o.wait.agree(text, asked));
     return this.view(text, invitation);
   }
 
@@ -308,10 +367,20 @@ export class JoinAsks {
     // Once agreed to, that is what is shown and compared: another text can have the same id.
     const { from, name, line, prefix, open } = ask?.invitation ?? invitation;
     const other = this.o.wait.current();
-    const waits = other !== null && (other.state === "waiting" || other.state === "differs");
-    const replaces = ask === null && waits ? other.invitation : null;
+    const under = other !== null && (other.state === "waiting" || other.state === "differs");
+    const replaces = ask === null && under ? other.invitation : null;
     const said = this.saidNo(invitation);
-    const { invitation: _i, session: _s, ...rest } = ask ?? { invitation, session: null };
+    const {
+      invitation: _i,
+      session: named,
+      carried,
+      ...kept
+    } = ask ?? {
+      ...{ invitation, session: null, carried: undefined, process: undefined },
+      ...{ sure: undefined, desk: undefined },
+    };
+    const { process: _p, sure: _s, ...rest } = kept;
+    const goes = carried === true || (named !== null && this.askedLately(named));
     const view = {
       ...{ invite, from, name, line, prefix, seats: open.match, wake: open.wake },
       session:
@@ -322,6 +391,7 @@ export class JoinAsks {
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
       ask: ask === null ? null : (rest as JoinView["ask"]),
+      carries: ask?.seat === true && (goes || (kept.desk?.how === "seated" && kept.desk.wakes)),
     };
     return { ...view, shown: digest(view, session?.key ?? null) };
   }
@@ -345,6 +415,14 @@ export class JoinAsks {
       : this.now() - page.seen < PAGE_IDLE_MS;
   }
 
+  /** Whether it is open in the person's browser now, or just on its way there. */
+  private isLookedAt(page: Page): boolean {
+    if (page.host === null || page.closed) return false;
+    return page.seen === null
+      ? this.now() - page.opened < PAGE_WAIT_MS
+      : this.now() - page.seen < PAGE_CLOSED_MS;
+  }
+
   private async openPage(
     invite: string,
     i: Invitation,
@@ -353,7 +431,7 @@ export class JoinAsks {
     await this.close();
     const page: Page = {
       ...{ invite, id: i.id, session, opened: this.now(), seen: null },
-      ...{ host: null, gone: null, timer: null },
+      ...{ closed: false, host: null, gone: null, timer: null },
     };
     const host = new PageHost({
       port: 0,
@@ -411,11 +489,14 @@ export class JoinAsks {
   /** What the page may ask: from nothing up, of its own request alone. */
   private async api(page: Page, value: Record<string, unknown>): Promise<PageAnswer> {
     page.seen = this.now();
+    // Loaded again, it is looked at right after.
+    page.closed = value["op"] === "closed";
     const ok = (view: JoinView): PageAnswer => {
       return { status: 200, value: { ok: true, page: this.o.render(view) } };
     };
     try {
       switch (value["op"]) {
+        case "closed":
         case "look":
           return ok(this.look(page.invite));
         case "answer":

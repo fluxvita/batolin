@@ -580,6 +580,9 @@ export interface HelloNotice {
   check_code?: string;
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
+  /** join_seated (NoticeSeated). */
+  seat?: string;
+  session?: string | null;
   /** invite.accepted (NoticeInvite). */
   opens?: string;
   match?: OpenedName[];
@@ -605,6 +608,7 @@ export function givenNotice(n: Notice): HelloNotice {
     ...n.account,
     ...n.pairing,
     ...n.invite,
+    ...n.seated,
     ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
   };
 }

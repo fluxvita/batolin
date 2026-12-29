@@ -38,9 +38,12 @@ export async function joinInvited(
   invite: string,
   /** Whether nothing else was given: the other forms are not a session's. */
   alone: boolean,
+  /** The person closed the page and wants to see it again. */
+  show: boolean,
   deps: InviteDeps = {},
 ): Promise<number> {
-  if (!alone) throw new UsageError("--invite takes the invitation alone, with no other option");
+  if (!alone)
+    throw new UsageError("--invite takes the invitation, and --show, with no other option");
   try {
     readInvite(invite);
   } catch (err) {
@@ -51,7 +54,7 @@ export async function joinInvited(
     throw err;
   }
   const client = await ctx.connect();
-  if (await isSession(ctx, client)) return forSession(ctx, client, invite, deps);
+  if (await isSession(ctx, client)) return forSession(ctx, client, invite, show, deps);
   return forPerson(ctx, client, invite, deps);
 }
 
@@ -59,8 +62,19 @@ async function forSession(
   ctx: CommandContext,
   client: Client,
   invite: string,
+  show: boolean,
   deps: InviteDeps,
 ): Promise<number> {
+  if (show) {
+    const params = { invite, show };
+    const r = (await client.request("join.ask", params, {
+      signal: ctx.signal,
+    })) as unknown as AskReply;
+    if (r.state === "waiting") {
+      ctx.emit(r, () => (r.page === true ? SHOWN : notShown(invite)));
+      return r.page === true ? EXIT.ok : EXIT.error;
+    }
+  }
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? abortableSleep;
   const began = now();
@@ -85,6 +99,10 @@ async function forSession(
   }
 }
 
+const SHOWN =
+  "The page is open in your user's browser, with the check code. Tell them. batolin goes on waiting by itself.";
+const notShown = (invite: string) =>
+  `The page was not opened again: it is open already, it was opened less than a minute ago, or this is not the session that asked to join. To see the check code, your user can run this in their own terminal: batolin device join --invite ${invite}`;
 const ASKED =
   "A page is open in your user's browser. Tell them: see whose hub it is and what they can do, and choose there. Do not click for them.";
 const WAITING =

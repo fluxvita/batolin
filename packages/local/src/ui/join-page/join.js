@@ -8,7 +8,8 @@ import { startSession } from "./boot.js";
  * @typedef {{ language: string, title: string, first: string[],
  *   sections: { heading: string, items: string[] }[], session: string | null,
  *   sure: string | null, code: string | null, after: string[], buttons: Button[],
- *   command: { text: string, copy: string } | null, calm: boolean, live: boolean,
+ *   steps: { label: string, at: string }[],
+ *   aside: { heading: string, text: string } | null, calm: boolean, live: boolean,
  *   shown: string }} Page
  */
 
@@ -56,26 +57,26 @@ async function ask(body) {
   return value.page;
 }
 
+/** @param {Page["steps"]} steps */
+function stepsOf(steps) {
+  const list = el("ol", "", "join-steps");
+  for (const { label, at } of steps) {
+    const item = el("li", label, `join-step-${at}`);
+    if (at === "now") item.setAttribute("aria-current", "step");
+    list.append(item);
+  }
+  return list;
+}
+
 /**
- * A command, cut short to the eye only: selected or copied, it is whole.
- * @param {{ text: string, copy: string }} command
+ * Drawn anew each minute while it waits: left open as the person had it.
+ * @param {{ heading: string, text: string }} aside
  */
-function commandRow({ text, copy }) {
-  const row = el("div", "", "join-command");
-  const code = el("code", text);
-  const button = /** @type {HTMLButtonElement} */ (el("button", copy));
-  button.type = "button";
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      button.textContent = `${copy} ✓`;
-    } catch {
-      // Not allowed by the browser: left selected, to be copied by hand.
-      getSelection()?.selectAllChildren(code);
-    }
-  });
-  row.append(code, button);
-  return row;
+function asideOf({ heading, text }) {
+  const more = document.createElement("details");
+  more.open = root.querySelector("details")?.open === true;
+  more.append(el("summary", heading), el("p", text));
+  return more;
 }
 
 /** @param {Page} page */
@@ -87,6 +88,7 @@ function show(page) {
   document.documentElement.lang = page.language === "zh" ? "zh-CN" : "en";
   document.title = page.title;
   const parts = [
+    ...(page.steps.length === 0 ? [] : [stepsOf(page.steps)]),
     el("h1", page.title),
     ...page.first.map((t) => el("p", t, page.calm ? "join-said" : "join-first")),
   ];
@@ -109,7 +111,7 @@ function show(page) {
     parts.push(label);
   }
   parts.push(...page.after.map((t) => el("p", t)));
-  if (page.command !== null) parts.push(commandRow(page.command));
+  if (page.aside !== null) parts.push(asideOf(page.aside));
   const row = el("div", "", "join-buttons");
   for (const b of page.buttons) {
     const button = /** @type {HTMLButtonElement} */ (el("button", b.label));
@@ -173,6 +175,18 @@ function next(live) {
   clearTimeout(timer);
   timer = setTimeout(look, live ? LOOK_MS : STAY_MS);
 }
+
+// Closed, or loaded again: said, so that it can be opened again at once when it is asked for.
+addEventListener("pagehide", () => {
+  if (credential === "") return;
+  void fetch("api", {
+    method: "POST",
+    keepalive: true,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${credential}` },
+    body: JSON.stringify({ op: "closed" }),
+    credentials: "omit",
+  }).catch(() => {});
+});
 
 const started = await startSession({
   location,

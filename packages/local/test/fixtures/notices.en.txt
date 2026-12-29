@@ -21,6 +21,7 @@ batolin: !! 2026-12-26 10:00: the account lan:bob was removed from this hub (con
 batolin: !! 2026-12-26 10:00: notice newer.kind
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
+batolin: !! 2026-12-26 10:00: The session “work” now gets the messages on "ops" for you, as the seat bob-desk. To stop that, tell it: run batolin leave
 batolin: !! notices from the hub:
 batolin: !! 2026-12-26 10:00: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
 batolin: !! 2026-12-26 10:00: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.

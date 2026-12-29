@@ -33,17 +33,27 @@ export const en = {
   answer_no: "Do not join",
 
   code: "Check code: {code}",
-  read_code:
-    "Read it to {from} now, in person or by phone, not by chat. You are in once they have let you in",
-  may_close:
-    "You can close this page, and the computer too. Once {from} says that you are in, tell that session. To see the check code again, run in your own terminal:",
-  copy: "Copy",
+  read_code: "Read it to {from} now, in person or by phone, not by chat",
+  by_itself:
+    "This page changes by itself once they have let you in. There is nothing else for you to do",
+  waiting: "Waiting for {from}, for {n} minutes so far, until {time} at the latest",
+  if_closed: "What if I close this page?",
+  closed:
+    "You can close this page, and the computer too: it goes on waiting. To see the code again, tell that session: open the page for joining again",
+  step_join: "Join",
+  step_read: "Read out the code",
+  step_let_in: "{from} lets you in",
+  step_in: "You are in",
   seat_later: "To let a session get the messages, tell it: run batolin join {line}:{prefix}desk",
   code_changed:
     "The check code has changed, and {old} is no longer good. Read the new one to {from}",
   away: "{from}'s hub cannot be reached for now, and batolin goes on trying. You have to be on the same network, and their computer has to be on",
 
-  admitted: "Go back to that session and tell it that you are in",
+  carries:
+    "There is nothing else for you to do. That session goes on from here, and tells you when it is done",
+  skips_now:
+    "You are in, but that session now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{prefix}desk",
+  tell_it: "Go back to that session and tell it that you are in",
   not_them: "{from} said that this is not you. Call them, and have them send a new text",
   invite_cancelled:
     "{from} took this invitation back. If you still want to join, have them send a new text",
@@ -122,12 +132,18 @@ export const zh: Chinese<typeof en> = {
   answer_no: ["816d5299", "不加入"],
 
   code: ["05994789", "核对码：{code}"],
-  read_code: ["becdd2ff", "现在当面或打电话念给 {from}，不要用聊天发。TA 放行以后你就进去了"],
-  may_close: [
-    "b6dbdae2",
-    "这一页可以关，电脑也可以合上。{from} 说放行了，就回到那个会话说一声。要再看核对码，在自己的终端里执行：",
+  read_code: ["97597fe7", "现在当面或打电话念给 {from}，不要用聊天发"],
+  by_itself: ["fa03a4f3", "TA 放行以后这一页会自己变，你不用再做什么"],
+  waiting: ["99541e36", "正在等 {from}，已经等了 {n} 分钟。最晚等到 {time}"],
+  if_closed: ["4652af5a", "关了这一页怎么办"],
+  closed: [
+    "4f7c5009",
+    "关了这一页、合上电脑都不要紧，会接着等。想再看核对码，就跟那个会话说：再打开加入那一页",
   ],
-  copy: ["e21f935f", "复制"],
+  step_join: ["fd30fe68", "加入"],
+  step_read: ["5aeb2907", "念核对码"],
+  step_let_in: ["7d0f6aca", "等 {from} 放行"],
+  step_in: ["0c6dac04", "进来了"],
   seat_later: [
     "a6c6bcc6",
     "要让哪个会话收消息，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
@@ -138,7 +154,12 @@ export const zh: Chinese<typeof en> = {
     "现在连不上 {from} 的中枢，会接着试。你们要在同一个网络里，对方的电脑也要开着",
   ],
 
-  admitted: ["9e60e3f3", "回到那个会话说一声「放行了」"],
+  carries: ["3509c751", "不用再做什么。那个会话会接着做，好了会告诉你"],
+  skips_now: [
+    "420dbe93",
+    "你进来了，但那个会话现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
+  ],
+  tell_it: ["9e60e3f3", "回到那个会话说一声「放行了」"],
   not_them: ["3d30e0d4", "{from} 说这不是你。打电话问一声，请 TA 重新发一段"],
   invite_cancelled: ["93b69061", "{from} 撤回了这份邀请。还要加入的，请 TA 重新发一段"],
   another_admitted: [

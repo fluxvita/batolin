@@ -17,6 +17,7 @@ import { acceptedWaits, namesOpened } from "./opened.ts";
 import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Said = Record<
   "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
@@ -218,6 +219,12 @@ export function noticeText(
       language,
     );
   }
+  if (action === "join_seated") {
+    return sharedWords(language)("seated", {
+      ...{ session: inCurly(plain(n["session"]) || "?"), line: plain(n["line"]) },
+      seat: plain(n["seat"]),
+    });
+  }
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
   // The device it was confirmed on (a LAN hub's notices' by), when there was one.
@@ -257,7 +264,9 @@ export function noticesText(
 ): string {
   const line = (n: Record<string, unknown>) =>
     `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
-  const followed = (n: Record<string, unknown>) => n["action"] === "hub.followed";
+  // Of this device itself, none of the hub's.
+  const followed = (n: Record<string, unknown>) =>
+    n["action"] === "hub.followed" || n["action"] === "join_seated";
   const own = notices.filter(followed).map(line).join("");
   const theirs = notices.filter((n) => !followed(n));
   if (theirs.length === 0) return own;
