@@ -433,7 +433,7 @@ With one join waiting, it takes that one; with several, it lists them (index, de
 ```
 Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
@@ -441,15 +441,16 @@ Make the computer "laptop" one of yours
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
   Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
-◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
-│  ○ Yes
-│  ● No
+◆  Does that computer show V6PEC-1MKA2 too, and whose is it?
+│  ○ The same, and it is mine
+│  ○ It is somebody else's
+│  ● It is not the same, or I am not adding a computer
 │
-│  ↑↓ or y/n move · enter choose
+│  ↑↓ or m/t/n move · enter choose
 └
 ```
 
-Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:alice. Is it yours?`, and once you answer `y`:
+Choose the first (press `m`, then Enter) only if the laptop is in front of you, shows the same check code, and is your own. Do not approve somebody else's computer this way: it would be as good as one of yours. To let somebody else in, use `btl hub user add <name>`. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:alice. Is it yours?`, and once you answer `y`:
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -820,7 +821,7 @@ The page shows the code of each computer of theirs that you have not checked yet
 
 Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
 
-Now they have a session take a seat, if their agent has not done so already, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
+Now they have a session take a seat, if their agent has not done so already (`btl status team` on box says who has none yet), by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
 An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
 

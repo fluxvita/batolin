@@ -924,10 +924,8 @@ export class Messages {
     top: DeliveryMode,
     sender: Sender,
   ): { mode: DeliveryMode; limited_by: LimitName | null } {
-    const offered = waitingMode(
-      this.o.store.identities.seat(line, seat)?.instance?.capabilities,
-      top,
-    );
+    const caps = this.o.store.identities.seat(line, seat)?.instance?.capabilities;
+    const offered = waitingMode(caps, top, this.o.store.begun.has(line, seat));
     const limitedBy = wakes(offered) ? (this.o.usage?.limitedBy(line, seat, sender) ?? null) : null;
     return { mode: limitedBy === null ? offered : "passive", limited_by: limitedBy };
   }
@@ -1315,7 +1313,9 @@ export class Messages {
    */
   claimedNotice(line: string, seat: string, how: ClaimedHow = {}): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
-    this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how });
+    // Counted once what its earlier instance had not finished is unconfirmed (beforeNewInstance).
+    const unconfirmed = this.o.store.messaging.unconfirmedOf(line, seat);
+    this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how, unconfirmed });
   }
 
   /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */
@@ -2059,18 +2059,29 @@ export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): 
  * currentMode for a session that is idle, or not running (4.6 item 4): one that may wake it, where
  * `turn` cannot be handed over, goes as `now`. Idle, a new turn begins either way. Should one have
  * begun by itself in that moment, it goes in between two steps of that: known, a guardrail.
+ * Not before its first turn (`begun`, Begun.has): what is pushed to a session just opened may
+ * be taken by the host and never get into it (#1154). It then goes in with that turn.
  */
-export function idleMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
+export function idleMode(
+  caps: Capabilities | undefined,
+  top: DeliveryMode,
+  begun: boolean,
+): DeliveryMode {
   const mode = currentMode(caps, top);
-  return top === "turn" && !wakes(mode) && caps?.push.includes("now") === true ? "now" : mode;
+  const now = begun && top === "turn" && !wakes(mode) && caps?.push.includes("now") === true;
+  return now ? "now" : mode;
 }
 
 /**
  * The mode a queued message is waiting for: `turn` for one that goes once the session is idle,
  * though in a turn it could not (idleMode).
  */
-export function waitingMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
-  return idleMode(caps, top) === "now" && top === "turn" ? "turn" : currentMode(caps, top);
+export function waitingMode(
+  caps: Capabilities | undefined,
+  top: DeliveryMode,
+  begun: boolean,
+): DeliveryMode {
+  return idleMode(caps, top, begun) === "now" && top === "turn" ? "turn" : currentMode(caps, top);
 }
 
 /**

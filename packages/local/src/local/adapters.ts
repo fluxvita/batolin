@@ -464,13 +464,15 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /** The seat's session goes on under `sessionId`, in the same process: a new instance of it. */
   private goesOnAs(line: string, seat: string, old: InstanceRecord, sessionId: string): string {
-    const { identities } = this.o.store;
+    const { identities, begun } = this.o.store;
+    const had = begun.has(line, seat);
     const { host, hostEnv, hostPid } = old as { host: string; hostEnv: HostEnv; hostPid: number };
     const caps = old.reported ?? old.capabilities;
     const next = this.newClaimed(host, line, seat, {
       ...{ sessionId, pid: hostPid, hostEnv },
       caps: { push: caps.push, confirms: caps.confirms },
     });
+    if (had) begun.note(next.seq);
     // It came to its seat as before: it follows its name, or stays, as before (4.2).
     identities.setClaimedName(next.seq, old.claimedName);
     identities.setBecame(next.seq, old.became);
@@ -1158,7 +1160,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // Known by their credential alone (4.11): each instance that goes on has one more, once each
     // time its adapter comes.
     const unmarked = this.o.declarations.get(host)?.session_env.length === 0;
-    const going = unmarked ? this.o.store.identities.liveInstancesOf(host) : [];
+    const going = unmarked
+      ? this.o.store.identities
+          .liveInstancesOf(host)
+          .filter(({ instance }) => instance.hostEnv !== null)
+      : [];
     const owed = new Set(going.map(({ instance }) => instance.seq));
     stream.emit("instances", { instances: this.servedBy(host, owed), scan });
     this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan), owed });
@@ -1176,6 +1182,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     // done to a `per_batch` host's too: taken back.
     const batches = this.perBatch(host);
     for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
+      if (instance.hostEnv === null) continue;
       const reported = instance.reported ?? { push: [], confirms: false };
       if (batches) this.o.store.identities.clearSkipsConfirmation(instance.seq);
       this.o.store.identities.updateCapabilities(instance.seq, {
@@ -1520,21 +1527,25 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       return i === null ? [] : [this.ref(r.line, r.seat, i)];
     });
     // A per_batch host's instance batolin started: its latest launch with it, so a restarted
-    // adapter goes on starting its batches as launched (4.14 `instances`).
+    // adapter goes on starting its batches as launched (4.14 `instances`). Sessions known by a
+    // marker or recorded pid alone (hostEnv null) are not served by any adapter (4.2, 4.14).
     const perBatchHost = this.perBatch(host);
     return [
-      ...this.o.store.identities.liveInstancesOf(host).map(({ line, seat, instance }) => {
-        const ref = this.ref(line, seat, instance);
-        const launch = perBatchHost
-          ? (this.launcher?.perBatchLaunch?.(line, seat, instance.instance) ?? null)
-          : null;
-        if (launch === null) return ref;
-        if (!owed.delete(instance.seq)) return { ...ref, launch };
-        const again = this.o.store.identities.issueCredentialAgain(line, seat);
-        const env = { ...launch.start.env, BATOLIN_CREDENTIAL: again.credential };
-        const start = { ...launch.start, env };
-        return { ...ref, launch: { ...launch, start, credential_ref: again.ref } };
-      }),
+      ...this.o.store.identities
+        .liveInstancesOf(host)
+        .filter(({ instance }) => instance.hostEnv !== null)
+        .map(({ line, seat, instance }) => {
+          const ref = this.ref(line, seat, instance);
+          const launch = perBatchHost
+            ? (this.launcher?.perBatchLaunch?.(line, seat, instance.instance) ?? null)
+            : null;
+          if (launch === null) return ref;
+          if (!owed.delete(instance.seq)) return { ...ref, launch };
+          const again = this.o.store.identities.issueCredentialAgain(line, seat);
+          const env = { ...launch.start.env, BATOLIN_CREDENTIAL: again.credential };
+          const start = { ...launch.start, env };
+          return { ...ref, launch: { ...launch, start, credential_ref: again.ref } };
+        }),
       ...detached,
     ];
   }
@@ -1665,7 +1676,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** A seat's session goes on as a new instance (5.0): its adapter, when it lists it, is told. */
   renewed(line: string, seat: string, instance: InstanceRecord): void {
     const host = instance.host;
-    if (host === null || !this.attached.has(host)) return;
+    if (host === null || instance.hostEnv === null || !this.attached.has(host)) return;
     this.attached.get(host)?.stream.emit("assigned", this.ref(line, seat, instance));
     this.rescan();
   }

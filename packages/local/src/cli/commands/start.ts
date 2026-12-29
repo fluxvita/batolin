@@ -72,7 +72,9 @@ import { type Renewed, renewHub } from "../hub-renew.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps, tilde } from "../look.ts";
+import { noClaudeCode } from "../next-step.ts";
 import type { Terminal } from "../picker.ts";
+import { visible } from "../picker.ts";
 import {
   isSession,
   looksLikeAccount,
@@ -86,6 +88,7 @@ import { type Answers, askAll, type DshOffer, GaveUp } from "../start-questions.
 import { markOf, personLooks, waiting } from "../waiting.ts";
 import type { Language } from "../words/catalogue.ts";
 import { ours } from "../words/catalogue.ts";
+import { nextWords } from "../words/next-step.ts";
 import { type StartWords, startWords } from "../words/start.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctorReport, findingLine } from "./doctor.ts";
@@ -100,6 +103,7 @@ import {
   setUpdating,
 } from "./dsh-account.ts";
 import { allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
+import { accountName } from "./invites.ts";
 import {
   allowAnswered,
   answeredAllow,
@@ -1348,6 +1352,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
       let lineNow = line;
       let hint = false;
+      // Invitations accepted here: what is next is on those lines, not on the current one (#1114).
+      let accepted: string[] = [];
       // Stopped before it was done: what goes on is said there, and nothing is next here.
       let stopped: string[] | null = null;
       if (interactive && !yes && !ctx.json) {
@@ -1368,6 +1374,14 @@ export function startCommand(deps: StartDeps = {}): Command {
           };
           stopped = r.stopped;
           lineNow = r.line ?? now.current_line ?? line;
+          if (r.accepted.length > 0) {
+            const any = await noClaudeCode(client, ctx.signal);
+            const to = nextWords(out);
+            accepted = r.accepted.map(({ line, prefix, inviter }) => {
+              const given = { line, prefix: visible(prefix), user: accountName(inviter) };
+              return any ? to("once_checked_any", given) : to("once_checked", given);
+            });
+          }
         } else hint = before && !(await sharesLine(client, ctx.signal));
       }
 
@@ -1400,6 +1414,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       if (hint) last.push(w("several"));
       if (stopped !== null) last.push(...stopped);
+      else if (accepted.length > 0) last.push(...accepted, w("more"));
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
         // Each in its own language, for whoever reads neither page well (decision 0054, 2). Last,
@@ -1409,7 +1424,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           ready: well ? w("ready") : null,
           after,
           next:
-            stopped !== null
+            stopped !== null || accepted.length > 0
               ? null
               : {
                   how: w("next"),
@@ -1418,7 +1433,7 @@ export function startCommand(deps: StartDeps = {}): Command {
                 },
         });
       } else {
-        if (stopped === null) {
+        if (stopped === null && accepted.length === 0) {
           last.push(w("next_plain", { line: lineNow }));
         }
         for (const text of last) say(text);

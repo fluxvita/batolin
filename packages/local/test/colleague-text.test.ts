@@ -75,7 +75,7 @@ describe("the text for a colleague's agent (#1116)", () => {
     const lines = (inviters: string[], here: boolean) =>
       checkCodeLines(
         "5H49M-J98KH",
-        { inviters, joined: here ? [{ line: "team", prefix: "mi-" }] : [] },
+        { inviters, joined: here ? [{ line: "team", prefix: "mi-", inviter: "lan:joseph" }] : [] },
         "en",
       ).join("\n");
     assert.match(

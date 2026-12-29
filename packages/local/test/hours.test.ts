@@ -347,6 +347,25 @@ describe("on the owner's computer", () => {
     assert.match(await r.take(), /b-two/);
   });
 
+  // Fails if a notice kept with whose doing it tells of is counted anywhere as a message somebody sent:
+  // in the queue's limits, in what may be missing (#1154), or in what did not get there.
+  it("another's state is a notice wherever messages are counted", async (t) => {
+    const r = await rig(t);
+    r.messages.sendSeatState({ line: "ops", seat: "b-two", state: "blocked", launcher: null });
+    const { messaging } = r.store;
+    const [notice, ...more] = messaging.queueOf("ops", "a-dev", ["queued"]);
+    assert.equal(more.length, 0);
+    assert.equal(notice?.sender, "system:b-two");
+    assert.equal(messaging.queueUsage("ops", "a-dev", "seat:b-two").messages, 0);
+    assert.deepEqual(messaging.queueBySender("ops", "a-dev"), []);
+    const id = notice?.messageId as string;
+    messaging.setStage(id, "a-dev", "unconfirmed");
+    assert.equal(messaging.unconfirmedOf("ops", "a-dev"), 0);
+    messaging.setStage(id, "a-dev", "failed");
+    const since = new Date(Date.now() - 60_000).toISOString();
+    assert.deepEqual((await r.store.statsLog("ops", since, ["a-dev"])).lost, []);
+  });
+
   // Fails if one thing set by itself changes the others, or a request that says nothing is taken; if
   // the page is not told that there is something to ask for again, or is told so for what only
   // came to wait; or if a session sees any of it.

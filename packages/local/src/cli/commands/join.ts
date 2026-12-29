@@ -10,20 +10,17 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
+import { noClaudeCode } from "../next-step.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { sessionHint } from "../session-env.ts";
+import { nextWords } from "../words/next-step.ts";
 import { seatTarget } from "./seat-register.ts";
 
 /** The most other seats of the line named. */
 const OTHERS_MAX = 20;
 
-function forSessions(client: Client, command: string): void {
-  if (client.caller.kind !== "operator") return;
-  throw new UsageError(
-    `batolin ${command} is run by a session, for itself; from a terminal, give a session a seat with batolin seat rebind`,
-  );
-}
+const byPerson = (client: Client) => client.caller.kind === "operator";
 
 export interface TheLine {
   others: string[] | null;
@@ -188,6 +185,7 @@ export const join: Command = {
   summary: "make this session a seat on a line (run by the session itself)",
   usage: "batolin join <line>:<name> [--new-line] [--listen]",
   options: { "new-line": { type: "boolean" }, listen: { type: "boolean" } },
+  chinese: true,
   async run(ctx, { values, positionals }) {
     if (positionals.length !== 1) throw new UsageError("give <line>:<name>");
     const { line, name } = seatTarget(positionals[0] as string);
@@ -197,7 +195,16 @@ export const join: Command = {
     const listens = values["listen"] === true;
     if (listens) onlyAgy(ctx, "--listen");
     const client = await ctx.connect();
-    forSessions(client, "join");
+    if (byPerson(client)) {
+      // Somebody new, as a rule: what to say, and where (#1114).
+      const say = nextWords(await ctx.language("stderr"));
+      const given = { line, name: visible(name) };
+      throw new UsageError(
+        (await noClaudeCode(client, ctx.signal))
+          ? say("in_conversation_any", given)
+          : say("in_conversation", given),
+      );
+    }
     let r: Joined;
     try {
       r = (await client.request(
@@ -241,7 +248,9 @@ export const leave: Command = {
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const client = await ctx.connect();
-    forSessions(client, "leave");
+    if (byPerson(client)) {
+      throw new UsageError("batolin leave is run by a session, for itself");
+    }
     const r = (await client.request("session.leave", {}, { signal: ctx.signal })) as Left;
     ctx.emit(r, () => {
       const declared = (ctx.env["BATOLIN_SEAT"] ?? "") !== "";

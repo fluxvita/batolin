@@ -309,6 +309,8 @@ export interface CallersOptions {
   judgeJoined?: (host: string) => void;
   /** The lines a session may be on without making one: this device's, default, the current one. */
   knownLines?: () => string[];
+  /** An instance whose session is in a turn as it registers (Begun.note). */
+  begun?: (seq: number) => void;
   /** The seat's new instance joined it explicitly: kept by its session (Adapters.recordJoin). */
   recordJoin?: (
     line: string,
@@ -2031,6 +2033,8 @@ export class Callers {
     );
     if (listed !== null) this.o.assign?.(line, name, instance);
     if (follows && caller.kind === "unclaimed" && session.host !== null) {
+      // By a command of its own: it is in a turn now, which began before this instance did.
+      this.o.begun?.(instance.seq);
       this.became(line, name, instance.seq, "registered");
     }
     // Kept, or whatever it joined before goes: it would come back to that. By its environment it is

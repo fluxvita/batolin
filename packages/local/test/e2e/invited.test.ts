@@ -93,7 +93,18 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await seesIt(all, laptop);
     const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     assert.match(accepted.stderr, /WITHOUT ASKING YOU AGAIN/);
-    assert.match(accepted.stdout, /you take part in team, with this computer.*team:alice-<name>/s);
+    // What is left, and where: in a conversation, not here (#1114).
+    assert.match(accepted.stdout, /One step is left, in a conversation.*line team as alice-desk/);
+    const typed = await laptop.cli(["join", "team:alice-desk"]);
+    assert.equal(typed.code, 2);
+    assert.match(typed.stderr, /not in the terminal: .*line team as alice-desk/);
+    const yet = /lan:alice takes part, with no seat yet: .* begins with alice-/;
+    assert.match(await box.cli(["status", "team"]).then((r) => r.stdout), yet);
+    assert.doesNotMatch((await laptop.cli(["status", "team"])).stdout, /no seat yet/);
+    assert.match(
+      (await laptop.cli(["status", "other"])).stdout,
+      /does not take part in the line other\. If you were invited: batolin invite ls/,
+    );
     assert.deepEqual(await linesOf(laptop), ["team"]);
     await all.wait("the owner is told", async () => {
       const { stderr } = await box.ok(["invite", "ls"], { answers: [] });
@@ -106,6 +117,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       if (r.code !== 0) return null;
       return { env: { BATOLIN_CREDENTIAL: JSON.parse(r.stdout)["credential"] as string } };
     });
+    await all.wait("the owner sees it as a seat, and is told no more", async () =>
+      yet.test((await box.cli(["status", "team"])).stdout) ? null : true,
+    );
     // Names outside her prefix are not hers; and neither reaches the other yet.
     assert.notEqual((await laptop.cli(["seat", "register", "team:qa"])).code, 0);
     // Taken here, refused by the hub: the sender is told, nothing arrives.

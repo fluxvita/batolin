@@ -23,7 +23,8 @@ export const en = {
   check_code: "check code: {code} (refuse if the device is not at hand)",
   device_name: "device name:",
 
-  approve: "approve it into your account",
+  approve:
+    "Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
   own_name: "the name it gives itself:",
   rejoin_same:
     "a device of {user} joins again: the same device, its name, lines and confirm key kept",
@@ -289,7 +290,10 @@ export const zh: Chinese<typeof en> = {
   check_code: ["03ef4ac1", "核对码：{code}（那台电脑不在手边，就不要批准）"],
   device_name: ["fdf473ca", "电脑的名字："],
 
-  approve: ["d5e154d2", "批准之后，它属于你的账号"],
+  approve: [
+    "b63652b9",
+    "批准之后，它就是你的电脑：能参加你的每一条 line，给你的会话派活，还能用它自己的口令改规则、请人、再批准或去掉你的电脑。只批你自己的电脑。",
+  ],
   own_name: ["274858cb", "它给自己起的名字："],
   rejoin_same: [
     "79581a1e",

@@ -752,14 +752,16 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * An error as the page gets it: the local process's code and message, nothing else; and for this
- * process's own widens_unseen, what is to be shown and its hash (4.13).
+ * An error as the page gets it: the local process's code, message and reason (if any), nothing
+ * else; and for this process's own widens_unseen, what is to be shown and its hash (4.13).
  */
 function errorOf(err: unknown): { code: string; message: string; [field: string]: unknown } {
   const e = err as { code?: unknown; message?: unknown; details?: Record<string, unknown> };
+  const reason = e?.details?.["reason"];
   return {
     code: typeof e?.code === "string" ? e.code : "error",
     message: typeof e?.message === "string" ? e.message : String(err),
+    ...(typeof reason === "string" ? { reason } : {}),
     ...(e?.code === "widens_unseen"
       ? { widens: e.details?.["widens"], widens_sha256: e.details?.["widens_sha256"] }
       : {}),

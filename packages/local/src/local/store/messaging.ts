@@ -683,6 +683,17 @@ export class Messaging {
     return rows.map(toDelivery);
   }
 
+  /** How many of the seat's messages are unconfirmed, batolin's own notices aside. */
+  unconfirmedOf(line: string, seat: string): number {
+    const r = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM deliveries
+         WHERE line = ? AND seat = ? AND stage = 'unconfirmed' AND sender NOT GLOB 'system*'`,
+      )
+      .get(line, seat) as { n: number };
+    return Number(r.n);
+  }
+
   /**
    * An inbox.ack of `failed` (4.14): back to the queue with one more attempt, or stopped at
    * `failed` once `limit` attempts in a row have failed. `instance` (its seq) when it stops because

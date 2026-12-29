@@ -304,6 +304,7 @@ export class Queries {
     const record = store.identities.seat(line, seat);
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
+    const begun = store.begun.has(line, seat);
     const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
     const known = new Map<string, HeldBy | null>();
     const heldBy = (sender: string) => {
@@ -322,7 +323,7 @@ export class Queries {
       if (d.stage === "handed" && !d.awaitsAck && d.turnSeen) return [];
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
-      const mode = d.modeUsed ?? waitingMode(caps, d.ceiling);
+      const mode = d.modeUsed ?? waitingMode(caps, d.ceiling, begun);
       if (d.stage === "queued" && this.o.hours?.holds(line, seat, d.sender) === true) {
         const until = this.o.hours.of(line, seat).until;
         return [
