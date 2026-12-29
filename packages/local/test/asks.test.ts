@@ -17,6 +17,7 @@ import { asksOf } from "../src/local/asks.ts";
 import { openedToOf } from "../src/local/opened-to.ts";
 import { localParts } from "../src/local/process.ts";
 import { argvAsks } from "../src/local/seat-defaults.ts";
+import { SESSIONS_KEPT, SessionModes } from "../src/local/session-modes.ts";
 import type { SeatStatus } from "../src/local/status.ts";
 import { type AdapterDeclaration, parseAdapter } from "../src/protocol/hello.ts";
 import {
@@ -29,7 +30,7 @@ import {
   until,
   writeFileSync,
 } from "./helpers.ts";
-import { ok } from "./world.ts";
+import { code, ok } from "./world.ts";
 
 assertNotRoot();
 
@@ -141,7 +142,7 @@ it("the declaration: modes it has, each one way", () => {
   assert.equal("asks" in parseAdapter(without), false);
 });
 
-async function rig(t: TestContext) {
+async function rig(t: TestContext, seated = true) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
   const seat = {
@@ -175,18 +176,34 @@ async function rig(t: TestContext) {
     return { local, a, it };
   };
   const s = { ...(await begin()) };
-  const claimed = await s.a.request("adapter.claim", {
-    ...{ ...s.it, line: "default", seat: "dev" },
-    capabilities: { push: ["now"], confirms: false },
-  });
-  ok(claimed);
+  const claim = async () =>
+    ok(
+      await s.a.request("adapter.claim", {
+        ...{ ...s.it, line: "default", seat: "dev" },
+        capabilities: { push: ["now"], confirms: false },
+      }),
+    );
+  if (seated) await claim();
   const hint = { host: "claude-code", session_id: "one" };
   const says = async (permission_mode: string) => {
     const h = await connect({ client: { kind: "hook", version: "1" }, session_hint: hint });
-    ok(
-      await h.request("seat.report", { seq: ++seq, observed: { turn: "start", permission_mode } }),
-    );
+    const r = await h.request("seat.report", {
+      ...{ seq: ++seq, observed: { turn: "start", permission_mode } },
+    });
     h.close();
+    if (seated) ok(r);
+    return r;
+  };
+  /** The session as its adapter lists it from now on; null: not at all. */
+  const list = async (pid: number | null) => {
+    const { host_env, session_id } = s.it;
+    const it = { session_id, pid, host_env, name: "notes", status: "idle", state: null };
+    ok(
+      await s.a.request("adapter.sessions", {
+        listed: [host_env],
+        sessions: pid === null ? [] : [it],
+      }),
+    );
   };
   const status = async (as: Record<string, unknown> = {}) => {
     const c = await connect(as);
@@ -198,7 +215,7 @@ async function rig(t: TestContext) {
     await s.local.stop();
     Object.assign(s, await begin());
   };
-  return { s, says, status, restart, hint };
+  return { s, says, status, restart, hint, claim, list };
 }
 
 /** The object of the seat in what status.get gives, whole. */
@@ -351,4 +368,39 @@ it("marked in status, and doctor says it, only where both hold", () => {
     assert.doesNotMatch(row(o as never, "en").join(), /without asking/, String(o.asks));
     assert.deepEqual(seatChecks("en", [o as never]), [], String(o.asks));
   }
+});
+
+// Fails if what a session said before it was a seat is not known when it is to become one; if it is
+// believed of another process of the same conversation, or once that is closed; if the session is
+// no longer refused, as an older hook expects; or if a text gets in where a mode is a word.
+it("a session that is no seat: as it last said, while its process runs", async (t) => {
+  const { s, says, status, claim, list } = await rig(t, false);
+  const asks = () => s.local.asksOfSession("claude-code", "one");
+  await list(STAND_IN_PID);
+  assert.equal(asks(), null, "it has said nothing");
+  assert.equal(code(await says("default")), "not_allowed");
+  assert.equal(asks(), "reported");
+  await says("bypassPermissions");
+  assert.equal(asks(), "never");
+  await says("a mode\nof two lines");
+  assert.equal(asks(), "never");
+  await list(null);
+  assert.equal(asks(), null, "closed");
+  await list(STAND_IN_PID + 1);
+  assert.equal(asks(), null, "opened again");
+  await says("bypassPermissions");
+  s.it.pid = STAND_IN_PID + 1;
+  await claim();
+  const o = found(await status());
+  assert.deepEqual([o["asks"], o["mode"]], ["never", "bypassPermissions"], "at once, as a seat");
+});
+
+// Fails if sessions that come and go are kept for ever, or one that still speaks is what goes.
+it("no more sessions kept than there may be", () => {
+  const m = new SessionModes({ listed: () => ({ pid: 1 }) });
+  const of = (n: number) => ({ host: "h", sessionId: `s${n}`, hostPid: 1, hostStart: null });
+  for (let n = 0; n < SESSIONS_KEPT; n++) m.note(of(n), "auto");
+  m.note(of(0), "plan");
+  m.note(of(SESSIONS_KEPT), "auto");
+  assert.deepEqual([m.of("h", "s0"), m.of("h", "s1"), m.of("h", "s2")], ["plan", null, "auto"]);
 });
