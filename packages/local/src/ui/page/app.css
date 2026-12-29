@@ -7645,8 +7645,13 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   font-size: 12.8px;
   line-height: 1.62;
   color: var(--ink);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+p.tx-body {
+  white-space: pre-wrap;
+}
+.tx-turn.is-rail-flash {
+  animation: msgRailFlash 1.05s var(--ease);
 }
 .tx-row.is-user .tx-body {
   font-weight: 500;
@@ -14381,11 +14386,14 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   word-break: break-word;
 }
 .md-content.is-clamped {
-  max-height: 290px;
+  max-height: 360px;
   overflow: hidden;
   position: relative;
-  mask-image: linear-gradient(to bottom, #000 76%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 76%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+}
+.md-content.is-clamped.is-compact-clamp {
+  max-height: 190px;
 }
 .md-expand-btn {
   margin-top: 6px;
@@ -14429,6 +14437,12 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .md-ol {
   margin: 4px 0 8px;
   padding-left: 18px;
+}
+.md-ul {
+  list-style: disc outside;
+}
+.md-ol {
+  list-style: decimal outside;
 }
 .md-ul li,
 .md-ol li {
@@ -14526,6 +14540,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .md-file-chip {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   border: 0;
   padding: 1px 6px;
   margin: 0 1px;
@@ -14533,6 +14548,9 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: rgba(14, 165, 233, 0.1);
   color: #0369a1;
   font: 500 11px / 1.35 var(--mono);
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
   cursor: pointer;
   vertical-align: baseline;
 }
@@ -14542,6 +14560,29 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .md-file-chip.is-copied {
   background: rgba(16, 185, 129, 0.18);
   color: #047857;
+}
+.md-file-chip.is-conv {
+  background: rgba(99, 102, 241, 0.09);
+  color: #4338ca;
+}
+.md-file-chip.is-conv:hover {
+  background: rgba(99, 102, 241, 0.16);
+}
+.md-ext-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  cursor: pointer;
+}
+.md-truncated-note {
+  margin: 5px 0 0;
+  font: italic 11px / 1.4 var(--sans);
+  color: var(--ink-3);
 }
 
 /* Structured ask_question / AskUserQuestion cards inside transcript */

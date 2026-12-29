@@ -1313,11 +1313,12 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
  *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
  *   tool: string | null,
  *   text: string,
+ *   truncated?: boolean,
  * }[]}
  */
 export function normalizeTranscript(raw) {
   if (!Array.isArray(raw)) return [];
-  /** @type {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string }[]} */
+  /** @type {{ at: string, kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown", tool: string | null, text: string, truncated?: boolean }[]} */
   const out = [];
   for (const item of raw) {
     if (item === null || typeof item !== "object") continue;
@@ -1334,9 +1335,11 @@ export function normalizeTranscript(raw) {
     const at = typeof e["at"] === "string" ? e["at"] : "";
     const tool = typeof e["tool"] === "string" && e["tool"] !== "" ? e["tool"] : null;
     const rawText = typeof e["text"] === "string" ? e["text"] : "";
-    const cap = kind === "assistant" || kind === "user" || kind === "batolin" ? 16_000 : 2048;
-    const text = rawText.length > cap ? `${rawText.slice(0, cap - 1)}…` : rawText;
-    out.push({ at, kind, tool, text });
+    const cap = kind === "assistant" || kind === "user" || kind === "batolin" ? 16_384 : 2048;
+    const clientCut = rawText.length > cap;
+    const text = clientCut ? `${rawText.slice(0, cap - 1)}…` : rawText;
+    const truncated = e["truncated"] === true || clientCut;
+    out.push({ at, kind, tool, text, ...(truncated ? { truncated: true } : {}) });
   }
   return out;
 }
@@ -1401,6 +1404,7 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  *   kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown",
  *   tool: string | null,
  *   text: string,
+ *   truncated?: boolean,
  * }} TranscriptItem
  *
  * @typedef {{
