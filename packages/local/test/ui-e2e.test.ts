@@ -1437,11 +1437,16 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(`${twoMessages} !== undefined`);
       await cdp.eval(`${twoMessages}.click()`);
       await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      // The rail is there for a frame when the thread is drawn (#1138), then hidden.
+      await cdp.waitFor(`(() => {
+        const body = document.getElementById("thread-body");
+        const fits = body.scrollHeight <= body.clientHeight + 4;
+        return fits && document.getElementById("thread-jump-rail").hidden;
+      })()`);
       const draftingCheck = await cdp.eval<{
         bubbleShadow: string;
         asksBg: string;
         pillShadow: string;
-        nonScrollHidden: boolean;
         scrollVisible: boolean;
         railDots: number;
         tabStops: number;
@@ -1451,7 +1456,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const b = document.querySelector("#thread-body .bubble");
         const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
         const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
-        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
         const prevMaxH = body.style.maxHeight;
         const prevFlex = body.style.flex;
         body.style.maxHeight = "96px";
@@ -1470,7 +1474,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
           asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
           pillShadow: p ? getComputedStyle(p).boxShadow : "",
-          nonScrollHidden,
           scrollVisible,
           railDots,
           tabStops,
@@ -1487,11 +1490,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "message waiting on the person keeps a light ground",
       );
       assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
-      assert.equal(
-        draftingCheck.nonScrollHidden,
-        true,
-        "jump rail hides when messages fit without scrolling",
-      );
       assert.equal(
         draftingCheck.scrollVisible,
         true,
