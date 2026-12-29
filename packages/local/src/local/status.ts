@@ -24,6 +24,7 @@ import type { Asks, AsksOf } from "./asks.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
+import type { OpenedTo } from "./opened-to.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { Attention, HostNote, SeatState, States } from "./states.ts";
@@ -145,6 +146,8 @@ export interface SeatStatus {
    */
   asks?: Asks | null;
   mode?: string | null;
+  /** The same: which other users it is open to; null when that is not known. */
+  opened_to?: OpenedTo[] | null;
   /**
    * The opaque identifier of the account the instance runs in, and its display name (4.13,
    * accounts.json), null when it is in none taken in (or on another device). Added as the
@@ -236,6 +239,8 @@ export interface StatusOptions {
   followsName?: (line: string, seat: string) => boolean | null;
   /** Whether the seat's session asks before it runs commands (asks.ts). */
   asks?: (line: string, seat: string) => AsksOf;
+  /** Whom the seat is open to (opened-to.ts). */
+  openedTo?: (line: string, seat: string) => OpenedTo[] | null;
   /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
   sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
@@ -1107,6 +1112,7 @@ export class Status {
           attach: _e,
           asks: _q,
           mode: _m,
+          opened_to: _o,
           account_ref: _r,
           account_label: _l,
           ...rest
@@ -1120,7 +1126,10 @@ export class Status {
       const ref = accountPart(o);
       // Of a seat of this device, by what is known here: never what another device sent.
       const here = this.seatNames(o.line).includes(o.seat);
-      const asked = (here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null };
+      const asked = {
+        ...((here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null }),
+        opened_to: here ? (this.o.openedTo?.(o.line, o.seat) ?? null) : null,
+      };
       if (instance === null) {
         return { ...o, session_name: null, account: null, attach: null, ...asked, ...ref };
       }
@@ -1164,7 +1173,7 @@ export class Status {
   private asReported(object: StatusObject): StatusObject {
     const o = this.shownTo({ kind: "operator", line: object.line })(object);
     if (!("instance" in o)) return o;
-    const { asks: _q, mode: _m, ...rest } = o as SeatStatus;
+    const { asks: _q, mode: _m, opened_to: _o, ...rest } = o as SeatStatus;
     return rest;
   }
 

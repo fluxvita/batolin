@@ -130,6 +130,7 @@ import {
   refuseWhileRemoving,
   type SeatStateNotice,
 } from "./messages.ts";
+import { openedToOf } from "./opened-to.ts";
 import { PersonInbox } from "./person-inbox.ts";
 import { PersonNotices } from "./person-notices.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -1018,6 +1019,10 @@ export class LocalProcess {
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
+            openedTo: (line, seat) => {
+              const its = this.rules?.rules(line);
+              return its === undefined ? null : openedToOf(store.cloudLines.get(line), its, seat);
+            },
             asks: (line, seat) => {
               const last = store.identities.seat(line, seat)?.instance ?? null;
               const live = last !== null && last.ended === null ? last : null;

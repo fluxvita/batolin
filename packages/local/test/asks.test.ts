@@ -10,8 +10,11 @@ import { declaration as claude } from "../src/adapters/claude-code/declaration.t
 import { declaration as codex } from "../src/adapters/codex/declaration.ts";
 import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { declaration as opencode } from "../src/adapters/opencode/declaration.ts";
+import { seatChecks } from "../src/cli/commands/doctor.ts";
+import { row } from "../src/cli/commands/status.ts";
 import { StatusReporter } from "../src/cloud/status-link.ts";
 import { asksOf } from "../src/local/asks.ts";
+import { openedToOf } from "../src/local/opened-to.ts";
 import { localParts } from "../src/local/process.ts";
 import { argvMode, defaultArgv } from "../src/local/seat-defaults.ts";
 import type { SeatStatus } from "../src/local/status.ts";
@@ -218,7 +221,8 @@ it("for this computer's person alone: no session, and nothing sent to a hub", as
   const unclaimed = { session_hint: { host: "claude-code", session_id: "another" } };
   for (const as of [{ session_hint: hint }, unclaimed]) {
     const o = found(await status(as));
-    assert.deepEqual(["asks" in o, "mode" in o], [false, false], JSON.stringify(as));
+    const has = ["asks", "mode", "opened_to"].filter((k) => k in o);
+    assert.deepEqual(has, [], JSON.stringify(as));
   }
   const reported = await s.local.status?.reportedSeat("default", "dev");
   assert.ok(reported);
@@ -226,5 +230,80 @@ it("for this computer's person alone: no session, and nothing sent to a hub", as
     ...{ lines: { of: () => null } as never, deviceId: () => null, log: () => {} },
     send: async () => ({ ok: true, result: {} }),
   }).report(reported as SeatStatus);
-  for (const o of [reported, sent]) assert.doesNotMatch(JSON.stringify(o), /asks|bypass/);
+  for (const o of [reported, sent]) assert.doesNotMatch(JSON.stringify(o), /asks|bypass|opened_to/);
+});
+
+// Fails if somebody it is open to is missed or named by the identifier where a name is known; if the
+// owner is, on a collaborator's computer; or if what cannot be told is said to be nobody.
+it("whom it is open to", async (t) => {
+  const sb = new Sandbox(t);
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const lines = local.store?.cloudLines;
+  assert.ok(lines);
+  lines.claim("https://hub.example.com", "A".repeat(43));
+  lines.setJoined(["ops"]);
+  const seat = (name: string, user: string) => ({
+    ...{ kind: "seat" as const, name, device: null, holder: 1, user },
+  });
+  const [BOSS, ANN, BOB] = ["lan:boss", "lan:ann", "lan:bob"] as const;
+  const open = [
+    { from: { user: ANN, match: [{ prefix: "ann-" }] }, to: { match: ["dev"] }, deliver: "turn" },
+    { from: { user: BOB, match: ["bob-qa"] }, to: { match: ["dev"] } },
+    { from: { match: ["dev"] }, to: { user: ANN, match: ["ann-fe"] } },
+  ];
+  const put = (view: "owner" | "collaborator") =>
+    lines.put({
+      ...{ line: "ops", version: 1, retention_days: 14, rulesProblem: null, subscriptions: [] },
+      rulesText: JSON.stringify({ version: 3, open }),
+      names: [seat("dev", BOSS), seat("qa", BOSS), seat("ann-fe", ANN)],
+      ...{ view, owner: BOSS },
+      collaborators: [
+        { user: ANN, name: "Ann", prefix: "ann-" },
+        { user: BOB, name: "Bob", prefix: "bob-" },
+      ],
+    });
+  const of = (name: string) => {
+    const its = local.rules?.rules("ops");
+    assert.ok(its);
+    return openedToOf(lines.get("ops"), its, name);
+  };
+  lines.setSelfUser(BOSS);
+  put("owner");
+  assert.deepEqual(of("dev"), [
+    { user: ANN, name: "Ann", deliver: "turn" },
+    { user: BOB, name: "Bob", deliver: "passive" },
+  ]);
+  assert.deepEqual(of("qa"), []);
+  assert.equal(of("nobody-knows"), null, "not known whose");
+  lines.setSelfUser(ANN);
+  put("collaborator");
+  assert.deepEqual(of("ann-fe"), [{ user: BOSS, name: "boss", deliver: "passive" }]);
+  const its = { rules: null, parties: { collaborators: [] } };
+  assert.equal(openedToOf(lines.get("ops"), its, "dev"), null, "no rules now");
+  assert.deepEqual(openedToOf(null, its, "dev"), [], "a line of this computer's alone");
+});
+
+// Fails if status or doctor passes over a seat that is open to somebody and does not ask; or marks
+// one that is open to nobody, that its host decides for, or of which nothing is known.
+it("marked in status, and doctor says it, only where both hold", () => {
+  const ann = [{ user: "lan:ann", name: "Ann", deliver: "turn" }];
+  const bob = { user: "lan:bob", name: "Bob", deliver: "passive" };
+  const of = (asks: string | null, opened_to: object[] | null) => ({
+    ...{ line: "team", seat: "dev", state: "idle", since: null, instance: null, host: null },
+    ...{ asks, opened_to },
+  });
+  const all = of("never", [...ann, bob]);
+  assert.match(row(all as never, "en").join(), /open to others, and runs commands without asking/);
+  assert.match(row(all as never, "zh").join(), /放开给了别人，而且不问你就执行/);
+  const [found, ...more] = seatChecks("en", [all as never]);
+  assert.deepEqual([found?.level, found?.code, more], ["warning", "open_unasked", []]);
+  assert.match(found?.message ?? "", /^dev runs .* open to Ann, Bob: .*explain dev --line team /);
+  for (const o of [
+    ...[of("never", []), of("never", null), of("host_decides", ann)],
+    ...[of("reported", ann), of(null, ann)],
+  ]) {
+    assert.doesNotMatch(row(o as never, "en").join(), /without asking/, String(o.asks));
+    assert.deepEqual(seatChecks("en", [o as never]), [], String(o.asks));
+  }
 });
