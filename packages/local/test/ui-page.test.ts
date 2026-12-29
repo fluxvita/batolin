@@ -20949,11 +20949,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(cxModeText, "Sandbox: read-only");
 
         // Case C: Wire adapter omitting `transcript` whose `seat.transcript.follow` ends with `not_available`
-        // ("the wire-no-tx adapter does not read its sessions' records") collapses cleanly too!
+        // (`reason: "not_declared"`) collapses cleanly too!
         drawer.openSeatDrawer("acp-wire");
         drawer.transcriptEnded({
           error: {
             code: "not_available",
+            reason: "not_declared",
             message: "the wire-no-tx adapter does not read its sessions' records",
           },
         });
@@ -20963,6 +20964,217 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(noTxNote.hidden, false);
         drawer.closeDrawer();
         await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("untracked marker-only seat transcript notice without retry loop", () => {
+    it("shows a calm static notice without poisoning host transcript support or retrying, and follows once tracked", async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-seat-avatar",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        dom.el("drawer-overview-pane").append(dom.el("drawer-health-sec"));
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "pm",
+            {
+              seat: "pm",
+              host: "antigravity",
+              state: "unknown",
+              user: "alice",
+              instance: "1.1",
+              session_id: "31c28f38-0549-400f-8bad-6d6ac85c272d",
+            },
+          ],
+          [
+            "arch",
+            {
+              seat: "arch",
+              host: "antigravity",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "922855cf-836e-4e27-950a-0bb5b59c4c14",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "saveslot2-0-product",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: {
+            adapters: [
+              {
+                host: "antigravity",
+                accounts: "single",
+                instances: "per_batch",
+                permission_modes: [],
+                transcript: true,
+              },
+            ],
+          },
+        };
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawer.openSeatDrawer("pm");
+        const followFrames = () => frames.filter((f) => f["follow"] === "seat.transcript.follow");
+        assert.equal(followFrames().length, 1);
+
+        drawer.transcriptEnded({
+          error: {
+            code: "not_available",
+            reason: "not_served",
+            message: "wording independent of the page",
+          },
+        });
+
+        // 1. Does NOT collapse/poison `antigravity` as a no-transcript host
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        assert.equal(dom.el("drawer-tabs").hidden, false);
+
+        // 2. Renders calm honest notice by structured `reason`, hides broken banner, and schedules ZERO retries
+        const readNotice = () =>
+          dom
+            .findAll(dom.el("drawer-tx-notice"), () => true)
+            .map((n) => n.textContent)
+            .join("");
+        assert.equal(dom.el("drawer-tx-broken").hidden, true);
+        assert.equal(dom.el("drawer-tx-notice").hidden, false);
+        assert.match(readNotice(), /not tracked by its host adapter/i);
+        assert.doesNotMatch(readNotice(), /Trying again/i);
+
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "must never spin in a retry loop while untracked");
+
+        // `offline` and `no_session` reasons render their distinct messages without poisoning the host or retrying
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "offline", message: "offline" },
+        });
+        assert.match(readNotice(), /not online right now/i);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "no_session", message: "none" },
+        });
+        assert.match(readNotice(), /no session ID on record/i);
+
+        // Unknown or missing `reason` (even with English wording): says the conversation cannot be read here, and does NOT retry
+        for (const err of [
+          { code: "not_available", reason: "future_reason", message: "any text" },
+          {
+            code: "not_available",
+            message: "the antigravity adapter does not read its sessions' records",
+          },
+        ]) {
+          drawer.transcriptEnded({ error: err });
+          assert.equal(readNotice(), "This conversation cannot be read here.");
+          assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        }
+        t.mock.timers.tick(60_000);
+        assert.equal(followFrames().length, 1, "unknown not_available reason must never retry");
+
+        // Back to `not_served`: once the session becomes tracked (`state` -> `idle`), it follows once automatically
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_served", message: "unserved" },
+        });
+        objects.set("pm", {
+          ...objects.get("pm"),
+          state: "idle",
+        });
+        drawer.renderSeatDrawer();
+        assert.equal(
+          followFrames().length,
+          2,
+          "follows automatically once adapter serves the session",
+        );
+
+        // 4. Another Antigravity seat still opens `seat.transcript.follow` normally, and `not_declared` collapses by reason
+        drawer.openSeatDrawer("arch");
+        assert.equal(followFrames().length, 3);
+        drawer.transcriptEnded({
+          error: { code: "not_available", reason: "not_declared", message: "any wording" },
+        });
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        drawer.closeDrawer();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
       } finally {
         dom.restore();
       }
