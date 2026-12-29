@@ -585,6 +585,7 @@ export interface HelloNotice {
   /** join_seated, join_not_seated (NoticeSeated). */
   seat?: string;
   session?: string | null;
+  woken?: boolean;
   /** invite.accepted (NoticeInvite). */
   opens?: string;
   match?: OpenedName[];

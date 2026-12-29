@@ -88,6 +88,8 @@ export interface NoticeSeated {
   line: string;
   seat: string;
   session: string | null;
+  /** join_seated: whether being told of it wakes the session; if not, the person tells it. */
+  woken?: boolean;
   /** join_not_seated: it is known to run commands without asking by now, or anything else. */
   why?: "never" | "other";
 }
