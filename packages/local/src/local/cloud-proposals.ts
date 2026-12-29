@@ -74,6 +74,7 @@ export const CONTROL_OPS: readonly string[] = [
   "user.list",
   "invite.list",
   "invite.decline",
+  "line.leave",
   "confirm_key.reset",
 ];
 

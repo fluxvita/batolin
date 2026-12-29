@@ -1132,11 +1132,52 @@ export class Proposals {
     }
     if (tell && initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
     for (const v of voided) this.announceVoided(v);
+    this.announceCancelled(done);
+    return decided;
+  }
+
+  /** Those waiting that something else carried out made void: whoever looks at them is told. */
+  private announceCancelled(done: readonly Cancelled[]): void {
     for (const { id, device, reason } of done) {
       this.notifyPendingChanged(id);
       if (device !== null) this.decided(device, id, { state: "cancelled", reason });
     }
-    return decided;
+  }
+
+  /**
+   * `line.leave` (5.10, decision record 0063): a collaborator leaves `line`, from `device` of theirs,
+   * with no proposal and nobody confirming. It only takes from what they may do. All that their own
+   * confirmed collaborator.remove does, and in the same way: the notices, what waits about it void,
+   * the invitations. The owner cannot leave a line of their own: it would have none.
+   */
+  leaveLine(by: { user: string; device: string }, line: unknown): void {
+    if (typeof line !== "string" || !isName(line)) {
+      throw new ControlError("bad_request", "line must be a line name");
+    }
+    const { db } = this.o;
+    const now = this.now();
+    let done: Cancelled[] = [];
+    this.o.control.inTransaction((ops) => {
+      const row = db.prepare("SELECT owner FROM lines WHERE name = ?").get(line) as
+        | { owner: string }
+        | undefined;
+      if (row?.owner === by.user) {
+        throw new ControlError("not_allowed", `the owner of ${line} cannot leave it`);
+      }
+      const account = stableIdOf(db, by.user);
+      // One word for a line there is none of and one of others': which there are is not told.
+      if (row === undefined || account === null || collaboratorOn(db, line, by.user) === null) {
+        throw new ControlError("not_found", `you do not take part in ${line}`);
+      }
+      const content = {
+        kind: "collaborator.remove",
+        initiator: { user: by.user, device: by.device },
+        params: { line, user: account },
+      } as unknown as ProposalContent;
+      done = this.superseded("", content, by.user, now);
+      this.perform("", content, by.user, ops, now);
+    });
+    this.announceCancelled(done);
   }
 
   /** A person's refusal on the page; false when it is not pending (or not theirs) any more. */

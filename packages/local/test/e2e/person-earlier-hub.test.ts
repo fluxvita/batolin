@@ -62,6 +62,9 @@ describe("a second person, with an earlier batolin on the hub's computer", {
 });
 
 const MINE = [{ when: PASSPHRASE, type: PASS }];
+/** The last that does not know a leave without a passphrase: this one, whatever comes after. */
+const UNKNOWING = "v0.6.0";
+const LEAVE = { when: /Leave team\?[^◇]*$/, type: "y" };
 const NEW_PASS = [
   { when: /New batolin passphrase for this computer: $/, type: PASS },
   { when: /New batolin passphrase for this computer, again: $/, type: PASS },
@@ -101,7 +104,7 @@ describe("a person off a line, one of the owner's computers with an earlier bato
       await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     };
     await on();
-    await laptop.ok(["line", "leave", "team"], { answers: MINE });
+    await laptop.ok(["line", "leave", "team"], { answers: [LEAVE] });
     await all.wait("box is told", async () =>
       /lan:alice left your line/.test((await box.ok(["line", "ls"], { answers: [] })).stderr)
         ? true
@@ -132,6 +135,43 @@ describe("a person off a line, one of the owner's computers with an earlier bato
     assert.match(done.all, /owner: "lan:joseph"/, "what it does not know, as it came");
     await all.wait("alice is off it", async () =>
       (await laptop.json<{ lines: string[] }>(["device", "lines"])).lines.length === 0
+        ? true
+        : null,
+    );
+    all.done();
+  });
+});
+
+describe("leaving a line, with an earlier batolin on the hub's computer", {
+  skip: NOT_AMONG_FEW,
+}, () => {
+  // Fails if somebody cannot leave there: that hub takes a leave their passphrase confirms, and no
+  // other (0063).
+  it(`the hub on ${UNKNOWING}: asked, then confirmed with the passphrase`, {
+    timeout: 240_000,
+    skip: withoutTag(UNKNOWING),
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    box.runs(released(all.root, UNKNOWING));
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await box.ok(["line", "init", "team"]);
+    await box.ok(["line", "share", "team"], { answers: SHARED });
+    const { stdout } = await box.ok(["hub", "user", "add", "alice"], { answers: MINE });
+    const code = /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
+    await laptop.ok(
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-", "--name", "laptop"],
+      { answers: [{ when: /not shown\): $/, type: code }, ...NEW_PASS] },
+    );
+    await connected(all, laptop);
+    await box.ok(["invite", "create", "team", "--to", "alice"], { answers: MINE });
+    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    const left = await laptop.ok(["line", "leave", "team"], { answers: [LEAVE, ...MINE] });
+    assert.match(left.all, /you left the line team/);
+    await all.wait("box is told", async () =>
+      /lan:alice left your line/.test((await box.ok(["line", "ls"], { answers: [] })).stderr)
         ? true
         : null,
     );
