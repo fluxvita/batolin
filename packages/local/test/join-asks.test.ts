@@ -35,6 +35,7 @@ const invitation = (n = 1, o: Partial<Invitation> = {}): Invitation => ({
   expires: T0 + 20 * 3600_000,
   ...o,
 });
+const OTHER = { match: ["eve"], to: "e-desk", wake: false };
 const text = (n = 1, o: Partial<Invitation> = {}) => writeInvite(invitation(n, o));
 const SESSION: AskingSession = { key: "claude s1", name: "work", directory: "/w", asks: true };
 
@@ -397,6 +398,16 @@ describe("the page", () => {
     r.set({ now: { ...now, line: "third", open } });
     assert.equal((await r.asks.again(text(), true, first.shown)).changed, true);
     assert.deepEqual(r.again, []);
+  });
+
+  // Fails if a text with the same id and other words takes the place of what was agreed to: a change
+  // of the owner's would then look like none.
+  it("the same id with other words: what was agreed to is shown", async (t) => {
+    const r = rig(t);
+    await r.answer(text(), "only");
+    const view = r.asks.look(text(1, { from: "eve", line: "infra", prefix: "e-", open: OTHER }));
+    assert.deepEqual([view.from, view.line, view.prefix], ["lin", "apps", "mick-"]);
+    assert.deepEqual(view.seats, ["lin-desk"]);
   });
 
   // Fails if the person is sent back to read again for what they do not answer to.

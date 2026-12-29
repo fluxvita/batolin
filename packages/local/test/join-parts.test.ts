@@ -10,6 +10,8 @@ import { code, ok, world } from "./world.ts";
 
 assertNotRoot();
 
+// The same text each time it is made.
+const EXPIRES = Date.now() + ADMISSION_MS / 2;
 const invite = (line = "apps") =>
   writeInvite({
     id: Buffer.alloc(16, 1).toString("base64url"),
@@ -17,7 +19,7 @@ const invite = (line = "apps") =>
     fingerprint: Buffer.alloc(32, 3).toString("base64url"),
     ...{ from: "lin", name: "mick", line, prefix: "mick-" },
     open: { match: ["lin-desk"], to: "mick-desk", wake: true },
-    expires: Date.now() + ADMISSION_MS / 2,
+    expires: EXPIRES,
   });
 
 const SESSION = { session_hint: { host: "claude-code", session_id: "s1" } };
