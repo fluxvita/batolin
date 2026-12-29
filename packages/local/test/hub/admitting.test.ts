@@ -230,4 +230,33 @@ describe("letting in who asked with an invitation (5.11, 0063)", () => {
     await h.r.connect({ device: h.a.device, key: null });
     assert.equal((await h.token(h.a))["error"], "invalid_grant");
   });
+
+  // Fails if a computer let in and then kept out, before it ever connected, still gets a token with
+  // the device code it has: taken in by the answer it may ask for again.
+  it("revoked, or its account removed, before it connected: no other token", async (t) => {
+    const ends = {
+      revoked: async (h: Awaited<ReturnType<typeof waiting>>) => {
+        h.db
+          .prepare("UPDATE devices SET revoked_at = ? WHERE id = ?")
+          .run(new Date().toISOString(), h.a.device.id);
+      },
+      "account removed": async (h: Awaited<ReturnType<typeof waiting>>) => {
+        await h.done(h.admin, "user.remove", { name: "bob" });
+      },
+    };
+    for (const [what, end] of Object.entries(ends)) {
+      const h = await waiting(t);
+      await h.confirm(await h.claim());
+      // Before the clock is moved, which a proposal made here does not follow.
+      await end(h);
+      const got = await h.token(h.a);
+      assert.deepEqual([got["error"], got["access_token"]], ["access_denied", undefined], what);
+      assert.equal(got["batolin_error"], "revoked", what);
+    }
+    const h = await waiting(t);
+    await h.confirm(await h.claim());
+    assert.equal(typeof (await h.token(h.a))["access_token"], "string", "had one already");
+    await ends.revoked(h);
+    assert.equal((await h.token(h.a))["error"], "access_denied");
+  });
 });
