@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import type { CommandContext, OptionValues } from "../src/cli/command.ts";
 import { EXIT, UsageError } from "../src/cli/command.ts";
 import {
@@ -11,7 +12,10 @@ import {
   lineLeaveCommand,
 } from "../src/cli/commands/collaborators.ts";
 import { RequestError } from "../src/client.ts";
-import { assertNotRoot } from "./helpers.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { createConfirmKey } from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { assertNotRoot, LAN_PIN, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
 
@@ -211,6 +215,110 @@ describe("collaborator ls, rm; line leave", () => {
     }
     const asked = [owner, unknown, stale, behind].flatMap((r) => r.asked.map((a) => a.op));
     assert.ok(!asked.includes("cloud.propose"), "nothing submitted");
+  });
+});
+
+describe("line leave on a LAN hub: at once, no passphrase (0063)", () => {
+  const mine = {
+    ...{ line: "ops", view: "collaborator", owner: "lan:alice", self: "lan:bob", stale: false },
+    collaborators: [{ user: "lan:bob", name: "bob", prefix: "bob-" }],
+  };
+  const old = new RequestError({ code: "unknown_op", message: "unknown request: line.leave" });
+  /** On a LAN hub that answers `line.leave` so; at a terminal where `typed` is typed when asked. */
+  const lan = (
+    t: TestContext,
+    o: { answer?: unknown; typed?: string; key?: boolean; language?: "en" | "zh" } = {},
+  ) => {
+    const { home } = new Sandbox(t);
+    writeCloudFile(home, {
+      ...{ origin: "https://127.0.0.1:7443", device_id: deviceKey(home).thumbprint },
+      ...{ device_name: "box", ...LAN_PIN },
+    });
+    if (o.key !== false) createConfirmKey(home, "a passphrase of some length");
+    const r = rig(
+      { "collaborator.list": [mine], "cloud.control": [o.answer ?? {}], "cloud.propose": [old] },
+      { BATOLIN_HOME: home },
+    );
+    let screen = "";
+    if (o.typed !== undefined) {
+      const { typed } = o;
+      const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+      const output = Object.assign(new PassThrough(), { isTTY: true, columns: 100 });
+      let answered = false;
+      output.on("data", (d: Buffer) => {
+        screen += d.toString();
+        if (answered || !/(choose|选定)/.test(screen)) return;
+        answered = true;
+        setImmediate(() => input.write(typed));
+      });
+      Object.assign(r.ctx, { stdin: input, stdout: output });
+    }
+    if (o.language !== undefined) {
+      const { language } = o;
+      Object.assign(r.ctx, { language: async () => language });
+    }
+    const ops = () => r.asked.map((a) => a.op);
+    return { ...r, ops, screen: () => stripVTControlCharacters(screen).replace(/\n│ */g, " ") };
+  };
+  const leave = (r: ReturnType<typeof lan>, values: OptionValues = {}) =>
+    run(lineLeaveCommand(instant), r.ctx, ["ops"], values);
+
+  // Fails if it is not said that all their computers leave and who alone can let them back in, if
+  // Enter alone leaves, or if a yes asks for a passphrase or a proposal.
+  it("asked once; Enter alone stays", async (t) => {
+    const stays = lan(t, { typed: "\r" });
+    assert.equal(await leave(stays), EXIT.ok);
+    assert.match(stays.screen(), /Leave ops\?/);
+    assert.match(
+      stays.screen(),
+      /All your computers leave it, .* only if lan:alice invites you again/,
+    );
+    assert.match(stays.screen(), /batolin device lines remove ops/);
+    assert.deepEqual(stays.ops(), ["collaborator.list"]);
+    assert.match(stays.errors.join(""), /Not left: nothing has changed/);
+    const goes = lan(t, { typed: "y\r" });
+    assert.equal(await leave(goes), EXIT.ok);
+    assert.deepEqual(goes.asked[1], {
+      op: "cloud.control",
+      params: { operation: "line.leave", params: { line: "ops" } },
+    });
+    assert.deepEqual(
+      [goes.ops().length, goes.texts],
+      [2, ["You have left ops. lan:alice is told"]],
+    );
+    const zh = lan(t, { typed: "\r", language: "zh" });
+    await leave(zh);
+    assert.match(zh.screen(), /离开 ops？[\s\S]*你所有的电脑一起离开/);
+  });
+
+  // Fails if a script leaves without saying so, or cannot; or if a passphrase in a file, which says
+  // nothing of leaving, is taken for it.
+  it("not in a terminal: with --yes alone", async (t) => {
+    for (const values of [{}, { "passphrase-file": "/none" }] as OptionValues[]) {
+      const no = lan(t);
+      await assert.rejects(leave(no, values), UsageError);
+      assert.deepEqual(no.ops(), ["collaborator.list"]);
+    }
+    const yes = lan(t, { key: false });
+    assert.equal(await leave(yes, { yes: true }), EXIT.ok);
+    assert.deepEqual(yes.out, [{ state: "confirmed", line: "ops" }]);
+  });
+
+  // Fails if with a hub that does not know it the way there was is not gone; if somebody without a
+  // passphrase is asked for one; or if a hub's refusal is taken for its not knowing.
+  it("an earlier hub: confirmed as before, or the owner is to do it", async (t) => {
+    const before = lan(t, { answer: old });
+    await assert.rejects(leave(before, { yes: true }));
+    assert.deepEqual(before.ops().slice(1), ["cloud.control", "cloud.propose"]);
+    const none = lan(t, { answer: old, key: false });
+    await assert.rejects(leave(none, { yes: true }), (e: unknown) => {
+      return e instanceof RequestError && /ask the owner of ops to take you off/.test(e.message);
+    });
+    assert.ok(!none.ops().includes("cloud.propose"));
+    const moving = new RequestError({ code: "hub_moving", message: "a hand-over is under way" });
+    const refused = lan(t, { answer: moving });
+    await assert.rejects(leave(refused, { yes: true }), { code: "hub_moving" });
+    assert.ok(!refused.ops().includes("cloud.propose"));
   });
 });
 
