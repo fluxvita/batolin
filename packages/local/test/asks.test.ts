@@ -16,7 +16,7 @@ import { StatusReporter } from "../src/cloud/status-link.ts";
 import { asksOf } from "../src/local/asks.ts";
 import { openedToOf } from "../src/local/opened-to.ts";
 import { localParts } from "../src/local/process.ts";
-import { argvMode, defaultArgv } from "../src/local/seat-defaults.ts";
+import { argvAsks } from "../src/local/seat-defaults.ts";
 import type { SeatStatus } from "../src/local/status.ts";
 import { type AdapterDeclaration, parseAdapter } from "../src/protocol/hello.ts";
 import {
@@ -69,21 +69,39 @@ describe("by what is known of it", () => {
   });
 
   // Fails if a mode on the command line is passed over, or commands allowed there are taken for the
-  // usual asking; or if batolin's own way of starting a seat is not known for what it is.
+  // usual asking, also beside a mode that asks; or if batolin's own rule counts as such.
   it("modes and rules on the command line", () => {
-    const of = (...more: string[]) => argvMode("claude-code", ["claude", ...more]);
-    const all = { mode: "bypassPermissions" };
+    const of = (...more: string[]) => argvAsks("claude-code", ["claude", ...more]);
+    const all = { mode: "bypassPermissions", allows: false };
     assert.deepEqual(of("--dangerously-skip-permissions"), all);
     assert.deepEqual(of("--permission-mode", "bypassPermissions"), all);
-    assert.deepEqual(of("--permission-mode=auto"), { mode: "auto" });
-    for (const o of ["--allowedTools", "--allowed-tools"]) assert.equal(of(o, "Bash"), "unknown");
-    assert.equal(of("--allowedTools=Bash"), "unknown");
-    assert.equal(argvMode("claude-code", defaultArgv("claude-code") ?? []), null);
-    assert.equal(of("--allowedTools", "Bash(batolin:*)", "Bash"), "unknown", "and more");
+    assert.deepEqual(of("--permission-mode=auto"), { mode: "auto", allows: false });
     const own = ["--allowedTools", "Bash(batolin:*)"];
-    assert.equal(of(...own, "--model", "haiku"), null);
-    assert.equal(of(...own, "--allowedTools", "Bash"), "unknown");
-    assert.equal(argvMode("codex", ["codex", "--permission-mode", "x"]), null, "not its option");
+    for (const [allows, ...given] of [
+      ...[[true, "--allowedTools", "Bash"] as const, [true, "--allowed-tools", "Bash"] as const],
+      ...[[true, "--allowedTools=Bash"] as const, [true, ...own, "Bash"] as const],
+      ...[[true, ...own, "--allowedTools", "Bash"] as const, [false, ...own] as const],
+      ...[[false, ...own, "--model", "haiku"] as const, [false] as const],
+    ])
+      assert.deepEqual(of(...given), { mode: null, allows }, given.join(" "));
+    const none = { mode: null, allows: false };
+    assert.deepEqual(
+      argvAsks("codex", ["codex", "--permission-mode", "x"]),
+      none,
+      "not its option",
+    );
+
+    const more = ["claude", "--permission-mode", "manual", "--allowedTools", "Bash"];
+    const asks = (mode: string | null, argv: string[], l: typeof live | null = null) =>
+      asksOf({ declaration: CLAUDE, start: start(mode, argv), live: l });
+    assert.deepEqual(asks(null, more), { asks: null, mode: "manual" });
+    assert.deepEqual(asks("manual", ["claude", "--allowedTools", "Bash"]).asks, null);
+    assert.deepEqual(asks("auto", more).asks, "host_decides", "said all the same");
+    const both = asks("manual", ["claude", "--dangerously-skip-permissions"]);
+    assert.equal(both.asks, "never", "which of the two holds is not known");
+    const said = { ...live, reported: "default" };
+    assert.equal(asks(null, more, said).asks, null, "started so, whatever it reports");
+    assert.equal(asks(null, more, { ...said, launched: false }).asks, "reported", "not started so");
   });
 
   // Fails if a host's mode without limits is missed, its default is not used where a seat writes

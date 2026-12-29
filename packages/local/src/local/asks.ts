@@ -4,7 +4,7 @@
 // `skip_permission_modes`, which is about what the host does with a message pushed to it.
 
 import type { AdapterDeclaration } from "../protocol/hello.ts";
-import { argvMode } from "./seat-defaults.ts";
+import { argvAsks } from "./seat-defaults.ts";
 
 export type Asks = "never" | "host_decides" | "reported";
 
@@ -32,21 +32,24 @@ export function asksOf(o: {
   } | null;
 }): AsksOf {
   const { declaration, start, live } = o;
+  // Opened by a person, it is not as declared. A host that starts a process for each batch starts
+  // those of a declared seat so, whoever began the conversation.
+  const asDeclared = live === null || live.launched || declaration?.instances === "per_batch";
+  const own = start !== null && asDeclared ? argvAsks(start.kind, start.argv) : null;
   const as = (mode: string): AsksOf => {
     const its = declaration?.asks;
     if (its === undefined) return { asks: null, mode };
     if (its.never.includes(mode)) return { asks: "never", mode };
-    return { asks: its.host_decides.includes(mode) ? "host_decides" : "reported", mode };
+    if (its.host_decides.includes(mode)) return { asks: "host_decides", mode };
+    // A mode that asks, and rules by which some commands go unasked all the same.
+    return { asks: own?.allows === true ? null : "reported", mode };
   };
   if (live?.reported != null) return as(live.reported);
   if (live?.skips === true) return { asks: "never", mode: null };
-  // Opened by a person, and it has said nothing yet. A host that starts a process for each batch
-  // starts those of a declared seat as declared, whoever began the conversation.
-  if (live !== null && !live.launched && declaration?.instances !== "per_batch") return UNKNOWN;
-  if (start === null) return UNKNOWN;
-  if (start.permission_mode !== null) return as(start.permission_mode);
-  const given = argvMode(start.kind, start.argv);
-  if (given === "unknown") return UNKNOWN;
-  const mode = given?.mode ?? declaration?.default_permission_mode ?? null;
+  if (start === null || own === null) return UNKNOWN;
+  // Both named, and one does not ask: which the host goes by was not measured, so by that one.
+  const unasked = own.mode !== null && declaration?.asks?.never.includes(own.mode) === true;
+  const named = unasked ? own.mode : (start.permission_mode ?? own.mode);
+  const mode = named ?? declaration?.default_permission_mode ?? null;
   return mode === null ? UNKNOWN : as(mode);
 }
