@@ -138,7 +138,7 @@ export function joinPageOf(
               // While it is given its seat: not yet that they need do nothing.
               ...(view.carries
                 ? [say("carries")]
-                : [say(desk === undefined ? "being_told" : "tell_it")]),
+                : [desk === undefined ? say("being_told") : sharedWords(language)("tell_it")]),
             ];
       const oneMore = ask.seat && !view.carries && desk !== undefined;
       return {

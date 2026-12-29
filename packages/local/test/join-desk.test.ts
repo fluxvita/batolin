@@ -92,14 +92,31 @@ describe("the seat of the session that was chosen", () => {
     const session = { host: "claude-code", sessionId: "s 1", process: PROCESS };
     assert.deepEqual(r.did, [
       ["seat", "apps", "mick-desk", session],
-      ["person", { line: "apps", seat: "mick-desk", session: "work" }],
       ["session", "apps", "mick-desk"],
+      ["person", { line: "apps", seat: "mick-desk", session: "work", woken: true }],
     ]);
     const seated = { how: "seated", seat: "mick-desk", session: "work", wakes: true };
     assert.deepEqual(r.ask().desk, seated);
     for (const desk of [r.desk, r.make()]) desk.look();
     await r.pass(DESK_WAIT_MS);
     assert.equal(r.did.length, 3);
+  });
+
+  // Fails if the person, who may have closed the page, is not told that the session waits for them.
+  it("seated, but not woken: the person is told that too", async () => {
+    const quiet = () => false;
+    const broken = () => {
+      throw new Error("no store");
+    };
+    for (const tellSession of [quiet, broken]) {
+      const r = rig({ tellSession });
+      r.desk.look();
+      await r.pass(0);
+      const told = { line: "apps", seat: "mick-desk", session: "work", woken: false };
+      assert.deepEqual(r.did.slice(1), [["person", told]]);
+      const desk = { how: "seated", seat: "mick-desk", session: "work", wakes: false };
+      assert.deepEqual(r.ask().desk, desk);
+    }
   });
 
   // Fails if it is done for a session nobody chose, or before this computer is let in.

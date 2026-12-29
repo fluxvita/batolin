@@ -241,7 +241,7 @@ describe("notice.dismiss", () => {
   // stand for one of theirs that never comes, or be acknowledged to it.
   it("this computer's own: beside the hub's, and not counted with them", async (t) => {
     const r = await rig(t);
-    const seated = { line: "ops", seat: "bob-desk", session: "work" };
+    const seated = { line: "ops", seat: "bob-desk", session: "work", woken: false };
     r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", at: 1, seated });
     assert.equal(r.cloudNotices.contiguous(DEVICE), null);
     r.cloudNotices.keep(DEVICE, n(1, "passkey.removed"));

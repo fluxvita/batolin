@@ -143,8 +143,13 @@ export class JoinDesk {
     // Kept first: whatever comes after, it is not seated a second time.
     const seated: Desk = { how: "seated", seat, session: got.name, wakes: false };
     this.o.wait.seated(seated);
-    this.o.tellPerson({ line, seat, session: got.name });
-    if (this.o.tellSession(line, seat)) this.o.wait.seated({ ...seated, wakes: true });
+    let woken = false;
+    try {
+      woken = this.o.tellSession(line, seat);
+      if (woken) this.o.wait.seated({ ...seated, wakes: true });
+    } finally {
+      this.o.tellPerson({ line, seat, session: got.name, woken });
+    }
     return false;
   }
 }
