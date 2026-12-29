@@ -2,7 +2,7 @@
 // Zero solid circle seat dots, zero black octagons, zero dashed inner circles.
 // Pure SVG DOM construction — zero string-to-HTML, zero blur filters, 100% CSP safe.
 
-import { svgEl } from "./canvas-shared.js";
+import { isSeatOffline, svgEl } from "./canvas-shared.js";
 import { arcPathD, fitPebbleLabel, splitIslandMetaBits, stateClass } from "./graph.js";
 import { appendSvgIcon } from "./icons.js";
 import { quoted, visible } from "./text.js";
@@ -46,11 +46,13 @@ export function seatVisualState(obj) {
   if (st === "working") return "working";
   const rawState = String(obj["state"] ?? "").toLowerCase();
   const hasWait = typeof obj["waiting_for"] === "string" && obj["waiting_for"].trim() !== "";
+  const hasLiveInstance = typeof obj["instance"] === "string" && obj["instance"] !== "";
+  const isWaitingUnknown = st === "unknown" && (isSeatOffline(obj, st) || !hasLiveInstance);
   if (
     st === "starting" ||
     st === "stopped" ||
     st === "offline" ||
-    st === "unknown" ||
+    isWaitingUnknown ||
     rawState === "offline" ||
     rawState === "waiting" ||
     rawState === "sleeping" ||

@@ -93,6 +93,11 @@ describe("the page of an invitation", () => {
     assert.equal(p.code, "Check code: EV2F6-9YDAX");
     assert.match(p.first[0] as string, /AAAAA-BBBBB is no longer good/);
     assert.match(all(p), /cannot be reached for now/);
+    // Not each time the network is gone: only then does somebody have to be asked.
+    assert.doesNotMatch(all(p), /not the one you asked/);
+    const other = all(joinPageOf(ask({ away: true, otherHub: true }), "en"));
+    assert.match(other, /not the one you asked.*this check code is of no use any more/);
+    assert.doesNotMatch(other, /cannot be reached for now/);
     assert.equal(p.live, true);
     assert.deepEqual(
       p.steps.map((s) => s.at),
