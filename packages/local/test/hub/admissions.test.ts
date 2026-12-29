@@ -71,12 +71,17 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
     assert.equal((await h.list()).length, 1);
   });
 
-  // Fails if a name is taken for new that an account has, that was one's, or that rules have.
+  // Fails if a name is taken for new that an account has, that was one's, or that rules have; or
+  // which of the two it is, an account to be invited or a name to be changed, is not said.
   it("the name is a new one", async (t) => {
     const h = await hub(t);
-    assert.equal(code(await h.create({ name: "maria" })), "name_taken");
+    const why = async (over: object) => {
+      const { code, why } = (await h.create(over))["error"] as Row;
+      return [code, why];
+    };
+    assert.deepEqual(await why({ name: "maria" }), ["name_taken", "has_account"]);
     keepName(h.db, "ann", Date.now());
-    assert.equal(code(await h.create({ name: "ann" })), "name_taken");
+    assert.deepEqual(await why({ name: "ann" }), ["name_taken", "name_used"]);
     const open = [{ from: { user: "lan:cora", match: ["x"] }, to: { match: ["api"] } }];
     h.db
       .prepare("UPDATE line_rules SET text = ? WHERE line = 'team'")
@@ -84,7 +89,7 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
     // Rules written keep the names in them (0053): without that, the rules themselves are looked
     // at.
     h.db.prepare("DELETE FROM lan_kept_names WHERE stable = 'lan:cora'").run();
-    assert.equal(code(await h.create({ name: "cora" })), "name_taken");
+    assert.deepEqual(await why({ name: "cora" }), ["name_taken", "name_used"]);
     assert.deepEqual(await h.list(), []);
   });
 

@@ -116,9 +116,10 @@ export function admission(db: DatabaseSync, id: string, now: number): AdmissionR
  * would come into what was meant for another. Throws name_taken.
  */
 export function mustBeNew(db: DatabaseSync, name: string): void {
-  const taken = (why: string) =>
-    new ControlError("name_taken", `the name ${name} cannot be given: ${why}`);
-  if (lanUser(db, name) !== null) throw taken("there is an account of that name");
+  // `why`, for the command line, which says it in the person's language.
+  const taken = (said: string, why = "name_used") =>
+    new ControlError("name_taken", `the name ${name} cannot be given: ${said}`, { why });
+  if (lanUser(db, name) !== null) throw taken("there is an account of that name", "has_account");
   if (nameKept(db, name))
     throw taken("it was an account's that is removed, and is not given again");
   const lines = linesOpenTo(db, `${LAN}:${name}`);
