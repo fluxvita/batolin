@@ -49,6 +49,8 @@ export const en = {
     "The check code has changed, and {old} is no longer good. Read the new one to {from}",
   away: "{from}'s hub cannot be reached for now, and batolin goes on trying. You have to be on the same network, and their computer has to be on",
 
+  another_there:
+    "The hub at that address is not the one you asked. If you changed networks, go back to the one before. Or {from} has changed the hub: ask them. If so, this check code is of no use any more, and they have to send a new text",
   carries:
     "There is nothing else for you to do. That session goes on from here, and tells you when it is done",
   title_one_more: "You are in, with one thing left to do",
@@ -156,6 +158,10 @@ export const zh: Chinese<typeof en> = {
     "现在连不上 {from} 的中枢，会接着试。你们要在同一个网络里，对方的电脑也要开着",
   ],
 
+  another_there: [
+    "0ada471f",
+    "那个地址上现在不是原来的中枢。要是你换了网络，回到原来的网络就好；也可能 {from} 换过中枢，问 TA 一句：换过的话，这个核对码就没用了，请 TA 重新发一段",
+  ],
   carries: ["3509c751", "不用再做什么。那个会话会接着做，好了会告诉你"],
   title_one_more: ["7df42879", "你进来了，还差一步"],
   skips_now: [

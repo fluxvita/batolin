@@ -352,12 +352,20 @@ describe("waiting", () => {
     const r = rig(t);
     await r.agree(invitation({ expires: T0 + 3 * HOUR }));
     const other: OAuthReply = { kind: "unreachable", reason: "self-signed", untrusted: true };
+    const seen = () => {
+      const { state, away, otherHub } = r.wait.current() ?? {};
+      return [state, away, otherHub];
+    };
     r.answer(other);
     await r.pass(HOUR);
-    assert.deepEqual([r.wait.current()?.state, r.wait.current()?.away], ["waiting", true]);
+    assert.deepEqual(seen(), ["waiting", true, true]);
+    // The last one counts: no answer at all after it is no other hub.
+    r.answer({ kind: "unreachable", reason: "timed out" });
+    await r.pass(HOUR / 2);
+    assert.deepEqual(seen(), ["waiting", true, undefined]);
     r.answer(pending);
-    await r.pass(HOUR);
-    assert.equal(r.wait.current()?.away, undefined);
+    await r.pass(HOUR / 2);
+    assert.deepEqual(seen(), ["waiting", undefined, undefined]);
     r.answer(other);
     await r.pass(HOUR);
     const ask = r.wait.current();

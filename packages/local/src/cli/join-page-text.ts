@@ -93,7 +93,9 @@ export function joinPageOf(
             n: Math.max(0, Math.floor((at - ask.asked) / 60_000)),
             time: personTime(ask.until / 1000),
           }),
-          ...(ask.away === true ? [say("away", { from })] : []),
+          ...(ask.away === true
+            ? [say(ask.otherHub === true ? "another_there" : "away", { from })]
+            : []),
           ...(ask.seat ? [] : [say("seat_later", { line, prefix: view.prefix })]),
         ],
         aside:
