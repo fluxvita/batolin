@@ -902,7 +902,7 @@ export class Messages {
     top: DeliveryMode,
     sender: Sender,
   ): { mode: DeliveryMode; limited_by: LimitName | null } {
-    const offered = currentMode(
+    const offered = waitingMode(
       this.o.store.identities.seat(line, seat)?.instance?.capabilities,
       top,
     );
@@ -2019,6 +2019,24 @@ export function currentMode(caps: Capabilities | undefined, top: DeliveryMode): 
   if (caps === undefined) return top;
   const can = new Set<DeliveryMode>([...caps.push, ...caps.take]);
   return MODES.slice(MODES.indexOf(top)).find((m) => can.has(m)) ?? "hold";
+}
+
+/**
+ * currentMode for a session that is idle, or not running (4.6 item 4): one that may wake it, where
+ * `turn` cannot be handed over, goes as `now`. Idle, a new turn begins either way. Should one have
+ * begun by itself in that moment, it goes in between two steps of that: known, a guardrail.
+ */
+export function idleMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
+  const mode = currentMode(caps, top);
+  return top === "turn" && !wakes(mode) && caps?.push.includes("now") === true ? "now" : mode;
+}
+
+/**
+ * The mode a queued message is waiting for: `turn` for one that goes once the session is idle,
+ * though in a turn it could not (idleMode).
+ */
+export function waitingMode(caps: Capabilities | undefined, top: DeliveryMode): DeliveryMode {
+  return idleMode(caps, top) === "now" && top === "turn" ? "turn" : currentMode(caps, top);
 }
 
 /**
