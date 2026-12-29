@@ -1,0 +1,406 @@
+// `join.ask` (4.14; 5.11 "一段话加入", decision record 0063): a session hands over an invitation, and
+// the person answers it, on a page of their own or in their terminal. The session gets neither the
+// page's address nor its credential, nor the check code: what it learns is how things stand.
+//
+// The page is good for the one request it was opened for. It can look at it and give the answers
+// there are, and nothing else: whoever gets hold of it can do nothing with batolin but that. That a
+// person clicks and not a program of the same user is a guardrail (8.1, premise 1).
+
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { AdmissionWait, Ask } from "../cloud/admission-wait.ts";
+import { LanJoinError } from "../cloud/lan-join.ts";
+import {
+  ADMISSION_MS,
+  ADMISSION_PAGE_MS,
+  type AdmissionMatch,
+  type Invitation,
+  InviteError,
+  readInvite,
+} from "../protocol/admission.ts";
+import {
+  type Asset,
+  type PageAnswer,
+  PageHost,
+  realTimers,
+  refusal,
+  type Timers,
+} from "../ui/page-host.ts";
+
+/** The session that asked, as the page names it. */
+export interface AskingSession {
+  /** What tells it from another: its host and the host's id of it. */
+  key: string;
+  name: string | null;
+  directory: string | null;
+  /** Whether it asks its person before it runs a command; null: not known. */
+  asks: boolean | null;
+}
+
+/** The person's answers: join and let the session that asked take the seat, join only, or not. */
+export type JoinAnswer = "session" | "only" | "no";
+const ANSWERS: readonly unknown[] = ["session", "only", "no"];
+
+/** Why there is nothing to agree to on this computer. */
+export type Hindrance =
+  /** It has joined a hub, and can be on one only. */
+  | "registered"
+  /** It has a line of that name. */
+  | "same_line"
+  /** The invitation's time is over. */
+  | "expired";
+
+/** What the page, or the person's terminal, shows. */
+export interface JoinView {
+  from: string;
+  name: string;
+  line: string;
+  prefix: string;
+  seats: AdmissionMatch[];
+  wake: boolean;
+  session: Omit<AskingSession, "key"> | null;
+  hindrance: Hindrance | null;
+  /** Another request is waited for, which joining gives up. */
+  replaces: { from: string; line: string } | null;
+  /** The person said no; the hub was told nothing. */
+  declined: boolean;
+  /** How the request stands once they said yes; null before. */
+  ask: Omit<Ask, "invitation"> | null;
+}
+
+/** join.ask's reply (4.14). */
+export interface AskReply {
+  state: "asked" | "declined" | "waiting" | "admitted" | "refused" | "expired";
+  name: string;
+  line: string;
+  /** Unix ms. */
+  expires: number;
+  seat: boolean | null;
+  reason?: string;
+  /** With `asked`: whether a page is open for it. Without one, the person answers in a terminal. */
+  page?: boolean;
+}
+
+export interface JoinAsksOptions {
+  wait: Pick<AdmissionWait, "current" | "agree" | "answer">;
+  /** The lines there are on this computer. */
+  lines: () => string[];
+  registered: () => boolean;
+  /** This computer's name, as the hub's owner sees it. */
+  deviceName: () => string;
+  assets: () => ReadonlyMap<string, Asset>;
+  /** Opens `url` in the person's browser: what takes the launcher away; null: it could not be. */
+  open: (url: string) => Promise<(() => void) | null>;
+  log: (line: string) => void;
+  now?: () => number;
+  timers?: Timers;
+}
+
+/** The page is looked at every few seconds while it is open: this long without, it was closed. */
+export const PAGE_IDLE_MS = 10 * 60_000;
+/** How long the person has to come to the page before the session is told to use a terminal. */
+export const PAGE_WAIT_MS = 60_000;
+
+interface Page {
+  invite: string;
+  id: string;
+  session: AskingSession | null;
+  opened: number;
+  /** When it was looked at last; null: nobody has come yet. */
+  seen: number | null;
+  host: PageHost | null;
+  gone: (() => void) | null;
+  timer: unknown;
+}
+
+export class JoinAsks {
+  private readonly o: JoinAsksOptions;
+  private readonly now: () => number;
+  private readonly timers: Timers;
+  private page: Page | null = null;
+  /** The last session's page, whichever invitation it was for. */
+  private lastPage = Number.NEGATIVE_INFINITY;
+  /** Invitations the person said no to, by id, and when. */
+  private readonly declined = new Map<string, number>();
+  /** Who asked with an invitation, for an answer in a terminal: kept as long as batolin runs. */
+  private readonly askers = new Map<string, AskingSession>();
+  /** One answer at a time: two clicks are one. */
+  private answering: Promise<unknown> | null = null;
+
+  constructor(o: JoinAsksOptions) {
+    this.o = o;
+    this.now = o.now ?? Date.now;
+    this.timers = o.timers ?? realTimers;
+  }
+
+  /** join.ask from `session`; null: the person themself, in a terminal, for whom no page opens. */
+  async ask(invite: unknown, session: AskingSession | null): Promise<AskReply> {
+    const { text, invitation } = this.read(invite);
+    if (session === null) return this.reply(invitation);
+    const known = this.reply(invitation);
+    if (known.state !== "asked") return known;
+    const page = this.page;
+    if (page?.id === invitation.id && page.session?.key === session.key && this.isOpen(page)) {
+      return known;
+    }
+    const since = this.now() - this.lastPage;
+    if (since < ADMISSION_PAGE_MS) {
+      const s = Math.ceil((ADMISSION_PAGE_MS - since) / 1000);
+      throw new ProtocolError(
+        "limit_reached",
+        `a page was opened for a session less than ${ADMISSION_PAGE_MS / 60_000} minutes ago: again in ${s} seconds, or your user runs the command in their own terminal`,
+      );
+    }
+    this.lastPage = this.now();
+    this.askers.set(invitation.id, session);
+    await this.openPage(text, invitation, session);
+    return this.reply(invitation);
+  }
+
+  /** What the person is shown in their terminal: as the page has it. */
+  look(invite: unknown): JoinView {
+    const { invitation } = this.read(invite);
+    return this.view(invitation, this.askers.get(invitation.id) ?? null);
+  }
+
+  /**
+   * The person's answer, on the page or in a terminal. `sure`: they said that they know that the
+   * session does not ask before it runs a command.
+   */
+  async answer(invite: unknown, answer: unknown, sure: boolean): Promise<JoinView> {
+    const { text, invitation } = this.read(invite);
+    const session = this.askers.get(invitation.id) ?? null;
+    if (!ANSWERS.includes(answer)) throw new ProtocolError("bad_request", "no such answer");
+    // Two clicks are one: the second sees what became of the first.
+    if (this.answering !== null) await this.answering.catch(() => {});
+    const before = this.view(invitation, session);
+    if (before.ask !== null) return before;
+    if (answer === "no") {
+      this.declined.set(invitation.id, this.now());
+      return this.view(invitation, session);
+    }
+    if (before.hindrance !== null) {
+      throw new ProtocolError("not_allowed", `not here: ${before.hindrance}`, {
+        reason: before.hindrance,
+      });
+    }
+    if (answer === "session") {
+      if (session === null) throw new ProtocolError("bad_request", "no session asked");
+      if (session.asks === false && !sure) {
+        throw new ProtocolError("not_allowed", "the session runs commands without asking");
+      }
+    }
+    this.declined.delete(invitation.id);
+    const o = { seat: answer === "session", deviceName: this.o.deviceName() };
+    await this.one(this.o.wait.agree(text, o));
+    return this.view(invitation, session);
+  }
+
+  /** The person's answer to what the hub's owner changed. */
+  async again(invite: unknown, yes: unknown): Promise<JoinView> {
+    const { invitation } = this.read(invite);
+    if (typeof yes !== "boolean") throw new ProtocolError("bad_request", "yes is true or false");
+    if (this.answering !== null) await this.answering.catch(() => {});
+    const session = this.askers.get(invitation.id) ?? null;
+    if (this.current(invitation)?.state === "differs") await this.one(this.o.wait.answer(yes));
+    return this.view(invitation, session);
+  }
+
+  async close(): Promise<void> {
+    const page = this.page;
+    this.page = null;
+    if (page !== null) await this.shut(page);
+  }
+
+  private async one<T>(work: Promise<T>): Promise<T> {
+    this.answering = work;
+    try {
+      return await work;
+    } catch (err) {
+      if (err instanceof LanJoinError) {
+        throw new ProtocolError("not_allowed", err.message, { reason: failureOf(err) });
+      }
+      throw err;
+    } finally {
+      this.answering = null;
+    }
+  }
+
+  private read(invite: unknown): { text: string; invitation: Invitation } {
+    if (typeof invite !== "string") throw new ProtocolError("bad_request", "invite is a text");
+    try {
+      return { text: invite, invitation: readInvite(invite) };
+    } catch (err) {
+      if (!(err instanceof InviteError)) throw err;
+      throw new ProtocolError("bad_request", err.message);
+    }
+  }
+
+  /** The request of `invitation` that is waited for or was; null: none, or another's. */
+  private current(invitation: Invitation): Ask | null {
+    const ask = this.o.wait.current();
+    return ask?.invitation.id === invitation.id ? ask : null;
+  }
+
+  private saidNo(invitation: Invitation): boolean {
+    for (const [id, at] of this.declined) {
+      if (this.now() - at >= ADMISSION_MS) this.declined.delete(id);
+    }
+    return this.declined.has(invitation.id);
+  }
+
+  private reply(invitation: Invitation): AskReply {
+    const { name, line, expires } = invitation;
+    const ask = this.current(invitation);
+    const base = { name, line, expires: ask?.until ?? expires, seat: ask?.seat ?? null };
+    if (ask !== null) {
+      // What was changed is the person's to look at: for the session it is waited on still.
+      const state = ask.state === "differs" ? "waiting" : ask.state;
+      return { state, ...base, ...(ask.reason === undefined ? {} : { reason: ask.reason }) };
+    }
+    if (this.saidNo(invitation)) return { state: "declined", ...base };
+    if (this.now() >= expires) return { state: "expired", ...base };
+    const page = this.page;
+    const open = page?.id === invitation.id && this.isOpen(page);
+    return { state: "asked", ...base, page: open };
+  }
+
+  private view(invitation: Invitation, session: AskingSession | null): JoinView {
+    const { from, name, line, prefix, open } = invitation;
+    const ask = this.current(invitation);
+    const other = this.o.wait.current();
+    const waits = other !== null && (other.state === "waiting" || other.state === "differs");
+    const replaces = ask === null && waits ? other.invitation : null;
+    const said = this.saidNo(invitation);
+    const { invitation: _i, ...rest } = ask ?? { invitation };
+    return {
+      ...{ from, name, line, prefix, seats: open.match, wake: open.wake },
+      session:
+        session === null
+          ? null
+          : { name: session.name, directory: session.directory, asks: session.asks },
+      hindrance: ask !== null || said ? null : this.hindrance(invitation),
+      replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
+      declined: ask === null && said,
+      ask: ask === null ? null : (rest as Omit<Ask, "invitation">),
+    };
+  }
+
+  private hindrance({ line, expires }: Invitation): Hindrance | null {
+    if (this.o.registered()) return "registered";
+    if (this.o.lines().includes(line)) return "same_line";
+    return this.now() >= expires ? "expired" : null;
+  }
+
+  /** Whether somebody may still answer on it: waited for a minute, then while it is looked at. */
+  private isOpen(page: Page): boolean {
+    if (page.host === null) return false;
+    return page.seen === null
+      ? this.now() - page.opened < PAGE_WAIT_MS
+      : this.now() - page.seen < PAGE_IDLE_MS;
+  }
+
+  private async openPage(invite: string, i: Invitation, session: AskingSession): Promise<void> {
+    await this.close();
+    const page: Page = {
+      ...{ invite, id: i.id, session, opened: this.now(), seen: null },
+      ...{ host: null, gone: null, timer: null },
+    };
+    const host = new PageHost({
+      port: 0,
+      assets: this.o.assets(),
+      api: (value) => this.api(page, value),
+      say: (line) => this.o.log(line),
+      words: {
+        reused: "the page to join a hub: its link was used a second time, and it is closed",
+        expired: "the page to join a hub: nobody opened it",
+        failures: (n) => `the page to join a hub: ${n} failed attempts in a row to open it`,
+        broken: (why) => `the page to join a hub: a request failed: ${why}`,
+      },
+      tokenGone: () => {
+        page.gone?.();
+        page.gone = null;
+      },
+      now: this.now,
+      timers: this.timers,
+    });
+    try {
+      await host.listen();
+      page.gone = await this.o.open(host.url);
+    } catch (err) {
+      this.o.log(`the page to join a hub cannot be opened: ${(err as Error).message}`);
+    }
+    if (page.gone === null) {
+      await host.stop();
+      return;
+    }
+    page.host = host;
+    this.page = page;
+    this.watch(page);
+  }
+
+  /** Closes the page's server once nobody looks at it any more. */
+  private watch(page: Page): void {
+    page.timer = this.timers.setTimeout(() => {
+      // Nobody came within the minute: a late one still may, as long as its link is good.
+      const last = page.seen ?? page.opened;
+      if (this.now() - last < PAGE_IDLE_MS) return this.watch(page);
+      if (this.page === page) this.page = null;
+      void this.shut(page).catch(() => {});
+    }, PAGE_WAIT_MS);
+  }
+
+  private async shut(page: Page): Promise<void> {
+    this.timers.clearTimeout(page.timer);
+    page.gone?.();
+    page.gone = null;
+    const { host } = page;
+    page.host = null;
+    await host?.stop();
+  }
+
+  /** What the page may ask: from nothing up, of its own request alone. */
+  private async api(page: Page, value: Record<string, unknown>): Promise<PageAnswer> {
+    page.seen = this.now();
+    const ok = (view: JoinView): PageAnswer => ({ status: 200, value: { ok: true, result: view } });
+    try {
+      switch (value["op"]) {
+        case "look":
+          return ok(this.look(page.invite));
+        case "answer":
+          return ok(await this.answer(page.invite, value["answer"], value["sure"] === true));
+        case "again":
+          return ok(await this.again(page.invite, value["yes"]));
+        default:
+          return refusal(403, "not_listed");
+      }
+    } catch (err) {
+      if (err instanceof ProtocolError) {
+        // Its words are the page's own: a hub's are not shown there.
+        const { reason } = err.extra;
+        const error = { code: err.code, ...(reason === undefined ? {} : { reason }) };
+        return { status: 200, value: { ok: false, error } };
+      }
+      throw err;
+    }
+  }
+}
+
+/** Why a request could not be made, for the page to say in its own words. */
+export type JoinFailure = "hub_changed" | "full" | "invite_cancelled" | "no_hub" | "failed";
+
+function failureOf(err: LanJoinError): JoinFailure {
+  switch (err.code) {
+    case "hub_changed":
+      return "hub_changed";
+    case "temporarily_unavailable":
+      return "full";
+    case "invalid_grant":
+    case "expired_token":
+      return "invite_cancelled";
+    case "unavailable":
+    case "unreachable":
+      return "no_hub";
+    default:
+      return "failed";
+  }
+}

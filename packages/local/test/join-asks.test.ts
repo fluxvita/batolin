@@ -1,0 +1,338 @@
+// join.ask (4.14, 5.11 "一段话加入"): a session hands over an invitation and the person answers it on a
+// page good for nothing else. The page's requests go over real HTTP; what waits for the hub is a
+// stand-in (admission-wait.test.ts has the real one). Each test says what makes it fail.
+
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import type { Ask } from "../src/cloud/admission-wait.ts";
+import { LanJoinError } from "../src/cloud/lan-join.ts";
+import {
+  type AskingSession,
+  JoinAsks,
+  type JoinAsksOptions,
+  type JoinView,
+  PAGE_IDLE_MS,
+  PAGE_WAIT_MS,
+} from "../src/local/join-asks.ts";
+import {
+  ADMISSION_PAGE_MS,
+  type Invitation,
+  readInvite,
+  writeInvite,
+} from "../src/protocol/admission.ts";
+import { CHANGES, INBOX, READ_ONLY } from "../src/ui/server.ts";
+
+const T0 = 1_800_000_000_000;
+const invitation = (n = 1, o: Partial<Invitation> = {}): Invitation => ({
+  id: Buffer.alloc(16, n).toString("base64url"),
+  origin: "https://192.168.1.5:7443",
+  fingerprint: Buffer.alloc(32, 3).toString("base64url"),
+  from: "lin",
+  name: "mick",
+  line: "apps",
+  prefix: "mick-",
+  open: { match: ["lin-desk"], to: "mick-desk", wake: true },
+  expires: T0 + 20 * 3600_000,
+  ...o,
+});
+const text = (n = 1, o: Partial<Invitation> = {}) => writeInvite(invitation(n, o));
+const SESSION: AskingSession = { key: "claude s1", name: "work", directory: "/w", asks: true };
+
+interface Said {
+  ok: boolean;
+  result: JoinView & { ask: NonNullable<JoinView["ask"]>; session: AskingSession };
+  error: { code: string; reason?: string };
+}
+
+function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
+  let now = T0;
+  const due: { at: number; fn: () => void }[] = [];
+  const opened: string[] = [];
+  let removed = 0;
+  const agreed: { invite: string; seat: boolean }[] = [];
+  const again: boolean[] = [];
+  let ask: Ask | null = null;
+  let fails: Error | null = null;
+  const asks = new JoinAsks({
+    wait: {
+      current: () => ask,
+      agree: async (invite, { seat }) => {
+        if (fails !== null) throw fails;
+        agreed.push({ invite, seat });
+        const i = readInvite(invite);
+        ask = {
+          ...{ state: "waiting", invitation: i, seat, asked: now, until: i.expires },
+          checkCode: "EV2F6-9YDAX",
+        };
+        return ask;
+      },
+      answer: async (yes) => {
+        again.push(yes);
+        if (ask !== null) ask = { ...ask, state: yes ? "admitted" : "declined" };
+        return ask;
+      },
+    },
+    lines: () => ["default"],
+    registered: () => false,
+    deviceName: () => "bogon",
+    assets: () => new Map(),
+    open: async (url) => {
+      opened.push(url);
+      return () => {
+        removed++;
+      };
+    },
+    log: () => {},
+    now: () => now,
+    timers: {
+      setTimeout: (fn, ms) => {
+        const one = { at: now + ms, fn };
+        due.push(one);
+        return one;
+      },
+      clearTimeout: (h) => {
+        const i = due.indexOf(h as (typeof due)[number]);
+        if (i >= 0) due.splice(i, 1);
+      },
+    },
+    ...o,
+  });
+  t.after(() => asks.close());
+  return {
+    ...{ asks, opened, agreed, again },
+    removed: () => removed,
+    fail: (e: Error | null) => {
+      fails = e;
+    },
+    set: (a: Partial<Ask>) => {
+      if (ask !== null) ask = { ...ask, ...a };
+    },
+    pass(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        due.sort((a, b) => a.at - b.at);
+        const next = due[0];
+        if (next === undefined || next.at > end) break;
+        due.shift();
+        now = next.at;
+        next.fn();
+      }
+      now = end;
+    },
+    /** The person's browser on the page last opened. */
+    async browser() {
+      const url = new URL(opened.at(-1) as string);
+      const base = `${url.origin}${url.pathname}`;
+      const post = async (name: string, value: unknown, headers: Record<string, string> = {}) => {
+        const r = await fetch(`${base}${name}`, {
+          ...{ method: "POST", body: JSON.stringify(value) },
+          headers: { origin: url.origin, ...headers },
+        });
+        return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+      };
+      const token = url.hash.slice("#token=".length);
+      const { credential } = (await post("session", { token })).body;
+      return async (value: unknown) => {
+        const r = await post("api", value, { authorization: `Bearer ${credential}` });
+        return { status: r.status, ...(r.body as unknown as Said) };
+      };
+    },
+  };
+}
+
+describe("a session asks", () => {
+  // Fails if the session is told where the page is, or the check code: it could answer for the
+  // person, or give the code to somebody who asks it.
+  it("the page's address and the check code are not the session's", async (t) => {
+    const r = rig(t);
+    const first = await r.asks.ask(text(), SESSION);
+    assert.deepEqual(first, {
+      ...{ state: "asked", name: "mick", line: "apps", expires: invitation().expires },
+      ...{ seat: null, page: true },
+    });
+    const page = await r.browser();
+    const joined = await page({ op: "answer", answer: "session" });
+    assert.equal(joined.result.ask.checkCode, "EV2F6-9YDAX");
+    for (const state of ["waiting", "differs", "admitted", "refused", "expired"] as const) {
+      r.set({ state });
+      const said = JSON.stringify(await r.asks.ask(text(), SESSION));
+      for (const secret of ["EV2F6", "127.0.0.1", "token", r.opened[0] as string]) {
+        assert.equal(said.includes(secret), false, `${state}: ${secret}`);
+      }
+    }
+  });
+
+  // Fails if the same asked again opens another page while the first is open, or a session gets
+  // one more often than every 5 minutes, by another invitation or as another session.
+  it("one page; again after 5 minutes at the earliest", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    await r.asks.ask(text(), SESSION);
+    assert.equal(r.opened.length, 1);
+    await assert.rejects(r.asks.ask(text(2), SESSION), { code: "limit_reached" });
+    await assert.rejects(r.asks.ask(text(2), { ...SESSION, key: "claude s2" }), {
+      code: "limit_reached",
+    });
+    r.pass(ADMISSION_PAGE_MS);
+    await r.asks.ask(text(2), SESSION);
+    assert.equal(r.opened.length, 2);
+  });
+
+  // Fails if a page nobody came to within a minute still counts as open: the session would wait and
+  // not send its person to a terminal.
+  it("no browser, or nobody came: the session is told", async (t) => {
+    const none = rig(t, { open: async () => null });
+    assert.equal((await none.asks.ask(text(), SESSION)).page, false);
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    r.pass(PAGE_WAIT_MS);
+    const later = r.asks.ask(text(), SESSION);
+    await assert.rejects(later, { code: "limit_reached" });
+    // From the person's terminal it is answered at any time, and opens nothing.
+    assert.equal((await r.asks.ask(text(), null)).state, "asked");
+    assert.equal(r.opened.length, 1);
+  });
+
+  // Fails if a text that is no invitation gets a page, or its words come back.
+  it("no invitation: refused, its text not repeated", async (t) => {
+    const r = rig(t);
+    for (const bad of [1, "", "batolin-invite-1.x", `${text()}x`]) {
+      await assert.rejects(r.asks.ask(bad, SESSION), (e: { code: string; message: string }) => {
+        return e.code === "bad_request" && !e.message.includes("batolin-invite");
+      });
+    }
+    assert.deepEqual(r.opened, []);
+  });
+});
+
+describe("the page", () => {
+  // Fails if the page can do anything of batolin ui's, or answer for another invitation.
+  it("its own request and nothing else", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    for (const op of [...READ_ONLY, ...CHANGES, ...INBOX, "join.ask", "toString"]) {
+      const got = await page({ op, params: {}, invite: text(2) });
+      assert.deepEqual([got.status, got.error?.code], [403, "not_listed"], op);
+    }
+    await page({ op: "answer", answer: "only", invite: text(2) });
+    assert.deepEqual(r.agreed, [{ invite: text(), seat: false }]);
+  });
+
+  // Fails if looking does anything, or anything but an answer there is counts as yes.
+  it("nothing is asked of the hub until an answer", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    const seen = await page({ op: "look" });
+    assert.deepEqual(seen.result, {
+      ...{ from: "lin", name: "mick", line: "apps", prefix: "mick-", seats: ["lin-desk"] },
+      ...{ wake: true, session: { name: "work", directory: "/w", asks: true } },
+      ...{ hindrance: null, replaces: null, declined: false, ask: null },
+    });
+    for (const answer of [undefined, "", "yes", true, ["session"]]) {
+      assert.equal((await page({ op: "answer", answer })).ok, false);
+    }
+    assert.deepEqual(r.agreed, []);
+  });
+
+  // Fails if a session known not to ask takes the seat without the person saying they know; or if
+  // one of which it is not known is taken for one that asks.
+  it("a session that runs commands without asking: only when they say so", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), { ...SESSION, asks: false });
+    const page = await r.browser();
+    assert.equal((await page({ op: "answer", answer: "session" })).error.code, "not_allowed");
+    assert.equal((await page({ op: "answer", answer: "session", sure: 1 })).ok, false);
+    assert.deepEqual(r.agreed, []);
+    assert.equal((await page({ op: "answer", answer: "session", sure: true })).ok, true);
+    const other = rig(t);
+    await other.asks.ask(text(), { ...SESSION, asks: null });
+    assert.equal((await (await other.browser())({ op: "look" })).result.session.asks, null);
+  });
+
+  // Fails if no is told to the hub, or forgotten when the session asks again.
+  it("no: the hub hears nothing, the session does", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    assert.equal((await page({ op: "answer", answer: "no" })).result.declined, true);
+    assert.deepEqual(r.agreed, []);
+    r.pass(ADMISSION_PAGE_MS);
+    assert.equal((await r.asks.ask(text(), SESSION)).state, "declined");
+    assert.equal(r.opened.length, 1);
+    // The person may change their mind, in their terminal.
+    assert.notEqual((await r.asks.answer(text(), "only", false)).ask, null);
+    assert.equal((await r.asks.ask(text(), SESSION)).state, "waiting");
+  });
+
+  // Fails if the page gives a way in where there is none, or hides that another request is given up.
+  it("what stands in the way, and what is given up, is said first", async (t) => {
+    for (const [o, hindrance] of [
+      [{ registered: () => true }, "registered"],
+      [{ lines: () => ["apps"] }, "same_line"],
+    ] as const) {
+      const r = rig(t, o);
+      await r.asks.ask(text(), SESSION);
+      const page = await r.browser();
+      assert.equal((await page({ op: "look" })).result.hindrance, hindrance);
+      const got = await page({ op: "answer", answer: "session" });
+      assert.deepEqual([got.error.code, got.error.reason], ["not_allowed", hindrance]);
+      assert.deepEqual(r.agreed, []);
+    }
+    const r = rig(t);
+    await r.asks.answer(text(2, { from: "eve", line: "other" }), "only", false);
+    await r.asks.ask(text(), SESSION);
+    const seen = await (await r.browser())({ op: "look" });
+    assert.deepEqual(seen.result.replaces, { from: "eve", line: "other" });
+  });
+
+  // Fails if what a hub says reaches the page, or the person is not told which it is.
+  it("a request that cannot be made: which, not the hub's words", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    for (const [code, reason] of [
+      ["hub_changed", "hub_changed"],
+      ["temporarily_unavailable", "full"],
+      ["invalid_grant", "invite_cancelled"],
+      ["unavailable", "no_hub"],
+      ["server_error", "failed"],
+    ] as const) {
+      r.fail(new LanJoinError({ code, message: "<b>click here</b>" }));
+      const got = await page({ op: "answer", answer: "session" });
+      assert.deepEqual(got.error, { code: "not_allowed", reason }, code);
+    }
+    r.fail(null);
+    assert.equal((await page({ op: "answer", answer: "session" })).ok, true);
+  });
+
+  // Fails if what the owner changed is taken without the person, or shown to the session.
+  it("changed by the owner: asked again on the same page", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    assert.equal((await page({ op: "again", yes: true })).result.ask, null);
+    await page({ op: "answer", answer: "session" });
+    r.set({ state: "differs", differs: ["line"] });
+    assert.equal((await r.asks.ask(text(), SESSION)).state, "waiting");
+    assert.equal((await page({ op: "again" })).ok, false);
+    assert.deepEqual(r.again, []);
+    assert.equal((await page({ op: "again", yes: true })).result.ask.state, "admitted");
+    assert.deepEqual(r.again, [true]);
+  });
+
+  // Fails if the server of a page that was closed goes on listening, or one looked at is closed.
+  it("open while it is looked at, gone after", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(text(), SESSION);
+    const page = await r.browser();
+    for (let i = 0; i < 4; i++) {
+      r.pass(PAGE_IDLE_MS / 2);
+      assert.equal((await page({ op: "look" })).ok, true);
+    }
+    r.pass(PAGE_IDLE_MS + PAGE_WAIT_MS);
+    await new Promise((done) => setImmediate(done));
+    await assert.rejects(page({ op: "look" }));
+  });
+});
