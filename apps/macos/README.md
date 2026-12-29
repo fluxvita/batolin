@@ -1,41 +1,30 @@
 # Batolin for macOS (`Batolin.app`)
 
-Self-contained native macOS desktop shell (**Swift AppKit + `WKWebView`**) sharing the single web UI codebase (`packages/local/src/ui/page/` + `host-bridge.js`) and embedding a standalone Node 24 + `@fluxvita/batolin` runtime inside `Batolin.app/Contents/Resources/runtime/`.
+Lightweight native macOS thin shell (**Swift AppKit + `WKWebView`**) aligned with decision record **0060** and specification **4.13 ("桌面应用")**.
 
-## Build & Package
+## v1 Scope & Contract (Decision 0060)
+
+- **Fixed installed launcher only**: Runs `<data directory>/bin/batolin ui --app` (`~/.batolin/bin/batolin` unless `BATOLIN_HOME` is set), carrying no bundled Node and no second copy of `batolin`. If missing, shows install instructions (`npm install -g @fluxvita/batolin` then `batolin start`) and never searches `PATH` or other directories.
+- **Unchanged environment & pipe-bound lifecycle**: Inherits the app's environment unchanged (decision 0022), attaches stdin/stdout/stderr pipes with `FD_CLOEXEC` on parent-held descriptors, parses the single stdout JSON line `{"url","version","contract":1}` without logging the one-time token, shows verbatim stderr if the process exits before the handshake, refuses unknown `contract` versions with an explicit upgrade prompt, and keeps stdin open until quit (closing stdin ends the child cleanly on EOF).
+- **Single locked origin + no extra entry points**: Locks WebView navigation and bridge calls strictly to the exact `127.0.0.1:<port>/<prefix>/` from that handshake; refuses all other local or remote addresses and downloads. No URL scheme, no AppleScript support, and no command-line arguments in release builds (debug builds accept `--dev-url` only). When `BATOLIN_HOME` points outside `~/.batolin`, the active data directory is displayed persistently in the window.
+- **In-memory only & release inspector off**: Uses `WKWebsiteDataStore.nonPersistent()` and disables Web Inspector / developer extras in release builds.
+- **Minimal bridge (numbers, booleans, and fixed words only)**: Main frame and exact origin+prefix only. Accepts strictly `badge` counts/booleans, `notify` `{kind, count, urgent}`, `quietMode`, and `windowAction` (`startDrag`, `zoomMain`, `focusMain`, `hideMain`). Any extra key or free-text field drops the entire message. No clipboard writes, no `openExternal`, no `revealFile`.
+- **External links via new window only**: User-clicked `https` non-loopback links from the main frame after the page's confirmation open in the default browser via `WKUIDelegate`; script-initiated windows, non-`https` schemes, and downloads are blocked.
+- **Focused v1 surface**: Main window (`⌘W` hides to menu bar, `⌘Q` quits and closes child stdin), single menu-bar badge + Dock badge, and lock-screen-safe notifications carrying only event kind and count (decision 0055). Floating deck, global shortcuts, and file dropping are deferred to follow-up PRs.
+
+## Build & Test
 
 ```sh
-# Build self-contained Batolin.app + compressed DMG and launch
-./apps/macos/build-app.sh --dmg --launch
+# Run native Swift unit + mock `ui --app` subprocess tests (works with Command Line Tools alone)
+cd apps/macos && swift run BatolinDesktopTestRunner
 
-# Fast Swift-only incremental rebuild (reuses already packed runtime)
-./apps/macos/build-app.sh --skip-js-build --launch
+# Or with full Xcode installed:
+cd apps/macos && swift test
 
-# Force testing the embedded standalone Batolin runtime (ignores external :4701 workbench)
-./apps/macos/build-app.sh --skip-js-build --launch --bundled
+# Build release thin-shell Batolin.app (+ optional .dmg)
+./apps/macos/build-app.sh --dmg
 ```
 
 Artifacts are written to `apps/macos/dist/` (git-ignored):
 - `apps/macos/dist/Batolin.app`
 - `apps/macos/dist/Batolin-<version>-macos-arm64.dmg`
-
-## Developer ID Signing & Notarization
-
-By default `build-app.sh` applies an ad-hoc signature (`-`) so Apple Silicon executes the thinned `arm64` Mach-O binaries cleanly. For public distribution (unlocking native `UNUserNotificationCenter` banners without fallback and Gatekeeper approval):
-
-```sh
-CODESIGN_IDENTITY="Developer ID Application: <Org> (<TEAMID>)" ./apps/macos/build-app.sh --dmg
-xcrun notarytool submit apps/macos/dist/Batolin-*-macos-arm64.dmg --keychain-profile "<profile>" --wait
-xcrun stapler staple apps/macos/dist/Batolin-*-macos-arm64.dmg
-```
-
-## Architecture & Shared Frontend Boundary
-
-- **Shared Web UI (`packages/local/src/ui/page/`)**: One UI source serves both `batolin ui` in browsers and `Batolin.app` on desktop.
-- **Thin Host Adapter (`packages/local/src/ui/page/host-bridge.js`)**: Detects `"web" | "desktop" | "overlay"` surfaces, stamps `document.documentElement.dataset.batolinSurface`, and pushes deduplicated structured badge/notification/clipboard/quiet-mode messages over `window.webkit.messageHandlers.batolinDesktop` (kept separate from `batolinOverlay` so `overlay.js` never conflates the workspace window with the floating deck).
-- **Single Menu Bar Dot + Dual Native Surfaces**:
-  - Left-click Menu Bar dot or press `⌥B`: Toggle non-activating top-center Liquid Glass floating deck (`/overlay`).
-  - Right-click Menu Bar dot: Desktop control menu.
-  - Press `⌘⇧B`: Toggle fused-titlebar main workspace window (`⌘W` hides to Menu Bar resident; `⌘Q` quits and terminates any child runtime synchronously with zero orphans).
-- **Hybrid Runtime Boot (`BundledRuntimeManager.swift`)**:
-  - In `Auto` mode (default), connects to an active local workbench (`:4701`) when present, and otherwise boots the embedded `Contents/Resources/runtime/bin/node` + `@fluxvita/batolin` runtime directly with zero external Node/npm requirement.

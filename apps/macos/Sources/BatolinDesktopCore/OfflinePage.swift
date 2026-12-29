@@ -1,39 +1,33 @@
 import Foundation
 
-// Warm stone/paper boot & offline placeholder HTML rendered natively before session handshake completes.
-enum OfflinePageHTML {
-  static func render(
+// Warm stone/paper boot, install-guide, contract-mismatch, and stderr error HTML rendered natively.
+// Zero clipboard writes or arbitrary bridge calls; only a single `retry` button is wired.
+public enum OfflinePageHTML {
+  public static let installStepsText = """
+    npm install -g @fluxvita/batolin
+    batolin start
+    """
+
+  public static func render(
     title: String,
     subtitle: String,
     statusLabel: String = "Batolin",
     detail: String = "",
     isConnecting: Bool = false,
-    retryInSeconds: Int? = nil
+    retryLabel: String? = nil
   ) -> String {
     let eTitle = SecurityGuards.escapeHTML(title)
     let eSub = SecurityGuards.escapeHTML(subtitle)
     let eStatus = SecurityGuards.escapeHTML(statusLabel)
     let eDetail = SecurityGuards.escapeHTML(detail)
-    let retryText = retryInSeconds.map { L10n.tr(" · retrying in \($0)s", " · \($0)s 后自动重试") } ?? ""
     let dotColor = isConnecting ? "#e5a119" : "#e11d48"
     let spinnerHTML = isConnecting ? "<span class=\"ring\"></span>" : "<span class=\"dot\"></span>"
     let detailHTML = eDetail.isEmpty ? "" : "<pre class=\"detail\">\(eDetail)</pre>"
-
-    let retryLbl = SecurityGuards.escapeHTML(L10n.tr("Reconnect", "重新连接"))
-    let bundledLbl = SecurityGuards.escapeHTML(L10n.tr("Start Bundled Batolin", "启动内置 Batolin 运行时"))
-    let prefsLbl = SecurityGuards.escapeHTML(L10n.tr("Preferences (⌘,)", "偏好设置 (⌘,)"))
-    let footLbl = SecurityGuards.escapeHTML(L10n.tr(
-      "⌥B Floating Deck · ⌘⇧B Main Window · ⌘R Reconnect · ⌘, Preferences",
-      "⌥B 悬浮面板 · ⌘⇧B 主工作台 · ⌘R 重新连接 · ⌘, 偏好设置"
-    ))
+    let btnLabel = SecurityGuards.escapeHTML(retryLabel ?? L10n.tr("Retry", "重新启动"))
 
     let actionsHTML = isConnecting
       ? ""
-      : """
-        <button class="btn primary" onclick="send('retry')">\(retryLbl)</button>
-        <button class="btn" onclick="send('startBundled')">\(bundledLbl)</button>
-        <button class="btn" onclick="send('openPrefs')">\(prefsLbl)</button>
-        """
+      : "<button class=\"btn primary\" onclick=\"retry()\">\(btnLabel)</button>"
 
     return """
     <!doctype html>
@@ -52,7 +46,7 @@ enum OfflinePageHTML {
         display: flex; align-items: center; justify-content: center;
       }
       .card {
-        width: min(480px, 88vw);
+        width: min(520px, 88vw);
         background: #fbfaf7;
         border: 1px solid rgba(28, 31, 38, 0.09);
         border-radius: 16px;
@@ -81,8 +75,8 @@ enum OfflinePageHTML {
       .detail {
         margin: 0 0 18px; padding: 10px 12px;
         background: #f0eee7; border: 1px solid rgba(28, 31, 38, 0.07);
-        border-radius: 8px; font-size: 12px; color: #475569;
-        white-space: pre-wrap; word-break: break-all;
+        border-radius: 8px; font-size: 12px; color: #1c1f26;
+        white-space: pre-wrap; word-break: break-all; user-select: all;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       }
       .actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -92,34 +86,51 @@ enum OfflinePageHTML {
         padding: 7px 14px; border-radius: 8px;
         font-size: 12.5px; font-weight: 500; cursor: pointer;
       }
-      .btn:hover { background: #f2f0ea; }
       .btn.primary { background: #0284c7; color: #fff; border-color: #0284c7; }
       .btn.primary:hover { background: #0369a1; }
-      .foot {
-        margin-top: 18px; padding-top: 12px;
-        border-top: 1px solid rgba(28, 31, 38, 0.07);
-        font-size: 11.5px; color: #78808f;
-      }
     </style>
     </head>
     <body>
       <main class="card">
-        <div class="eyebrow">\(spinnerHTML)<span>\(eStatus)\(SecurityGuards.escapeHTML(retryText))</span></div>
+        <div class="eyebrow">\(spinnerHTML)<span>\(eStatus)</span></div>
         <h1>\(eTitle)</h1>
         <p>\(eSub)</p>
         \(detailHTML)
         <div class="actions">\(actionsHTML)</div>
-        <div class="foot">\(footLbl)</div>
       </main>
       <script>
-        function send(action) {
+        function retry() {
           try {
-            window.webkit.messageHandlers.batolinDesktop.postMessage({ type: "offlineAction", action: action });
+            window.webkit.messageHandlers.batolinDesktop.postMessage({ type: "offlineAction", action: "retry" });
           } catch (_) {}
         }
       </script>
     </body>
     </html>
     """
+  }
+
+  public static func renderNotInstalled(dataDirectory: DataDirectoryResolution) -> String {
+    render(
+      title: L10n.tr("Install Batolin to continue", "请先安装并初始化本机 Batolin"),
+      subtitle: L10n.tr(
+        "Expected launcher at \(dataDirectory.batolinBinaryPath) was not found. Batolin.app uses only your installed batolin (requires Node 24+). Install batolin and run `batolin start` in Terminal, then click Check Again.",
+        "未找到预期入口 \(dataDirectory.batolinBinaryPath)。Batolin.app 仅使用本机已安装的 batolin（需 Node 24+，不内置副本，也不去别处搜索）。请在终端安装并执行 `batolin start`，再点击「重新检测」。"
+      ),
+      statusLabel: L10n.tr("Batolin not found", "未找到 batolin"),
+      detail: installStepsText,
+      isConnecting: false,
+      retryLabel: L10n.tr("Check Again", "重新检测")
+    )
+  }
+
+  public static func renderContractMismatch(error: AppUiHandshakeError) -> String {
+    render(
+      title: L10n.tr("Incompatible desktop contract", "桌面端与本机 batolin 版本不兼容"),
+      subtitle: error.userMessage(),
+      statusLabel: L10n.tr("Upgrade required", "需要升级"),
+      isConnecting: false,
+      retryLabel: L10n.tr("Check Again", "重新检测")
+    )
   }
 }

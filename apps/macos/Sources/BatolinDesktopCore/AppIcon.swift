@@ -2,8 +2,8 @@ import AppKit
 import Foundation
 
 // Vector icon renderer for AppIcon.icns generation, Dock tile, and single-dot Menu Bar glyph.
-enum AppIconRenderer {
-  static func makeDockIcon(size: CGFloat = 512) -> NSImage {
+public enum AppIconRenderer {
+  public static func makeDockIcon(size: CGFloat = 512) -> NSImage {
     if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
        let bundled = NSImage(contentsOf: url)
     {
@@ -44,12 +44,9 @@ enum AppIconRenderer {
     img.lockFocus()
     defer { img.unlockFocus() }
 
-    // Clear canvas to pure transparency first.
     NSColor.clear.set()
     NSRect(x: 0, y: 0, width: canvasPx, height: canvasPx).fill()
 
-    // Apple macOS HIG optical squircle framing: 824x824 icon centered inside 1024x1024 canvas
-    // (100px transparent margin per side) with a curved squircle drop shadow (never square corners).
     let inset = canvasPx * (100.0 / 1024.0)
     let targetRect = NSRect(
       x: inset,
@@ -59,7 +56,6 @@ enum AppIconRenderer {
     )
     let clipShape = squirclePath(in: targetRect)
 
-    // 1. Cast curved macOS Dock drop shadow strictly from the squircle silhouette.
     NSGraphicsContext.saveGraphicsState()
     if canvasPx >= 32 {
       let shadow = NSShadow()
@@ -72,14 +68,12 @@ enum AppIconRenderer {
     clipShape.fill()
     NSGraphicsContext.restoreGraphicsState()
 
-    // 2. Clip strictly to the Apple macOS squircle (source is full-bleed dark with zero white corners).
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current?.imageInterpolation = .high
     clipShape.addClip()
     src.draw(in: targetRect, from: .zero, operation: .sourceOver, fraction: 1.0)
     NSGraphicsContext.restoreGraphicsState()
 
-    // 3. Subtle 7% white inner rim matching the original SVG glass edge.
     NSGraphicsContext.saveGraphicsState()
     clipShape.addClip()
     clipShape.lineWidth = max(1.0, canvasPx * (6.0 / 1024.0))
@@ -157,8 +151,7 @@ enum AppIconRenderer {
     return img
   }
 
-  // Exports a standard `.iconset` directory for `iconutil -c icns` during bundle packaging.
-  static func exportIconset(to dirPath: String, sourcePngPath: String? = nil) throws {
+  public static func exportIconset(to dirPath: String, sourcePngPath: String? = nil) throws {
     let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
     try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
     let sourceImg: NSImage? = sourcePngPath.flatMap { NSImage(contentsOfFile: $0) }
@@ -202,7 +195,7 @@ enum AppIconRenderer {
     }
   }
 
-  static func makeStatusGlyph(
+  public static func makeStatusGlyph(
     pending: Int,
     working: Int,
     hasAlert: Bool,

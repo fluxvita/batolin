@@ -1,9 +1,12 @@
-// Thin host adapter shared between the browser page (`batolin ui`) and native desktop shells
-// (`Batolin.app` main workspace via `batolinDesktop`, floating overlay via `batolinOverlay`).
-// Pure JavaScript with dependency injection so Node unit tests verify every branch without a DOM.
+// Thin host adapter shared between the browser page (`batolin ui`) and the native macOS desktop
+// shell (`Batolin.app` via `batolinDesktop`, decision 0060 / spec 4.13).
+// Messages sent to `batolinDesktop` carry strictly numbers, booleans, and fixed words — no free
+// text, no clipboard writes, no file operations, and no external URL opening.
 
 /**
  * @typedef {"web" | "desktop" | "overlay"} HostSurface
+ *
+ * @typedef {"question" | "permission" | "proposal" | "join" | "alert" | "attention"} DesktopNotifyKind
  *
  * @typedef {{
  *   postMessage: (payload: Record<string, unknown>) => void,
@@ -28,23 +31,16 @@
  * @typedef {{
  *   pending: number,
  *   working: number,
- *   seatsCount: number,
- *   forYouCount: number,
  *   hasAlert: boolean,
+ *   offline: boolean,
  *   quietMode: boolean,
- *   constellationOn: boolean,
- *   lineName: string,
- *   activeView: string,
- *   connText: string,
- *   connTone: string,
- *   title: string,
  * }} DesktopBadgeSnapshot
  */
 
 /**
  * Returns the main-window native WKWebView handler (`batolinDesktop`) if present.
  * Kept distinct from `batolinOverlay` so `overlay.js` never misclassifies the full board window
- * as the floating mini-overlay surface.
+ * as a floating overlay surface.
  * @param {HostWindowLike | undefined} [win]
  * @returns {NativeMessageHandler | null}
  */
@@ -129,8 +125,8 @@ export function postDesktopHost(
 }
 
 /**
- * Creates a deduplicating structured badge emitter for the native desktop shell so menu bar dots
- * and Dock badges never rely on scraping transient DOM text across views.
+ * Creates a deduplicating badge emitter for `batolinDesktop` carrying strictly numbers and booleans
+ * (decision 0060 / spec 4.13 — zero free-text fields).
  * @param {HostWindowLike | undefined} [defaultWin]
  */
 export function createDesktopBadgeSync(defaultWin) {
@@ -149,16 +145,9 @@ export function createDesktopBadgeSync(defaultWin) {
         type: "badge",
         pending: Math.max(0, Math.min(9999, Math.floor(snap.pending || 0))),
         working: Math.max(0, Math.min(9999, Math.floor(snap.working || 0))),
-        seatsCount: Math.max(0, Math.min(9999, Math.floor(snap.seatsCount || 0))),
-        forYouCount: Math.max(0, Math.min(9999, Math.floor(snap.forYouCount || 0))),
         hasAlert: snap.hasAlert === true,
+        offline: snap.offline === true,
         quietMode: snap.quietMode === true,
-        constellationOn: snap.constellationOn === true,
-        lineName: String(snap.lineName || "").slice(0, 80),
-        activeView: String(snap.activeView || "now").slice(0, 24),
-        connText: String(snap.connText || "").slice(0, 80),
-        connTone: String(snap.connTone || "").slice(0, 40),
-        title: String(snap.title || "batolin").slice(0, 120),
       };
       const sig = JSON.stringify(payload);
       if (sig === lastSignature) return false;
@@ -172,32 +161,7 @@ export function createDesktopBadgeSync(defaultWin) {
 }
 
 /**
- * Forwards clipboard copy text to whichever native shell bridge is active (`batolinDesktop` or
- * `batolinOverlay`).
- * @param {string} text
- * @param {HostWindowLike | undefined} [win]
- * @returns {boolean}
- */
-export function copyToHostClipboard(
-  text,
-  win = typeof window !== "undefined" ? /** @type {HostWindowLike} */ (window) : undefined,
-) {
-  const payload = { type: "copy", text: String(text) };
-  if (postDesktopHost(payload, win)) return true;
-  const ov = nativeOverlayHandler(win);
-  if (ov !== null) {
-    try {
-      ov.postMessage(payload);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-/**
- * Synchronizes quiet/DND mode state across both native shell surfaces when hosted natively.
+ * Synchronizes quiet/DND mode boolean to whichever native shell bridge is active.
  * @param {boolean} enabled
  * @param {HostWindowLike | undefined} [win]
  * @returns {boolean}
@@ -221,8 +185,40 @@ export function syncHostQuietMode(
 }
 
 /**
- * Emits a native desktop notification request when running inside the desktop workspace shell.
- * @param {{ title: string, body: string, urgent: boolean, key?: string }} alert
+ * Maps an internal attention/inbox kind to the fixed desktop notification category enum.
+ * @param {unknown} rawKind
+ * @param {boolean} [urgent]
+ * @returns {DesktopNotifyKind}
+ */
+export function normalizeDesktopNotificationKind(rawKind, urgent = false) {
+  switch (String(rawKind || "")) {
+    case "question":
+    case "person_msg":
+      return "question";
+    case "permission":
+      return "permission";
+    case "proposal":
+      return "proposal";
+    case "join":
+      return "join";
+    case "failed":
+    case "quota":
+    case "alert":
+      return "alert";
+    default:
+      return urgent ? "alert" : "attention";
+  }
+}
+
+/**
+ * Emits a lock-screen-safe native desktop notification request (decisions 0055 & 0060).
+ * Strictly sends `{ type: "notify", kind, count, urgent }` — never session words, seat names, or
+ * line names.
+ * @param {{
+ *   kind?: unknown,
+ *   count?: number,
+ *   urgent?: boolean,
+ * }} alert
  * @param {HostWindowLike | undefined} [win]
  * @returns {boolean}
  */
@@ -230,13 +226,17 @@ export function notifyDesktopHost(
   alert,
   win = typeof window !== "undefined" ? /** @type {HostWindowLike} */ (window) : undefined,
 ) {
+  const urgent = alert.urgent === true;
+  const kind = normalizeDesktopNotificationKind(alert.kind, urgent);
+  const rawCount =
+    typeof alert.count === "number" && Number.isFinite(alert.count) ? alert.count : 1;
+  const count = Math.max(1, Math.min(9999, Math.floor(rawCount)));
   return postDesktopHost(
     {
       type: "notify",
-      title: String(alert.title || "").slice(0, 80),
-      body: String(alert.body || "").slice(0, 200),
-      urgent: alert.urgent === true,
-      ...(typeof alert.key === "string" ? { key: alert.key.slice(0, 120) } : {}),
+      kind,
+      count,
+      urgent,
     },
     win,
   );

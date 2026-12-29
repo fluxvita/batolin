@@ -1,9 +1,11 @@
 import AppKit
+import BatolinDesktopCore
 import Foundation
 import UserNotifications
 
 // Native macOS notification dispatcher with automatic graceful fallback to Menu Bar pulse & Dock
 // bounce when running ad-hoc without a Developer ID notification entitlement.
+// Accepts strictly `SanitizedNotification` values so session prose never reaches the lock screen.
 @MainActor
 final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
   enum DeliveryMode: String {
@@ -17,7 +19,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
   private var center: UNUserNotificationCenter?
   private var lastNotifyAt: [String: Date] = [:]
 
-  var onFallbackAlert: ((String, String, Bool) -> Void)?
+  var onFallbackAlert: ((SanitizedNotification) -> Void)?
   var onNotificationClicked: (() -> Void)?
 
   func configure() {
@@ -25,7 +27,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
           Bundle.main.bundleURL.pathExtension == "app"
     else {
       deliveryMode = .fallbackPulse
-      statusSummary = L10n.tr("Menu bar pulse & Dock attention fallback active.", "已启用菜单栏脉冲与 Dock 提醒降级。")
+      statusSummary = L10n.tr(
+        "Menu bar pulse & Dock attention fallback active.",
+        "已启用菜单栏脉冲与 Dock 提醒降级。"
+      )
       return
     }
 
@@ -34,9 +39,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     center = c
 
     c.getNotificationSettings { [weak self] settings in
+      let status = settings.authorizationStatus
       DispatchQueue.main.async {
         guard let self else { return }
-        switch settings.authorizationStatus {
+        switch status {
         case .authorized, .provisional, .ephemeral:
           self.deliveryMode = .systemBanner
           self.statusSummary = L10n.tr("macOS Notifications authorized.", "macOS 系统通知已就绪。")
@@ -67,30 +73,26 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         } else {
           self.deliveryMode = .fallbackPulse
           self.statusSummary = L10n.tr(
-            "Ad-hoc bundle fallback: menu bar pulse & Dock bounce (Developer ID signing unlocks native banners).",
-            "当前为本地自签包，已优雅降级为菜单栏脉冲与 Dock 轻弹（Developer ID 正式签名后自动解锁系统通知横幅）。"
+            "Ad-hoc bundle fallback: menu bar pulse & Dock bounce (signing unlocks native banners).",
+            "当前为本地自签包，已降级为菜单栏脉冲与 Dock 轻弹（正式签名后解锁系统通知横幅）。"
           )
         }
       }
     }
   }
 
-  func notify(title: String, body: String, urgent: Bool, dedupeKey: String) {
-    let cleanTitle = SecurityGuards.clampText(title, maxLen: 80)
-    let cleanBody = SecurityGuards.clampText(body, maxLen: 200)
-    guard !cleanTitle.isEmpty else { return }
-
+  func notify(_ notification: SanitizedNotification) {
     let now = Date()
-    if let prev = lastNotifyAt[dedupeKey], now.timeIntervalSince(prev) < 30.0 {
+    if let prev = lastNotifyAt[notification.dedupeKey], now.timeIntervalSince(prev) < 30.0 {
       return
     }
-    lastNotifyAt[dedupeKey] = now
+    lastNotifyAt[notification.dedupeKey] = now
 
     if deliveryMode == .systemBanner, let center {
       let content = UNMutableNotificationContent()
-      content.title = cleanTitle
-      content.body = cleanBody
-      content.sound = urgent ? .defaultCritical : .default
+      content.title = notification.title
+      content.body = notification.body
+      content.sound = notification.urgent ? .defaultCritical : .default
       let req = UNNotificationRequest(
         identifier: "batolin.desktop.\(UUID().uuidString)",
         content: content,
@@ -100,16 +102,16 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         if err != nil {
           DispatchQueue.main.async {
             self?.deliveryMode = .fallbackPulse
-            self?.onFallbackAlert?(cleanTitle, cleanBody, urgent)
+            self?.onFallbackAlert?(notification)
           }
         }
       }
     } else {
-      onFallbackAlert?(cleanTitle, cleanBody, urgent)
+      onFallbackAlert?(notification)
     }
 
     if !NSApp.isActive {
-      NSApp.requestUserAttention(urgent ? .criticalRequest : .informationalRequest)
+      NSApp.requestUserAttention(notification.urgent ? .criticalRequest : .informationalRequest)
     }
   }
 

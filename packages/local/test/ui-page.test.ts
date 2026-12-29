@@ -22193,17 +22193,13 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
   });
 
   describe("host-bridge", () => {
-    it("detects web, desktop, and overlay surfaces without conflating main window and overlay", async () => {
+    it("detects surfaces and emits strictly numeric/boolean/enum messages to batolinDesktop (0060)", async () => {
       const hb = await import("../src/ui/page/host-bridge.js");
       assert.equal(hb.detectHostSurface({}, { documentElement: { dataset: {} } }), "web");
-      assert.equal(hb.copyToHostClipboard("noop", {}), false);
       assert.equal(hb.syncHostQuietMode(true, {}), false);
-      assert.equal(
-        hb.notifyDesktopHost({ title: "batolin", body: "noop", urgent: false }, {}),
-        false,
-      );
+      assert.equal(hb.notifyDesktopHost({ kind: "question", count: 1, urgent: false }, {}), false);
 
-      const desktopMessages: unknown[] = [];
+      const desktopMessages: Record<string, unknown>[] = [];
       const desktopWin = {
         webkit: {
           messageHandlers: {
@@ -22236,31 +22232,47 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sample = {
         pending: 4,
         working: 2,
-        seatsCount: 13,
-        forYouCount: 2,
         hasAlert: true,
+        offline: false,
         quietMode: false,
-        constellationOn: false,
-        lineName: "my-fleet",
-        activeView: "now",
-        connText: "live",
-        connTone: "conn",
-        title: "batolin",
       };
       assert.equal(syncer.sync(sample), true);
       assert.equal(syncer.sync(sample), false, "identical badge snapshot must deduplicate");
       assert.equal(desktopMessages.length, 1);
+      assert.deepEqual(desktopMessages[0], {
+        type: "badge",
+        pending: 4,
+        working: 2,
+        hasAlert: true,
+        offline: false,
+        quietMode: false,
+      });
 
-      assert.equal(hb.copyToHostClipboard("btl status", desktopWin), true);
       assert.equal(hb.syncHostQuietMode(true, desktopWin), true);
-      assert.equal(
-        hb.notifyDesktopHost(
-          { title: "batolin · @lead", body: "Needs confirmation", urgent: true },
-          desktopWin,
-        ),
-        true,
-      );
-      assert.equal(desktopMessages.length, 4);
+      assert.deepEqual(desktopMessages[1], { type: "quietMode", enabled: true });
+
+      const rawNotify = {
+        kind: "person_msg",
+        count: 2,
+        seat: "lead",
+        line: "my-fleet",
+        body: "SECRET_LOCK_SCREEN_TEXT",
+        detail: "NEVER_LEAK_THIS",
+        urgent: false,
+        key: "for-you:1",
+      } as unknown as Parameters<typeof hb.notifyDesktopHost>[0];
+      assert.equal(hb.notifyDesktopHost(rawNotify, desktopWin), true);
+      assert.equal(desktopMessages.length, 3);
+      assert.deepEqual(desktopMessages[2], {
+        type: "notify",
+        kind: "question",
+        count: 2,
+        urgent: false,
+      });
+      const serialized = JSON.stringify(desktopMessages[2]);
+      assert.equal(serialized.includes("SECRET_LOCK_SCREEN_TEXT"), false);
+      assert.equal(serialized.includes("lead"), false);
+      assert.equal(serialized.includes("my-fleet"), false);
     });
   });
 });

@@ -45,11 +45,9 @@ import {
   stateClass,
 } from "./graph.js";
 import {
-  copyToHostClipboard,
   createDesktopBadgeSync,
   initHostSurface,
   notifyDesktopHost,
-  postDesktopHost,
   syncHostQuietMode,
 } from "./host-bridge.js";
 import { createHubNoticesController } from "./hub-notices.js";
@@ -1164,7 +1162,7 @@ function startBrowserApp() {
 
   /** @param {string} text @param {HTMLElement | null} [btn] */
   function copyText(text, btn = null) {
-    copyToHostClipboard(text);
+    postNativeOverlay({ type: "copy", text });
     void navigator.clipboard?.writeText(text).catch(() => {});
     if (btn !== null) {
       const prev = btn.textContent;
@@ -1506,6 +1504,13 @@ function startBrowserApp() {
     },
     onNotifyQuestion: (item) => {
       const copy = formatForYouQuestionNotification(item.seat, item.line);
+      if (desktopSurface === "desktop" && page.notifyPrefs.forYouDesktop) {
+        notifyDesktopHost({
+          kind: "question",
+          count: 1,
+          urgent: false,
+        });
+      }
       fireForYouDesktopNotification({
         enabled: Boolean(page.notifyPrefs.forYouDesktop),
         isOverlay: isOverlaySurface,
@@ -2287,7 +2292,6 @@ function startBrowserApp() {
       if (isOverlaySurface && page.wsFailCount >= 2) {
         postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
       } else if (!isOverlaySurface && page.wsFailCount >= 2) {
-        postDesktopHost({ type: "reconnect", reason: "ws_closed" });
         showReceipt("Disconnected from local UI process; reconnecting…", true);
       }
       say("reconnecting", "off");
@@ -2815,19 +2819,14 @@ function startBrowserApp() {
     if (fav !== null && !fav.href.endsWith(alertState.favicon)) fav.href = alertState.favicon;
     if (desktopSurface === "desktop") {
       const statusNode = document.getElementById("status");
+      const statusClass = statusNode?.className ?? "";
+      const offline = !page.connected || statusClass.includes("off") || statusClass.includes("err");
       desktopBadgeSync.sync({
         pending: alertState.total,
         working: workingCount,
-        seatsCount: seatCount,
-        forYouCount: fyQuestions,
         hasAlert: alertState.tone === "alert",
+        offline,
         quietMode: page.quietMode,
-        constellationOn: page.constellationMode,
-        lineName: page.line ?? "",
-        activeView: page.view,
-        connText: statusNode?.textContent ?? "",
-        connTone: statusNode?.className ?? "",
-        title: alertState.title,
       });
     }
 
@@ -2890,12 +2889,11 @@ function startBrowserApp() {
         urgent: it.priority === "P0",
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
-      if (desktopSurface === "desktop") {
+      if (desktopSurface === "desktop" && page.notifyPrefs.desktop) {
         notifyDesktopHost({
-          title: `batolin · @${it.seat ?? it.badge}`,
-          body: it.detail || it.title,
+          kind: it.kind,
+          count: 1,
           urgent: it.priority === "P0",
-          key: it.key,
         });
       }
     }
