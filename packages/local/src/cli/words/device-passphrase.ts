@@ -13,7 +13,8 @@ export const en = {
   next: "New batolin passphrase for this computer",
   nothing_changed: "nothing changed",
   changed: "The batolin passphrase of this computer is changed",
-  first: "Set a batolin passphrase for this computer: it is asked for when you agree to something",
+  first:
+    "Set a batolin passphrase for this computer: it is asked for when you agree to something. Do not use the password you log in with. It cannot be recovered",
   last_time: "The hub did not answer the last time. Your batolin passphrase on this computer",
   set: "Your passphrase is set. It is asked for when you agree to something on this computer",
   not_set: "not set: {why}. Nothing has changed",
@@ -32,7 +33,10 @@ export const zh: Chinese<typeof en> = {
   next: ["aa59f097", "这台电脑的 batolin 新口令"],
   nothing_changed: ["6726a7a7", "什么都没有变"],
   changed: ["156cf65f", "这台电脑的 batolin 口令改好了"],
-  first: ["8da0d4ce", "给这台电脑设一个 batolin 口令，以后你点头答应什么事时会问"],
+  first: [
+    "57e3d654",
+    "给这台电脑设一个 batolin 口令，以后你点头答应什么事时会问。不要用电脑的登录密码。忘了找不回来",
+  ],
   last_time: ["c0096b6a", "上次中枢没有回答。这台电脑的 batolin 口令"],
   set: ["dcfd8540", "口令设好了。以后在这台电脑上点头答应什么事时会问"],
   not_set: ["4cbf7d55", "没有设成：{why}。什么都没有变"],
