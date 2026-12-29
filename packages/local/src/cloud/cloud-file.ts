@@ -38,12 +38,6 @@ export interface CloudFile {
   network_id?: string;
   /** A LAN hub's: its epoch, from 1. */
   epoch?: number;
-  /**
-   * `none`: this device was let in without a confirm key (5.11 "一段话加入") and its person has set
-   * none yet. It decides only which words are said, "not set yet" or "lost": nothing is allowed or
-   * refused by it.
-   */
-  confirm_key?: "none";
 }
 
 /** The LAN hub's keys, all of them there in `lan` mode and none in `cloud` mode. */
@@ -96,15 +90,7 @@ export function parseCloudFile(text: string): CloudFile | string {
     return "not a JSON object";
   }
   const o = value as Record<string, unknown>;
-  const keys = [
-    "version",
-    "origin",
-    "device_id",
-    "device_name",
-    "mode",
-    "confirm_key",
-    ...LAN_KEYS,
-  ];
+  const keys = ["version", "origin", "device_id", "device_name", "mode", ...LAN_KEYS];
   const unknown = Object.keys(o).find((k) => !keys.includes(k));
   if (unknown !== undefined) return `unknown key ${JSON.stringify(unknown)}`;
   if (o["version"] !== 1) return "version must be 1";
@@ -131,7 +117,6 @@ export function parseCloudFile(text: string): CloudFile | string {
   if (mode === "cloud") {
     const lanKey = LAN_KEYS.find((k) => k in o);
     if (lanKey !== undefined) return `${lanKey} is only for mode lan`;
-    if ("confirm_key" in o) return "confirm_key is only for mode lan";
     return base;
   }
   const missing = LAN_KEYS.find((k) => !(k in o));
@@ -157,9 +142,7 @@ export function parseCloudFile(text: string): CloudFile | string {
   if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
     return "epoch must be a whole number from 1";
   }
-  if ("confirm_key" in o && o["confirm_key"] !== "none") return "confirm_key must be none";
-  const none = "confirm_key" in o ? { confirm_key: "none" as const } : {};
-  return { ...base, mode, fingerprint, certificate, network_id: network, epoch, ...none };
+  return { ...base, mode, fingerprint, certificate, network_id: network, epoch };
 }
 
 /**

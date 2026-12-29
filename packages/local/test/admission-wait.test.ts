@@ -17,6 +17,7 @@ import { describe, it, type TestContext } from "node:test";
 import { AdmissionWait, type HubSide, JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { OAuthReply } from "../src/cloud/token-client.ts";
+import { noConfirmKeyYet } from "../src/confirm-key-none.ts";
 import { deviceKey } from "../src/device-key.ts";
 import {
   ADMISSION_MS,
@@ -250,8 +251,10 @@ describe("waiting", () => {
     await r.pass(5 * 60_000);
     assert.equal(r.asks(), 10);
     r.answer(gone, gone, pending);
-    await r.pass(90_000);
-    assert.equal(r.wait.current()?.state, "waiting");
+    await r.pass(60_000);
+    assert.deepEqual([r.wait.current()?.state, r.wait.current()?.away], ["waiting", true]);
+    await r.pass(30_000);
+    assert.deepEqual([r.wait.current()?.state, r.wait.current()?.away], ["waiting", undefined]);
     await r.sleep(8 * HOUR);
     assert.equal(r.asks(), 14);
     await r.restart();
@@ -262,7 +265,7 @@ describe("waiting", () => {
     assert.equal(r.wait.current()?.state, "admitted");
   });
 
-  // Fails if cloud.json is not this hub's, or does not say that no confirm key was set; or if the
+  // Fails if cloud.json is not this hub's, or it is not noted that no confirm key was set; or if the
   // hub is asked again after.
   it("let in as agreed: joined, without asking", async (t) => {
     const r = rig(t);
@@ -273,8 +276,9 @@ describe("waiting", () => {
     assert.equal(cloud.kind, "present");
     assert.deepEqual(cloud.kind === "present" && cloud.file, {
       ...{ origin: "https://192.168.1.5:7443", device_id: r.key.thumbprint, device_name: "bogon" },
-      ...{ mode: "lan", ...pin, network_id: NETWORK, epoch: 3, confirm_key: "none" },
+      ...{ mode: "lan", ...pin, network_id: NETWORK, epoch: 3 },
     });
+    assert.equal(noConfirmKeyYet(r.home, r.key.thumbprint), true);
     await r.pass(HOUR);
     assert.equal(r.asks(), 2);
     // Kept for the session to see; not for ever.
@@ -340,9 +344,10 @@ describe("waiting", () => {
     const other: OAuthReply = { kind: "unreachable", reason: "self-signed", untrusted: true };
     r.answer(other);
     await r.pass(HOUR);
-    assert.equal(r.wait.current()?.state, "waiting");
+    assert.deepEqual([r.wait.current()?.state, r.wait.current()?.away], ["waiting", true]);
     r.answer(pending);
     await r.pass(HOUR);
+    assert.equal(r.wait.current()?.away, undefined);
     r.answer(other);
     await r.pass(HOUR);
     const ask = r.wait.current();

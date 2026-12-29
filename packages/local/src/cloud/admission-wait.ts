@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { joinWords } from "../cli/words/device-join.ts";
+import { noteNoConfirmKey } from "../confirm-key-none.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { deviceKey } from "../device-key.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
@@ -80,6 +81,8 @@ export interface Ask {
   checkCode: string;
   /** The check code before this one, no longer good: the file was gone, or another took its place. */
   before?: string;
+  /** While waiting: the hub could not be reached at the last try, or another is at its address. */
+  away?: true;
   /** Of `refused`: why, when the hub said it in one of its fixed words. */
   reason?: AdmissionEnd;
   /** Of `differs`: what is not as agreed, and how it is now. */
@@ -168,6 +171,8 @@ export class AdmissionWait {
   private token: { token: string; epoch: number } | null = null;
   /** The last try met another certificate at the address than the one agreed to. */
   private otherHub = false;
+  /** The last try got no answer of the hub's. */
+  private away = false;
 
   constructor(o: AdmissionWaitOptions) {
     this.o = o;
@@ -195,7 +200,8 @@ export class AdmissionWait {
     }
     const { version: _v, invite, deviceName: _n, device: _d, code: _c, ...rest } = k;
     const { networkId: _i, pin: _p, interval: _s, ...ask } = rest;
-    return { ...ask, invitation: readInvite(invite) };
+    const away = this.pending(k) && this.away ? { away: true as const } : {};
+    return { ...ask, ...away, invitation: readInvite(invite) };
   }
 
   /**
@@ -243,6 +249,7 @@ export class AdmissionWait {
     this.turn++;
     this.token = null;
     this.otherHub = false;
+    this.away = false;
     this.write({
       version: 1,
       state: "waiting",
@@ -289,6 +296,12 @@ export class AdmissionWait {
   private key(): DeviceKey {
     const dir = newRegistrationDir(this.o.home);
     return deviceKey(dir);
+  }
+
+  private reached(yes: boolean): void {
+    const changed = this.away === yes;
+    this.away = !yes;
+    if (changed) this.o.changed?.();
   }
 
   private pending(k: Kept): boolean {
@@ -348,9 +361,11 @@ export class AdmissionWait {
       // Another certificate at the address is not the end: away from the office, the same address
       // may be somebody else's. The hub itself may be there again.
       this.otherHub = reply.untrusted === true;
+      this.reached(false);
       return again(k.interval * 1000);
     }
     this.otherHub = false;
+    this.reached(true);
     if (reply.kind === "error") {
       if (reply.error === "slow_down") {
         const interval = Math.min(k.interval + 5, MAX_INTERVAL_S);
@@ -398,6 +413,8 @@ export class AdmissionWait {
   /** Let in, and as the person agreed: cloud.json, which the connection starts from. */
   private join(k: Kept, epoch: number): void {
     const dir = newRegistrationDir(this.o.home);
+    // First: stopped between the two, it names this device and says nothing until it is registered.
+    noteNoConfirmKey(dir, k.device);
     writeCloudFile(dir, {
       origin: cloudAddress(readInvite(k.invite).origin).origin,
       device_id: k.device,
@@ -407,7 +424,6 @@ export class AdmissionWait {
       fingerprint: k.pin.fingerprint,
       network_id: k.networkId,
       epoch,
-      confirm_key: "none",
     });
     this.end(k, { state: "admitted" });
   }
