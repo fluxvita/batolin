@@ -223,11 +223,9 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     assert.equal(code(await op.request("seat.transcript.follow", { seat: "dev" })), "no_instance");
     const a = await s.adapter(testDeclaration("claude-code", { account_env: [ACCOUNT] }));
     ok(await a.conn.request("adapter.claim", CLAIM));
-    assert.equal(
-      code(await op.request("seat.transcript.follow", { seat: "dev" })),
-      "not_available",
-      "its adapter declares no transcript",
-    );
+    const notDeclared = await op.request("seat.transcript.follow", { seat: "dev" });
+    assert.equal(code(notDeclared), "not_available", "its adapter declares no transcript");
+    assert.equal((notDeclared["error"] as { reason?: unknown })?.reason, "not_declared");
     for (const tail of [0, 201, 1.5, "5"]) {
       assert.equal(
         code(await op.request("seat.transcript.follow", { seat: "dev", tail })),
@@ -263,10 +261,23 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     const op = await s.open();
     const refused = await op.request("seat.transcript.follow", { seat: "marker" });
     assert.equal(code(refused), "not_available");
-    assert.match(String((refused["error"] as { message?: string })?.message), /not served by/);
+    assert.equal((refused["error"] as { reason?: unknown })?.reason, "not_served");
     assert.equal(await a.event("transcript.open", 50), null, "adapter is not asked");
 
-    // Once handed to the adapter (`hostEnv` recorded), following opens `transcript.open` normally.
+    // No session id on record: `reason: "no_session"`.
+    s.store.identities.newInstance(
+      "default",
+      "nameless",
+      "session",
+      { push: [], take: [], confirms: false },
+      { host: "claude-code", sessionId: null, hostPid: STAND_IN_PID, hostStart: null },
+    );
+    const noSession = await op.request("seat.transcript.follow", { seat: "nameless" });
+    assert.equal(code(noSession), "not_available");
+    assert.equal((noSession["error"] as { reason?: unknown })?.reason, "no_session");
+
+    // Once handed to the adapter (`hostEnv` recorded), following opens `transcript.open` normally;
+    // when the adapter is offline, `reason` is `"offline"`.
     s.store.identities.handToAdapter(inst.seq, {
       host: "claude-code",
       sessionId: "s-unserved",
@@ -278,6 +289,11 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     const f = await follow(op, { seat: "marker", tail: 5 });
     assert.equal(f.reply["ok"], true);
     assert.equal((await a.event("transcript.open"))?.["session_id"], "s-unserved");
+    a.conn.close();
+    await new Promise((r) => setTimeout(r, 30));
+    const offline = await op.request("seat.transcript.follow", { seat: "marker" });
+    assert.equal(code(offline), "not_available");
+    assert.equal((offline["error"] as { reason?: unknown })?.reason, "offline");
   });
 
   // Fails if the adapter's end (the record gone or unreadable), its going away, or the seat's

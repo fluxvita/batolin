@@ -2542,10 +2542,10 @@ export function createSeatDrawerController(deps) {
    * @param {string | null} line
    */
   function followOnceThere(o, seat, line) {
-    const err = page.transcriptError;
+    const err = /** @type {{ code?: string, reason?: unknown } | null} */ (page.transcriptError);
     const nowServed =
       err?.code === "not_available" &&
-      /is not served by the .* adapter|adapter is not online/i.test(err.message ?? "") &&
+      (err.reason === "not_served" || err.reason === "offline") &&
       o["state"] !== "unknown";
     if ((err?.code !== "no_instance" && !nowServed) || page.transcriptId !== null) return;
     // One that is being started has an instance before its session is known: too early to ask.
@@ -2579,18 +2579,16 @@ export function createSeatDrawerController(deps) {
     page.transcriptId = null;
     const error =
       m.error !== null && typeof m.error === "object"
-        ? /** @type {{ code: string, message?: string }} */ (m.error)
+        ? /** @type {{ code: string, message?: string, reason?: string }} */ (m.error)
         : null;
-    if (error !== null && (txBroken === null || error.code === "not_local")) {
-      // Refused when first asked for: there is nothing to go on from.
+    if (
+      error !== null &&
+      (txBroken === null || error.code === "not_local" || error.code === "not_available")
+    ) {
+      // Refused when asked for: there is nothing to go on from.
       stopSeatTranscript();
       page.transcriptError = error;
-      if (
-        error.code === "not_available" &&
-        /does not read its sessions' records|does not provide a session transcript/i.test(
-          error.message ?? "",
-        )
-      ) {
+      if (error.code === "not_available" && error.reason === "not_declared") {
         const curSeat = page.queueSeat;
         const curObj = curSeat !== null ? drawerObject(drawerLine(), curSeat) : undefined;
         const curHost = typeof curObj?.["host"] === "string" ? curObj["host"].trim() : "";
@@ -3348,10 +3346,14 @@ export function createSeatDrawerController(deps) {
     }
 
     if (page.transcriptError !== null || (isRemote && rawEntries.length === 0)) {
-      const errCode = page.transcriptError?.code ?? "not_local";
-      const errMsg = page.transcriptError?.message ?? "";
+      const txErr = /** @type {{ code?: string, message?: string, reason?: unknown } | null} */ (
+        page.transcriptError
+      );
+      const errCode = txErr?.code ?? "not_local";
+      const errMsg = txErr?.message ?? "";
+      const errReason = typeof txErr?.reason === "string" ? txErr.reason : "";
       const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
-      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
+      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errReason}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -3370,13 +3372,15 @@ export function createSeatDrawerController(deps) {
           : errCode === "no_instance"
             ? "This seat has no session yet. Its conversation appears here once it has one."
             : errCode === "not_available"
-              ? /is not served by the .* adapter/i.test(errMsg)
-                ? "This session is not tracked by its host adapter (for example, it joined under an ordinary title), so its conversation cannot be read here."
-                : /adapter is not online/i.test(errMsg)
-                  ? "This host's adapter is not online right now, so the conversation cannot be read."
-                  : /has no session id known/i.test(errMsg)
-                    ? "This session has no session ID on record, so its conversation cannot be found."
-                    : "This host's adapter does not provide a session transcript."
+              ? errReason === "not_declared"
+                ? "This host's adapter does not provide a session transcript."
+                : errReason === "not_served"
+                  ? "This session is not tracked by its host adapter (for example, it joined under an ordinary title), so its conversation cannot be read here."
+                  : errReason === "offline"
+                    ? "This host's adapter is not online right now, so the conversation cannot be read."
+                    : errReason === "no_session"
+                      ? "This session has no session ID on record, so its conversation cannot be found."
+                      : "This conversation cannot be read here."
               : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const children = [iconEl(document, "server", { size: 12 }), t("span", msg)];
       if (caps.canAttach && errCode !== "not_available") {
