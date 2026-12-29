@@ -3173,6 +3173,128 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("keeps the message jump rail hidden on the very first frame for non-scrolling threads even without ResizeObserver (#1138)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: "window.ResizeObserver = undefined;",
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+      );
+
+      const check = await cdp.eval<{
+        fromRefsHidden: boolean;
+        toRefsHidden: boolean;
+        scrollHeight: number;
+        clientHeight: number;
+        railHidden: boolean;
+        flashedVisible: boolean;
+        overflowShown: boolean;
+        overflowDots: number;
+      }>(`(async () => {
+        const rail = document.getElementById("thread-jump-rail");
+        const body = document.getElementById("thread-body");
+        const refs = document.getElementById("btd-refs-details");
+        const btns = Array.from(document.querySelectorAll("#tasks button.task"));
+        const targetBtn = btns.find((b) => (b.textContent ?? "").includes("落地页"));
+        // Pick a thread whose #btd-refs-details strip is visible (taller context strip -> smaller #thread-body)
+        let refThreadBtn = null;
+        for (const b of btns) {
+          if (b === targetBtn) continue;
+          b.click();
+          await new Promise((r) => requestAnimationFrame(r));
+          if (!refs.hidden) {
+            refThreadBtn = b;
+            break;
+          }
+        }
+        const fromRefsHidden = refs.hidden;
+
+        let flashedVisible = false;
+        const mo = new MutationObserver(() => {
+          if (!rail.hidden && body.scrollHeight <= body.clientHeight + 4) {
+            flashedVisible = true;
+          }
+        });
+        mo.observe(rail, { attributes: true, attributeFilter: ["hidden"] });
+        targetBtn.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        mo.disconnect();
+
+        const scrollHeight = body.scrollHeight;
+        const clientHeight = body.clientHeight;
+        const railHidden = rail.hidden;
+        const toRefsHidden = refs.hidden;
+
+        // Verify genuinely overflowing threads still mount the rail immediately without ResizeObserver
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        refThreadBtn?.click();
+        await new Promise((r) => requestAnimationFrame(r));
+        targetBtn.click();
+        await new Promise((r) => requestAnimationFrame(r));
+        const overflowShown = !rail.hidden && body.scrollHeight > body.clientHeight + 4;
+        const overflowDots = document.querySelectorAll("#thread-jump-rail .tx-rail-dot").length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+
+        return {
+          fromRefsHidden,
+          toRefsHidden,
+          scrollHeight,
+          clientHeight,
+          railHidden,
+          flashedVisible,
+          overflowShown,
+          overflowDots,
+        };
+      })()`);
+
+      assert.equal(check.fromRefsHidden, false, "source thread should have visible refs strip");
+      assert.equal(check.toRefsHidden, true, "target thread hides refs strip");
+      assert.ok(
+        check.scrollHeight <= check.clientHeight + 4,
+        `expected target thread to fit without scrolling: ${check.scrollHeight}/${check.clientHeight}`,
+      );
+      assert.equal(
+        check.railHidden,
+        true,
+        "jump rail must stay hidden without relying on ResizeObserver",
+      );
+      assert.equal(
+        check.flashedVisible,
+        false,
+        "jump rail must not flash visible for even one frame",
+      );
+      assert.equal(
+        check.overflowShown,
+        true,
+        "jump rail must still appear immediately when thread overflows",
+      );
+      assert.ok(check.overflowDots >= 2, `expected >= 2 rail dots, got ${check.overflowDots}`);
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows visible hover tooltips on top and bottom icon buttons and dismisses Needs you / For you on outside clicks and Escape", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {

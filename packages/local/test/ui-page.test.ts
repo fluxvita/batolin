@@ -11992,6 +11992,205 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+
+    it("settles #btd-context-strip and #composer before renderThread so non-scrolling threads never flash the jump rail (#1138)", () => {
+      const dom = installFakeDom([
+        "board-threads-drawer",
+        "board-threads-count",
+        "tasks-status-pills",
+        "tasks-coverage",
+        "tasks",
+        "thread-head",
+        "thread-body",
+        "thread-jump-rail",
+        "rel-map",
+        "rel-list",
+        "participants",
+        "btd-context-strip",
+        "btd-people-row",
+        "btd-refs-details",
+        "btd-refs-badge",
+        "composer-to",
+        "composer-to-btn",
+        "composer-to-label",
+        "composer-note",
+        "composer-guard",
+      ]);
+      try {
+        const bodyEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const refsDetails = dom.el("btd-refs-details");
+        const guardEl = dom.el("composer-guard");
+
+        // Model the real `.btd-detail-pane` flex column: `#thread-body.clientHeight` shrinks when
+        // `#btd-refs-details` or `#composer-guard` is visible and grows once both are hidden.
+        let threadContentHeight = 360;
+        Object.defineProperty(bodyEl, "scrollHeight", {
+          configurable: true,
+          get: () => threadContentHeight,
+        });
+        Object.defineProperty(bodyEl, "clientHeight", {
+          configurable: true,
+          get: () => 460 - (refsDetails.hidden ? 40 : 113) - (guardEl.hidden ? 32 : 76),
+        });
+
+        // Spy on every write to `railEl.hidden` (including transient flashes inside one render).
+        let hiddenVal = true;
+        const hiddenWrites: boolean[] = [];
+        Object.defineProperty(railEl, "hidden", {
+          configurable: true,
+          get: () => hiddenVal,
+          set: (v: boolean) => {
+            hiddenVal = Boolean(v);
+            hiddenWrites.push(hiddenVal);
+          },
+        });
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "blocked-seat",
+            {
+              seat: "blocked-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-blocked",
+              user: "alice",
+              reply_blocked: "socket_failed",
+            },
+          ],
+          [
+            "other-seat",
+            {
+              seat: "other-seat",
+              host: "codex",
+              state: "idle",
+              instance: "inst-other",
+              user: "alice",
+            },
+          ],
+          [
+            "clean-seat",
+            {
+              seat: "clean-seat",
+              host: "claude-code",
+              state: "idle",
+              instance: "inst-clean",
+              user: "alice",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            "t-refs",
+            {
+              id: "t-refs",
+              ts: "2026-12-29T01:00:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.blocked-seat",
+              reply_to: null,
+              refs: [],
+              body: "Parent thread with refs and reply-blocked seat",
+            },
+          ],
+          [
+            "t-child",
+            {
+              id: "t-child",
+              ts: "2026-12-29T01:01:00.000Z",
+              from: { kind: "seat", name: "blocked-seat" },
+              subject: "seat.other-seat",
+              reply_to: null,
+              refs: ["t-refs"],
+              body: "Child ref thread",
+            },
+          ],
+          [
+            "t-short-1",
+            {
+              id: "t-short-1",
+              ts: "2026-12-29T01:02:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.clean-seat",
+              reply_to: null,
+              refs: [],
+              body: "Short 2-message thread prompt",
+            },
+          ],
+          [
+            "t-short-2",
+            {
+              id: "t-short-2",
+              ts: "2026-12-29T01:03:00.000Z",
+              from: { kind: "seat", name: "clean-seat" },
+              subject: "person.alice",
+              reply_to: "t-short-1",
+              refs: [],
+              body: "Short reply fitting comfortably without scrolling",
+            },
+          ],
+        ]);
+        const page = {
+          line: "my-fleet",
+          me: "alice",
+          localDevice: "macbook",
+          localRawStatus: { adapters: [] },
+          status: { objects },
+          messages,
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          rejectedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          knownDeviceNames: new Map(),
+          replyBlockedCauses: new Map(),
+          rules: null,
+          selectedThread: "t-refs" as string | null,
+          selectedExplicit: true,
+          collabStatus: "all",
+          collabSearch: "",
+          boardThreadsOpen: true,
+          boardThreadsMobilePane: "detail",
+          highlightedThread: "t-refs" as string | null,
+        };
+        const ctrl = createCollabViewController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          effectiveHiddenAlertKeys: () => new Set(),
+          enterSeatAction: async () => {},
+          clearSeat: async () => {},
+          openSeatDrawer: () => {},
+          closeThreadLocally: () => {},
+          draw: () => ctrl.renderCollabView(Date.now()),
+        });
+
+        // 1. Render parent thread with refs + reply_blocked guard -> shrinks `#thread-body` to 271px
+        ctrl.renderCollabView(Date.now());
+        assert.equal(refsDetails.hidden, false);
+        assert.equal(guardEl.hidden, false);
+
+        // 2. Switch to 2-message non-scrolling thread (`scrollHeight=360 <= clientHeight=388`)
+        //    `refsDetails` and `guardEl` must settle BEFORE `renderThread` measures overflow, so
+        //    `railEl.hidden` stays `true` without ever transiently flipping `false`!
+        hiddenWrites.length = 0;
+        bodyEl.scrollTop = 120;
+        ctrl.selectThread("t-short-1", true);
+        assert.equal(bodyEl.scrollTop, 0, "scrollTop resets before rendering the new thread");
+        assert.equal(refsDetails.hidden, true);
+        assert.equal(guardEl.hidden, true);
+        assert.equal(railEl.hidden, true);
+        assert.equal(
+          hiddenWrites.includes(false),
+          false,
+          `jump rail must never flash visible during render: ${JSON.stringify(hiddenWrites)}`,
+        );
+
+        // 3. When the 2-message thread genuinely overflows (`520 > 388 + 4`), rail shows at once
+        threadContentHeight = 520;
+        ctrl.renderCollabView(Date.now());
+        assert.equal(railEl.hidden, false);
+      } finally {
+        dom.restore();
+      }
+    });
   });
 
   describe("0055 For you cross-line messages list (#715)", () => {
