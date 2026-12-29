@@ -225,8 +225,23 @@ final class MainWindowController: NSObject,
       };
 
       let lastFallbackSig = "";
+      let mo = null;
+      let pollId = 0;
+      function stopFallbackPolling() {
+        if (mo) {
+          mo.disconnect();
+          mo = null;
+        }
+        if (pollId) {
+          clearInterval(pollId);
+          pollId = 0;
+        }
+      }
       function fallbackRead() {
-        if (window.__batolinNativeBadgeDriven) return;
+        if (window.__batolinNativeBadgeDriven) {
+          stopFallbackPolling();
+          return;
+        }
         if (!document.getElementById("status") && !document.querySelector("header.top")) return;
         const title = String(document.title || "");
         let pending = 0;
@@ -296,7 +311,8 @@ final class MainWindowController: NSObject,
       }, true);
 
       const start = () => {
-        const mo = new MutationObserver(() => fallbackRead());
+        if (window.__batolinNativeBadgeDriven) return;
+        mo = new MutationObserver(() => fallbackRead());
         mo.observe(document.documentElement, {
           subtree: true,
           childList: true,
@@ -305,7 +321,9 @@ final class MainWindowController: NSObject,
           attributeFilter: ["class", "hidden", "aria-pressed"],
         });
         fallbackRead();
-        setInterval(fallbackRead, 1500);
+        if (!window.__batolinNativeBadgeDriven) {
+          pollId = setInterval(fallbackRead, 1500);
+        }
       };
       if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", start, { once: true });
@@ -392,11 +410,13 @@ final class MainWindowController: NSObject,
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     alignTrafficLights()
+    syncWebOcclusionState(forceOccluded: false)
   }
 
   func hideWindow() {
     DesktopPreferences.shared.saveWindowFrame(window.frame)
     window.orderOut(nil)
+    syncWebOcclusionState(forceOccluded: true)
   }
 
   func toggleWindow() {
@@ -431,6 +451,41 @@ final class MainWindowController: NSObject,
 
   func windowDidBecomeKey(_ notification: Notification) {
     alignTrafficLights()
+    syncWebOcclusionState()
+  }
+
+  func windowDidMiniaturize(_ notification: Notification) {
+    syncWebOcclusionState(forceOccluded: true)
+  }
+
+  func windowDidDeminiaturize(_ notification: Notification) {
+    syncWebOcclusionState(forceOccluded: false)
+  }
+
+  func windowDidChangeOcclusionState(_ notification: Notification) {
+    syncWebOcclusionState()
+  }
+
+  func syncWebOcclusionState(forceOccluded: Bool? = nil) {
+    guard webReady && !isOfflinePlaceholderLoaded else { return }
+    let occluded: Bool
+    if let forced = forceOccluded {
+      occluded = forced
+    } else if !window.isVisible || window.isMiniaturized || NSApp.isHidden {
+      occluded = true
+    } else {
+      occluded = !window.occlusionState.contains(.visible)
+    }
+    let val = occluded ? "1" : "0"
+    let js = """
+    (() => {
+      if (document.documentElement.dataset.batolinOccluded !== '\(val)') {
+        document.documentElement.dataset.batolinOccluded = '\(val)';
+        window.dispatchEvent(new Event('batolin:visibility'));
+      }
+    })();
+    """
+    webView.evaluateJavaScript(js, completionHandler: nil)
   }
 
   func windowWillEnterFullScreen(_ notification: Notification) {
@@ -611,6 +666,7 @@ final class MainWindowController: NSObject,
     webReady = true
     setHealth(.live)
     syncFullscreenDataset(window.styleMask.contains(.fullScreen))
+    syncWebOcclusionState()
     sendWebCommand("sync")
   }
 

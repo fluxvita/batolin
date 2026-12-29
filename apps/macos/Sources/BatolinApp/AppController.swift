@@ -38,6 +38,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     setupMenus()
     setupStatusItem()
     setupControllers()
+    setupSystemObservers()
     setupSignalHandler()
 
     notifications.onFallbackAlert = { [weak self] note in
@@ -63,6 +64,7 @@ final class AppController: NSObject, NSApplicationDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     pulseTimer?.invalidate()
     pulseTimer = nil
+    NotificationCenter.default.removeObserver(self)
     runtimeMgr.stopSynchronously()
   }
 
@@ -401,6 +403,25 @@ final class AppController: NSObject, NSApplicationDelegate {
     mainMenu.addItem(winRoot)
 
     NSApp.mainMenu = mainMenu
+  }
+
+  private func setupSystemObservers() {
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppVisibilityChange),
+      name: NSApplication.didHideNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppVisibilityChange),
+      name: NSApplication.didUnhideNotification,
+      object: nil
+    )
+  }
+
+  @objc private func handleAppVisibilityChange() {
+    mainWindowCtrl.syncWebOcclusionState()
   }
 
   private func setupSignalHandler() {
