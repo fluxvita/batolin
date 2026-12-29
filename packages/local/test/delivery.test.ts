@@ -900,6 +900,75 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     return { w, d, wakes, send, pushedTo };
   }
 
+  // Fails if one that may wake the seat waits for somebody to write there, where the host's version
+  // cannot be handed it as `turn` (#1115); if it breaks into a turn; or if one that may not wake does.
+  for (const take of [["passive"], []] as Capabilities["take"][]) {
+    it(`turn, where only now can be pushed (${take.length === 0 ? "no hook" : "a hook"}): idle, at once`, async (t) => {
+      const got: string[] = [];
+      let state = "working";
+      const { w, d, wakes, send } = await rig(
+        t,
+        async (_l, _s, b) => {
+          got.push(b.mode);
+          return true;
+        },
+        undefined,
+        { push: ["now"], take, confirms: false },
+        () => state,
+      );
+      const quiet = await send("a", "passive");
+      const id = await send("b", "turn");
+      d.pushFor("default", "dev");
+      await sleep(50);
+      assert.deepEqual(got, [], "not in the middle of a turn");
+      state = "idle";
+      d.pushFor("default", "dev");
+      await until(() => stageOf(w.store, id, "dev") === "handed");
+      assert.deepEqual([got, wakes.length], [["now"], 1], "counted as one that woke it");
+      const along = take.length === 0 ? "queued" : "handed";
+      assert.equal(stageOf(w.store, quiet, "dev"), along, "a passive one never by itself");
+    });
+  }
+
+  // Fails if a message that waited for a usage limit goes on waiting once that has freed up, until
+  // something else happens to the seat: batolin queue says when it goes, and it would not.
+  it("past a usage limit: it goes by itself once that frees up", async (t) => {
+    const w = await world(t);
+    await w.seat("dev", { push: ["now"], take: ["passive"], confirms: false });
+    const orch = await w.seat("orch");
+    const frees = Date.now() + 1_500;
+    const over = () => Date.now() >= frees;
+    const usage: UsageLimits = {
+      ...NO_USAGE_LIMITS,
+      limitedBy: () => (over() ? null : "sender_seat_hour"),
+      heldBy: () =>
+        over()
+          ? null
+          : { limit: "sender_seat_hour", max: 10, resets_at: new Date(frees).toISOString() },
+    };
+    const pushes: Batch[] = [];
+    const messages = w.local.messages;
+    assert.ok(messages);
+    const d = new Delivery({
+      ...{ store: w.store, messages, usage, stateOf: () => "idle", gather: AT_ONCE },
+      port: {
+        push: async (_l, _s, batch) => {
+          pushes.push(batch);
+          return true;
+        },
+      },
+    });
+    t.after(() => d.stop());
+    const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "x" }))["id"];
+    d.queued("default", ["dev"]);
+    await sleep(300);
+    assert.equal(pushes.length, 0, "past the limit");
+    // Nothing more is told of the seat.
+    await until(() => stageOf(w.store, id, "dev") === "handed");
+    assert.ok(over());
+    assert.equal(pushes.length, 1);
+  });
+
   const handedBusy = (store: Store, id: string) =>
     (
       raw(store)

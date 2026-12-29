@@ -340,8 +340,8 @@ https://192.0.2.7:7443 上的局域网中枢从备份恢复过（2026-12-26 01:0
 # hub_offline_long
 局域网中枢不在线（还从来没有连上过）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin
 # proposals_expire
-有 1 份提案等这台电脑确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
-有 3 份提案等这台电脑确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
+有 1 件事在等你确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
+有 3 件事在等你确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
 # user_reset
 管理员的确认密钥在中枢那台电脑上重设过（2026-12-26 01:00）。不是你做的话，去看看那台电脑
 # hub_unchecked

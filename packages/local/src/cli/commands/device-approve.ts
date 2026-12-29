@@ -156,6 +156,21 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
 }
 
 /**
+ * `batolin confirm` of a device.approve: as this command decides it. However it is come to, no
+ * device is approved without a person comparing the check code.
+ */
+export async function approveHere(
+  ctx: CommandContext,
+  d: Awaited<ReturnType<typeof lanDevice>>,
+  id: string,
+): Promise<number> {
+  const language = await ctx.language("stderr");
+  if (!tty(ctx)) throw new UsageError(approveWords(language)("not_terminal"));
+  const result = approveWords(await ctx.language("stdout"));
+  return decideApproval(ctx, d, id, yesNoIn(language), {}, language, result);
+}
+
+/**
  * The approval `id` claimed: its page shown, the person asked whether the device is at hand and
  * shows the check code, then confirmed (yes) or rejected (no) with the confirm key.
  */
@@ -189,6 +204,8 @@ async function decideApproval(
     language,
     // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
     passphraseFile: undefined,
+    // Enter alone: neither.
+    orNotNow: true,
     ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
   });
   if (decided === null) {
