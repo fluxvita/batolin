@@ -162,7 +162,7 @@ export class Identities {
   private readonly now: () => number;
   private rev = 0;
   /** Whether a host kind's instances are conversations run one batch per process (4.14). */
-  private perBatch: (host: string) => boolean = () => false;
+  perBatch: (host: string) => boolean = () => false;
 
   /**
    * Tells the store which host kinds declared `instances: per_batch` (4.14). Their instances are

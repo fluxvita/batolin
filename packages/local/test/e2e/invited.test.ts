@@ -634,13 +634,14 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
 
     const third = await on();
     const last = await qa();
-    const mine = await laptop.cli(["line", "leave", "team"], NOT_NOW);
-    assert.match(mine.stderr, /leave the line "team" of lan:joseph, with all your computers\n/);
-    assert.match(mine.stderr, /these seats of yours are on it no more: alice-qa\n/);
-    assert.match(mine.stderr, /they stay, with their messages, .*; their sessions go on\n/);
+    // Asked once, with no passphrase (0063).
+    const leave = (type: string) =>
+      laptop.ok(["line", "leave", "team"], { answers: [{ when: /Leave team\?[^◇]*$/, type }] });
+    const mine = await leave("");
+    assert.match(mine.all, /All your computers leave it[\s\S]*only if lan:joseph invites/);
     assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
-    const left = await laptop.ok(["line", "leave", "team"], { answers: MINE });
-    assert.match(left.stdout, /you left the line team\n$/);
+    const left = await leave("y");
+    assert.match(left.all, /You have left team\. lan:joseph is told\n$/);
     await told(box, /lan:alice left your line “team”/);
     await off(third, last, true);
     all.done();
