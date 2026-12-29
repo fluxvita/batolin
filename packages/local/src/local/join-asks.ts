@@ -46,6 +46,8 @@ export type Hindrance =
   | "other_hub"
   /** It is on this very hub: its person is invited to the line as they are. */
   | "this_hub"
+  /** On this very hub, and taking part in the line. */
+  | "this_line"
   /** It has a line of that name. */
   | "same_line"
   /** The invitation's time is over. */
@@ -61,7 +63,7 @@ export interface JoinView {
   wake: boolean;
   session: Omit<AskingSession, "key"> | null;
   hindrance: Hindrance | null;
-  /** With `other_hub`, here or as the reason it ended: the address of the one it is on. */
+  /** With `other_hub`: the address of the one it is on. */
   joined?: string;
   /** Another request is waited for, which joining gives up. */
   replaces: { from: string; line: string } | null;
@@ -79,13 +81,16 @@ export interface AskReply {
   /** Unix ms. */
   expires: number;
   seat: boolean | null;
-  reason?: string;
+  /** Of `refused`; null: the hub did not say why. */
+  reason?: string | null;
   /** With `asked`: whether somebody came to the page. If not, the person is sent to a terminal. */
   page?: boolean;
 }
 
 export interface JoinAsksOptions {
   wait: Pick<AdmissionWait, "current" | "agree" | "answer">;
+  /** Whether this computer takes part in that line on its hub. */
+  takesPart: (line: string) => boolean;
   /** The lines there are on this computer. */
   lines: () => string[];
   /** The hub or cloud this computer is on; null: none. */
@@ -267,7 +272,7 @@ export class JoinAsks {
     if (ask !== null) {
       // What was changed is the person's to look at: for the session it is waited on still.
       const state = ask.state === "differs" ? "waiting" : ask.state;
-      return { state, ...base, ...(ask.reason === undefined ? {} : { reason: ask.reason }) };
+      return { state, ...base, ...(state === "refused" ? { reason: ask.reason ?? null } : {}) };
     }
     if (this.saidNo(invitation)) return { state: "declined", ...base };
     if (this.now() >= expires) return { state: "expired", ...base };
@@ -291,7 +296,6 @@ export class JoinAsks {
           ? null
           : { name: session.name, directory: session.directory, asks: session.asks },
       ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
-      ...(ask?.reason === "other_hub" ? { joined: this.o.registered()?.origin ?? "?" } : {}),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
       ask: ask === null ? null : (rest as Omit<Ask, "invitation">),
@@ -301,7 +305,9 @@ export class JoinAsks {
   private hindrance(i: Invitation): Pick<JoinView, "hindrance" | "joined"> {
     const on = this.o.registered();
     // By its certificate: a hub's address may have changed.
-    if (on !== null && on.fingerprint === i.fingerprint) return { hindrance: "this_hub" };
+    if (on !== null && on.fingerprint === i.fingerprint) {
+      return { hindrance: this.o.takesPart(i.line) ? "this_line" : "this_hub" };
+    }
     if (on !== null) return { hindrance: "other_hub", joined: on.origin };
     if (this.o.lines().includes(i.line)) return { hindrance: "same_line" };
     return { hindrance: this.now() >= i.expires ? "expired" : null };

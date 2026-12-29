@@ -73,6 +73,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
       },
     },
     lines: () => ["default"],
+    takesPart: () => false,
     registered: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
@@ -156,6 +157,9 @@ describe("a session asks", () => {
     assert.equal((await r.asks.ask(text(), SESSION)).page, true);
     const joined = await page({ op: "answer", answer: "session" });
     assert.equal(joined.page.ask.checkCode, "EV2F6-9YDAX");
+    r.set({ state: "refused" });
+    // The hub did not say why: said as that, not left out.
+    assert.equal((await r.asks.ask(text(), SESSION)).reason, null);
     for (const state of ["waiting", "differs", "admitted", "refused", "expired"] as const) {
       r.set({ state });
       const said = JSON.stringify(await r.asks.ask(text(), SESSION));
@@ -294,6 +298,13 @@ describe("the page", () => {
           }),
         },
         "this_hub",
+      ],
+      [
+        {
+          takesPart: (line: string) => line === "apps",
+          registered: () => ({ origin: "x", fingerprint: invitation().fingerprint }),
+        },
+        "this_line",
       ],
       [{ lines: () => ["apps"] }, "same_line"],
     ] as const) {

@@ -63,9 +63,13 @@ export const en = {
     "This computer has joined the hub at {address} already, and cannot join another. Tell {from}, and do not leave that one by yourself",
   this_hub:
     'This computer is on {from}\'s hub already, and need not join again. Have them invite you to "{line}"',
-  too_late: "This invitation is no longer good. Have {from} send a new text",
+  this_line:
+    'You are in already, on "{line}". To let a session get the messages, tell it: run batolin join {line}:{prefix}desk',
+  elsewhere: "This computer joined another hub meanwhile, and this request has ended",
+  no_reason: "You were not let in, and the hub did not say why. Call {from} and ask",
+  too_late: "This invitation has expired. Have {from} send a new text",
   replaces:
-    "You are still waiting to be let in to {line} by {from}. Joining here gives that request up",
+    'You are still waiting for {from} to let you in to "{line}". Joining here ends that request',
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -142,8 +146,14 @@ export const zh: Chinese<typeof en> = {
     "6f6a08dc",
     "这台电脑已经在 {from} 的中枢上了，不用再加入。请 TA 直接邀请你参加「{line}」",
   ],
-  too_late: ["c9929ee9", "这份邀请已经过期了。请 {from} 重新发一段"],
-  replaces: ["849439c1", "你还在等 {from} 放行你进 {line}。在这里加入，那次申请就作废了"],
+  this_line: [
+    "5a7021e6",
+    "你已经进来了，在「{line}」上。要让哪个会话收消息，就在那个会话里说：执行 batolin join {line}:{prefix}desk",
+  ],
+  elsewhere: ["eb68ea44", "等的时候，这台电脑加入了别的中枢，这次申请就作废了"],
+  no_reason: ["a4217ee4", "这次没有让你进来，中枢没有说为什么。打电话问一下 {from}"],
+  too_late: ["b614c5c5", "这份邀请已经过期了。请 {from} 重新发一段"],
+  replaces: ["198440fc", "你还在等 {from} 放行你进「{line}」。在这里加入，那次申请就作废了"],
 };
 
 export const joinPageWords = (language: Language) => speaker(en, zh, language);

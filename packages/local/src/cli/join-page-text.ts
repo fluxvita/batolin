@@ -4,7 +4,7 @@
 
 import type { JoinAnswer, JoinFailure, JoinView } from "../local/join-asks.ts";
 import { quoted } from "../names.ts";
-import { type AdmissionEnd, deskOf } from "../protocol/admission.ts";
+import { deskOf } from "../protocol/admission.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type JoinPageWords, joinPageWords } from "./words/join-page.ts";
 
@@ -87,9 +87,9 @@ export function joinPageOf(view: JoinView, language: Language, failure?: JoinFai
     }
     case "refused": {
       const { reason } = ask;
-      if (reason === undefined) return { ...page, first: [say("waited", { from })] };
-      const why = reason === "other_hub" ? stands({ ...view, hindrance: reason }, say) : null;
-      return { ...page, first: [why ?? say(reason as AdmissionEnd, { from })] };
+      if (reason === undefined) return { ...page, first: [say("no_reason", { from })] };
+      if (reason === "other_hub") return { ...page, first: [say("elsewhere")] };
+      return { ...page, first: [say(reason, { from })] };
     }
     case "expired":
       return { ...page, first: [say("waited", { from })] };
@@ -166,7 +166,7 @@ function offered(
   };
 }
 
-function stands({ hindrance, from, line, joined }: JoinView, say: JoinPageWords): string {
+function stands({ hindrance, from, line, prefix, joined }: JoinView, say: JoinPageWords): string {
   switch (hindrance) {
     case "same_line":
       return say("same_line", { line, from });
@@ -174,6 +174,8 @@ function stands({ hindrance, from, line, joined }: JoinView, say: JoinPageWords)
       return say("other_hub", { address: joined ?? "?", from });
     case "this_hub":
       return say("this_hub", { from, line });
+    case "this_line":
+      return say("this_line", { line, prefix });
     default:
       return say("too_late", { from });
   }

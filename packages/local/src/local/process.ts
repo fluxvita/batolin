@@ -872,6 +872,7 @@ export class LocalProcess {
         : new JoinParts({
             home: paths.home,
             lines: () => this.knownLines(store),
+            takesPart: (line) => store.cloudLines.isJoined(line),
             sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
             openSessions: async () =>
               ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,

@@ -21,6 +21,7 @@ import type { RecordedSession } from "./store/identities.ts";
 export interface JoinPartsOptions {
   home: string;
   lines: () => string[];
+  takesPart: (line: string) => boolean;
   /** The host session a request comes from; null: none known. */
   sessionOf: (ctx: RequestContext) => RecordedSession | null;
   /** session.list's: names and directories as the hosts give them. */
@@ -47,6 +48,7 @@ export class JoinParts {
     this.asks = new JoinAsks({
       wait: this.wait,
       lines: o.lines,
+      takesPart: o.takesPart,
       registered: () => {
         const { cloud } = theRegistration(o.home);
         if (cloud.kind === "absent") return null;

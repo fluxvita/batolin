@@ -18,7 +18,7 @@ const SHELL = `<!doctype html>
 </head>
 <body class="join">
 <main></main>
-<div id="gone" hidden><p>This page is closed. Go back to the session, and have it run the command again.</p><p lang="zh-CN">这一页已经关了。回到那个会话，让它把命令再执行一次。</p></div>
+<div id="gone" hidden><p>This page is closed. Go back to that session, and have it run the command again.</p><p lang="zh-CN">这一页已经关了。回到那个会话，让它把命令再执行一次。</p></div>
 </body>
 </html>
 `;
