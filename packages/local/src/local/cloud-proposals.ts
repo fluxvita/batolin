@@ -74,6 +74,9 @@ export const CONTROL_OPS: readonly string[] = [
   "user.list",
   "invite.list",
   "invite.decline",
+  // Not admission.create: asked for with invite.new, where who asks is filled in (0063).
+  "admission.list",
+  "admission.cancel",
   "confirm_key.reset",
 ];
 

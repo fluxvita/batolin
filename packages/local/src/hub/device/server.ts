@@ -231,6 +231,9 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   // A leave changes the device's lines (0035): the new hub's snapshot must have it.
   "device.lines.leave",
   "invite.decline",
+  // An invitation is bound to this hub's certificate: the next hub has another (0063).
+  "admission.create",
+  "admission.cancel",
   "name.register",
   "name.unregister",
   "name.hold",
