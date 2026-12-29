@@ -569,6 +569,14 @@ export class Store {
        WHERE line = ? AND ts >= ? AND ${STATES} ORDER BY seq`,
       ...[line, first],
     );
+    const oldest = before.reduce(
+      (t, r) => ((r["ts"] as string) < t ? (r["ts"] as string) : t),
+      first,
+    );
+    const starts = await rows(
+      "SELECT ts FROM events WHERE type = 'process_started' AND ts >= ? ORDER BY seq",
+      oldest,
+    );
     const held = await rows(
       `SELECT type, seat, message_id FROM events
        WHERE line = ? AND ts >= ? AND type IN ('limited', 'failed') AND message_id IS NOT NULL`,
@@ -603,6 +611,7 @@ export class Store {
     return {
       handed,
       states: [...before, ...since] as unknown as StatsLog["states"],
+      starts: starts.map((r) => r["ts"] as string),
       held: held.map((r) => ({
         ...{ type: r["type"] as string, seat: text(r["seat"]) },
         messageId: text(r["message_id"]),

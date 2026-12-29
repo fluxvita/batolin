@@ -7,12 +7,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { statsPage, took } from "../src/cli/commands/stats.ts";
 import { width } from "../src/cli/picker.ts";
+import { eventText } from "../src/cli/text.ts";
 import { statsWords } from "../src/cli/words/stats.ts";
 import { unknownUser } from "../src/cloud/parties.ts";
 import { GATHER_MS } from "../src/local/delivery.ts";
 import { localParts } from "../src/local/process.ts";
 import { type Stats, statsOf, timesOf, waitedFor } from "../src/local/stats.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { VERSION } from "../src/version.ts";
 import { portsOf } from "./by-line.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 import { hubsOver } from "./two-hubs.ts";
@@ -273,6 +275,73 @@ describe("log.stats (4.14)", () => {
       ...{ turn_ms: 0, blocked_ms: 0, idle_ms: 0, closed_ms: 0 },
       ...{ off_ms: 12 * MIN, unknown_ms: 48 * MIN },
     });
+  });
+
+  // Fails if what a seat was before batolin started again is taken to go on, though nobody told of it
+  // since; if that is done where the computer only slept; or if a seat known to have no session is
+  // not known any more.
+  it("started again: not known until told, but closed is closed", async (t) => {
+    const w = await world(t);
+    const { state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    const names = ["fe", "ops", "shut"];
+    state(-DAY, "fe", "running");
+    state(-DAY, "ops", "idle");
+    state(-DAY, "shut", "working");
+    event(5 * MIN, "exited", { seat: "shut" });
+    // Asleep, the same process: it goes on.
+    event(20 * MIN, "away", { action: at(10 * MIN) });
+    const all = async () => {
+      const s = await statsOf(
+        {
+          ...{ store: w.store, parties: () => ({ collaborators: [] }), self: () => null },
+          ...{ gatherMs: 0, seatNames: () => names, now: () => T + 60 * MIN },
+        },
+        "default",
+        T,
+        10 * MIN,
+      );
+      return names.map((n) => {
+        const spent = seatIn(s, n)?.spent;
+        assert.ok(spent);
+        const { turn_ms, idle_ms, closed_ms, off_ms, unknown_ms } = spent;
+        return [turn_ms, idle_ms, closed_ms, off_ms, unknown_ms].map((ms) => ms / MIN);
+      });
+    };
+    assert.deepEqual(await all(), [
+      [50, 0, 0, 10, 0],
+      [0, 50, 0, 10, 0],
+      [5, 0, 45, 10, 0],
+    ]);
+    event(30 * MIN, "process_started", {});
+    state(40 * MIN, "ops", "idle");
+    assert.deepEqual(await all(), [
+      [20, 0, 0, 10, 30],
+      [0, 40, 0, 10, 10],
+      [5, 0, 45, 10, 0],
+    ]);
+  });
+
+  // Fails if a start before the span is passed over: what a seat was before that is not known.
+  it("started again before the span", async (t) => {
+    const w = await world(t);
+    const { state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    state(-DAY, "fe", "idle");
+    event(-DAY / 2, "process_started", {});
+    const spent = seatIn(await stepped(w.store), "fe")?.spent;
+    assert.deepEqual([spent?.idle_ms, spent?.unknown_ms], [0, 60 * MIN]);
+  });
+
+  // Fails if a start is not in the run log, or is told as of a line, or without the version.
+  it("each start is in the run log", async (t) => {
+    const w = await world(t);
+    const starts = w.store.events().filter((e) => e.type === "process_started");
+    assert.deepEqual(
+      starts.map((e) => [e.message, e.line]),
+      [[VERSION, undefined]],
+    );
+    assert.match(eventText({ ...starts[0] }), /process_started {2}message="\d/);
   });
 
   // Fails if a time from before absences were noted is said to be without any.

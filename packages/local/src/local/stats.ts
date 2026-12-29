@@ -306,6 +306,7 @@ export async function statsOf(
               ...{ received_by: known(by.received), sent_by: known(by.sent) },
               spent: spentOf(
                 log.states.filter((e) => e.seat === s.seat),
+                log.starts.map((ts) => Date.parse(ts)),
                 off,
                 from,
                 to,
@@ -450,14 +451,25 @@ function spentAs(e: StatsLog["states"][number]): keyof Spent {
 }
 
 /** One seat's states over the span. Never idle where that is not known (4.14). */
-function spentOf(states: StatsLog["states"], off: Absences, from: number, to: number): Spent {
+function spentOf(
+  states: StatsLog["states"],
+  starts: readonly number[],
+  off: Absences,
+  from: number,
+  to: number,
+): Spent {
   const spent: Spent = {
     ...{ turn_ms: 0, blocked_ms: 0, idle_ms: 0, closed_ms: 0, off_ms: 0, unknown_ms: 0 },
   };
-  const all = states
+  const told = states
     .filter((e) => e.reason !== "connected" && e.reason !== "disconnected")
-    .map((e) => ({ at: Date.parse(e.ts), as: spentAs(e) }))
-    .sort((a, b) => a.at - b.at);
+    .map((e) => ({ at: Date.parse(e.ts), as: spentAs(e) }));
+  const all: { at: number; as: keyof Spent }[] = [];
+  // After a start of batolin nothing is known of a session until it is told of again: what it was
+  // before may be over. That a seat had none is kept.
+  for (const s of [...starts.map((at) => ({ at, as: null })), ...told].sort((a, b) => a.at - b.at))
+    if (s.as !== null) all.push({ at: s.at, as: s.as });
+    else if (all.at(-1)?.as !== "closed_ms") all.push({ at: s.at, as: "unknown_ms" });
   // Whether batolin was there is not known before that began to be noted, so neither is the seat.
   const known = Math.min(to, Math.max(from, off.knownFrom));
   spent.unknown_ms += known - from;
@@ -522,6 +534,8 @@ export interface StatsLog {
     answered: string | null;
   }[];
   states: { ts: string; seat: string; type: string; reason: string | null }[];
+  /** When the local process was started, from the oldest of `states` on. */
+  starts: string[];
   held: { type: string; seat: string | null; messageId: string | null }[];
   /** `at`: when each was accepted. */
   accepted: { from: StoredMessage["from"]; subject: string; at: string[] }[];

@@ -2056,6 +2056,12 @@ export class LocalProcess {
     this.seatEndpoints.clean();
     this.startedAt = new Date().toISOString();
     this.log.write(`local process ${VERSION} started (pid ${process.pid})`);
+    // Before any request is read, and in the same step: what a seat was is not known from here on.
+    try {
+      this.store?.appendEvent({ ts: this.startedAt, type: "process_started", message: VERSION });
+    } catch (err) {
+      this.log.write(`the start is not in the run log: ${String(err)}`);
+    }
     this.pointHookEntry();
     this.launcher?.start();
     // A line whose removal was cut short (4.13): from where it stopped.
