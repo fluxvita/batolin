@@ -174,6 +174,7 @@ describe("batolin local status", () => {
           last_failure: null,
           not_followed: null,
           hub_waiting: false,
+          not_known: false,
           other_hubs: [],
           hub_followed: null,
           user_reset_at: null,

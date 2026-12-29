@@ -67,10 +67,13 @@ describe("the page of an invitation", () => {
       [{ hindrance: "other_hub", joined: "https://10.0.0.9:7443" }, /https:\/\/10\.0\.0\.9:7443/],
       [{ hindrance: "this_hub" }, /on lin's hub already/],
       [{ hindrance: "this_line" }, /in already.*batolin join apps:mick-desk/],
+      [{ hindrance: "not_known" }, /Ask them first\. If so, run batolin device reset-key --force/],
       [{ hindrance: "expired" }, /has expired/],
     ] as const) {
       const p = joinPageOf({ ...VIEW, ...o }, "en");
       assert.match(all(p), said);
+      // The way out of the hub it is on, where that hub has no such device, and nowhere else.
+      assert.equal(/reset-key/.test(all(p)), o.hindrance === "not_known");
       assert.deepEqual(p.buttons, []);
     }
   });

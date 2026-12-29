@@ -499,21 +499,27 @@ describe("a hub made again from its backup, every part a process of its own", {
   // Fails if the computer the hub was on, in it already, cannot restore it with options alone;
   // if the hub that was there is deleted, not put aside; if its device is asked about as lost; or
   // if laptop does not follow.
+  // And if a computer that joined after the backup is told that the hub is off, or cannot join again.
   it("box's own hub broken: again on box, with options alone", { timeout: 300_000 }, async (t) => {
     const all = devices(t);
-    const [box, laptop] = ["box", "laptop"].map((n) => all.device(n)) as [Device, Device];
+    const [box, laptop, later] = ["box", "laptop", "later"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
     const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
     const port = await freePort("127.0.0.1", on);
-    for (const d of [box, laptop]) {
+    for (const d of [box, laptop, later]) {
       d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
     }
-    await localsUp(all, [box, laptop]);
+    await localsUp(all, [box, laptop, later]);
     await hubUp(all, box, port, LAN);
     await joined(all, box, laptop, port, LAN);
     await teamShared(all, box, laptop);
     const [file, pass] = [join(all.root, "kept.backup"), join(all.root, "pass")];
     writeFileSync(pass, "a passphrase of one's own, long enough\n", { mode: 0o600 });
     await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
+    await joined(all, box, later, port, LAN);
     const before = (await box.json<{ epoch: number }>(["hub", "status"])).epoch;
     invited(box, "mick");
     await box.ok(["hub", "stop"]);
@@ -540,6 +546,26 @@ describe("a hub made again from its backup, every part a process of its own", {
       // then 30 s apart at least. The first look may come just before the hub is back.
       await connected(all, laptop, 120_000);
       for (const d of [box, laptop]) await onTeam(all, d);
+    });
+    // Joined after the backup was made: the hub has no such device, and says so itself.
+    await all.step("later is told that the hub does not know it", async () => {
+      const said = /the hub at \S+ does not know this computer/;
+      await all.wait(
+        "later is not known",
+        async () => ((await cloud(later)) as { not_known?: boolean }).not_known === true || null,
+        120_000,
+      );
+      assert.match((await later.cli(["status"])).all, said);
+      const doctor = (await later.cli(["doctor"])).all;
+      assert.match(doctor, said);
+      assert.doesNotMatch(doctor, /asleep/);
+      const now = await later.cli(["device", "connect"]);
+      assert.notEqual(now.code, 0);
+      assert.match(now.all, said);
+      // The way out that was named, and in again.
+      await later.ok(["device", "reset-key", "--force"]);
+      await joined(all, box, later, port, LAN);
+      assert.equal(((await cloud(later)) as { not_known?: boolean }).not_known, false);
     });
     all.done();
   });

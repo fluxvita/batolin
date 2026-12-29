@@ -297,6 +297,7 @@ describe("the cloud link", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     });
@@ -319,6 +320,7 @@ describe("the cloud link", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     });
@@ -357,6 +359,7 @@ describe("the cloud link", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     });
@@ -376,6 +379,7 @@ describe("the cloud link", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     });
@@ -397,6 +401,7 @@ describe("the cloud link", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     });
@@ -1627,6 +1632,21 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
         place,
       );
     }
+  });
+
+  // Fails if the hub that has no such device is not named by its certificate, by which alone an
+  // invitation is told to be of it; or its word outlives the connection it was said on.
+  it("the hub has no such device: which hub, and only as long as it is so", async (t) => {
+    const m = movedRig(t);
+    const link = m.first as { notKnown?: () => boolean };
+    assert.equal(m.r.link.knownNotBy(), null);
+    link.notKnown = () => true;
+    const f = readCloudFile(m.r.sb.home);
+    assert.equal(f.kind, "present");
+    assert.equal(m.r.link.knownNotBy(), f.kind === "present" ? f.file.fingerprint : "");
+    assert.equal(m.r.link.status().not_known, true);
+    link.notKnown = () => false;
+    assert.deepEqual([m.r.link.knownNotBy(), m.r.link.status().not_known], [null, false]);
   });
 
   // Fails if a device whose hub answers that it waits for a person counts that as failures, and
