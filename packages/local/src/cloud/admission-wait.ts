@@ -47,6 +47,7 @@ import {
   type Withdrawal,
   withdrawDevice,
 } from "./lan-join.ts";
+import { mayBeKeptOff, systemCode } from "./local-network.ts";
 import { type Pin, pinnedFetch } from "./pinned.ts";
 import { newRegistrationDir, registrations } from "./registrations.ts";
 import { TokenClient, tokenFrom } from "./token-client.ts";
@@ -183,6 +184,8 @@ export interface AdmissionWaitOptions {
     clearTimeout(handle: unknown): void;
   };
   hub?: HubSide;
+  /** Which system this is, for a hub that cannot be reached; as it is when left out. */
+  on?: Parameters<typeof mayBeKeptOff>[1];
 }
 
 /** What the person said: `session` as in Ask. */
@@ -280,7 +283,9 @@ export class AdmissionWait {
       pin = await this.hub.look(invitation.origin, signal);
     } catch (err) {
       const message = say("pair_no_hub", { hub: invitation.origin, why: (err as Error).message });
-      throw new LanJoinError({ code: "unavailable", message });
+      const failed = { code: systemCode(err), afterMs: this.now() - asked };
+      const off = mayBeKeptOff({ ...failed, origin: invitation.origin }, this.o.on);
+      throw new LanJoinError({ code: off ? "kept_off" : "unavailable", message });
     }
     // Nothing was sent yet: another hub at the address learns nothing of this computer.
     if (pin.fingerprint !== invitation.fingerprint) {

@@ -546,6 +546,8 @@ export const JOIN_FAILURES = [
   "full",
   "invite_cancelled",
   "no_hub",
+  // As no_hub, and this Mac may be what keeps it away (#1183).
+  "kept_off",
   "failed",
 ] as const;
 export type JoinFailure = (typeof JOIN_FAILURES)[number];
@@ -562,6 +564,8 @@ function failureOf(err: LanJoinError): JoinFailure {
     case "unavailable":
     case "unreachable":
       return "no_hub";
+    case "kept_off":
+      return "kept_off";
     default:
       return "failed";
   }

@@ -81,6 +81,12 @@ describe("the page of an invitation", () => {
       assert.equal(joinPageOf(VIEW, "en", { failure: f }).buttons.length, 3, f);
       assert.equal(joinPageOf(VIEW, "en", { failure: f }).first.length, 2, f);
     }
+    // Beside what is the likelier: never said when it is not so.
+    const off = joinPageOf(VIEW, "en", { failure: "kept_off" });
+    assert.equal(off.buttons.length, 3);
+    assert.match(off.first[0] as string, /cannot be reached/);
+    assert.match(off.first[1] as string, /may be keeping batolin off the local network/);
+    assert.doesNotMatch(all(joinPageOf(VIEW, "en", { failure: "no_hub" })), /local network/);
     for (const f of ["hub_changed", "invite_cancelled"] as const) {
       assert.deepEqual(joinPageOf(VIEW, "en", { failure: f }).buttons, [], f);
     }
