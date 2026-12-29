@@ -4,6 +4,9 @@
 import { type Chinese, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
+  // By the hub's word alone, a name that was not here (5.0): said once.
+  given:
+    "the hub {hub} has this computer take part in the line {line}. Not wanted: batolin device lines remove {line}",
   one_line: "give at most one line",
   called: ", called {title} by its owner",
   called_about: ", called {title} by its owner, who says of it: {about}",
@@ -56,6 +59,10 @@ export const en = {
 } as const;
 
 export const zh: Chinese<typeof en> = {
+  given: [
+    "f454fe5a",
+    "中枢 {hub} 让这台电脑参加了 line {line}。不要的话：batolin device lines remove {line}",
+  ],
   one_line: ["a06e095e", "最多写一条 line"],
   called: ["22ec0668", "，所有者叫它 {title}"],
   called_about: ["6305b6ba", "，所有者叫它 {title}，说明是：{about}"],

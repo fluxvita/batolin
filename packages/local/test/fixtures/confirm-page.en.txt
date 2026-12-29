@@ -1,16 +1,18 @@
 # device.approve: a new device
-Proposal pppppppppppppppppppppp: device.approve
+Make the computer "mini" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "mini"
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
   check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
-proposal pppppppppppppppppppppp, device.approve
+  Id pppppppppppppppppppppp (device.approve)
+Make the computer "mini" one of yours
+open until 2026-01-15 08:15
 
 # device.approve: a device that joins again, somebody else's
-Proposal pppppppppppppppppppppp: device.approve
+Let the computer "mini" of lan:bob join the hub again
   a device asks to join lan:bob again; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
   a device of lan:bob joins again: the same device, its name, lines and confirm key kept
   the name it goes by:
@@ -19,10 +21,12 @@ Proposal pppppppppppppppppppppp: device.approve
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
   check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
-proposal pppppppppppppppppppppp, device.approve
+  Id pppppppppppppppppppppp (device.approve)
+Let the computer "mini" of lan:bob join the hub again
+open until 2026-01-15 08:15
 
 # hub.handover: the hub handed over, to another account
-Proposal pppppppppppppppppppppp: hub.handover
+Hand the hub over to the computer "mini" of lan:bob
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -33,19 +37,23 @@ Proposal pppppppppppppppppppppp: hub.handover
   once it is confirmed on that device (batolin hub accept), this hub freezes, hands its state over and stops serving
   the administrator's identity goes to lan:bob
   until then it can be withdrawn (batolin confirm --reject)
-proposal pppppppppppppppppppppp, hub.handover
+  Id pppppppppppppppppppppp (hub.handover)
+Hand the hub over to the computer "mini" of lan:bob
+asked for on "laptop", open until 2026-01-15 08:15
 
 # hub.rekey: the hub's certificate renewed
-Proposal pppppppppppppppppppppp: hub.rekey
+Renew the hub's certificate
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled
   the devices connected follow at once, the others within 30 days; every backup made before is of no use then
-proposal pppppppppppppppppppppp, hub.rekey
+  Id pppppppppppppppppppppp (hub.rekey)
+Renew the hub's certificate
+asked for on "laptop", open until 2026-01-15 08:15
 
 # device.rejoin: a device marked to join again
-Proposal pppppppppppppppppppppp: device.rejoin
+Let the computer "mini" of lan:alice ask to join the hub again
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -54,20 +62,24 @@ Proposal pppppppppppppppppppppp: device.rejoin
   │ "mini"
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   it then joins with its own keys and a check code someone of that account (or the administrator) compares
-proposal pppppppppppppppppppppp, device.rejoin
+  Id pppppppppppppppppppppp (device.rejoin)
+Let the computer "mini" of lan:alice ask to join the hub again
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.add: a person added
-Proposal pppppppppppppppppppppp: user.add
+Add lan:bob to the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   add the account lan:bob to this LAN hub, with a pairing code for its first device
   the code is shown here once: hand it to the person yourself, by a way you trust
   whoever uses it first within 24 hours is that account; a code given for it before is void
-proposal pppppppppppppppppppppp, user.add
+  Id pppppppppppppppppppppp (user.add)
+Add lan:bob to the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.add: a person added and invited at the same time
-Proposal pppppppppppppppppppppp: user.add
+Add lan:bob to the hub, and invite them to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -82,10 +94,12 @@ Proposal pppppppppppppppppppppp: user.add
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
   lan:bob has no device yet: they see the invitation once their first one has joined
-proposal pppppppppppppppppppppp, user.add
+  Id pppppppppppppppppppppp (user.add)
+Add lan:bob to the hub, and invite them to the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.add: a person given another code, a device of the last one never connected
-Proposal pppppppppppppppppppppp: user.add
+Add lan:bob to the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -96,10 +110,12 @@ Proposal pppppppppppppppppppppp: user.add
   device name:
   │ "mini"
   its check code: 0G842-10G84
-proposal pppppppppppppppppppppp, user.add
+  Id pppppppppppppppppppppp (user.add)
+Add lan:bob to the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.reset: a person's confirm keys reset
-Proposal pppppppppppppppppppppp: user.reset
+Give lan:bob a code to set a new passphrase with
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -115,47 +131,52 @@ Proposal pppppppppppppppppppppp: user.reset
   its check code: 10G84-210G8
   one of these they do not know: do not confirm; have them revoke it, or ask who has it. If the whole account is in somebody else's hands: batolin hub user remove bob instead
   their computers are told at once that you did this, and on which device
-proposal pppppppppppppppppppppp, user.reset
+  Id pppppppppppppppppppppp (user.reset)
+Give lan:bob a code to set a new passphrase with
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.create: somebody without a computer invited, in place of an earlier invitation
-Proposal pppppppppppppppppppppp: invite.create
+Invite lan:bob to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
   lan:bob has no device yet: they see the invitation once their first one has joined
   it takes the place of the invitation you made at 2026-01-15 05:13 (names with "b-"), which is void then
-proposal pppppppppppppppppppppp, invite.create
+  Id pppppppppppppppppppppp (invite.create)
+Invite lan:bob to the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.create: somebody without a computer invited, seats to be opened that wake
-Proposal pppppppppppppppppppppp: invite.create
+Invite lan:bob to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   these seats of yours and all of theirs can write to each other: api, qa-*
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
   they see these seats of yours, by name and state
   lan:bob has no device yet: they see the invitation once their first one has joined
   this is opened only once you have confirmed which computer is theirs (batolin invite open team --to bob); you are told when they have accepted
-proposal pppppppppppppppppppppp, invite.create
+  Id pppppppppppppppppppppp (invite.create)
+Invite lan:bob to the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.create: somebody invited with computers nobody has checked, seats opened that do not wake
-Proposal pppppppppppppppppppppp: invite.create
+Invite lan:bob to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
   they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   once they accept, these seats of yours and all of theirs can write to each other: api
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages do not wake a session: they come with its next turn
   they see these seats of yours, by name and state
   nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
@@ -163,24 +184,29 @@ Proposal pppppppppppppppppppppp: invite.create
   │ "mini"
   its check code: 0G842-10G84, joined at 2026-01-15 05:13
   another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
-proposal pppppppppppppppppppppp, invite.create
+  Id pppppppppppppppppppppp (invite.create)
+Invite lan:bob to the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.open: seats opened, once it is known whose computer it is
-Proposal pppppppppppppppppppppp: invite.open
+Let seats of yours and of lan:bob write to each other on the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   let these seats of yours and all of lan:bob's on the line "team" write to each other: api, dev
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let lan:bob give work to
   such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
   ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?
   device name:
   │ "mini"
   its check code: 0G842-10G84, joined at 2026-01-15 05:13
   another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
-proposal pppppppppppppppppppppp, invite.open
+  Id pppppppppppppppppppppp (invite.open)
+Let seats of yours and of lan:bob write to each other on the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.accept: an invitation accepted that opens seats, the computer still to be confirmed
-Proposal pppppppppppppppppppppp: invite.accept
+Take part in the line "ops" of lan:bob
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -191,12 +217,15 @@ Proposal pppppppppppppppppppppp: invite.accept
   from then on these seats of lan:bob and all of yours can write to each other: api
   such messages WAKE your sessions, which uses your usage
   lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
-proposal pppppppppppppppppppppp, invite.accept
+  Id pppppppppppppppppppppp (invite.accept)
+Take part in the line "ops" of lan:bob
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.accept: an invitation accepted that opens seats at once, waking nobody
-Proposal pppppppppppppppppppppp: invite.accept
+Take part in the line "ops" of lan:bob
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -206,16 +235,18 @@ Proposal pppppppppppppppppppppp: invite.accept
   from then on these seats of lan:bob and all of yours can write to each other: api
   such messages do not wake your sessions: they come with the next turn
   lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
-proposal pppppppppppppppppppppp, invite.accept
+  Id pppppppppppppppppppppp (invite.accept)
+Take part in the line "ops" of lan:bob
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.rules: rules that let in somebody whose computers nobody has checked
-Proposal pppppppppppppppppppppp: line.rules
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
   nothing that may give more than before
   these rules let messages of lan:bob's through, and nobody has checked yet that these computers are theirs. ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
   device name:
@@ -226,18 +257,22 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":4,"rules":[{"from":[{"user":"lan:bob"}],"to":["api"],"send":true}]}
   rules now:
     {"version":4}
-proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": nothing that may give more than before
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.revoke: an invitation taken back
-Proposal pppppppppppppppppppppp: invite.revoke
+Take back the invitation of lan:bob to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   take back the invitation of lan:bob to the line "team": they cannot accept it any more
-proposal pppppppppppppppppppppp, invite.revoke
+  Id pppppppppppppppppppppp (invite.revoke)
+Take back the invitation of lan:bob to the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.accept: an invitation accepted, this computer taking part
-Proposal pppppppppppppppppppppp: invite.accept
+Take part in the line "ops" of lan:bob
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -245,12 +280,15 @@ Proposal pppppppppppppppppppppp: invite.accept
   your seats there get names that begin with "alice-"
   lan:bob sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state
   nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
-proposal pppppppppppppppppppppp, invite.accept
+  Id pppppppppppppppppppppp (invite.accept)
+Take part in the line "ops" of lan:bob
+asked for on "laptop", open until 2026-01-15 08:15
 
 # invite.accept: an invitation accepted, this computer having a line of that name
-Proposal pppppppppppppppppppppp: invite.accept
+Take part in the line "ops" of lan:bob
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -258,12 +296,15 @@ Proposal pppppppppppppppppppppp: invite.accept
   your seats there get names that begin with "alice-"
   lan:bob sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state
   nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  NOTE: what is written to your seats there, by lan:bob or by others lan:bob opens to them, your sessions may do, with all they are allowed to do on your computer: read files, run commands. Have only sessions there that you would let lan:bob give work to
   you can leave at any time: batolin line leave ops
   the computer "laptop" has a line "ops" of its own already, so it does NOT take part yet: its seats and messages stay as they are
-proposal pppppppppppppppppppppp, invite.accept
+  Id pppppppppppppppppppppp (invite.accept)
+Take part in the line "ops" of lan:bob
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.remove: a person removed, with lines, on lines of others, whose name is kept
-Proposal pppppppppppppppppppppp: user.remove
+Remove the account lan:bob, for good
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -279,10 +320,12 @@ Proposal pppppppppppppppppppppp: user.remove
     "team" of lan:alice
   the name "bob" cannot be given to an account again: computers that are off may still take a new one for this one
   whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first
-proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
+  Id pppppppppppppppppppppp (user.remove)
+Remove the account lan:bob, for good
+asked for on "laptop", open until 2026-01-15 08:15
 
 # user.remove: a person removed who had nothing
-Proposal pppppppppppppppppppppp: user.remove
+Remove the account lan:bob, for good
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -296,10 +339,12 @@ Proposal pppppppppppppppppppppp: user.remove
     (none)
   the name "bob" can be given to a new account, which gets nothing of this one
   whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first
-proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
+  Id pppppppppppppppppppppp (user.remove)
+Remove the account lan:bob, for good
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: a person taken off a line, with seats and a source there
-Proposal pppppppppppppppppppppp: collaborator.remove
+Take lan:bob off the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -310,10 +355,12 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
   what is on their computers stays there, and their sessions go on
   to have them back, invite them again
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Take lan:bob off the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: a person taken off a line, with nothing there
-Proposal pppppppppppppppppppppp: collaborator.remove
+Take lan:bob off the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -323,10 +370,12 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
   what is on their computers stays there, and their sessions go on
   to have them back, invite them again
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Take lan:bob off the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: another person's line left, with a seat and a source there
-Proposal pppppppppppppppppppppp: collaborator.remove
+Leave the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -336,20 +385,24 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   on your computers they stay, with their messages, on a line "ops" of each computer's own; their sessions go on
   messages between you and others on the line that are not delivered yet are dropped
   lan:bob is told. To come back you need a new invitation
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Leave the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: another person's line left, with nothing there
-Proposal pppppppppppppppppppppp: collaborator.remove
+Leave the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   leave the line "ops" of lan:bob, with all your computers
   messages between you and others on the line that are not delivered yet are dropped
   lan:bob is told. To come back you need a new invitation
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Leave the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: a person taken off a line, by a hub that tells nobody (0.4.1)
-Proposal pppppppppppppppppppppp: collaborator.remove
+Take lan:bob off the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -359,10 +412,12 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
   what is on their computers stays there, and their sessions go on
   to have them back, invite them again
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Take lan:bob off the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # collaborator.remove: another person's line left, by a hub that does not say whose (0.4.1)
-Proposal pppppppppppppppppppppp: collaborator.remove
+Leave the line "ops"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -371,10 +426,12 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   on your computers they stay, with their messages, on a line "ops" of each computer's own; their sessions go on
   messages between you and others on the line that are not delivered yet are dropped
   to come back you need a new invitation
-proposal pppppppppppppppppppppp, collaborator.remove
+  Id pppppppppppppppppppppp (collaborator.remove)
+Leave the line "ops"
+asked for on "laptop", open until 2026-01-15 08:15
 
 # device.revoke: a device revoked
-Proposal pppppppppppppppppppppp: device.revoke
+Revoke the computer "mini": it cannot connect any more
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -384,10 +441,12 @@ Proposal pppppppppppppppppppppp: device.revoke
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
-proposal pppppppppppppppppppppp, device.revoke
+  Id pppppppppppppppppppppp (device.revoke)
+Revoke the computer "mini": it cannot connect any more
+asked for on "laptop", open until 2026-01-15 08:15
 
 # device.revoke: a device with a long name, one that tries to pass for the page
-Proposal pppppppppppppppppppppp: device.revoke
+Revoke the computer "mini\"? ␣its key: xxxxxx…" (77 characters): it cannot connect any more
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -399,10 +458,12 @@ Proposal pppppppppppppppppppppp: device.revoke
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
-proposal pppppppppppppppppppppp, device.revoke
+  Id pppppppppppppppppppppp (device.revoke)
+Revoke the computer "mini\"? ␣its key: xxxxxx…" (77 characters): it cannot connect any more
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.create: a line shared with rules of its own
-Proposal pppppppppppppppppppppp: line.create
+Put the line "team" on the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -417,10 +478,12 @@ Proposal pppppppppppppppppppppp: line.create
   and the device "laptop" (check code 00000-00000), which submitted it, joins it
   its rules:
     {"version":4,"sources":{"ci":{"publish":["t.build.>","t.release.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
-proposal pppppppppppppppppppppp, line.create
+  Id pppppppppppppppppppppp (line.create)
+Put the line "team" on the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.create: its hub bound to a device
-Proposal pppppppppppppppppppppp: line.create
+Put the line "team" on the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -429,19 +492,23 @@ Proposal pppppppppppppppppppppp: line.create
     only "laptop" (check code 00000-00000) can register lead
   its rules:
     {"version":4,"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["lead"]}]}
-proposal pppppppppppppppppppppp, line.create
+  Id pppppppppppppppppppppp (line.create)
+Put the line "team" on the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.create: a line shared with the default rules
-Proposal pppppppppppppppppppppp: line.create
+Put the line "team" on the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes
   and the device "laptop" (check code 00000-00000), which submitted it, joins it
-proposal pppppppppppppppppppppp, line.create
+  Id pppppppppppppppppppppp (line.create)
+Put the line "team" on the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.create: a line whose rules give nothing by name
-Proposal pppppppppppppppppppppp: line.create
+Put the line "team" on the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -449,10 +516,12 @@ Proposal pppppppppppppppppppppp: line.create
     nothing: every name has the default rights
   its rules:
     {"version":4,"names":["dev"]}
-proposal pppppppppppppppppppppp, line.create
+  Id pppppppppppppppppppppp (line.create)
+Put the line "team" on the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.create: a line whose rules do not read
-Proposal pppppppppppppppppppppp: line.create
+Put the line "team" on the hub
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -460,14 +529,15 @@ Proposal pppppppppppppppppppppp: line.create
     (the rules below)
   its rules:
     {
-proposal pppppppppppppppppppppp, line.create
+  Id pppppppppppppppppppppp (line.create)
+Put the line "team" on the hub
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.rules: an opening taken back, and no more
-Proposal pppppppppppppppppppppp: line.rules
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
   nothing that may give more than before
   other changes:
     an opening removed: the owner -> "Bob" lan:bob: {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}} -> (not written)
@@ -476,14 +546,15 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":4,"open":[]}
   rules now:
     {"version":4,"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}},{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}}]}
-proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": nothing that may give more than before
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.rules: rules that may give more
-Proposal pppppppppppppppppppppp: line.rules
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
   MAY GIVE MORE THAN BEFORE:
     a device's names changed: "laptop" (check code 00000-00000): ["a"] -> ["a","c"]
     a binding removed: "mini" (check code 0G842-10G84) (REVOKED): ["b"] -> (not written)
@@ -506,28 +577,30 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
   rules now:
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
-proposal pppppppppppppppppppppp, line.rules: 11 changes that MAY GIVE MORE THAN BEFORE
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": 11 changes that MAY GIVE MORE THAN BEFORE
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.rules: names widened
-Proposal pppppppppppppppppppppp: line.rules
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
   MAY GIVE MORE THAN BEFORE:
     names widened: ["dev"] -> ["dev","test"]
   new rules:
     {"version":4,"names":["dev","test"]}
   rules now:
     {"version":4,"names":["dev"]}
-proposal pppppppppppppppppppppp, line.rules: 1 change that MAY GIVE MORE THAN BEFORE
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": 1 change that MAY GIVE MORE THAN BEFORE
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.rules: rules that give no more
-Proposal pppppppppppppppppppppp: line.rules
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
   nothing that may give more than before
   other changes:
     names narrowed: ["dev","test"] -> ["dev"]
@@ -539,23 +612,44 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":3,"names":["dev"],"limits":{"seat_hour":30,"line_day":1000}}
   rules now:
     {"version":4,"names":["dev","test"],"limits":{"seat_hour":60},"subscriptions":[{"seat":"dev","subject":"t.build.>"}]}
-proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": nothing that may give more than before
+asked for on "laptop", open until 2026-01-15 08:15
 
-# line.rules: rules that cannot be compared
-Proposal pppppppppppppppppppppp: line.rules
+# line.rules: seats of the owner's opened to two people, and nothing else
+Change the rules of the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
-  change the rules of line "team"
+  MAY GIVE MORE THAN BEFORE:
+    an opening added: "Bob" lan:bob -> the owner: (not written) -> {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}
+    an opening added: lan:dave -> the owner: (not written) -> {"from":{"user":"lan:dave","match":["dave-dev"]},"to":{"match":["orch"]}}
+  NOTE: what "Bob" lan:bob, lan:dave writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let "Bob" lan:bob, lan:dave give work to
+  new rules:
+    {"version":4,"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}},{"from":{"user":"lan:dave","match":["dave-dev"]},"to":{"match":["orch"]}}]}
+  rules now:
+    {"version":4}
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": 2 changes that MAY GIVE MORE THAN BEFORE
+asked for on "laptop", open until 2026-01-15 08:15
+
+# line.rules: rules that cannot be compared
+Change the rules of the line "team"
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
   (the rules cannot be compared: see the full texts)
+  NOTE: what another person writes there, the sessions of these seats may do, with all they are allowed to do on the computer they run on: read files, run commands. Open only seats that you would let another person give work to
   new rules:
     {}
   rules now:
     {
-proposal pppppppppppppppppppppp, line.rules: the rules cannot be compared
+  Id pppppppppppppppppppppp (line.rules)
+Change the rules of the line "team": the rules cannot be compared
+asked for on "laptop", open until 2026-01-15 08:15
 
 # device.lines: a device's lines
-Proposal pppppppppppppppppppppp: device.lines
+Change which lines the computer "mini" takes part in
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -565,10 +659,12 @@ Proposal pppppppppppppppppppppp: device.lines
   it takes part in exactly: team, docs
   will join: docs
   will leave: old (its names on each are unregistered)
-proposal pppppppppppppppppppppp, device.lines
+  Id pppppppppppppppppppppp (device.lines)
+Change which lines the computer "mini" takes part in
+asked for on "laptop", open until 2026-01-15 08:15
 
 # device.lines: a device on no line any more, none left
-Proposal pppppppppppppppppppppp: device.lines
+Change which lines the computer "mini" takes part in
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -578,10 +674,12 @@ Proposal pppppppppppppppppppppp: device.lines
   it takes part in exactly: (none)
   will join: (none)
   will leave: (none)
-proposal pppppppppppppppppppppp, device.lines
+  Id pppppppppppppppppppppp (device.lines)
+Change which lines the computer "mini" takes part in
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.remove: a line removed
-Proposal pppppppppppppppppppppp: line.remove
+Remove the line "team", for good
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
@@ -594,22 +692,28 @@ Proposal pppppppppppppppppppppp: line.remove
   names released:
     dev (seat)
   the line's name can be used again
-proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
+  Id pppppppppppppppppppppp (line.remove)
+Remove the line "team", for good
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.remove: a line removed that nobody takes part in
-Proposal pppppppppppppppppppppp: line.remove
+Remove the line "team", for good
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
   no device of yours takes part in it
   the line's name can be used again
-proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
+  Id pppppppppppppppppppppp (line.remove)
+Remove the line "team", for good
+asked for on "laptop", open until 2026-01-15 08:15
 
 # line.paint: a kind this batolin does not know
-Proposal pppppppppppppppppppppp: line.paint
+Something this version of batolin does not know (line.paint): do not confirm it; upgrade and look again
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   colour: "blue"
-proposal pppppppppppppppppppppp, line.paint
+  Id pppppppppppppppppppppp (line.paint)
+Something this version of batolin does not know (line.paint): do not confirm it; upgrade and look again
+asked for on "laptop", open until 2026-01-15 08:15

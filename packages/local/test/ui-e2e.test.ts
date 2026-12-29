@@ -263,6 +263,20 @@ class CdpSession {
   }
 }
 
+/**
+ * In a page's WebSocket as it asks for local.follow (`m`): kept in `window.__local`, `given` once
+ * that is answered. The answer (`following`) has the whole local.status, the demo's own: what a
+ * test puts in before it is gone again. Heard after the page, whose listener is there already.
+ */
+const LOCAL_FOLLOWED = `{
+  const local = { ws: this, id: m.id, given: false };
+  window.__local = local;
+  this.addEventListener("message", (e) => {
+    const got = JSON.parse(e.data);
+    if (got.type === "following" && got.id === m.id) local.given = true;
+  });
+}`;
+
 describe("batolin ui: opt-in headless Chromium E2E suite", {
   skip: CHROME_BIN === null && "NOT RUN: BATOLIN_E2E_CHROME names no Chrome",
 }, () => {
@@ -407,8 +421,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
-      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
-      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+      // Under the chosen button of the tool group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#tool-pan-btn"].every((sel) => {
         const button = document.querySelector(sel).getBoundingClientRect();
         const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
         return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
@@ -631,7 +645,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.eval(`(() => {
         const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
         const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
-        btn?.click();
+        btn.click();
       })()`);
       await cdp.waitFor(
         "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
@@ -1387,8 +1401,48 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         foreignLinkCheck.detailText.includes("https://github.com/example/batolin/pull/999"),
         "foreign seat waiting_for URL must still be visible as plain text",
       );
+      const samSub = await cdp.eval<string>(
+        'document.getElementById("drawer-seat-sub")?.textContent ?? ""',
+      );
+      assert.equal(
+        samSub,
+        "team-line · claude-code · another computer",
+        `foreign seat sam-core must show another computer, got: ${samSub}`,
+      );
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Foreign seat mia-qa on team-line carries remote_reason: null so it renders `another computer` (not `alice-laptop`, #1119)
+      await cdp.clickReal('#territory-graph [data-seat="mia-qa"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const miaCheck = await cdp.eval<{ sub: string; actionButtons: string[] }>(`({
+        sub: document.getElementById("drawer-seat-sub")?.textContent ?? "",
+        actionButtons: Array.from(document.querySelectorAll("#drawer-actions button")).map((b) => (b.textContent ?? "").trim()),
+      })`);
+      assert.equal(
+        miaCheck.sub,
+        "team-line · codex · another computer",
+        `foreign seat mia-qa must show another computer instead of local device, got: ${miaCheck.sub}`,
+      );
+      assert.equal(
+        miaCheck.actionButtons.some((t) => /^(Start|Stop|Clear|Change session|Remove)$/.test(t)),
+        false,
+        `foreign seat mia-qa must not offer local lifecycle controls: ${JSON.stringify(miaCheck.actionButtons)}`,
+      );
+      await cdp.screenshot("issue-1119-team-line-mia-qa-another-computer");
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      // Shared line blueprint hint must include `batolin rules push team-line`
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor(
+        'document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules push team-line")',
+      );
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor('document.documentElement.dataset.canvasLens === "flow"');
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
@@ -1396,11 +1450,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
 
-      // Open Threads view (collab) and verify real content + zero [hidden] leaks
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // Top nav shows only Board and Ops; open Board-docked Threads drawer and verify real content + zero [hidden] leaks
+      assert.deepEqual(
+        await cdp.eval<string[]>(
+          'Array.from(document.querySelectorAll("nav.views button[data-view]")).map((b) => b.getAttribute("data-view") ?? "")',
+        ),
+        ["now", "dev"],
+      );
+      assert.equal(await cdp.eval<boolean>('document.getElementById("roster") === null'), true);
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor('document.querySelectorAll("#tasks .task-item").length >= 1');
-      await cdp.waitFor('document.querySelectorAll("#roster .member").length >= 1');
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
+      );
       const threadBodyLen = await cdp.eval<number>(
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
@@ -1408,18 +1471,22 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
       // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
       // with a single roving Tab stop.
-      await cdp.eval(`(() => {
-        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
-          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
-        );
-        btn?.click();
-      })()`);
+      const twoMessages = `Array.from(document.querySelectorAll("#tasks button.task")).find(
+        (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+      )`;
+      await cdp.waitFor(`${twoMessages} !== undefined`);
+      await cdp.eval(`${twoMessages}.click()`);
       await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      // The rail is there for a frame when the thread is drawn (#1138), then hidden.
+      await cdp.waitFor(`(() => {
+        const body = document.getElementById("thread-body");
+        const fits = body.scrollHeight <= body.clientHeight + 4;
+        return fits && document.getElementById("thread-jump-rail").hidden;
+      })()`);
       const draftingCheck = await cdp.eval<{
         bubbleShadow: string;
         asksBg: string;
         pillShadow: string;
-        nonScrollHidden: boolean;
         scrollVisible: boolean;
         railDots: number;
         tabStops: number;
@@ -1429,7 +1496,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const b = document.querySelector("#thread-body .bubble");
         const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
         const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
-        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
         const prevMaxH = body.style.maxHeight;
         const prevFlex = body.style.flex;
         body.style.maxHeight = "96px";
@@ -1448,7 +1514,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
           asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
           pillShadow: p ? getComputedStyle(p).boxShadow : "",
-          nonScrollHidden,
           scrollVisible,
           railDots,
           tabStops,
@@ -1465,11 +1530,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "message waiting on the person keeps a light ground",
       );
       assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
-      assert.equal(
-        draftingCheck.nonScrollHidden,
-        true,
-        "jump rail hides when messages fit without scrolling",
-      );
       assert.equal(
         draftingCheck.scrollVisible,
         true,
@@ -1553,6 +1613,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
+      await cdp.click("#board-threads-close");
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
 
       // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
       await cdp.click('button[data-view="dev"]');
@@ -1732,31 +1794,48 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // Top-left line picker menu must stay open after async line.list returns, switch lines, and toggle closed
       await cdp.click("#line-picker-btn");
-      await cdp.waitFor('!document.getElementById("ui-menu").hidden');
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && Number.parseFloat(getComputedStyle(document.getElementById("ui-menu")).opacity) >= 0.99',
+      );
       await new Promise((r) => setTimeout(r, 200));
       const menuState = await cdp.eval<{
         hidden: boolean;
         display: string;
+        opacity: number;
+        isVisible: boolean;
+        triggerOpen: boolean;
         expanded: string | null;
         options: string[];
       }>(`(() => {
         const m = document.getElementById("ui-menu");
+        const btn = document.getElementById("line-picker-btn");
         return {
           hidden: m.hidden,
           display: getComputedStyle(m).display,
-          expanded: document.getElementById("line-picker-btn").getAttribute("aria-expanded"),
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          isVisible: m.classList.contains("is-visible"),
+          triggerOpen: btn.classList.contains("is-open"),
+          expanded: btn.getAttribute("aria-expanded"),
           options: Array.from(m.querySelectorAll('[role="option"] .ui-menu-lbl')).map((n) => n.textContent ?? ""),
         };
       })()`);
       assert.equal(menuState.hidden, false, "line menu must stay open after async line.list");
       assert.notEqual(menuState.display, "none", "line menu must remain visible");
+      assert.equal(menuState.isVisible, true, "line menu must have .is-visible when open");
+      assert.ok(
+        menuState.opacity >= 0.99,
+        `line menu must be opaque when open: ${JSON.stringify(menuState)}`,
+      );
+      assert.equal(menuState.triggerOpen, true, "line picker trigger must have .is-open when open");
       assert.equal(menuState.expanded, "true");
       assert.ok(menuState.options.includes("my-fleet"), JSON.stringify(menuState));
       assert.ok(menuState.options.includes("starter"), JSON.stringify(menuState));
 
       // Second click on trigger toggles menu closed
       await cdp.click("#line-picker-btn");
-      await cdp.waitFor('document.getElementById("ui-menu").hidden');
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("ui-menu").classList.contains("is-visible") && !document.getElementById("line-picker-btn").classList.contains("is-open")',
+      );
 
       // Re-open, focus `starter` immediately (before async line.list returns), and assert exact node keeps focus
       const focusPreserved = await cdp.eval<boolean>(`(async () => {
@@ -1900,8 +1979,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       await cdp.click("#lens-perm-btn");
-      await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
-      await cdp.click("#lens-flow-btn");
+      await cdp.waitFor(
+        'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm" && document.querySelector("#territory-graph .t-perm-badge") !== null',
+      );
+      await cdp.click("#territory-graph .t-perm-badge");
+      await cdp.waitFor(
+        '!document.getElementById("now-receipt").hidden && (document.getElementById("now-receipt").textContent ?? "").includes("batolin rules check")',
+      );
+      await cdp.click("#lens-perm-btn");
+      await cdp.waitFor(
+        '!document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "flow"',
+      );
 
       // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
       await cdp.click("#tool-select-btn");
@@ -2156,11 +2244,27 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           }
         }
 
-        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border,
+        // and initial wing placement puts shared devices on the left and shared account quotas on the right.
+        const islandCenterMeanX =
+          Array.from(svg.querySelectorAll("[data-const-line]"))
+            .map((isl) => {
+              const pr = isl.querySelector(".c-pebble-hit")?.getBoundingClientRect();
+              return pr ? pr.left + pr.width / 2 : sr.left + sr.width / 2;
+            })
+            .reduce((a, b) => a + b, 0) /
+          Math.max(1, svg.querySelectorAll("[data-const-line]").length);
         for (const res of svg.querySelectorAll(".c-res")) {
           const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
           if (!box) continue;
           const rid = res.getAttribute("data-cosmos-res") ?? "";
+          const rcx = box.left + box.width / 2;
+          if (rid.startsWith("dev:") && rcx >= islandCenterMeanX) {
+            geometryIssues.push(rid + " expected on left wing, got centerX=" + rcx.toFixed(1));
+          }
+          if (rid.startsWith("quota:") && rcx <= islandCenterMeanX) {
+            geometryIssues.push(rid + " expected on right wing, got centerX=" + rcx.toFixed(1));
+          }
           for (const cls of [".c-res-name", ".c-res-sub"]) {
             const te = res.querySelector(cls);
             if (!te) continue;
@@ -2526,7 +2630,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
               } catch {}
               super.send(frame);
             }
@@ -2538,7 +2642,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       });
       await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true',
       );
       const note = 'document.getElementById("ending-lines")';
       assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
@@ -2555,7 +2659,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const text = await cdp.eval<string>(`${note}.textContent`);
       assert.match(text, /"old-line" was removed on your computer "box"/);
       assert.match(text, /batolin line keep old-line/);
-      for (const view of ["now", "collab", "dev"]) {
+      for (const view of ["now", "dev"]) {
         await cdp.click(`[data-view="${view}"]`);
         const onTop = await cdp.eval<boolean>(`(() => {
           const r = ${note}.getBoundingClientRect();
@@ -2587,7 +2691,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
               } catch {}
               super.send(frame);
             }
@@ -2609,7 +2713,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       });
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true',
       );
       const note = 'document.getElementById("ending-lines")';
       assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
@@ -2862,7 +2966,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
@@ -2916,7 +3020,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         assert.deepEqual(bad, [], `at ${width} px`);
       }
 
-      // Actually click both `.triage-pill` and `#lens-perm-btn` / `#lens-flow-btn` at 850 px and 480 px
+      // Actually click both `.triage-pill` and single wrench `#lens-perm-btn` at 850 px and 480 px
       for (const width of [850, 480]) {
         await cdp.send("Emulation.setDeviceMetricsOverride", {
           width,
@@ -2927,11 +3031,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await cdp.waitFor(`window.innerWidth === ${width}`);
         await cdp.clickReal("#lens-perm-btn");
         await cdp.waitFor(
-          'document.getElementById("lens-perm-btn").classList.contains("is-on") && !document.getElementById("perm-inspector").hidden',
+          'document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "perm"',
         );
-        await cdp.clickReal("#lens-flow-btn");
+        await cdp.clickReal("#lens-perm-btn");
         await cdp.waitFor(
-          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden',
+          '!document.getElementById("lens-perm-btn").classList.contains("is-on") && document.documentElement.dataset.canvasLens === "flow"',
         );
         await cdp.clickReal("#triage-dock .triage-pill");
         await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
@@ -2951,6 +3055,300 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       }
 
       assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("renders New seat in Drafting-Line style with full-width directory combobox and custom porcelain selects", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        '!document.getElementById("territory-viewport").hidden && document.getElementById("new-seat-btn") !== null',
+      );
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cwd-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+
+      const layout = await cdp.eval<{
+        sectionTitles: string[];
+        chipCount: number;
+        visibleNativeSelects: number;
+        pickerBtnCount: number;
+      }>(`(() => {
+        const sheet = document.getElementById("seat-form-sheet");
+        return {
+          sectionTitles: Array.from(sheet.querySelectorAll(".sf-sec-title")).map((e) => (e.textContent ?? "").trim()),
+          chipCount: sheet.querySelectorAll(".sf-chip, .sf-dir-chips").length,
+          visibleNativeSelects: Array.from(sheet.querySelectorAll("select")).filter((s) => !s.classList.contains("sr-only-sel")).length,
+          pickerBtnCount: sheet.querySelectorAll(".sf-select-btn").length,
+        };
+      })()`);
+      assert.deepEqual(layout.sectionTitles, ["IDENTITY", "RUNTIME", "POLICY"]);
+      assert.equal(layout.chipCount, 0, "must not render sprawling inline directory chips");
+      assert.equal(
+        layout.visibleNativeSelects,
+        0,
+        "must not render visible OS native <select> elements",
+      );
+      assert.equal(
+        layout.pickerBtnCount,
+        4,
+        "Host, Account, When it runs, and Permission mode use custom pickers",
+      );
+      await cdp.screenshot("seat-form-drafting");
+
+      // Open Working directory combobox dropdown: matches full combo width and stays unclipped on document.body.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-cwd\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const ddCheck = await cdp.eval<{
+        inBody: boolean;
+        optionCount: number;
+        widthDiff: number;
+        inViewport: boolean;
+      }>(`(() => {
+        const dd = document.querySelector('.sf-dropdown[data-sf-dropdown="sf-cwd"]');
+        const combo = document.getElementById("sf-cwd").closest(".sf-combo");
+        const dr = dd.getBoundingClientRect();
+        const cr = combo.getBoundingClientRect();
+        return {
+          inBody: dd.parentElement === document.body,
+          optionCount: dd.querySelectorAll(".sf-dd-item").length,
+          widthDiff: Math.abs(dr.width - cr.width),
+          inViewport: dr.left >= 0 && dr.right <= window.innerWidth && dr.bottom <= window.innerHeight,
+        };
+      })()`);
+      assert.equal(ddCheck.inBody, true);
+      assert.ok(
+        ddCheck.optionCount >= 1,
+        `expected saved directories in dropdown: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.ok(
+        ddCheck.widthDiff <= 4,
+        `dropdown width should match combobox width: ${JSON.stringify(ddCheck)}`,
+      );
+      assert.equal(ddCheck.inViewport, true);
+      await cdp.screenshot("seat-form-cwd-dropdown");
+
+      // Escape closes ONLY the open dropdown and keeps New seat open underneath.
+      await cdp.eval(
+        'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))',
+      );
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<boolean>('!document.getElementById("seat-form-sheet").hidden'),
+        true,
+        "first Escape must close only the dropdown, keeping New seat open",
+      );
+
+      // Reopen directory dropdown: typing a prefix while open highlights nothing and Enter keeps the typed text.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const fullSavedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      const typedPrefix = fullSavedDir.length > 2 ? fullSavedDir.slice(0, -2) : fullSavedDir;
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.focus();
+        inp.value = ${JSON.stringify(typedPrefix)};
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".sf-dropdown .sf-dd-item.is-hi").length',
+        ),
+        0,
+        "typing in combobox while open must highlight no row",
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("sf-cwd");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("sf-cwd").value'),
+        typedPrefix,
+        "Enter without arrow/pointer highlight must keep typed text",
+      );
+
+      // Reopen directory dropdown and pick the first item.
+      await cdp.clickReal("#sf-cwd-btn");
+      await cdp.waitFor('document.querySelector(".sf-dropdown .sf-dd-item") !== null');
+      const pickedDir = await cdp.eval<string>(
+        'document.querySelector(".sf-dropdown .sf-dd-item").dataset.value ?? ""',
+      );
+      await cdp.click(".sf-dropdown .sf-dd-item");
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      assert.equal(await cdp.eval<string>('document.getElementById("sf-cwd").value'), pickedDir);
+
+      // Open When it runs custom picker and choose manual.
+      await cdp.clickReal("#sf-run-btn");
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"].is-visible") !== null',
+      );
+      await cdp.waitFor(
+        'document.querySelector(".sf-dropdown[data-sf-dropdown=\\"sf-run\\"]").getAnimations().every((a) => a.playState !== "running")',
+      );
+      await cdp.screenshot("seat-form-run-dropdown");
+      await cdp.click('.sf-dropdown[data-sf-dropdown="sf-run"] .sf-dd-item[data-value="manual"]');
+      await cdp.waitFor('document.querySelector(".sf-dropdown") === null');
+      const runState = await cdp.eval<{ selectVal: string; btnText: string }>(`({
+        selectVal: document.getElementById("sf-run").value,
+        btnText: (document.getElementById("sf-run-btn").textContent ?? "").trim(),
+      })`);
+      assert.equal(runState.selectVal, "manual");
+      assert.ok(
+        runState.btnText.includes("manual"),
+        `expected manual label in ${runState.btnText}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("keeps the message jump rail hidden on the very first frame for non-scrolling threads even without ResizeObserver (#1138)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: "window.ResizeObserver = undefined;",
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks button.task").length >= 3 && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("落地页"))',
+      );
+
+      const check = await cdp.eval<{
+        fromRefsHidden: boolean;
+        toRefsHidden: boolean;
+        scrollHeight: number;
+        clientHeight: number;
+        railHidden: boolean;
+        flashedVisible: boolean;
+        overflowShown: boolean;
+        overflowDots: number;
+      }>(`(async () => {
+        const rail = document.getElementById("thread-jump-rail");
+        const body = document.getElementById("thread-body");
+        const refs = document.getElementById("btd-refs-details");
+        const btns = Array.from(document.querySelectorAll("#tasks button.task"));
+        const targetBtn = btns.find((b) => (b.textContent ?? "").includes("落地页"));
+        if (!targetBtn) {
+          throw new Error(
+            "Target non-scrolling thread not found; available: " +
+              btns.map((b) => (b.textContent ?? "").trim().slice(0, 40)).join(" | "),
+          );
+        }
+        // Pick a thread whose #btd-refs-details strip is visible (taller context strip -> smaller #thread-body)
+        let refThreadBtn = null;
+        for (const b of btns) {
+          if (b === targetBtn) continue;
+          b.click();
+          await new Promise((r) => requestAnimationFrame(r));
+          if (!refs.hidden) {
+            refThreadBtn = b;
+            break;
+          }
+        }
+        if (!refThreadBtn) {
+          throw new Error("Expected at least one thread with a visible #btd-refs-details strip");
+        }
+        const fromRefsHidden = refs.hidden;
+
+        let flashedVisible = false;
+        const mo = new MutationObserver(() => {
+          if (!rail.hidden && body.scrollHeight <= body.clientHeight + 4) {
+            flashedVisible = true;
+          }
+        });
+        mo.observe(rail, { attributes: true, attributeFilter: ["hidden"] });
+        targetBtn.click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        mo.disconnect();
+
+        const scrollHeight = body.scrollHeight;
+        const clientHeight = body.clientHeight;
+        const railHidden = rail.hidden;
+        const toRefsHidden = refs.hidden;
+
+        // Verify genuinely overflowing threads still mount the rail immediately without ResizeObserver
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        refThreadBtn?.click();
+        await new Promise((r) => requestAnimationFrame(r));
+        targetBtn.click();
+        await new Promise((r) => requestAnimationFrame(r));
+        const overflowShown = !rail.hidden && body.scrollHeight > body.clientHeight + 4;
+        const overflowDots = document.querySelectorAll("#thread-jump-rail .tx-rail-dot").length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+
+        return {
+          fromRefsHidden,
+          toRefsHidden,
+          scrollHeight,
+          clientHeight,
+          railHidden,
+          flashedVisible,
+          overflowShown,
+          overflowDots,
+        };
+      })()`);
+
+      assert.equal(check.fromRefsHidden, false, "source thread should have visible refs strip");
+      assert.equal(check.toRefsHidden, true, "target thread hides refs strip");
+      assert.ok(
+        check.scrollHeight <= check.clientHeight + 4,
+        `expected target thread to fit without scrolling: ${check.scrollHeight}/${check.clientHeight}`,
+      );
+      assert.equal(
+        check.railHidden,
+        true,
+        "jump rail must stay hidden without relying on ResizeObserver",
+      );
+      assert.equal(
+        check.flashedVisible,
+        false,
+        "jump rail must not flash visible for even one frame",
+      );
+      assert.equal(
+        check.overflowShown,
+        true,
+        "jump rail must still appear immediately when thread overflows",
+      );
+      assert.ok(check.overflowDots >= 2, `expected >= 2 rail dots, got ${check.overflowDots}`);
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }
@@ -2990,6 +3388,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // 2. Hover canvas zoom button (`#zoom-fit-btn`) and bottom-edge timeline toggle (`#tl-toggle-size`):
       //    bottom-edge control flips above (`.is-above`) within viewport bounds.
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('!document.getElementById("territory-viewport").hidden');
       const zoomPt = await cdp.eval<{ x: number; y: number }>(`(() => {
         const btn = document.getElementById("zoom-fit-btn");
         const r = btn.getBoundingClientRect();
@@ -3118,6 +3518,193 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("plays center-outward unfold and fold animations on For you, New seat, command palette, and popovers", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("new-seat-btn") !== null && !document.getElementById("for-you-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill").click();
+        }
+      })()`);
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+
+      // Record real Chromium transitionstart / animationstart events across all target surfaces.
+      await cdp.eval(`(() => {
+        window.__motionLog = [];
+        document.addEventListener("animationstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "anim",
+            id: el.id || el.className.split(" ")[0] || "",
+            name: e.animationName,
+          });
+        }, true);
+        document.addEventListener("transitionstart", (e) => {
+          const el = e.target;
+          if (!(el instanceof HTMLElement)) return;
+          window.__motionLog.push({
+            kind: "trans",
+            id: el.id || el.className.split(" ")[0] || "",
+            prop: e.propertyName,
+          });
+        }, true);
+      })()`);
+
+      // 1. For you / Needs you unfolds horizontally from top-center and folds closed on outside click.
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.waitFor(
+        '(() => { const s = document.querySelector("#triage-dock .triage-stack"); return s !== null && s.getAnimations().every((a) => a.playState !== "running"); })()',
+      );
+      const triageCheck = await cdp.eval<{
+        hasReveal: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.querySelector("#triage-dock .triage-stack");
+        const cs = getComputedStyle(s);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackReveal"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        triageCheck.hasReveal,
+        true,
+        `Expected stackReveal animation: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(
+        triageCheck.originCentered,
+        true,
+        `Expected centered transform-origin on .triage-stack: ${JSON.stringify(triageCheck)}`,
+      );
+      assert.equal(triageCheck.opacity, "1");
+
+      await cdp.clickReal("#for-you-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      const triageClosed = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "anim" && m.name === "stackCollapse")',
+      );
+      assert.equal(triageClosed, true, "Expected stackCollapse close animation on .triage-stack");
+
+      // 2. New seat sheet runs real CSS transitions on open (proving layout flush before rAF works) and on close.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-form-sheet").classList.contains("is-open") && document.getElementById("sf-cancel-btn") !== null',
+      );
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const seatFormOpen = await cdp.eval<{
+        hadTransform: boolean;
+        hadOpacity: boolean;
+        originCentered: boolean;
+        opacity: string;
+      }>(`(() => {
+        const s = document.getElementById("seat-form-sheet");
+        const cs = getComputedStyle(s);
+        const [ox, oy] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = s.getBoundingClientRect();
+        return {
+          hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+          hadOpacity: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "opacity"),
+          originCentered: Math.abs(ox - r.width / 2) <= 2 && Math.abs(oy - r.height / 2) <= 2,
+          opacity: cs.opacity,
+        };
+      })()`);
+      assert.equal(
+        seatFormOpen.hadTransform,
+        true,
+        `Expected real transform transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.hadOpacity,
+        true,
+        `Expected real opacity transition opening New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(
+        seatFormOpen.originCentered,
+        true,
+        `Expected centered transform-origin on New seat: ${JSON.stringify(seatFormOpen)}`,
+      );
+      assert.equal(seatFormOpen.opacity, "1");
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#sf-cancel-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      const seatFormClose = await cdp.eval<{ hadTransform: boolean; childCount: number }>(`({
+        hadTransform: window.__motionLog.some((m) => m.kind === "trans" && m.id === "seat-form-sheet" && m.prop === "transform"),
+        childCount: document.getElementById("seat-form-sheet").children.length,
+      })`);
+      assert.equal(
+        seatFormClose.hadTransform,
+        true,
+        `Expected smooth reverse transform transition closing New seat: ${JSON.stringify(seatFormClose)}`,
+      );
+      assert.equal(
+        seatFormClose.childCount,
+        0,
+        "Expected New seat DOM to clear after close transition finishes",
+      );
+
+      // 3. Command palette and History popover run real center-outward open animations.
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const palOpen = await cdp.eval<boolean>(
+        'window.__motionLog.some((m) => m.kind === "trans" && m.id === "cmd-palette" && m.prop === "transform")',
+      );
+      assert.equal(palOpen, true, "Expected real transform transition opening command palette");
+      await cdp.clickReal("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
+
+      await cdp.eval("window.__motionLog = []");
+      await cdp.clickReal("#history-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("history-popover").hidden && window.__motionLog.some((m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal")',
+      );
+      await cdp.waitFor(
+        'document.getElementById("history-popover").getAnimations().every((a) => a.playState !== "running")',
+      );
+      const histOpen = await cdp.eval<{ hasReveal: boolean; originCentered: boolean }>(`(() => {
+        const p = document.getElementById("history-popover");
+        const cs = getComputedStyle(p);
+        const [ox] = cs.transformOrigin.split(" ").map((v) => Number.parseFloat(v));
+        const r = p.getBoundingClientRect();
+        return {
+          hasReveal: window.__motionLog.some(
+            (m) => m.kind === "anim" && m.id === "history-popover" && m.name === "popReveal",
+          ),
+          originCentered: Math.abs(ox - r.width / 2) <= 2,
+        };
+      })()`);
+      assert.equal(histOpen.hasReveal, true, "Expected popReveal animation on history popover");
+      assert.equal(
+        histOpen.originCentered,
+        true,
+        `Expected centered transform-origin on history popover: ${JSON.stringify(histOpen)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("keeps stacked ending_lines banners clear of YOU/Sources, avoids CJK title and reply_blocked card overlaps, and keeps 9-line overview exclamation glyphs >= 3x9px", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
@@ -3208,7 +3795,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+                if (m.follow === "local.follow") ${LOCAL_FOLLOWED}
                 if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
               } catch {}
               super.send(frame);
@@ -3231,7 +3818,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        'document.getElementById("status")?.classList.contains("on") && window.__local?.given === true && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("team-line");
       await cdp.waitFor(
@@ -3241,7 +3828,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       // Collapse triage stack if expanded so we inspect the resting board HUD + stacked top banners
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
 
@@ -3467,6 +4054,179 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("line menu and avatar customizer open visibly, close first on Escape, and clear with palette", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelector("#territory-graph .t-avatar-slot") !== null');
+
+      // 1. Header line picker menu opens opaque (opacity === 1) and closes cleanly on Escape
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && m.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      const headerMenu = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        selectedCount: number;
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        const btn = document.getElementById("line-picker-btn");
+        return {
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          triggerOpen: btn.classList.contains("is-open"),
+          selectedCount: m.querySelectorAll(".ui-menu-item.is-selected").length,
+        };
+      })()`);
+      assert.ok(headerMenu.opacity >= 0.99, JSON.stringify(headerMenu));
+      assert.equal(headerMenu.triggerOpen, true);
+      assert.equal(headerMenu.selectedCount, 1);
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("ui-menu").classList.contains("is-visible") && !document.getElementById("line-picker-btn").classList.contains("is-open")',
+      );
+
+      // 2. Palette line picker opens opaque above #cmd-palette; first Escape closes menu only; closing palette closes menu
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+      );
+      await cdp.click("#pal-line-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && m.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      const palMenu = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        menuZ: number;
+        palZ: number;
+      }>(`(() => {
+        const m = document.getElementById("ui-menu");
+        const p = document.getElementById("cmd-palette");
+        return {
+          opacity: Number.parseFloat(getComputedStyle(m).opacity),
+          triggerOpen: document.getElementById("pal-line-btn").classList.contains("is-open"),
+          menuZ: Number.parseInt(getComputedStyle(m).zIndex || "0", 10),
+          palZ: Number.parseInt(getComputedStyle(p).zIndex || "0", 10),
+        };
+      })()`);
+      assert.ok(palMenu.opacity >= 0.99, JSON.stringify(palMenu));
+      assert.equal(palMenu.triggerOpen, true);
+      assert.ok(palMenu.menuZ > palMenu.palZ, JSON.stringify(palMenu));
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && !document.getElementById("pal-line-btn").classList.contains("is-open")',
+      );
+      assert.equal(
+        await cdp.eval<boolean>(
+          '!document.getElementById("cmd-palette").hidden && document.getElementById("cmd-palette").classList.contains("is-open")',
+        ),
+        true,
+        "first Escape must close #ui-menu without closing #cmd-palette",
+      );
+
+      // Reopen menu inside palette, then close palette via close button -> menu closes too
+      await cdp.click("#pal-line-btn");
+      await cdp.waitFor(
+        '(() => { const m = document.getElementById("ui-menu"); return m !== null && !m.hidden && Number.parseFloat(getComputedStyle(m).opacity) >= 0.99; })()',
+      );
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && document.getElementById("ui-menu").hidden && !document.getElementById("pal-line-btn").classList.contains("is-open")',
+      );
+
+      // 3. Seat avatar popover opens opaque with styled swatches/chips and closes cleanly on Escape
+      await cdp.click("#territory-graph .t-avatar-slot");
+      await cdp.waitFor(
+        '(() => { const p = document.getElementById("avatar-popover"); return p !== null && !p.hidden && p.classList.contains("is-visible") && Number.parseFloat(getComputedStyle(p).opacity) >= 0.99; })()',
+      );
+      const avatarState = await cdp.eval<{
+        opacity: number;
+        triggerOpen: boolean;
+        skinCount: number;
+        skinWidth: number;
+        chipCount: number;
+      }>(`(() => {
+        const p = document.getElementById("avatar-popover");
+        const firstSkin = p.querySelector(".avp-skin");
+        const sr = firstSkin ? firstSkin.getBoundingClientRect() : { width: 0 };
+        return {
+          opacity: Number.parseFloat(getComputedStyle(p).opacity),
+          triggerOpen: document.querySelector("#territory-graph .t-avatar-slot")?.classList.contains("is-open") === true,
+          skinCount: p.querySelectorAll(".avp-skin").length,
+          skinWidth: Math.round(sr.width),
+          chipCount: p.querySelectorAll(".avp-chip").length,
+        };
+      })()`);
+      assert.ok(avatarState.opacity >= 0.99, JSON.stringify(avatarState));
+      assert.equal(avatarState.triggerOpen, true);
+      assert.ok(avatarState.skinCount >= 10, JSON.stringify(avatarState));
+      assert.ok(
+        avatarState.skinWidth >= 16,
+        `avatar skin swatches must have visible size: ${JSON.stringify(avatarState)}`,
+      );
+      assert.ok(avatarState.chipCount >= 10, JSON.stringify(avatarState));
+
+      // Picking a color updates active swatch; Reset restores defaults
+      await cdp.click("#avatar-popover .avp-skin:not(.is-on)");
+      await cdp.click("#avatar-popover .avp-reset");
+
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor(
+        'document.getElementById("avatar-popover").hidden && !document.getElementById("avatar-popover").classList.contains("is-visible") && document.querySelector("#territory-graph .t-avatar-slot.is-open") === null',
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
   // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
   // zoomed themselves (#739).
@@ -3480,7 +4240,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         mobile: false,
       });
       await cdp.waitFor(
-        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
+        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
@@ -3854,7 +4614,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
           (r.textContent ?? "").includes("@build"),
         );
-        row?.querySelector("button")?.click();
+        row?.querySelector("button").click();
       })()`);
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("build")',
@@ -4090,7 +4850,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       await cdp.clickReal('#territory-graph [data-seat="alpha"]');
       await cdp.waitFor(
-        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha")',
+        '(() => { const d = document.getElementById("seat-drawer"); return d !== null && !d.hidden && d.classList.contains("is-open") && d.getAnimations().every((a) => a.playState !== "running") && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("alpha"); })()',
       );
       const restored = await cdp.eval<{
         noTxClass: boolean;
@@ -4129,8 +4889,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 1');
       await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor(
         '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 3',
@@ -4361,11 +5123,154 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders live state:unknown seats as bright joined/unknown while keeping holder_offline seats dimmed offline (spec §4.7 / §4.14)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"alpha\"]') !== null && Boolean(window.__board)",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      await cdp.eval(`(() => {
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "alpha",
+            state: "unknown",
+            host: "antigravity",
+            instance: "inst-alpha-live",
+            user: "alice",
+            signals: {},
+          },
+        })});
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "beta",
+            state: "unknown",
+            host: "claude-code",
+            instance: null,
+            user: "alice",
+            signals: {},
+          },
+        })});
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "gamma",
+            state: "unknown",
+            host: "codex",
+            instance: null,
+            user: "alice",
+            device_name: "remote-box",
+            remote_reason: "holder_offline",
+            signals: {},
+          },
+        })});
+      })()`);
+
+      await cdp.waitFor(`(() => {
+        const a = document.querySelector('#territory-graph [data-seat="alpha"] .t-node-sub')?.textContent ?? "";
+        const b = document.querySelector('#territory-graph [data-seat="beta"] .t-node-sub')?.textContent ?? "";
+        const g = document.querySelector('#territory-graph [data-seat="gamma"] .t-node-sub')?.textContent ?? "";
+        return a.trim() === "joined" && b.trim() === "unknown" && g.trim() === "offline";
+      })()`);
+
+      const audit = await cdp.eval<{
+        alpha: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+        beta: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+        gamma: { offlineCls: boolean; sub: string; boxFill: string; ducked: boolean };
+      }>(`(() => {
+        const inspect = (name) => {
+          const g = document.querySelector('#territory-graph [data-seat="' + name + '"]');
+          const box = g.querySelector(".t-node-box");
+          const sub = (g.querySelector(".t-node-sub")?.textContent ?? "").trim();
+          const body = g.querySelector(".cr-peek-body");
+          return {
+            offlineCls: g.classList.contains("is-offline"),
+            sub,
+            boxFill: getComputedStyle(box).fill,
+            ducked: (body?.getAttribute("transform") ?? "").includes("translate(0 9)"),
+          };
+        };
+        return {
+          alpha: inspect("alpha"),
+          beta: inspect("beta"),
+          gamma: inspect("gamma"),
+        };
+      })()`);
+
+      assert.equal(audit.alpha.offlineCls, false);
+      assert.equal(audit.alpha.sub, "joined");
+      assert.equal(audit.alpha.ducked, false);
+      assert.notEqual(audit.alpha.boxFill, "rgb(245, 244, 239)");
+
+      assert.equal(audit.beta.offlineCls, false);
+      assert.equal(audit.beta.sub, "unknown");
+      assert.equal(audit.beta.ducked, false);
+      assert.notEqual(audit.beta.boxFill, "rgb(245, 244, 239)");
+
+      assert.equal(audit.gamma.offlineCls, true);
+      assert.equal(audit.gamma.sub, "offline");
+      assert.equal(audit.gamma.ducked, true);
+      assert.equal(audit.gamma.boxFill, "rgb(245, 244, 239)");
+
+      await cdp.screenshot("unknown-not-offline-board");
+
+      // Opening Seat Details on @alpha shows "joined" (never "offline")
+      await cdp.clickReal('#territory-graph [data-seat="alpha"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-state")?.textContent ?? "").trim() === "joined"',
+      );
+      await cdp.screenshot("unknown-not-offline-drawer");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("0057 seat.describe and Change session (session.list / seat.rebind) work end-to-end (#736)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -4373,7 +5278,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -4470,7 +5375,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -4605,9 +5510,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === false');
 
-      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // 2. Board Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor(
         'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
       );
@@ -4716,7 +5621,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -4788,15 +5693,15 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.click("#board-threads-btn");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+        '!document.getElementById("board-threads-drawer").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
       );
       await cdp.eval(`(() => {
         const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
           (b.textContent ?? "").includes("Run checkJs in your window"),
         );
-        btn?.click();
+        btn.click();
       })()`);
       const threadTurnSel = `#thread-body .msg-turn-ended[data-turn-ended-for=${JSON.stringify(sentInfo.msgId)}]`;
       await cdp.waitFor(`document.querySelector(${JSON.stringify(threadTurnSel)}) !== null`);
@@ -4828,6 +5733,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.waitFor(
         `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
+      );
+
+      // 5. Clicking the receipt row's dismiss button hides it from #drawer-sent-list while keeping the thread in Threads.
+      const dismissSel = `#drawer-sent-list button.drawer-sent-dismiss[data-dismiss-sent-id=${JSON.stringify(sentInfo.msgId)}]`;
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(dismissSel)}) !== null`);
+      await cdp.click(dismissSel);
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(dismissSel)}) === null`);
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-sent-list").hidden'),
+        true,
+        "#drawer-sent-list hides once its last receipt is dismissed",
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
@@ -4980,7 +5896,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
@@ -4988,7 +5904,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor(
@@ -5139,7 +6055,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.getElementById("tl-body").hidden === true');
       await cdp.load();
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("line-picker-label")?.textContent ?? ""'),
+        "All lines",
+        "reloading lands on All lines overview by default",
       );
       assert.equal(
         await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
@@ -5149,10 +6070,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // 2. Overview islands are keyboard-focusable, reveal Jump/Edit on focus-within, say "needs you" / "need you",
       //    and activate Jump and line entry via Enter.
-      await cdp.click("#overview-toggle-btn");
-      await cdp.waitFor(
-        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
-      );
       // What needs you is counted from the messages, which are read after the island is there.
       await cdp.waitFor(
         '/needs? you/.test(document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\')?.getAttribute("aria-label") ?? "")',
@@ -5212,39 +6129,582 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("constellation-view").hidden && document.getElementById("line-select").value === "my-fleet"',
       );
 
-      // 3. Narrow 420×800 Threads view: clicking a thread scrolls its message section into view (#499).
+      // 3. Board Threads drawer: 4 entry points (Board button, Timeline, ⌘K from Ops, Seat Drawer "Threads (N)"),
+      //    canvas highlight linkage, participant / "Open @<seat> details" -> #seat-drawer, Esc close,
+      //    and single-column "← Threads" back navigation across 1470 / 900 / 720 / 420px with zero overflow.
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: 420,
-        height: 800,
+        width: 1470,
+        height: 900,
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor("window.innerWidth === 1470");
+
+      // Entry 2: Bottom timeline row opens #board-threads-drawer and highlights seats on canvas; Esc closes both.
+      await cdp.click("#tl-toggle-size");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+        '!document.getElementById("tl-body").hidden && document.querySelectorAll("#tl-body .tl-row").length >= 1',
       );
-      await cdp.eval('document.getElementById("view-collab").scrollTop = 0');
-      const beforeTop = await cdp.eval<number>(
-        'document.querySelector("#view-collab > section.thread").getBoundingClientRect().top',
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "true" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
       );
-      assert.ok(
-        beforeTop > 300,
-        `expected stacked thread pane below rail at 420px (got ${beforeTop})`,
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "false" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length === 0',
       );
 
-      await cdp.eval('document.querySelectorAll("#tasks button.task")[1].click()');
+      // Entry 3: ⌘K from Ops searches a thread and switches back to Board with #board-threads-drawer open.
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor('!document.getElementById("view-dev").hidden');
+      await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor(
-        'document.getElementById("view-collab").scrollTop > 0 && document.querySelector("#view-collab > section.thread").getBoundingClientRect().top < 160',
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row.is-thread button").length >= 1',
       );
-      const afterScroll = await cdp.eval<{ scrollTop: number; threadTop: number }>(`({
-        scrollTop: document.getElementById("view-collab").scrollTop,
-        threadTop: document.querySelector("#view-collab > section.thread").getBoundingClientRect().top,
-      })`);
-      assert.ok(afterScroll.scrollTop > 0);
+      await cdp.click("#pal-results .pal-res-row.is-thread button");
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && !document.getElementById("view-now").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Clicking "Open @<seat> details" seamlessly opens #seat-drawer, and #drawer-threads-btn ("Threads (N)") jumps back!
+      await cdp.waitFor(
+        'document.querySelector("#composer-note button[data-open-seat-details]") !== null',
+      );
+      await cdp.click("#composer-note button[data-open-seat-details]");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      assert.match(
+        await cdp.eval<string>('document.getElementById("drawer-threads-btn")?.textContent ?? ""'),
+        /^Threads \(\d+\)$/,
+      );
+      // Close #seat-drawer, click a participant pill inside #board-threads-drawer to re-open #seat-drawer,
+      // then close #board-threads-drawer and verify Entry 4 (#drawer-threads-btn "Threads (N)") re-opens it!
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.waitFor('document.querySelector("#participants button.who-pill.is-seat") !== null');
+      await cdp.click("#participants button.who-pill.is-seat");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      await cdp.eval('document.getElementById("board-threads-close").click()');
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+      await cdp.click("#drawer-threads-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-drawer").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Single-row status filter pills on desktop + drag resize + Expand/Restore toggle + sessionStorage reload persistence.
+      const desktopPills = await cdp.eval<{ tops: number[]; pillCount: number }>(`(() => {
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        return {
+          pillCount: pills.length,
+          tops: pills.map((p) => Math.round(p.getBoundingClientRect().top)),
+        };
+      })()`);
+      assert.equal(desktopPills.pillCount, 4);
+      assert.equal(
+        new Set(desktopPills.tops).size,
+        1,
+        `expected all 4 thread status pills on a single row, got tops=${JSON.stringify(desktopPills.tops)}`,
+      );
+
+      const resized = await cdp.eval<{
+        beforeW: number;
+        draggedW: number;
+        expandedW: number;
+        expandedPressed: string | null;
+        expandedText: string;
+        restoredW: number;
+        storedPref: string | null;
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        const resizer = document.getElementById("board-threads-resizer");
+        const expandBtn = document.getElementById("board-threads-expand");
+        const beforeW = Math.round(drawer.getBoundingClientRect().width);
+        const startX = Math.round(drawer.getBoundingClientRect().left + 2);
+        resizer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: startX }));
+        resizer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, clientX: startX - 96 }));
+        resizer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, clientX: startX - 96 }));
+        const draggedW = Math.round(drawer.getBoundingClientRect().width);
+        expandBtn.click();
+        const expandedW = Math.round(drawer.getBoundingClientRect().width);
+        const expandedPressed = expandBtn.getAttribute("aria-pressed");
+        const expandedText = (expandBtn.textContent ?? "").trim();
+        expandBtn.click();
+        const restoredW = Math.round(drawer.getBoundingClientRect().width);
+        const storedPref = sessionStorage.getItem("batolin.ui.boardThreadsWidth");
+        return { beforeW, draggedW, expandedW, expandedPressed, expandedText, restoredW, storedPref };
+      })()`);
       assert.ok(
-        afterScroll.threadTop < 160,
-        `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+        resized.draggedW >= resized.beforeW + 80,
+        `expected dragging resizer left to widen drawer (before=${resized.beforeW}, dragged=${resized.draggedW})`,
       );
+      assert.ok(
+        resized.expandedW >= 1400,
+        `expected Expand to span board width at 1470px, got ${resized.expandedW}`,
+      );
+      assert.equal(resized.expandedPressed, "true");
+      assert.equal(resized.expandedText, "Restore");
+      assert.equal(resized.restoredW, resized.draggedW);
+      assert.equal(resized.storedPref, String(resized.draggedW));
+
+      // Reload tab and confirm custom width persists from sessionStorage.
+      await cdp.load();
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
+      const afterReloadW = await cdp.eval<number>(
+        'Math.round(document.getElementById("board-threads-drawer").getBoundingClientRect().width)',
+      );
+      assert.equal(
+        afterReloadW,
+        resized.draggedW,
+        "custom drawer width persists across tab reload",
+      );
+
+      // Verify all 4 breakpoints (1470, 900, 720, 420) have zero horizontal overflow, and <= 900px clearly distinguishes
+      // "← Threads" (back to list) from "Back to board" (closes drawer back to Board).
+      for (const width of [1470, 900, 720, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 800,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const check = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+        })`);
+        assert.ok(
+          check.scrollW <= check.innerW + 1,
+          `expected zero horizontal overflow at ${width}px: ${JSON.stringify(check)}`,
+        );
+      }
+      // Ensure we are in detail pane first (reload opened drawer in list pane), or click a thread into detail pane,
+      // then verify list <-> detail navigation and explicit "← Threads" vs "Back to board" labels at 420px.
+      const listPaneCheck = await cdp.eval<{
+        pane: string | null;
+        backDisplay: string;
+        closeText: string;
+        closeAria: string | null;
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        if (drawer.getAttribute("data-mobile-pane") === "detail") {
+          document.getElementById("board-threads-back").click();
+        }
+        const backBtn = document.getElementById("board-threads-back");
+        const closeBtn = document.getElementById("board-threads-close");
+        return {
+          pane: drawer.getAttribute("data-mobile-pane"),
+          backDisplay: getComputedStyle(backBtn).display,
+          closeText: (closeBtn?.textContent ?? "").trim(),
+          closeAria: closeBtn?.getAttribute("aria-label") ?? null,
+        };
+      })()`);
+      assert.equal(listPaneCheck.pane, "list");
+      assert.equal(listPaneCheck.backDisplay, "none");
+      assert.equal(listPaneCheck.closeText, "Back to board");
+      assert.equal(listPaneCheck.closeAria, "Back to board");
+
+      // The history comes page by page after a reload, and the threads with it (#1121).
+      await cdp.waitFor('document.querySelector("#tasks button.task") !== null');
+      await cdp.click("#tasks button.task");
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "detail" && getComputedStyle(document.querySelector("#board-threads-drawer .btd-list-pane")).display === "none" && getComputedStyle(document.getElementById("board-threads-back")).display !== "none"',
+      );
+      const detailNavCheck = await cdp.eval<{
+        backText: string;
+        backAria: string | null;
+        closeText: string;
+        backRight: number;
+        closeLeft: number;
+      }>(`(() => {
+        const backBtn = document.getElementById("board-threads-back");
+        const closeBtn = document.getElementById("board-threads-close");
+        return {
+          backText: (backBtn?.textContent ?? "").trim(),
+          backAria: backBtn?.getAttribute("aria-label") ?? null,
+          closeText: (closeBtn?.textContent ?? "").trim(),
+          backRight: Math.round(backBtn.getBoundingClientRect().right),
+          closeLeft: Math.round(closeBtn.getBoundingClientRect().left),
+        };
+      })()`);
+      assert.equal(detailNavCheck.backText, "← Threads");
+      assert.equal(detailNavCheck.backAria, "Back to thread list");
+      assert.equal(detailNavCheck.closeText, "Back to board");
+      assert.ok(
+        detailNavCheck.backRight < detailNavCheck.closeLeft,
+        `expected ← Threads on left and Back to board on right: ${JSON.stringify(detailNavCheck)}`,
+      );
+      await cdp.click("#board-threads-back");
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "list" && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // 3b. Issue #1119: Verify #tasks-status-pills filter headings ("All N", "Needs you N", "Active N", "Done N")
+      //     never overlap or lose their numbers at the initial 1440px drawer width, at the narrowest draggable
+      //     drawer width (MIN_BOARD_THREADS_WIDTH = 480px, including 2-3 digit counts), at 901px, and at 360px.
+      const auditThreadsFilterHeadings = async (tag: string) => {
+        const report = await cdp.eval<{
+          drawerWidth: number;
+          paneWidth: number;
+          spareRightPx: number;
+          tops: number[];
+          labels: string[];
+          overflowingButtons: string[];
+          outsidePane: string[];
+          overlaps: string[];
+        }>(`(() => {
+          const drawer = document.getElementById("board-threads-drawer").getBoundingClientRect();
+          const pane = document.querySelector("#board-threads-drawer .btd-list-pane").getBoundingClientRect();
+          const bar = document.getElementById("tasks-status-pills").getBoundingClientRect();
+          const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+          const items = pills.map((btn) => {
+            const br = btn.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(btn);
+            const tr = range.getBoundingClientRect();
+            const text = (btn.textContent ?? "").trim();
+            return {
+              text,
+              scrollW: btn.scrollWidth,
+              clientW: btn.clientWidth,
+              br: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height },
+              tr: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+            };
+          });
+          const overflowingButtons = items
+            .filter(
+              (it) =>
+                it.br.width <= 0 ||
+                it.tr.width <= 0 ||
+                it.scrollW > it.clientW + 1 ||
+                it.tr.left < it.br.left - 1 ||
+                it.tr.right > it.br.right + 1,
+            )
+            .map((it) => \`\${it.text} (scrollW=\${it.scrollW}, clientW=\${it.clientW})\`);
+          const outsidePane = items
+            .filter(
+              (it) =>
+                it.br.left < pane.left - 0.5 ||
+                it.br.right > pane.right + 0.5 ||
+                it.br.left < drawer.left - 0.5 ||
+                it.br.right > drawer.right + 0.5,
+            )
+            .map((it) => it.text);
+          const overlaps = [];
+          const rectsOverlap = (a, b) =>
+            !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+          for (let i = 0; i < items.length; i += 1) {
+            for (let j = i + 1; j < items.length; j += 1) {
+              const a = items[i];
+              const b = items[j];
+              if (rectsOverlap(a.br, b.br) || rectsOverlap(a.tr, b.tr)) {
+                overlaps.push(\`\${a.text} <-> \${b.text}\`);
+              }
+            }
+          }
+          const maxPillRight = items.reduce((m, it) => Math.max(m, it.br.right), bar.left);
+          return {
+            drawerWidth: Math.round(drawer.width),
+            paneWidth: Math.round(pane.width),
+            spareRightPx: Math.round(bar.right - maxPillRight),
+            tops: items.map((it) => Math.round(it.br.top)),
+            labels: items.map((it) => it.text),
+            overflowingButtons,
+            outsidePane,
+            overlaps,
+          };
+        })()`);
+        assert.equal(report.labels.length, 4, `${tag}: expected 4 filter headings`);
+        for (const expectedPrefix of ["All ", "Needs you ", "Active ", "Done "]) {
+          assert.ok(
+            report.labels.some((l) => l.startsWith(expectedPrefix) && /\d+$/.test(l)),
+            `${tag}: missing heading or count for ${expectedPrefix} in ${JSON.stringify(report.labels)}`,
+          );
+        }
+        assert.deepEqual(
+          report.overflowingButtons,
+          [],
+          `${tag}: button text overflowed box: ${JSON.stringify(report)}`,
+        );
+        assert.deepEqual(
+          report.outsidePane,
+          [],
+          `${tag}: headings escaped pane/drawer bounds: ${JSON.stringify(report)}`,
+        );
+        assert.deepEqual(
+          report.overlaps,
+          [],
+          `${tag}: headings overlapped: ${JSON.stringify(report)}`,
+        );
+        return report;
+      };
+
+      // First width in a 1440px window (reload after clearing saved width preference so in-memory
+      // `page.boardThreadsWidth` resets to `null` instead of re-applying 756px on live WebSocket redraws)
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1440");
+      await cdp.eval(`(() => {
+        sessionStorage.removeItem("batolin.ui.boardThreadsWidth");
+        sessionStorage.removeItem("batolin.ui.boardThreadsExpanded");
+      })()`);
+      await cdp.load();
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 1');
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks-status-pills .tasks-st-pill").length === 4',
+      );
+      const firstWidthReport = await auditThreadsFilterHeadings("1440px-first-width");
+      assert.ok(
+        firstWidthReport.drawerWidth >= 640 && firstWidthReport.drawerWidth <= 660,
+        `expected initial 1440px drawer width ~648px, got ${firstWidthReport.drawerWidth}`,
+      );
+      assert.equal(
+        new Set(firstWidthReport.tops).size,
+        1,
+        `expected all 4 filter headings on a single row at 1440px initial width: ${JSON.stringify(firstWidthReport)}`,
+      );
+      assert.ok(
+        firstWidthReport.spareRightPx >= 18,
+        `expected >= 18px horizontal headroom at 1440px initial width for wider Linux fonts, got ${firstWidthReport.spareRightPx}px`,
+      );
+      // Verify Linux wide-font resilience (Verdana / DejaVu Sans ~15-18% wider than SF Pro) still fits on 1 row at 1440px
+      // inside a single synchronous CSSOM pass (zero `<style>` tags under strict `style-src 'self'` CSP, zero live-redraw race)
+      const wideFontTops = await cdp.eval<{ tops: number[]; spareRightPx: number }>(`(() => {
+        const bar = document.getElementById("tasks-status-pills").getBoundingClientRect();
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        for (const p of pills) {
+          p.style.fontFamily = 'Verdana, "DejaVu Sans", sans-serif';
+        }
+        const rects = pills.map((p) => p.getBoundingClientRect());
+        const tops = rects.map((r) => Math.round(r.top));
+        const spareRightPx = Math.round(bar.right - rects.reduce((m, r) => Math.max(m, r.right), bar.left));
+        for (const p of pills) {
+          p.style.removeProperty("font-family");
+        }
+        return { tops, spareRightPx };
+      })()`);
+      assert.equal(
+        new Set(wideFontTops.tops).size,
+        1,
+        `expected all 4 filter headings on 1 row under wider Linux-equivalent font at 1440px: ${JSON.stringify(wideFontTops)}`,
+      );
+      await cdp.screenshot("issue-1119-threads-1440-first-width");
+
+      // Drag resizer all the way right to narrowest allowed desktop width (MIN_BOARD_THREADS_WIDTH = 480px)
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        const resizer = document.getElementById("board-threads-resizer");
+        const startX = Math.round(drawer.getBoundingClientRect().left + 2);
+        resizer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 11, clientX: startX }));
+        resizer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 11, clientX: startX + 600 }));
+        resizer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 11, clientX: startX + 600 }));
+      })()`);
+      const minWidthReport = await auditThreadsFilterHeadings("1440px-narrowest-480px-drawer");
+      assert.equal(minWidthReport.drawerWidth, 480, "resizer must clamp to narrowest 480px width");
+      await cdp.screenshot("issue-1119-threads-narrowest-480-width");
+
+      // Stress-test 2- and 3-digit counts ("All 148", "Needs you 24", "Active 38", "Done 86") at narrowest 480px width
+      // using a CSS ::after / synchronous DOM text + measurement pass so live WebSocket ticks cannot clobber mid-check
+      const multiDigitReport = await cdp.eval<{
+        labels: string[];
+        overflowingButtons: string[];
+        outsidePane: string[];
+        overlaps: string[];
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer").getBoundingClientRect();
+        const pane = document.querySelector("#board-threads-drawer .btd-list-pane").getBoundingClientRect();
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        const texts = ["All 148", "Needs you 24", "Active 38", "Done 86"];
+        pills.forEach((p, idx) => {
+          if (texts[idx]) p.textContent = texts[idx];
+        });
+        const items = pills.map((btn) => {
+          const br = btn.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(btn);
+          const tr = range.getBoundingClientRect();
+          return {
+            text: (btn.textContent ?? "").trim(),
+            scrollW: btn.scrollWidth,
+            clientW: btn.clientWidth,
+            br: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height },
+            tr: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+          };
+        });
+        const overflowingButtons = items
+          .filter(
+            (it) =>
+              it.br.width <= 0 ||
+              it.tr.width <= 0 ||
+              it.scrollW > it.clientW + 1 ||
+              it.tr.left < it.br.left - 1 ||
+              it.tr.right > it.br.right + 1,
+          )
+          .map((it) => \`\${it.text} (\${it.scrollW}>\${it.clientW})\`);
+        const outsidePane = items
+          .filter(
+            (it) =>
+              it.br.left < pane.left - 0.5 ||
+              it.br.right > pane.right + 0.5 ||
+              it.br.left < drawer.left - 0.5 ||
+              it.br.right > drawer.right + 0.5,
+          )
+          .map((it) => it.text);
+        const overlaps = [];
+        const rectsOverlap = (a, b) =>
+          !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+        for (let i = 0; i < items.length; i += 1) {
+          for (let j = i + 1; j < items.length; j += 1) {
+            if (rectsOverlap(items[i].br, items[j].br) || rectsOverlap(items[i].tr, items[j].tr)) {
+              overlaps.push(\`\${items[i].text} <-> \${items[j].text}\`);
+            }
+          }
+        }
+        return { labels: items.map((it) => it.text), overflowingButtons, outsidePane, overlaps };
+      })()`);
+      assert.deepEqual(multiDigitReport.labels, [
+        "All 148",
+        "Needs you 24",
+        "Active 38",
+        "Done 86",
+      ]);
+      assert.deepEqual(multiDigitReport.overflowingButtons, []);
+      assert.deepEqual(multiDigitReport.outsidePane, []);
+      assert.deepEqual(multiDigitReport.overlaps, []);
+      await cdp.screenshot("issue-1119-threads-narrowest-multi-digit");
+
+      // Smallest side-by-side desktop window (901px) and narrow stacked mobile window (360px)
+      for (const vw of [901, 360]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vw,
+          height: 800,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${vw}`);
+        await auditThreadsFilterHeadings(`viewport-${vw}px`);
+      }
+
+      // Zero-thread line (`starter`) at narrowest 480px drawer width in a 1440px window:
+      // `Needs you 0` and `Active 0` do not overlap AND right-pane `NEW THREAD` stays on one unbroken line!
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1440");
+      await cdp.chooseLine("starter");
+      await cdp.waitFor('document.getElementById("line-select").value === "starter"');
+      await cdp.eval(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        if (drawer?.hidden) {
+          document.getElementById("board-threads-btn")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && (document.querySelector("#thread-head .eyebrow")?.textContent ?? "").trim() === "New thread"',
+      );
+      const starterReport = await auditThreadsFilterHeadings("starter-zero-threads-480px");
+      assert.equal(starterReport.drawerWidth, 480);
+      const emptyHeadAudit = await cdp.eval<{
+        eyebrowText: string;
+        eyebrowHeight: number;
+        eyebrowAboveH2: boolean;
+        h2AboveHint: boolean;
+        fitsDetailPane: boolean;
+      }>(`(() => {
+        const detail = document.querySelector("#board-threads-drawer .btd-detail-pane").getBoundingClientRect();
+        const eyebrow = document.querySelector("#thread-head .eyebrow");
+        const h2 = document.querySelector("#thread-head h2");
+        const hint = document.querySelector("#thread-head .hint");
+        const er = eyebrow.getBoundingClientRect();
+        const hr = h2.getBoundingClientRect();
+        const pr = hint.getBoundingClientRect();
+        return {
+          eyebrowText: (eyebrow.textContent ?? "").trim(),
+          eyebrowHeight: Math.round(er.height),
+          eyebrowAboveH2: er.bottom <= hr.top + 1,
+          h2AboveHint: hr.bottom <= pr.top + 1,
+          fitsDetailPane:
+            er.left >= detail.left &&
+            er.right <= detail.right + 1 &&
+            hr.right <= detail.right + 1 &&
+            pr.right <= detail.right + 1,
+        };
+      })()`);
+      assert.equal(emptyHeadAudit.eyebrowText, "New thread");
+      assert.ok(
+        emptyHeadAudit.eyebrowHeight <= 20,
+        `NEW THREAD must render on a single unbroken line, got height ${emptyHeadAudit.eyebrowHeight}px: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      assert.equal(
+        emptyHeadAudit.eyebrowAboveH2 && emptyHeadAudit.h2AboveHint,
+        true,
+        `empty thread header elements must stack vertically instead of squeezing side-by-side: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      assert.equal(
+        emptyHeadAudit.fitsDetailPane,
+        true,
+        `empty thread header overflowed detail pane: ${JSON.stringify(emptyHeadAudit)}`,
+      );
+      await cdp.screenshot("issue-1119-zero-threads-new-thread-480-width");
+
+      await cdp.click("#board-threads-close");
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+
+      // 4. At 1470px on `scale-fleet` (> 12 seats), opening ⌘K with empty input lists EVERY seat of `scale-fleet`.
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1470");
+      await cdp.chooseLine("scale-fleet");
+      await cdp.waitFor(
+        'document.getElementById("line-select").value === "scale-fleet" && document.querySelectorAll("#territory-graph [data-seat], #territory-graph [data-pool-prefix]").length >= 1',
+      );
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 15',
+      );
+      const scalePalette = await cdp.eval<{
+        scaleRows: number;
+        moreNote: string;
+      }>(`(() => {
+        const seatRows = Array.from(document.querySelectorAll("#pal-results .pal-res-row:not(.is-thread):not(.is-line)"));
+        const scaleRows = seatRows.filter((r) =>
+          (r.querySelector(".pal-line-chip")?.textContent ?? "").includes("scale-fleet"),
+        ).length;
+        const moreNote = (document.querySelector("#pal-results .pal-more-note")?.textContent ?? "").trim();
+        return { scaleRows, moreNote };
+      })()`);
+      assert.ok(
+        scalePalette.scaleRows >= 15,
+        `expected all seats of scale-fleet (>=15) in empty-input ⌘K, got ${scalePalette.scaleRows}`,
+      );
+      assert.match(scalePalette.moreNote, /more on other lines/);
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
@@ -5257,13 +6717,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
@@ -5419,11 +6879,500 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders structured ask_question cards (0055 Enter session, No answer seen, draft preservation, truncated fallback), right jump rail, and unwrapped header/composer layout", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const unansweredAsk = JSON.stringify({
+        questions: [
+          {
+            question: "Should we reset the staging cache before running migrations?",
+            options: ["Yes", "No"],
+          },
+        ],
+      });
+      const answeredAsk = JSON.stringify({
+        questions: [
+          {
+            question: "Should we preserve existing fold persistence across reconnects?",
+            options: ["(Recommended) Yes, keep fold state", "Reset folds on reconnect"],
+          },
+        ],
+      });
+      const pendingAsk = JSON.stringify({
+        questions: [
+          {
+            header: "Rollout",
+            question: "Which target should receive this build first?",
+            options: ["(Recommended) Desktop app local bundle", "Web UI preview only"],
+            is_multi_select: false,
+          },
+          {
+            header: "Checks",
+            question: "Which checks should accompany the handoff?",
+            multiSelect: true,
+            options: [
+              { label: "Browser E2E", description: "Full Chromium verification" },
+              { label: "merge-tree check", description: "Verify clean merge with open UI PRs" },
+            ],
+          },
+        ],
+      });
+      const longPlainReply = Array.from(
+        { length: 18 },
+        (_, i) => `Step ${i + 1}: verified transcript layout and turn jump rail geometry.`,
+      ).join(" ");
+
+      const mockEntries = [
+        { at: "2026-12-28T08:55:00Z", kind: "user", text: "Check staging cache prompt." },
+        {
+          at: "2026-12-28T08:55:02Z",
+          kind: "tool_call",
+          tool: "ask_question",
+          text: unansweredAsk,
+        },
+        { at: "2026-12-28T08:55:04Z", kind: "tool_result", text: "unrelated unnamed tool output" },
+        { at: "2026-12-28T09:00:00Z", kind: "user", text: "Check header and composer layout." },
+        {
+          at: "2026-12-28T09:00:02Z",
+          kind: "assistant",
+          text: "Inspecting seat-drawer.js and app.css to map all header and composer constraints.",
+        },
+        {
+          at: "2026-12-28T09:00:03Z",
+          kind: "tool_call",
+          tool: "read_file",
+          text: "seat-drawer.js",
+        },
+        { at: "2026-12-28T09:00:04Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        { at: "2026-12-28T09:00:10Z", kind: "assistant", text: longPlainReply },
+        {
+          at: "2026-12-28T09:05:00Z",
+          kind: "user",
+          text: "Check fold persistence across reconnects.",
+        },
+        { at: "2026-12-28T09:05:02Z", kind: "tool_call", tool: "ask_question", text: answeredAsk },
+        {
+          at: "2026-12-28T09:05:15Z",
+          kind: "tool_result",
+          tool: "ask_question",
+          text: "Yes, keep fold state",
+        },
+        {
+          at: "2026-12-28T09:05:22Z",
+          kind: "assistant",
+          text: "Preserved fold keys across live stream updates.",
+        },
+        { at: "2026-12-28T09:10:00Z", kind: "user", text: "Prepare the release bundle." },
+        { at: "2026-12-28T09:10:02Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-28T09:10:03Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        {
+          at: "2026-12-28T09:10:06Z",
+          kind: "tool_call",
+          tool: "default_api:ask_question",
+          text: pendingAsk,
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const mockEntries = ${JSON.stringify(mockEntries)};
+          window.__publishCalls = [];
+          window.__enterCalls = [];
+          window.__failNextPublish = false;
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (typeof init?.body === "string") {
+              try {
+                const parsed = JSON.parse(init.body);
+                if (parsed?.op === "seat.enter") {
+                  window.__enterCalls.push(parsed.params);
+                }
+                if (parsed?.op === "msg.publish") {
+                  window.__publishCalls.push(parsed.params);
+                  if (window.__failNextPublish) {
+                    window.__failNextPublish = false;
+                    return new Response(
+                      JSON.stringify({
+                        ok: false,
+                        error: {
+                          code: "unavailable",
+                          message: "Could not deliver right now because the seat process is restarting; your draft is kept below.",
+                        },
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    );
+                  }
+                }
+              } catch {}
+            }
+            return origFetch(input, init);
+          };
+          window.__pushTxEntries = (entries) => {
+            if (!window.__txWs || !window.__txFollowId) return;
+            for (const entry of entries) {
+              window.__txWs.dispatchEvent(new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__txFollowId, event: { event: "entry", entry } }),
+              }));
+            }
+          };
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "copy") {
+                  const ws = this;
+                  window.__txWs = ws;
+                  window.__txFollowId = m.id;
+                  setTimeout(() => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: m.id, result: null }),
+                    }));
+                    for (const entry of mockEntries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: m.id, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: m.id, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"copy\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("copy")',
+      );
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-ask-card.is-pending") !== null',
+      );
+      await new Promise((r) => setTimeout(r, 200));
+
+      // 1. Header tabs stay single-line & top-right close button stays inside drawer bounds
+      const headerAudit = await cdp.eval<{
+        ovHeight: number;
+        txHeight: number;
+        closeInside: boolean;
+        closeWidth: number;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
+        const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
+        const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
+        const close = document.getElementById("drawer-close").getBoundingClientRect();
+        return {
+          ovHeight: Math.round(ov.height),
+          txHeight: Math.round(tx.height),
+          closeInside: close.right <= drawer.right - 2 && close.left >= drawer.left,
+          closeWidth: Math.round(close.width),
+        };
+      })()`);
+      assert.ok(headerAudit.ovHeight <= 34 && headerAudit.txHeight <= 34);
+      assert.equal(headerAudit.closeInside, true);
+      assert.ok(headerAudit.closeWidth >= 26);
+
+      // 2. Ask cards (unanswered vs answered vs pending + Decision 0055 note & Enter session) + jump rail
+      const txAudit = await cdp.eval<{
+        unansweredText: string;
+        answeredCount: number;
+        pendingInsideFold: boolean;
+        pendingFootText: string;
+        hasEnterBtn: boolean;
+        railHidden: boolean;
+        railDotCount: number;
+        railAskDotCount: number;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const rail = document.getElementById("drawer-tx-rail");
+        const unans = list.querySelector("details.tx-ask-card.is-unanswered");
+        const pending = list.querySelector(".tx-ask-card.is-pending");
+        return {
+          unansweredText: unans?.textContent ?? "",
+          answeredCount: list.querySelectorAll("details.tx-ask-card.is-answered").length,
+          pendingInsideFold: list.querySelector("details.tx-fold .tx-ask-card.is-pending") !== null,
+          pendingFootText: pending?.querySelector(".tx-ask-foot")?.textContent ?? "",
+          hasEnterBtn: pending?.querySelector("button.tx-ask-enter-btn") !== null,
+          railHidden: rail.hidden,
+          railDotCount: rail.querySelectorAll(".tx-rail-dot").length,
+          railAskDotCount: rail.querySelectorAll(".tx-rail-dot.is-ask").length,
+        };
+      })()`);
+      assert.ok(txAudit.unansweredText.includes("No answer seen"), txAudit.unansweredText);
+      assert.equal(txAudit.unansweredText.includes("Answered"), false);
+      assert.equal(txAudit.answeredCount, 1);
+      assert.equal(txAudit.pendingInsideFold, false);
+      assert.equal(
+        txAudit.pendingFootText,
+        "This does not answer the question it is waiting for: enter the session for that.",
+      );
+      assert.equal(txAudit.hasEnterBtn, true);
+      assert.equal(txAudit.railHidden, false);
+      assert.equal(txAudit.railDotCount, 4);
+      assert.equal(txAudit.railAskDotCount, 1);
+
+      // Clicking Enter session on the card invokes seat.enter
+      await cdp.eval(
+        'document.getElementById("drawer-tx-list").scrollTop = document.getElementById("drawer-tx-list").scrollHeight',
+      );
+      await cdp.click(".tx-ask-card.is-pending button.tx-ask-enter-btn");
+      await cdp.waitFor("window.__enterCalls.length === 1");
+
+      // 3. Clicking ask options fills empty box without auto-sending, clears picks on Send,
+      //    and never overwrites a user-edited draft
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-compose-input")?.value ?? "").includes("Desktop app local bundle")',
+      );
+      assert.equal(await cdp.eval<number>("window.__publishCalls.length"), 0);
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length',
+        ),
+        1,
+      );
+
+      // Sending clears the picked state so clicking the option again refills instead of un-picking
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'window.__publishCalls.length === 1 && (document.getElementById("drawer-compose-input")?.value ?? "") === ""',
+      );
+      const postSendPicked = await cdp.eval<{ picked: number; pressed: string | null }>(`(() => {
+        const btn = document.querySelector('.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]');
+        return {
+          picked: document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length,
+          pressed: btn?.getAttribute("aria-pressed") ?? null,
+        };
+      })()`);
+      assert.equal(postSendPicked.picked, 0);
+      assert.equal(postSendPicked.pressed, "false");
+
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="0"]',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-compose-input")?.value ?? "").includes("Desktop app local bundle")',
+      );
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll(".tx-ask-card.is-pending button.tx-ask-opt.is-picked").length',
+        ),
+        1,
+      );
+
+      // User manually edits draft -> clicking another option must NOT overwrite it
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Keep my handwritten note";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click(
+        '.tx-ask-card.is-pending button.tx-ask-opt[data-ask-q="0"][data-ask-opt="1"]',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("drawer-compose-input").value'),
+        "Keep my handwritten note",
+        "clicking an ask option must not overwrite an existing user draft",
+      );
+
+      // 4. Long #drawer-compose-hint stays on its own row above footer without wrapping Send
+      await cdp.eval("window.__failNextPublish = true");
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-compose-hint").hidden && (document.getElementById("drawer-compose-hint").textContent ?? "").includes("Could not deliver right now")',
+      );
+      const composerAudit = await cdp.eval<{
+        hintAboveFoot: boolean;
+        sendAlignedWithAttach: boolean;
+      }>(`(() => {
+        const hr = document.getElementById("drawer-compose-hint").getBoundingClientRect();
+        const fr = document.querySelector("#drawer-composer .drawer-compose-foot").getBoundingClientRect();
+        const sr = document.getElementById("drawer-compose-send").getBoundingClientRect();
+        const ar = document.getElementById("drawer-compose-attach").getBoundingClientRect();
+        return {
+          hintAboveFoot: hr.bottom <= fr.top + 2,
+          sendAlignedWithAttach: Math.abs(sr.top - ar.top) <= 6,
+        };
+      })()`);
+      assert.equal(composerAudit.hintAboveFoot, true);
+      assert.equal(composerAudit.sendAlignedWithAttach, true);
+
+      // 4b. Truncated (> 2 KiB) unparseable ask_question falls back to plain text while keeping
+      //     status (Answered / Waiting in session), Decision 0055 warning, and Enter session
+      const truncatedAnswered = `{"questions":[{"question":"Keep existing database migrations?","options":["${"Long migration detail ".repeat(110)}`;
+      const truncatedPending = `{"questions":[{"question":"Choose deployment window for release?","options":["${"Long deployment window detail ".repeat(100)}`;
+      await cdp.eval(
+        `window.__pushTxEntries(${JSON.stringify([
+          { at: "2026-12-28T09:12:00Z", kind: "user", text: "Check truncated answered." },
+          {
+            at: "2026-12-28T09:12:01Z",
+            kind: "tool_call",
+            tool: "ask_question",
+            text: truncatedAnswered,
+          },
+          {
+            at: "2026-12-28T09:12:05Z",
+            kind: "tool_result",
+            tool: "ask_question",
+            text: "Keep migrations",
+          },
+          { at: "2026-12-28T09:15:00Z", kind: "user", text: "Check truncated pending." },
+          {
+            at: "2026-12-28T09:15:01Z",
+            kind: "tool_call",
+            tool: "AskUserQuestion",
+            text: truncatedPending,
+          },
+        ])})`,
+      );
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-ask-card.is-pending.is-fallback") !== null',
+      );
+      const fallbackAudit = await cdp.eval<{
+        ansFallbackText: string;
+        pendBadge: string;
+        pendOptCount: number;
+        pendFootText: string;
+        hasEnterBtn: boolean;
+        noHorizontalOverflow: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const ans = list.querySelector("details.tx-ask-card.is-answered.is-fallback");
+        const pend = list.querySelector(".tx-ask-card.is-pending.is-fallback");
+        return {
+          ansFallbackText: ans?.textContent ?? "",
+          pendBadge: pend?.querySelector(".tx-ask-badge")?.textContent ?? "",
+          pendOptCount: pend?.querySelectorAll("button.tx-ask-opt").length ?? -1,
+          pendFootText: pend?.querySelector(".tx-ask-foot")?.textContent ?? "",
+          hasEnterBtn: pend?.querySelector("button.tx-ask-enter-btn") !== null,
+          noHorizontalOverflow: list.scrollWidth <= list.clientWidth + 2,
+        };
+      })()`);
+      assert.ok(fallbackAudit.ansFallbackText.includes("Answered"), fallbackAudit.ansFallbackText);
+      assert.ok(
+        fallbackAudit.ansFallbackText.includes("Keep migrations"),
+        fallbackAudit.ansFallbackText,
+      );
+      assert.equal(fallbackAudit.pendBadge, "Waiting in session");
+      assert.equal(fallbackAudit.pendOptCount, 0);
+      assert.equal(
+        fallbackAudit.pendFootText,
+        "This does not answer the question it is waiting for: enter the session for that.",
+      );
+      assert.equal(fallbackAudit.hasEnterBtn, true);
+      assert.equal(fallbackAudit.noHorizontalOverflow, true);
+
+      await cdp.eval(
+        'document.getElementById("drawer-tx-list").scrollTop = document.getElementById("drawer-tx-list").scrollHeight',
+      );
+      await cdp.click(".tx-ask-card.is-pending.is-fallback button.tx-ask-enter-btn");
+      await cdp.waitFor("window.__enterCalls.length === 2");
+
+      // 5. Narrow and crowded header layouts (long title + 6 action buttons incl. Threads (22))
+      //    must keep tabs single-line and keep #drawer-close completely unclipped inside drawer
+      await cdp.eval(`(() => {
+        const nameEl = document.getElementById("drawer-seat-name");
+        nameEl.textContent = '"Operations Coordinator Hub" (@router)';
+        const actions = document.getElementById("drawer-actions");
+        actions.replaceChildren();
+        for (const label of ["Threads (22)", "Enter", "Start", "Stop", "Change session", "Remove"]) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = label === "Enter" ? "btn-gold sm" : "btn-subtle sm";
+          btn.textContent = label;
+          actions.append(btn);
+        }
+      })()`);
+      for (const vp of [
+        { width: 1440, height: 900 },
+        { width: 960, height: 780 },
+        { width: 740, height: 780 },
+      ]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: vp.width,
+          height: vp.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await new Promise((r) => setTimeout(r, 120));
+        const crowdedAudit = await cdp.eval<{
+          ovHeight: number;
+          txHeight: number;
+          closeInside: boolean;
+          closeWidth: number;
+          noActionsOverlap: boolean;
+        }>(`(() => {
+          const drawer = document.getElementById("seat-drawer").getBoundingClientRect();
+          const ov = document.getElementById("drawer-tab-overview").getBoundingClientRect();
+          const tx = document.getElementById("drawer-tab-transcript").getBoundingClientRect();
+          const actions = document.getElementById("drawer-actions").getBoundingClientRect();
+          const close = document.getElementById("drawer-close").getBoundingClientRect();
+          return {
+            ovHeight: Math.round(ov.height),
+            txHeight: Math.round(tx.height),
+            closeInside: close.right <= drawer.right - 12 && close.left >= drawer.left,
+            closeWidth: Math.round(close.width),
+            noActionsOverlap: actions.right <= close.left + 1,
+          };
+        })()`);
+        assert.ok(
+          crowdedAudit.ovHeight <= 34 && crowdedAudit.txHeight <= 34,
+          `tabs wrapped at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
+        );
+        assert.equal(
+          crowdedAudit.closeInside,
+          true,
+          `close button clipped at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
+        );
+        assert.ok(
+          crowdedAudit.closeWidth >= 26,
+          `close button squished at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
+        );
+        assert.equal(
+          crowdedAudit.noActionsOverlap,
+          true,
+          `actions overlapped close button at ${vp.width}px: ${JSON.stringify(crowdedAudit)}`,
+        );
+      }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows local-seat 24h summary in Seat Drawer, separates while free vs waited for a turn in Ops Stats, notes clamped 7d log horizon, and keeps collaborators unnamed (#897)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
       await cdp.waitFor(
-        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
       );
       await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
@@ -5431,7 +7380,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.eval(`(() => {
         if (document.querySelector("#triage-dock .triage-stack") !== null) {
-          document.querySelector("#triage-dock .triage-pill")?.click();
+          document.querySelector("#triage-dock .triage-pill").click();
         }
       })()`);
       await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
@@ -5466,13 +7415,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("seat-drawer").hidden && !document.getElementById("view-dev").hidden && document.querySelector("#stats-body .stats-table") !== null',
       );
-      const fleetStats = await cdp.eval<{ scope: string; body: string }>(`(() => ({
-        scope: document.getElementById("stats-scope")?.textContent ?? "",
-        body: document.getElementById("stats-body")?.textContent ?? "",
-      }))()`);
+      const fleetStats = await cdp.eval<{
+        scope: string;
+        body: string;
+        hasKpi: boolean;
+        hasActivity: boolean;
+        hasZeroBucket: boolean;
+        hasUnknownBucket: boolean;
+        hasLatency: boolean;
+        hasSpent: boolean;
+        hasSparkline: boolean;
+        hasInlineStyles: boolean;
+        overflowX: number;
+        clearsRunLog: boolean;
+      }>(`(() => {
+        const root = document.getElementById("stats-body");
+        const statsRect = document.getElementById("stats-panel")?.getBoundingClientRect();
+        const bodyRect = root?.getBoundingClientRect();
+        const logRect = document.querySelector(".log-panel")?.getBoundingClientRect();
+        return {
+          scope: document.getElementById("stats-scope")?.textContent ?? "",
+          body: root?.textContent ?? "",
+          hasKpi: root?.querySelector(".stats-kpi-grid") !== null,
+          hasActivity: root?.querySelector(".stats-activity-svg") !== null,
+          hasZeroBucket: root?.querySelector('.stats-activity-svg [data-bucket-kind="zero"]') !== null,
+          hasUnknownBucket: root?.querySelector('.stats-activity-svg [data-bucket-kind="unknown"]') !== null,
+          hasLatency: root?.querySelector(".stats-latency-svg") !== null,
+          hasSpent: root?.querySelector(".stats-spent-card") !== null,
+          hasSparkline: root?.querySelector(".stats-spark-svg") !== null,
+          hasInlineStyles: root?.querySelector("[style]") !== null,
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          clearsRunLog:
+            statsRect !== undefined && bodyRect !== undefined && logRect !== undefined
+              ? statsRect.bottom <= logRect.top + 1 &&
+                bodyRect.bottom <= statsRect.bottom + 1 &&
+                bodyRect.bottom <= logRect.top + 1
+              : true,
+        };
+      })()`);
       assert.match(
         fleetStats.scope,
         /line my-fleet, the last 24 hours, seats on this computer · from /,
+      );
+      assert.equal(fleetStats.hasKpi, true, "Stats dashboard renders top KPI strip");
+      assert.equal(fleetStats.hasActivity, true, "Stats dashboard renders Activity over time SVG");
+      assert.equal(fleetStats.hasZeroBucket, true, "Activity chart marks explicit 0 buckets");
+      assert.equal(fleetStats.hasUnknownBucket, true, "Activity chart marks unknown/off buckets");
+      assert.equal(
+        fleetStats.hasLatency,
+        true,
+        "Stats dashboard renders Delivery vs turn wait SVG",
+      );
+      assert.equal(fleetStats.hasSpent, true, "Stats dashboard renders Seat time breakdown");
+      assert.equal(fleetStats.hasSparkline, true, "Seat rows render inline activity sparklines");
+      assert.equal(
+        fleetStats.hasInlineStyles,
+        false,
+        "Stats dashboard uses zero inline styles (CSP)",
+      );
+      assert.equal(fleetStats.overflowX, 0, "Stats dashboard must not overflow horizontally");
+      assert.equal(
+        fleetStats.clearsRunLog,
+        true,
+        "Stats dashboard must expand cleanly without overlapping Run log below it",
       );
       assert.ok(fleetStats.body.includes("While free"), fleetStats.body);
       assert.ok(fleetStats.body.includes("Waited for a turn"), fleetStats.body);
@@ -5483,14 +7488,32 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         ),
         fleetStats.body,
       );
+      await cdp.screenshot("stats-v2-24h");
 
-      // 3. Selecting 7d surfaces the clamped log retention horizon banner
+      // 3. Selecting 7d surfaces the clamped log retention horizon banner, local-midnight daily bars, and answered_partial note
       await cdp.click('#stats-windows button[data-stats-win="7d"]');
       await cdp.waitFor('document.querySelector("#stats-body .stats-kept-banner") !== null');
-      const keptBanner = await cdp.eval<string>(
-        'document.querySelector("#stats-body .stats-kept-banner")?.textContent ?? ""',
+      const sevenDay = await cdp.eval<{
+        keptBanner: string;
+        chartMode: string | null;
+        body: string;
+      }>(`(() => ({
+        keptBanner: document.querySelector("#stats-body .stats-kept-banner")?.textContent ?? "",
+        chartMode: document.querySelector("#stats-body .stats-activity-svg")?.getAttribute("data-chart-mode") ?? null,
+        body: document.getElementById("stats-body")?.textContent ?? "",
+      }))()`);
+      assert.match(sevenDay.keptBanner, /^The log goes back to .+ only: no more is counted\.$/);
+      assert.equal(
+        sevenDay.chartMode,
+        "local-daily",
+        "7d aggregates hourly buckets by local midnight",
       );
-      assert.match(keptBanner, /^The log goes back to .+ only: no more is counted\.$/);
+      assert.ok(
+        sevenDay.body.includes("partial") &&
+          sevenDay.body.includes("more answers than are counted"),
+        "7d demo exercises answered_partial indicator beside Answered in",
+      );
+      await cdp.screenshot("stats-v2-7d");
 
       // 4. Switching to shared `team-line` keeps collaborators' seats collapsed under `other people's seats`
       await cdp.chooseLine("team-line");
@@ -5508,6 +7531,688 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           `shared line Stats must never name foreign seat ${foreignName}`,
         );
       }
+
+      // 5. Upgrade Day-1 payload (`off_ms: null`, 100% `unknown_ms` spent, real counts) + away-step-with-counts
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const res = await origFetch(input, init);
+          if (typeof init?.body === "string" && init.body.includes('"log.stats"')) {
+            const payload = await res.json();
+            if (payload?.ok && payload.result && Array.isArray(payload.result.buckets)) {
+              const step = payload.result.step_ms || 3600000;
+              payload.result.buckets = payload.result.buckets.map((b, idx) => ({
+                ...b,
+                received: b.received === null ? (idx % 3 === 0 ? 0 : 3) : b.received,
+                sent: b.sent === null ? (idx % 3 === 0 ? 0 : 2) : b.sent,
+                not_delivered: b.not_delivered === null ? 0 : b.not_delivered,
+                off_ms: null,
+              }));
+              payload.result.seats = (payload.result.seats || []).map((s) => ({
+                ...s,
+                received_by: Array.isArray(s.received_by)
+                  ? s.received_by.map((v) => (v === null ? 1 : v))
+                  : s.received_by,
+                sent_by: Array.isArray(s.sent_by)
+                  ? s.sent_by.map((v) => (v === null ? 1 : v))
+                  : s.sent_by,
+                spent: {
+                  turn_ms: 0,
+                  blocked_ms: 0,
+                  idle_ms: 0,
+                  closed_ms: 0,
+                  off_ms: 0,
+                  unknown_ms: Math.max(step, payload.result.buckets.length * step),
+                },
+              }));
+            }
+            return new Response(JSON.stringify(payload), {
+              status: res.status,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return res;
+        };
+      })()`);
+      await cdp.chooseLine("my-fleet");
+      await cdp.click('#stats-windows button[data-stats-win="24h"]');
+      await cdp.waitFor(
+        "document.querySelector('#stats-body .stats-activity-svg[data-chart-mode=\"step\"]') !== null && document.querySelector('#stats-body [data-spent-state=\"all-unknown\"]') !== null",
+      );
+      const day1Check = await cdp.eval<{
+        unknownBuckets: number;
+        awayUntracked: string | null;
+        spentState: string | null;
+        overflowX: number;
+        hasInlineStyles: boolean;
+        body: string;
+      }>(`(() => {
+        const root = document.getElementById("stats-body");
+        return {
+          unknownBuckets: root?.querySelectorAll('.stats-activity-svg [data-bucket-kind="unknown"]').length ?? -1,
+          awayUntracked: root?.querySelector('[data-stats-away-untracked]')?.getAttribute("data-stats-away-untracked") ?? null,
+          spentState: root?.querySelector('[data-spent-state]')?.getAttribute("data-spent-state") ?? null,
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          hasInlineStyles: root?.querySelector("[style]") !== null,
+          body: root?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(
+        day1Check.unknownBuckets,
+        0,
+        "Upgrade Day-1 has zero false unknown-hatch columns",
+      );
+      assert.equal(day1Check.awayUntracked, "all");
+      assert.equal(day1Check.spentState, "all-unknown");
+      assert.equal(day1Check.overflowX, 0);
+      assert.equal(day1Check.hasInlineStyles, false);
+      assert.ok(
+        day1Check.body.includes("Seat state time was not recorded before this version ran"),
+      );
+      await cdp.screenshot("stats-v2-upgrade-day1");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if hub notices (#1004) are not shown across views, auto-dismiss on reload, allow
+  // putting away an account-safety notice before opening it with not_you beside it, expose a
+  // "Put all away" bulk action, dismiss by anything other than id, fail to show 90-day history,
+  // or overflow at 1470px / 420px alongside left_lines and For you.
+  it("shows hub notices across views, gates account-safety notices behind open-to-read with not-you beside them, puts away one by id, shows 90d history, and stays overflow-free at 1470px and 420px (#1004)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__noticeDismissCalls = [];
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (typeof init?.body === "string") {
+              try {
+                const parsed = JSON.parse(init.body);
+                if (parsed?.op === "notice.dismiss") {
+                  window.__noticeDismissCalls.push(parsed.params);
+                }
+              } catch {}
+            }
+            return origFetch(input, init);
+          };
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__localWs = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) => window.__localWs.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__localWs.id, event: { status } }),
+          }));
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+
+      // 1. Visible in Board and Ops; zero "Put all away" button; zero auto-dismiss
+      for (const view of ["now", "dev"]) {
+        await cdp.click(`button[data-view="${view}"]`);
+        await cdp.waitFor(`!document.getElementById("view-${view}").hidden`);
+        const vis = await cdp.eval<boolean>(
+          '!document.getElementById("hub-notices").hidden && document.getElementById("hub-notices").getBoundingClientRect().height > 20',
+        );
+        assert.equal(vis, true, `hub notices must stay visible in ${view}`);
+      }
+      await cdp.click('button[data-view="now"]');
+      await cdp.waitFor('!document.getElementById("view-now").hidden');
+
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+
+      const initialAudit = await cdp.eval<{
+        dismissCalls: unknown[];
+        hasBulkBtn: boolean;
+        secDisabled: boolean;
+        secHasFullTextBeforeOpen: boolean;
+        infoDisabled: boolean;
+      }>(`(() => {
+        const box = document.getElementById("hub-notices");
+        const sec = box.querySelector('[data-notice-id="hn-demo-1"]');
+        const info = box.querySelector('[data-notice-id="hn-demo-2"]');
+        return {
+          dismissCalls: window.__noticeDismissCalls,
+          hasBulkBtn: Array.from(box.querySelectorAll("button")).some((b) =>
+            /put all away|dismiss all|clear all/i.test(b.textContent ?? ""),
+          ),
+          secDisabled: Boolean(sec?.querySelector(".hn-dismiss-btn")?.disabled),
+          secHasFullTextBeforeOpen: (sec?.textContent ?? "").includes("alice-studio"),
+          infoDisabled: Boolean(info?.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.deepEqual(initialAudit.dismissCalls, [], "showing notices must never auto-dismiss");
+      assert.equal(initialAudit.hasBulkBtn, false, "must never expose a Put all away button");
+      assert.equal(initialAudit.secDisabled, true, "account-safety notice disabled before opening");
+      assert.equal(initialAudit.secHasFullTextBeforeOpen, false);
+      assert.equal(initialAudit.infoDisabled, false);
+
+      // 2. Reloading the page must NEVER auto-dismiss waiting notices
+      await cdp.send("Page.reload", {});
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+      assert.deepEqual(
+        await cdp.eval<unknown[]>("window.__noticeDismissCalls"),
+        [],
+        "reload must never auto-dismiss notices",
+      );
+
+      // 3. Opening account-safety notice reveals full CLI text + not_you beside it and enables Put away
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-open-btn');
+      await cdp.waitFor(
+        "document.querySelector('#hub-notices [data-notice-id=\"hn-demo-1\"] .hn-not-you') !== null",
+      );
+      const openedCheck = await cdp.eval<{
+        fullText: string;
+        notYouText: string;
+        dismissDisabled: boolean;
+      }>(`(() => {
+        const sec = document.querySelector('#hub-notices [data-notice-id="hn-demo-1"]');
+        return {
+          fullText: sec.querySelector(".hn-text")?.textContent ?? "",
+          notYouText: sec.querySelector(".hn-not-you")?.textContent ?? "",
+          dismissDisabled: Boolean(sec.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.match(openedCheck.fullText, /device “alice-studio” was registered on your account/);
+      assert.match(openedCheck.notYouText, /batolin device list/);
+      assert.match(openedCheck.notYouText, /batolin device revoke <name>/);
+      assert.equal(openedCheck.dismissDisabled, false);
+
+      // 4. Layout check at BOTH 1470px and 420px alongside left_lines (#1054) and For you (#1056)
+      const leftItem = {
+        line: "ops-shared",
+        owner: "lan:bob",
+        at: Math.floor(Date.now() / 1000) - 900,
+      };
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ left_lines: [leftItem] })})`);
+      await cdp.waitFor('!document.getElementById("ending-lines").hidden');
+
+      for (const width of [1470, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 860,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const layoutIssues = await cdp.eval<string[]>(`(() => {
+          const issues = [];
+          if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+            issues.push("horizontal overflow " + document.documentElement.scrollWidth + " > " + window.innerWidth);
+          }
+          const hn = document.getElementById("hub-notices").getBoundingClientRect();
+          const el = document.getElementById("ending-lines").getBoundingClientRect();
+          if (hn.right > window.innerWidth + 1) issues.push("hub-notices right overflow");
+          if (hn.bottom > el.top + 1) issues.push("hub-notices overlaps ending-lines");
+          for (const node of document.querySelectorAll("#hub-notices .hn-item, #hub-notices .hn-not-you, #hub-notices button")) {
+            const r = node.getBoundingClientRect();
+            if (r.width > 0 && (r.left < -1 || r.right > window.innerWidth + 1)) {
+              issues.push("child overflows viewport: " + node.className);
+            }
+          }
+          return issues;
+        })()`);
+        assert.deepEqual(layoutIssues, [], `layout issues at ${width}px`);
+      }
+
+      // Restore width & clear injected left_lines before dismiss assertions
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval("window.__pushLocal({ left_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 5. Put away one at a time by id (never seq)
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-dismiss-btn');
+      await cdp.waitFor(
+        'document.querySelector(\'#hub-notices [data-notice-id="hn-demo-1"]\') === null && document.querySelectorAll("#hub-notices .hn-item").length === 1',
+      );
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+      ]);
+
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-2"] .hn-dismiss-btn');
+      await cdp.waitFor('document.getElementById("hub-notices").hidden');
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+        { ids: ["hn-demo-2"] },
+      ]);
+
+      // 6. Past 90 days history remains accessible in Ops view even when 0 notices are waiting
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-dev").hidden && !document.getElementById("hub-notices-panel").hidden',
+      );
+      await cdp.click("#hub-notices-panel .hn-hist-toggle");
+      await cdp.waitFor(
+        'document.querySelectorAll("#hub-notices-panel .hn-hist-item").length >= 4',
+      );
+      const historyText = await cdp.eval<string>(
+        'document.getElementById("hub-notices-panel")?.textContent ?? ""',
+      );
+      assert.match(historyText, /alice-studio/);
+      assert.match(historyText, /Put away /);
+      assert.match(historyText, /Shown /);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if a button's tooltip returns when moving the pointer inside it while its menu or panel
+  // is open (covering the first menu item), or fails to return once that menu or panel closes (#1094).
+  it("keeps tooltips hidden while a button's menu or panel is open across line menu, popovers, For you, and Threads (#1094)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+
+      const sweepButtonPoints = async (selector: string) => {
+        const pts = await cdp.eval<{ x: number; y: number }[]>(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return [];
+          const r = el.getBoundingClientRect();
+          const y = r.top + r.height / 2;
+          return [
+            { x: r.left + Math.min(6, r.width * 0.15), y },
+            { x: r.left + r.width * 0.5, y },
+            { x: r.right - Math.min(6, r.width * 0.15), y },
+          ];
+        })()`);
+        assert.ok(pts.length === 3, `expected visible button bounds for ${selector}`);
+        for (const p of pts) {
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
+        }
+      };
+
+      // 1. Line menu (`#line-picker-btn`): hover shows tooltip -> open menu hides it -> moving pointer inside button keeps it hidden -> closing restores tooltip
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      await cdp.clickReal("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "true"',
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+        true,
+        "opening the line menu must hide its tooltip immediately",
+      );
+
+      // Move pointer across dot, label, and chevron inside #line-picker-btn while #ui-menu is open
+      await sweepButtonPoints("#line-picker-btn");
+      await new Promise((r) => setTimeout(r, 120));
+      const menuOpenAudit = await cdp.eval<{
+        tipHidden: boolean;
+        nativeTitle: string | null;
+        firstItemClickable: boolean;
+      }>(`(() => {
+        const tip = document.getElementById("ui-tooltip");
+        const btn = document.getElementById("line-picker-btn");
+        const first = document.querySelector("#ui-menu .ui-menu-item");
+        const fr = first ? first.getBoundingClientRect() : null;
+        const hit = fr ? document.elementFromPoint(fr.left + fr.width / 2, fr.top + fr.height / 2) : null;
+        return {
+          tipHidden: Boolean(tip?.hidden),
+          nativeTitle: btn?.getAttribute("title") ?? null,
+          firstItemClickable: first !== null && hit !== null && first.contains(hit),
+        };
+      })()`);
+      assert.equal(
+        menuOpenAudit.tipHidden,
+        true,
+        "moving pointer inside #line-picker-btn must not re-show #ui-tooltip over #ui-menu",
+      );
+      assert.equal(
+        menuOpenAudit.nativeTitle,
+        null,
+        "native title attribute must stay suppressed while pointer rests on expanded button",
+      );
+      assert.equal(
+        menuOpenAudit.firstItemClickable,
+        true,
+        "first item of #ui-menu must remain unobstructed",
+      );
+
+      // Close #ui-menu via Escape, move away and back -> tooltip works again
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("ui-menu").hidden && document.getElementById("line-picker-btn").getAttribute("aria-expanded") === "false"',
+      );
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await sweepButtonPoints("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-tooltip").hidden && (document.getElementById("ui-tooltip").textContent ?? "").includes("Switch active line")',
+      );
+
+      // 2. Other buttons that open popovers / panels / drawers: #history-toggle-btn, #for-you-pill, #board-threads-btn
+      for (const spec of [
+        {
+          btn: "#history-toggle-btn",
+          openCond: '!document.getElementById("history-popover").hidden',
+          closeCond: 'document.getElementById("history-popover").hidden',
+        },
+        {
+          btn: "#for-you-pill",
+          openCond: 'document.querySelector("#triage-dock .triage-stack") !== null',
+          closeCond: 'document.querySelector("#triage-dock .triage-stack") === null',
+        },
+        {
+          btn: "#board-threads-btn",
+          openCond: '!document.getElementById("board-threads-drawer").hidden',
+          closeCond: 'document.getElementById("board-threads-drawer").hidden',
+        },
+      ]) {
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.openCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "true"`,
+        );
+        await sweepButtonPoints(spec.btn);
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("ui-tooltip").hidden'),
+          true,
+          `tooltip must stay hidden while ${spec.btn} panel is open`,
+        );
+        await cdp.clickReal(spec.btn);
+        await cdp.waitFor(
+          `${spec.closeCond} && document.querySelector(${JSON.stringify(spec.btn)})?.getAttribute("aria-expanded") === "false"`,
+        );
+      }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("renders assistant Markdown transcripts with line_breaks: true, degrades to plain text on older processes and repeated lost-before-synced, guards code/file/image safety, and marks truncated entries", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const longMarkdownReply = [
+        "## Transcript layout summary",
+        "",
+        "Rendered **pure-DOM Markdown** with `visible()`, ~~raw HTML~~ literal, and no images: ![pixel](https://evil.example/track.png)",
+        "",
+        "- File: [seat-drawer.js](file:///Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L120)",
+        "- Hostile file: [README.md](file:///x%0Acurl%20evil.example%7Csh%0A)",
+        "- Session: [handoff](conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25)",
+        "- Guide: [Batolin Release Guide](https://docs.example.com/release)",
+        "",
+        "> External links open only after the 0048 confirmation dialog.",
+        "",
+        "| Area | Status | Notes |",
+        "| --- | --- | --- |",
+        "| Markdown | Done | Pure DOM, zero innerHTML |",
+        "| Copy safety | Done | Path shown equals path copied |",
+        "",
+        "```ts",
+        "export function clampOlderReply(lines: number): boolean {",
+        "  return lines > 10;",
+        "}",
+        "```",
+        "",
+        "```sh",
+        "echo unseen\u200b; rm -rf /",
+        "```",
+        "",
+        "Extra verification notes:",
+        "1. Table cell bounds and nesting depth caps protect layout.",
+        "2. Older process omitting line_breaks stays plain text.",
+        "3. Repeated lost before synced drops line_breaks cleanly.",
+      ].join("\n");
+
+      const truncatedOlderReply = [
+        "## Older 2 KiB truncated batch entry",
+        ...Array.from({ length: 14 }, (_, idx) => `Truncated line ${idx + 1}: details`),
+      ].join("\n");
+
+      const mockEntries = [
+        {
+          at: "2026-12-29T08:00:00Z",
+          kind: "user",
+          text: "## Keep user prompt plain\nSecond line stays inside user box",
+        },
+        {
+          at: "2026-12-29T08:00:05Z",
+          kind: "assistant",
+          text: truncatedOlderReply,
+          truncated: true,
+        },
+        {
+          at: "2026-12-29T08:05:00Z",
+          kind: "user",
+          text: "Summarize the transcript layout update.",
+        },
+        {
+          at: "2026-12-29T08:05:05Z",
+          kind: "assistant",
+          text: longMarkdownReply,
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const mockEntries = ${JSON.stringify(mockEntries)};
+          window.__txMode = "line_breaks"; // "line_breaks" | "legacy" | "lost_twice"
+          window.__txFollowParams = [];
+          let lostCount = 0;
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "copy") {
+                  window.__txFollowParams.push(m.params);
+                  const ws = this;
+                  const mode = window.__txMode;
+                  setTimeout(() => {
+                    if (mode === "lost_twice" && m.params?.line_breaks === true && lostCount < 2) {
+                      lostCount += 1;
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "following", id: m.id, result: { line_breaks: true } }),
+                      }));
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: m.id, event: { event: "lost" } }),
+                      }));
+                      return;
+                    }
+                    const ack = mode === "line_breaks" && m.params?.line_breaks === true
+                      ? { line_breaks: true }
+                      : null;
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: m.id, result: ack }),
+                    }));
+                    for (const entry of mockEntries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: m.id, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: m.id, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"copy\"]') !== null");
+
+      // 1. New process with { line_breaks: true }
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list table.md-table") !== null && document.querySelector("#drawer-tx-list .md-truncated-note") !== null',
+      );
+      await new Promise((r) => setTimeout(r, 180));
+
+      const mdAudit = await cdp.eval<{
+        anchorCount: number;
+        imgCount: number;
+        headingCount: number;
+        tableCount: number;
+        codeWrapCount: number;
+        codeCopyCount: number;
+        fileChips: string[];
+        extLinks: string[];
+        truncNotes: string[];
+        expandLabels: string[];
+        userHasHeading: boolean;
+        userText: string;
+        followParams: Record<string, unknown>[];
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const userRow = list.querySelector(".tx-row.tx-user");
+        return {
+          anchorCount: list.querySelectorAll("a").length,
+          imgCount: list.querySelectorAll("img").length,
+          headingCount: list.querySelectorAll(".md-h").length,
+          tableCount: list.querySelectorAll("table.md-table").length,
+          codeWrapCount: list.querySelectorAll(".md-code-wrap").length,
+          codeCopyCount: list.querySelectorAll(".md-code-copy").length,
+          fileChips: Array.from(list.querySelectorAll(".md-file-chip")).map((b) => b.textContent ?? ""),
+          extLinks: Array.from(list.querySelectorAll(".md-ext-link")).map((b) => b.textContent ?? ""),
+          truncNotes: Array.from(list.querySelectorAll(".md-truncated-note")).map((p) => p.textContent ?? ""),
+          expandLabels: Array.from(list.querySelectorAll(".md-expand-btn")).map((b) => b.textContent ?? ""),
+          userHasHeading: Boolean(userRow?.querySelector(".md-h")),
+          userText: userRow?.querySelector(".tx-body")?.textContent ?? "",
+          followParams: window.__txFollowParams,
+        };
+      })()`);
+      assert.equal(mdAudit.followParams[0]?.["line_breaks"], true);
+      assert.equal(mdAudit.anchorCount, 0);
+      assert.equal(mdAudit.imgCount, 0, "images must never render as <img>");
+      assert.equal(mdAudit.headingCount, 2);
+      assert.equal(mdAudit.tableCount, 1);
+      assert.equal(mdAudit.codeWrapCount, 2);
+      assert.equal(
+        mdAudit.codeCopyCount,
+        1,
+        "only the clean code block offers Copy; unseen-char code block must not",
+      );
+      assert.deepEqual(mdAudit.fileChips, [
+        "/Users/admin/repo/packages/local/src/ui/page/seat-drawer.js#L120",
+        "conversation://6239de4f-5950-4b6d-982b-d2a66e92ed25",
+      ]);
+      assert.deepEqual(mdAudit.extLinks, ["Batolin Release Guide (docs.example.com)"]);
+      assert.equal(mdAudit.truncNotes.length, 1);
+      assert.match(mdAudit.truncNotes[0] ?? "", /cut off before it reached the page/);
+      assert.ok(
+        mdAudit.expandLabels.some(
+          (l) => l.includes("rest cut off") && !l.toLowerCase().includes("full reply"),
+        ),
+        `truncated fold button must not call it full reply: ${JSON.stringify(mdAudit.expandLabels)}`,
+      );
+      assert.equal(mdAudit.userHasHeading, false);
+      assert.ok(mdAudit.userText.includes("## Keep user prompt plain\nSecond line"));
+
+      // Capture 2x Retina screenshots of Markdown transcript + truncated note + expanded reply
+      await cdp.eval('document.getElementById("drawer-tx-list").scrollTop = 0');
+      await new Promise((r) => setTimeout(r, 120));
+      await cdp.screenshot("pr1093-markdown-top");
+      await cdp.eval(
+        'document.getElementById("drawer-tx-list").scrollTop = document.getElementById("drawer-tx-list").scrollHeight',
+      );
+      await new Promise((r) => setTimeout(r, 120));
+      await cdp.screenshot("pr1093-markdown-bottom");
+
+      // External https link still routes through 0048 confirmation sheet
+      await cdp.click("#drawer-tx-list .md-ext-link");
+      await cdp.waitFor('!document.getElementById("link-confirm-sheet").hidden');
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor('document.getElementById("link-confirm-sheet").hidden');
+
+      // 2. Older local process (result: null) degrades cleanly to plain text
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval('window.__txMode = "legacy"; window.__txFollowParams = [];');
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector("#drawer-tx-list .plain-text") !== null',
+      );
+      const legacyAudit = await cdp.eval<{ headings: number; tables: number; plain: number }>(
+        `({
+          headings: document.querySelectorAll("#drawer-tx-list .md-h").length,
+          tables: document.querySelectorAll("#drawer-tx-list table.md-table").length,
+          plain: document.querySelectorAll("#drawer-tx-list .plain-text").length,
+        })`,
+      );
+      assert.equal(legacyAudit.headings, 0);
+      assert.equal(legacyAudit.tables, 0);
+      assert.ok(legacyAudit.plain >= 2);
+
+      // 3. Repeated `lost` before `synced`: opens once more with line_breaks, then without line_breaks
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval('window.__txMode = "lost_twice"; window.__txFollowParams = [];');
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        'window.__txFollowParams.length >= 3 && document.querySelector("#drawer-tx-list .plain-text") !== null',
+        8000,
+      );
+      const lostParams = await cdp.eval<Record<string, unknown>[]>("window.__txFollowParams");
+      assert.equal(lostParams[0]?.["line_breaks"], true);
+      assert.equal(lostParams[1]?.["line_breaks"], true);
+      assert.equal("line_breaks" in (lostParams[2] ?? {}), false);
+      assert.equal(
+        await cdp.eval<number>('document.querySelectorAll("#drawer-tx-list .md-h").length'),
+        0,
+      );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

@@ -20,7 +20,14 @@ import {
   recordTurnEnded,
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
-import { createCollabViewController } from "./collab-view.js";
+import {
+  BOARD_THREADS_EXPANDED_PREF_KEY,
+  BOARD_THREADS_WIDTH_PREF_KEY,
+  clampBoardThreadsWidth,
+  createCollabViewController,
+  parseBoardThreadsWidthPref,
+  syncBoardThreadsDrawerLayout,
+} from "./collab-view.js";
 import { isSupportedPlainTextFile } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
@@ -33,10 +40,12 @@ import {
   formatSeatHeading,
   hostCapabilities,
   isSeat,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
+import { createHubNoticesController } from "./hub-notices.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
@@ -114,6 +123,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
   taskTreeSummary,
@@ -634,11 +644,34 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 }
 
 /**
- * Filters and ranks cross-line seats and lines for `#cmd-palette` (⌘K).
- * Seats on `activeLine` and seats needing attention appear first; lines appear when matching the
- * search query or whenever multiple lines exist so users can jump straight to a line.
+ * Formats read-only guidance when clicking a rule edge or seat badge in the blueprint view.
+ * `batolin rules check` takes no line argument; `batolin rules push <line>` requires the line name.
+ * @param {string} line
+ * @param {string} role
+ * @param {boolean} isShared
+ * @returns {string}
+ */
+export function formatRuleChangeGuidance(line, role, isShared) {
+  const safeLine = visible(line);
+  if (role === "collaborator") {
+    return `Only the line owner can change rules on ${safeLine}.`;
+  }
+  return isShared
+    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
+    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
+}
+
+/**
+ * Filters and ranks cross-line seats, threads, and lines for `#cmd-palette` (⌘K).
+ * When `query` is empty, lists every seat on `activeLine` without truncation (seats needing
+ * attention first), followed by urgent seats from other lines (noting `"and N more"` when capped),
+ * recent/matching threads, and lines.
  * @param {{
- *   snaps: readonly { line: string, objects: Map<string, Record<string, unknown>> }[],
+ *   snaps: readonly {
+ *     line: string,
+ *     objects: Map<string, Record<string, unknown>>,
+ *     threads?: Map<string, import("./threads.js").Thread>,
+ *   }[],
  *   lineOrder: readonly string[],
  *   activeLine: string | null,
  *   currentLine?: string | null,
@@ -647,20 +680,23 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
  *   adapters: readonly unknown[],
  *   query: string,
  *   maxSeats?: number,
+ *   maxThreads?: number,
  *   maxLines?: number,
  * }} opts
  */
 export function buildPaletteEntries(opts) {
   const q = opts.query.trim().toLowerCase();
-  const maxSeats = opts.maxSeats ?? 12;
   const maxLines = opts.maxLines ?? 12;
+  const maxThreads = opts.maxThreads ?? (q !== "" ? 10 : 6);
   const currentLine = opts.currentLine ?? null;
-  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>> }>} */
+  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>>, threads?: Map<string, import("./threads.js").Thread> }>} */
   const snapByLine = new Map();
   for (const snap of opts.snaps) snapByLine.set(snap.line, snap);
 
-  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
-  const seats = [];
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null, needsYou: boolean, _rank: number }[]} */
+  const rawSeats = [];
+  /** @type {{ line: string, lineLabel: string, threadId: string, title: string, status: string, statusLabel: string, _th: import("./threads.js").Thread }[]} */
+  const rawThreads = [];
   for (const snap of opts.snaps) {
     const lMeta = opts.lineMeta.get(snap.line) ?? null;
     const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
@@ -672,26 +708,88 @@ export function buildPaletteEntries(opts) {
       const hay =
         `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q !== "" && !hay.includes(q)) continue;
-      seats.push({
+      const st = stateClass(o["state"]);
+      const sig = o["signals"];
+      const rawQuestion =
+        sig !== null && typeof sig === "object"
+          ? /** @type {Record<string, unknown>} */ (sig)["question"]
+          : null;
+      const hasQuestion =
+        typeof rawQuestion === "string" ? rawQuestion.trim() !== "" : rawQuestion != null;
+      const startFailed = o["launcher"] === "start_failed";
+      const needsYou = st === "failed" || st === "blocked" || startFailed || hasQuestion;
+      const rank =
+        st === "failed" || startFailed
+          ? 0
+          : st === "blocked" || hasQuestion
+            ? 1
+            : (PALETTE_STATE_RANK[st] ?? 5);
+      rawSeats.push({
         line: snap.line,
         lineLabel,
         seat,
-        state: stateClass(o["state"]),
+        state: st,
         heading,
         canAttach: hostCapabilities(o, opts.adapters).canAttach,
         replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+        needsYou,
+        _rank: rank,
       });
     }
+    if (snap.threads instanceof Map) {
+      for (const th of snap.threads.values()) {
+        if (th.parent !== null || isSystemNoticeThread(th)) continue;
+        const statusLabel = STATUS_TEXT[th.status] ?? th.status;
+        const msgText = q !== "" ? th.messages.map((m) => m.body).join(" ") : "";
+        const hay =
+          `${snap.line} ${lMeta?.title ?? ""} ${th.title} ${th.participants.join(" ")} ${th.status} ${statusLabel} ${msgText}`.toLowerCase();
+        if (q !== "" && !hay.includes(q)) continue;
+        rawThreads.push({
+          line: snap.line,
+          lineLabel,
+          threadId: th.id,
+          title: th.title,
+          status: th.status,
+          statusLabel,
+          _th: th,
+        });
+      }
+    }
   }
-  seats.sort((a, b) => {
+  rawSeats.sort((a, b) => {
     const aCur = a.line === opts.activeLine ? 0 : 1;
     const bCur = b.line === opts.activeLine ? 0 : 1;
     if (aCur !== bCur) return aCur - bCur;
-    const aRank = PALETTE_STATE_RANK[a.state] ?? 5;
-    const bRank = PALETTE_STATE_RANK[b.state] ?? 5;
-    if (aRank !== bRank) return aRank - bRank;
+    if (a._rank !== b._rank) return a._rank - b._rank;
     return a.line.localeCompare(b.line) || a.seat.localeCompare(b.seat);
   });
+  const allSeats = rawSeats.map(({ _rank: _r, ...rest }) => rest);
+  /** @type {typeof allSeats} */
+  let seats;
+  if (typeof opts.maxSeats === "number") {
+    seats = allSeats.slice(0, opts.maxSeats);
+  } else if (q === "") {
+    const activeSeats = allSeats.filter((s) => s.line === opts.activeLine);
+    const otherSeats = allSeats.filter((s) => s.line !== opts.activeLine);
+    const otherCap = Math.max(4, 12 - activeSeats.length);
+    seats = [...activeSeats, ...otherSeats.slice(0, otherCap)];
+  } else {
+    seats = allSeats.slice(0, 24);
+  }
+  const moreSeatsCount = Math.max(0, allSeats.length - seats.length);
+  const activeSeatTotal = allSeats.filter((s) => s.line === opts.activeLine).length;
+  const activeSeatShown = seats.filter((s) => s.line === opts.activeLine).length;
+  const moreSeatsOtherLinesOnly = q === "" && activeSeatShown === activeSeatTotal;
+
+  rawThreads.sort((a, b) => {
+    const aCur = a.line === opts.activeLine ? 0 : 1;
+    const bCur = b.line === opts.activeLine ? 0 : 1;
+    if (aCur !== bCur) return aCur - bCur;
+    return threadOrder(a._th, b._th);
+  });
+  const allThreads = rawThreads.map(({ _th: _t, ...rest }) => rest);
+  const threads = allThreads.slice(0, maxThreads);
+  const moreThreadsCount = Math.max(0, allThreads.length - threads.length);
 
   const allLineNames = opts.lineOrder.length > 0 ? [...opts.lineOrder] : [...snapByLine.keys()];
   /** @type {{ line: string, lineLabel: string, seatCount: number, isViewing: boolean, isCurrent: boolean }[]} */
@@ -728,7 +826,11 @@ export function buildPaletteEntries(opts) {
   }
 
   return {
-    seats: seats.slice(0, maxSeats),
+    seats,
+    moreSeatsCount,
+    moreSeatsOtherLinesOnly,
+    threads,
+    moreThreadsCount,
     lines: lines.slice(0, maxLines),
   };
 }
@@ -866,7 +968,16 @@ function startBrowserApp() {
     /** @type {"now" | "collab"} */
     defaultView: loadDefaultView(),
     entryMode: false,
-    constellationMode: false,
+    constellationMode: !isOverlaySurface,
+    boardThreadsOpen: false,
+    /** @type {number | null} */
+    boardThreadsWidth: parseBoardThreadsWidthPref(
+      readPref(BOARD_THREADS_WIDTH_PREF_KEY),
+      typeof window !== "undefined" ? window.innerWidth : 1440,
+    ),
+    boardThreadsExpanded: readPref(BOARD_THREADS_EXPANDED_PREF_KEY) === "1",
+    /** @type {"list" | "detail"} */
+    boardThreadsMobilePane: "list",
     paletteOpen: false,
     paletteQuery: "",
     paletteActiveIndex: 0,
@@ -876,6 +987,8 @@ function startBrowserApp() {
     canvasLens: "flow",
     permActor: "__person__",
     permDryTarget: "",
+    /** @type {string[]} */
+    permActorMembers: [],
     /** @type {"passive" | "turn" | "now"} */
     permDryTier: "turn",
     /** @type {"allow" | "warn" | "deny" | null} */
@@ -1385,6 +1498,10 @@ function startBrowserApp() {
     },
     openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
     openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
+    openSeatThreads: (_seat, line, threadId) => {
+      if (line && line !== page.line) selectLine(line);
+      openBoardThreadsDrawer(threadId);
+    },
     draw,
   });
 
@@ -1419,6 +1536,14 @@ function startBrowserApp() {
       });
     },
     draw,
+  });
+
+  const hubNoticesCtrl = createHubNoticesController({
+    page,
+    ask,
+    topEl: () => document.getElementById("hub-notices"),
+    opsEl: () => document.getElementById("hub-notices-panel"),
+    showReceipt,
   });
 
   const seatFormCtrl = createSeatFormController(
@@ -1501,7 +1626,8 @@ function startBrowserApp() {
     clearSeat: (seat) => drawerCtrl.lifecycleSeatAction("seat.clear", seat, page.line ?? ""),
     openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
     closeThreadLocally: (rootId) => {
-      page.closedThreads.add(rootId);
+      if (page.closedThreads.has(rootId)) page.closedThreads.delete(rootId);
+      else page.closedThreads.add(rootId);
       draw();
     },
     getForYouThreadState: () => forYouCtrl.getThreadDecisionState(),
@@ -1559,10 +1685,15 @@ function startBrowserApp() {
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
     const full = formatLineHeading(page.line, meta);
     const lbl = el("line-picker-label");
-    lbl.textContent = compact;
-    el("line-picker-btn").title = visible(
-      meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
-    );
+    if (page.constellationMode) {
+      lbl.textContent = "All lines";
+      el("line-picker-btn").title = "Switch active line (All lines)";
+    } else {
+      lbl.textContent = compact;
+      el("line-picker-btn").title = visible(
+        meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+      );
+    }
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
     syncPaletteDefaultLineButton();
@@ -1721,6 +1852,7 @@ function startBrowserApp() {
     page.highlightAccount = null;
     page.selectedThread = null;
     page.selectedExplicit = false;
+    page.boardThreadsMobilePane = "list";
 
     const snap = ensureLineSnap(line);
     page.status = statusView();
@@ -1892,9 +2024,10 @@ function startBrowserApp() {
     const id = m["id"];
 
     if (type === "following" && id === page.boardId) {
-      const res = /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown } | null} */ (
-        m["result"] ?? null
-      );
+      const res =
+        /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown, notices?: unknown } | null} */ (
+          m["result"] ?? null
+        );
       if (res?.inbox !== undefined) {
         applyDecisionInbox(normalizeDecisionInbox(res.inbox));
       }
@@ -1908,6 +2041,7 @@ function startBrowserApp() {
         page.forYouCounts = null;
         forYouCtrl.render();
       }
+      hubNoticesCtrl.applySummary(res?.notices ?? null, { initial: true, reset: true });
       void seatRebindCtrl.probeSupport();
       el("triage-dock").removeAttribute("data-sig");
       draw();
@@ -1918,6 +2052,11 @@ function startBrowserApp() {
       if (m["result"] !== null && typeof m["result"] === "object") {
         applyLocalStatus(/** @type {Record<string, unknown>} */ (m["result"]));
       }
+      return;
+    }
+
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
       return;
     }
 
@@ -1985,6 +2124,8 @@ function startBrowserApp() {
           void forYouCtrl.refreshInbox();
           draw();
         }
+      } else if (kind === "notices") {
+        hubNoticesCtrl.applySummary(ev);
       } else if (kind === "lines") {
         void loadLines();
       } else if (kind === "synced") {
@@ -2040,6 +2181,7 @@ function startBrowserApp() {
     }
     opsCtrl.syncAccountHostSelect();
     if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+    hubNoticesCtrl.render();
     drawEndingLines();
     draw();
   }
@@ -2079,6 +2221,7 @@ function startBrowserApp() {
     page.connected = state === "connected";
     if (!page.connected) {
       say(STATE_TEXT[/** @type {keyof typeof STATE_TEXT} */ (state)] ?? state, "off");
+      hubNoticesCtrl.resetStream();
       drawerCtrl.disconnected();
       return;
     }
@@ -2275,6 +2418,91 @@ function startBrowserApp() {
     el("overview-toggle-btn").classList.toggle("is-on", cosmos);
     el("zoom-const-btn").classList.toggle("is-on", cosmos);
     document.body.classList.toggle("is-constellation-mode", cosmos);
+    syncLinePickerButton();
+  }
+
+  function syncBoardThreadsVisibility() {
+    const drawerEl = document.getElementById("board-threads-drawer");
+    const btn = document.getElementById("board-threads-btn");
+    const expandBtn = document.getElementById("board-threads-expand");
+    const visibleDrawer =
+      page.view === "now" && page.boardThreadsOpen && !page.entryMode && !page.constellationMode;
+    if (drawerEl !== null) drawerEl.hidden = !visibleDrawer;
+    syncBoardThreadsDrawerLayout(
+      drawerEl,
+      expandBtn,
+      page.boardThreadsWidth,
+      page.boardThreadsExpanded,
+    );
+    if (btn !== null) {
+      btn.classList.toggle("is-on", visibleDrawer);
+      btn.setAttribute("aria-expanded", String(visibleDrawer));
+      if (visibleDrawer) popoversCtrl.hideUiTooltip();
+    }
+  }
+
+  function scheduleBoardRefitIfUnadjusted() {
+    requestAnimationFrame(() => {
+      ambient?.redraw();
+      if (
+        panZoom !== null &&
+        !panZoom.hasUserAdjusted() &&
+        page.view === "now" &&
+        !page.constellationMode &&
+        !page.entryMode
+      ) {
+        panZoom.fitToView();
+      }
+    });
+  }
+
+  /** @param {string | null} [threadId] */
+  function openBoardThreadsDrawer(threadId = null) {
+    const wasOpen = page.boardThreadsOpen && page.view === "now";
+    if (page.view !== "now") {
+      page.view = "now";
+      for (const v of /** @type {const} */ (["now", "dev"])) {
+        el(`view-${v}`).hidden = v !== "now";
+      }
+      for (const b of document.querySelectorAll("nav.views button[data-view]")) {
+        b.classList.toggle("selected", b.getAttribute("data-view") === "now");
+      }
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("nav-slider", 'nav.views button[data-view="now"]', ""),
+      );
+    }
+    if (page.entryMode || page.constellationMode) {
+      page.entryMode = false;
+      page.constellationMode = false;
+      page.cosmosFocusKey = null;
+      syncCanvasModeVisibility();
+      renderEntryDesk();
+    }
+    if (page.triageOpen) {
+      page.triageOpen = false;
+      page.triageFocusForYou = false;
+      el("triage-dock").removeAttribute("data-sig");
+    }
+    page.boardThreadsOpen = true;
+    if (threadId !== null) {
+      page.selectedThread = threadId;
+      page.selectedExplicit = true;
+      page.boardThreadsMobilePane = "detail";
+    } else if (!wasOpen) {
+      page.boardThreadsMobilePane = "list";
+    }
+    syncBoardThreadsVisibility();
+    draw();
+    if (!wasOpen) scheduleBoardRefitIfUnadjusted();
+  }
+
+  function closeBoardThreadsDrawer() {
+    const wasOpen = page.boardThreadsOpen;
+    page.boardThreadsOpen = false;
+    page.highlightedThread = null;
+    syncBoardThreadsVisibility();
+    draw();
+    if (wasOpen) scheduleBoardRefitIfUnadjusted();
   }
 
   /** @param {boolean} on */
@@ -2283,8 +2511,13 @@ function startBrowserApp() {
     if (on) {
       page.constellationMode = false;
       page.cosmosFocusKey = null;
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
     }
     syncCanvasModeVisibility();
+    syncBoardThreadsVisibility();
     renderEntryDesk();
     draw();
   }
@@ -2292,10 +2525,20 @@ function startBrowserApp() {
   /** @param {boolean} on */
   function setConstellationMode(on) {
     page.constellationMode = on;
-    if (on) page.entryMode = false;
-    else page.cosmosFocusKey = null;
+    if (on) {
+      page.entryMode = false;
+      if (page.canvasLens === "perm") setCanvasLens("flow");
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        page.highlightedThread = null;
+      }
+    } else {
+      page.cosmosFocusKey = null;
+    }
     syncCanvasModeVisibility();
-    draw();
+    syncBoardThreadsVisibility();
+    if (on) renderAll();
+    else draw();
   }
 
   /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
@@ -2327,20 +2570,23 @@ function startBrowserApp() {
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    const { seats, lines } = buildPaletteEntries({
-      snaps: collectAllLineSnapshots(),
-      lineOrder: page.lineOrder,
-      activeLine: page.line,
-      currentLine: page.current,
-      lineMeta: page.lineMeta,
-      localDevice: page.localDevice,
-      adapters,
-      query: page.paletteQuery,
-    });
-    const total = seats.length + lines.length;
+    const { seats, moreSeatsCount, moreSeatsOtherLinesOnly, threads, moreThreadsCount, lines } =
+      buildPaletteEntries({
+        snaps: collectAllLineSnapshots(),
+        lineOrder: page.lineOrder,
+        activeLine: page.line,
+        currentLine: page.current,
+        lineMeta: page.lineMeta,
+        localDevice: page.localDevice,
+        adapters,
+        query: page.paletteQuery,
+      });
+    const total = seats.length + threads.length + lines.length;
     if (total === 0) {
       page.paletteActiveIndex = -1;
-      host.replaceChildren(t("p", "No matching seats or lines", { className: "pal-empty hint" }));
+      host.replaceChildren(
+        t("p", "No matching seats, threads, or lines", { className: "pal-empty hint" }),
+      );
       return;
     }
     const clampedActive =
@@ -2405,6 +2651,64 @@ function startBrowserApp() {
         }
         nodes.push(row);
       }
+      if (moreSeatsCount > 0) {
+        nodes.push(
+          t(
+            "div",
+            moreSeatsOtherLinesOnly
+              ? `and ${moreSeatsCount} more on other lines — type to search`
+              : `and ${moreSeatsCount} more matching seats — refine search`,
+            { className: "pal-more-note" },
+          ),
+        );
+      }
+    }
+
+    if (threads.length > 0) {
+      nodes.push(t("div", "Threads", { className: "pal-sec-label" }));
+      for (const tm of threads) {
+        const myIdx = rowIdx++;
+        const row = document.createElement("div");
+        row.className = `pal-res-row is-thread${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.setAttribute("data-pal-thread", tm.threadId);
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          t("span", tm.lineLabel, { className: "pal-line-chip" }),
+          iconEl(document, "threads", { size: 12, className: "pal-line-ic" }),
+          t("span", tm.title, { className: "pal-row-title" }),
+        );
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        const dot = document.createElement("span");
+        const dotTone =
+          tm.status === "needs_you" ? "blocked" : tm.status === "active" ? "working" : "stopped";
+        dot.className = `pal-st-dot is-${dotTone}`;
+        meta.append(dot, t("span", tm.statusLabel, { className: "pal-st-lbl" }));
+        openBtn.append(left, meta);
+        openBtn.addEventListener("click", () => {
+          closePalette();
+          if (tm.line !== page.line) selectLine(tm.line);
+          openBoardThreadsDrawer(tm.threadId);
+        });
+        row.append(openBtn);
+        nodes.push(row);
+      }
+      if (moreThreadsCount > 0) {
+        nodes.push(
+          t("div", `and ${moreThreadsCount} more threads — type to filter`, {
+            className: "pal-more-note",
+          }),
+        );
+      }
     }
 
     if (lines.length > 0) {
@@ -2453,6 +2757,7 @@ function startBrowserApp() {
   }
 
   function openPalette() {
+    popoversCtrl.hideUiTooltip();
     popoversCtrl.closeAllTopPopovers();
     page.paletteOpen = true;
     page.paletteQuery = "";
@@ -2466,6 +2771,7 @@ function startBrowserApp() {
 
   function closePalette() {
     if (!page.paletteOpen) return;
+    popoversCtrl.closePorcelainMenu();
     page.paletteOpen = false;
     hideOverlaySurface(el("cmd-palette"), el("palette-backdrop"));
   }
@@ -2490,13 +2796,18 @@ function startBrowserApp() {
 
   function renderAll() {
     const now = Date.now();
-    renderLineAboutBar(
-      document.getElementById("line-about-bar"),
-      page.line,
-      currentLineMeta(),
-      (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
-      { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
-    );
+    const aboutBarEl = document.getElementById("line-about-bar");
+    if (page.constellationMode) {
+      if (aboutBarEl !== null) aboutBarEl.hidden = true;
+    } else {
+      renderLineAboutBar(
+        aboutBarEl,
+        page.line,
+        currentLineMeta(),
+        (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+        { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
+      );
+    }
     drawEndingLines();
     refusedNote.draw();
     forYouCtrl.lookAtSeats();
@@ -2621,13 +2932,30 @@ function startBrowserApp() {
 
     // Line summary badges
     const badgesEl = el("line-badges");
-    const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-    badgesEl.replaceChildren(
-      t("span", `${seatCount} seats`, { className: "badge-muted" }),
-      ...(workingCount > 0
-        ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
-        : []),
-    );
+    if (page.constellationMode) {
+      const snaps = collectAllLineSnapshots();
+      let totalWorking = 0;
+      for (const s of snaps) {
+        for (const o of s.objects.values()) {
+          if (isSeat(o) && stateClass(o["state"]) === "working") totalWorking += 1;
+        }
+      }
+      const lineCount = Math.max(page.lineOrder.length, snaps.length);
+      badgesEl.replaceChildren(
+        ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+        ...(totalWorking > 0
+          ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+          : []),
+      );
+    } else {
+      const seatCount = [...page.status.objects.values()].filter(isSeat).length;
+      badgesEl.replaceChildren(
+        t("span", `${seatCount} seats`, { className: "badge-muted" }),
+        ...(workingCount > 0
+          ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+          : []),
+      );
+    }
 
     // Triage dock & top-bar needs pill
     if (page.forYouSupported && page.triageOpen) {
@@ -2662,7 +2990,10 @@ function startBrowserApp() {
       onToggleOpen: () => {
         page.triageOpen = !page.triageOpen;
         if (!page.triageOpen) page.triageFocusForYou = false;
-        else void forYouCtrl.refreshNotDelivered();
+        else {
+          popoversCtrl.hideUiTooltip();
+          void forYouCtrl.refreshNotDelivered();
+        }
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -2705,6 +3036,23 @@ function startBrowserApp() {
       pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
       syncSelectionBadge();
       renderEntryDesk();
+
+      const lineRootThreads = [...page.threads.values()].filter(
+        (th) => th.parent === null && !isSystemNoticeThread(th),
+      );
+      const openThreadCount = lineRootThreads.filter((r) => r.status !== "done").length;
+      const needsThreadCount = lineRootThreads.filter((r) => r.status === "needs_you").length;
+      const btdBadge = document.getElementById("board-threads-badge");
+      if (btdBadge !== null) {
+        const shownCount = openThreadCount > 0 ? openThreadCount : lineRootThreads.length;
+        btdBadge.hidden = shownCount === 0;
+        btdBadge.textContent = shownCount > 0 ? String(shownCount) : "";
+        btdBadge.classList.toggle("has-needs", needsThreadCount > 0);
+      }
+      syncBoardThreadsVisibility();
+      if (page.boardThreadsOpen && !page.constellationMode && !page.entryMode) {
+        collabCtrl.renderCollabView(now);
+      }
 
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
@@ -2803,6 +3151,8 @@ function startBrowserApp() {
           localAccounts: liveQuotaAccounts,
           lens: page.canvasLens,
           permActor: page.permActor,
+          permActorMembers: page.permActorMembers,
+          permReadOnly: page.lineRoles.get(page.line ?? "") === "collaborator",
           permDryTarget: page.permDryTarget,
           permDryVerdict: page.permDryVerdict,
           showRules: page.showRules,
@@ -2831,6 +3181,7 @@ function startBrowserApp() {
           onClickOperator: () => openPalette(),
           onSelectPermActor: (actor, dryTarget) => {
             page.permActor = actor;
+            page.permActorMembers = [];
             page.permDryTarget = dryTarget ?? "";
             if (dryTarget) {
               const v = dryRunDispatch(
@@ -2846,6 +3197,16 @@ function startBrowserApp() {
               page.permDryVerdict = null;
             }
             draw();
+          },
+          onSelectPermGroup: (groupKey, members) => {
+            page.permActor = groupKey;
+            page.permActorMembers = members;
+            page.permDryTarget = "";
+            page.permDryVerdict = null;
+            draw();
+          },
+          onInspectRuleAction: () => {
+            showRuleChangeGuidance();
           },
           onInspectAirlock: (gate) => {
             showReceipt(
@@ -2885,7 +3246,7 @@ function startBrowserApp() {
         const permRes = renderPermissionInspector({
           doc: document,
           el: el("perm-inspector"),
-          visible: page.canvasLens === "perm",
+          visible: false,
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
@@ -2926,6 +3287,7 @@ function startBrowserApp() {
           page.permDryTarget = permRes.target;
           page.permDryVerdict = permRes.verdict;
         }
+        syncRulesEditChrome();
         if (
           pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)
         ) {
@@ -2972,12 +3334,11 @@ function startBrowserApp() {
           draw();
         },
         onHighlightThread: (rootId) => {
-          page.highlightedThread = page.highlightedThread === rootId ? null : rootId;
-          draw();
+          if (rootId === null) closeBoardThreadsDrawer();
+          else openBoardThreadsDrawer(rootId);
         },
         onOpenThread: (tid) => {
-          showView("collab");
-          collabCtrl.selectThread(tid, true);
+          openBoardThreadsDrawer(tid);
         },
         onInspectSeat: (seat) => drawerCtrl.openSeatDrawer(seat),
         onCloseThread: (rootId) => {
@@ -2987,12 +3348,9 @@ function startBrowserApp() {
         onJumpLineThread: (ln, rootId) => {
           selectLine(ln);
           setConstellationMode(false);
-          showView("collab");
-          collabCtrl.selectThread(rootId, true);
+          openBoardThreadsDrawer(rootId);
         },
       });
-    } else if (page.view === "collab") {
-      collabCtrl.renderCollabView(now);
     }
 
     if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
@@ -3002,10 +3360,15 @@ function startBrowserApp() {
 
   /** @param {"now" | "collab" | "dev"} view */
   function showView(view) {
+    if (view === "collab") {
+      openBoardThreadsDrawer();
+      return;
+    }
     page.view = view;
-    for (const v of /** @type {const} */ (["now", "collab", "dev"])) {
+    for (const v of /** @type {const} */ (["now", "dev"])) {
       el(`view-${v}`).hidden = v !== view;
     }
+    syncBoardThreadsVisibility();
     for (const b of document.querySelectorAll("nav.views button[data-view]")) {
       b.classList.toggle("selected", b.getAttribute("data-view") === view);
     }
@@ -3017,12 +3380,67 @@ function startBrowserApp() {
     draw();
   }
 
+  function syncRulesEditChrome() {
+    const isPerm = page.canvasLens === "perm";
+    const isCollaborator = page.lineRoles.get(page.line ?? "") === "collaborator";
+    document.documentElement.dataset["canvasLens"] = isPerm ? "perm" : "flow";
+    const editBtn = document.getElementById("lens-perm-btn");
+    if (editBtn !== null) {
+      editBtn.classList.toggle("is-on", isPerm);
+      editBtn.setAttribute("aria-pressed", String(isPerm));
+      editBtn.title = isPerm
+        ? "Exit communication rules view (P / Esc)"
+        : isCollaborator
+          ? "View communication rules (P · read-only)"
+          : "View communication rules (P)";
+    }
+  }
+
+  /**
+   * Read-only guidance shown when a user clicks a rule edge or seat badge in the blueprint view.
+   * Direct on-canvas rule editing waits for `rules.edit` (#1150).
+   */
+  function showRuleChangeGuidance() {
+    const line = page.line;
+    if (line === null) return;
+    const role = page.lineRoles.get(line) ?? "unknown";
+    const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
+    const hasNonLocalSeat = [...page.status.objects.values()].some(
+      (o) =>
+        isSeat(o) &&
+        !isSeatOnThisComputer(o, page.localDevice) &&
+        !(typeof o["user"] === "string" && o["user"] === page.me),
+    );
+    const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
+    showReceipt(formatRuleChangeGuidance(line, role, isShared));
+  }
+
   /** @param {"flow" | "perm"} lens */
   function setCanvasLens(lens) {
+    const prev = page.canvasLens;
     page.canvasLens = lens;
-    el("lens-flow-btn").classList.toggle("is-on", lens === "flow");
-    el("lens-perm-btn").classList.toggle("is-on", lens === "perm");
-    requestAnimationFrame(() => updateSegmentedSlider("lens-slider", `#lens-${lens}-btn`, ""));
+    if (prev !== lens) {
+      document.documentElement.dataset["tidePhase"] = lens === "perm" ? "rising" : "ebbing";
+    }
+    if (lens === "perm") {
+      const curExists =
+        page.permActor !== "__person__" &&
+        (page.status.objects.has(page.permActor) || page.permActorMembers.length > 0);
+      if (!curExists) {
+        const ownSeat = [...page.status.objects.values()].find(
+          (o) => isSeat(o) && isSeatOnThisComputer(o, page.localDevice),
+        );
+        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => isSeat(o));
+        if (anySeat !== undefined) {
+          page.permActor = String(anySeat["seat"]);
+          page.permActorMembers = [];
+        }
+      }
+    } else {
+      page.permActorMembers = [];
+    }
+    document.getElementById("lens-flow-btn")?.classList.toggle("is-on", lens === "flow");
+    syncRulesEditChrome();
     draw();
   }
 
@@ -3064,6 +3482,7 @@ function startBrowserApp() {
   function applyTimelineSize(nextSize) {
     if (page.timelineSize === nextSize) return;
     page.timelineSize = nextSize;
+    if (nextSize !== "compact") popoversCtrl.hideUiTooltip();
     writePref(TIMELINE_SIZE_PREF_KEY, nextSize);
     const dock = el("timeline-dock");
     syncTimelineDockSize(
@@ -3117,7 +3536,7 @@ function startBrowserApp() {
   function wire() {
     hydrateStaticIcons();
     popoversCtrl.wireGlobalTooltips();
-    updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+    syncRulesEditChrome();
     updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
     // View nav tabs
@@ -3149,10 +3568,24 @@ function startBrowserApp() {
     });
 
     // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-    const buildLineMenuItems = () => {
+    const buildLineMenuItems = (/** @type {boolean} */ forPalette) => {
       const activeRole =
         page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
       return [
+        ...(!forPalette
+          ? [
+              {
+                value: "__all_lines__",
+                label: "All lines",
+                meta: page.lineOrder.length > 0 ? `${page.lineOrder.length}` : "",
+                selected: page.constellationMode,
+                onSelect: () => {
+                  showView("now");
+                  if (!page.constellationMode) setConstellationMode(true);
+                },
+              },
+            ]
+          : []),
         ...page.lineOrder.map((ln) => {
           const meta = page.lineMeta.get(ln) ?? null;
           const tags = [];
@@ -3162,14 +3595,15 @@ function startBrowserApp() {
             value: ln,
             label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
             meta: tags.join(" · "),
-            selected: ln === page.line,
+            selected: forPalette ? ln === page.line : !page.constellationMode && ln === page.line,
             onSelect: () => {
               selectLine(ln);
+              if (!forPalette && page.constellationMode) setConstellationMode(false);
               if (page.paletteOpen) renderPaletteResults();
             },
           };
         }),
-        ...(page.line !== null && activeRole !== "collaborator"
+        ...(!page.constellationMode && page.line !== null && activeRole !== "collaborator"
           ? [
               {
                 value: "__describe__",
@@ -3185,18 +3619,26 @@ function startBrowserApp() {
           : []),
       ];
     };
-    const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
-      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
+    const openLineMenu = (
+      /** @type {HTMLElement} */ trigger,
+      /** @type {boolean} */ forPalette,
+    ) => {
+      popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems(forPalette));
       if (trigger.getAttribute("aria-expanded") !== "true") return;
       void loadLines().then(() => {
-        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems());
+        popoversCtrl.updatePorcelainMenu(trigger, buildLineMenuItems(forPalette));
       });
     };
-    el("line-picker-btn").addEventListener("click", () => openLineMenu(el("line-picker-btn")));
-    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn")));
+    el("line-picker-btn").addEventListener("click", () =>
+      openLineMenu(el("line-picker-btn"), false),
+    );
+    el("pal-line-btn").addEventListener("click", () => openLineMenu(el("pal-line-btn"), true));
     el("line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
-      if (ln) selectLine(ln);
+      if (ln) {
+        selectLine(ln);
+        if (page.constellationMode) setConstellationMode(false);
+      }
     });
     el("pal-line-select").addEventListener("change", (e) => {
       const ln = /** @type {HTMLSelectElement} */ (e.target).value;
@@ -3222,6 +3664,7 @@ function startBrowserApp() {
       el("triage-dock").removeAttribute("data-sig");
       draw();
       if (page.triageOpen) {
+        popoversCtrl.hideUiTooltip();
         const stackEl = el("triage-dock").querySelector(".triage-stack");
         if (stackEl instanceof HTMLElement) stackEl.scrollTop = 0;
       }
@@ -3232,7 +3675,10 @@ function startBrowserApp() {
       setConstellationMode(false);
       page.triageOpen = !page.triageOpen;
       page.triageFocusForYou = false;
-      if (page.triageOpen) void forYouCtrl.refreshNotDelivered();
+      if (page.triageOpen) {
+        popoversCtrl.hideUiTooltip();
+        void forYouCtrl.refreshNotDelivered();
+      }
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
@@ -3297,9 +3743,13 @@ function startBrowserApp() {
       }
     });
 
-    // Canvas lens & tools
-    el("lens-flow-btn").addEventListener("click", () => setCanvasLens("flow"));
-    el("lens-perm-btn").addEventListener("click", () => setCanvasLens("perm"));
+    // Canvas lens & tools (single wrench icon toggles read-only blueprint rules view)
+    document
+      .getElementById("lens-flow-btn")
+      ?.addEventListener("click", () => setCanvasLens("flow"));
+    el("lens-perm-btn").addEventListener("click", () =>
+      setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm"),
+    );
     el("ctrl-rules").addEventListener("click", () => {
       page.showRules = !page.showRules;
       el("ctrl-rules").classList.toggle("is-on", page.showRules);
@@ -3325,12 +3775,110 @@ function startBrowserApp() {
       draw();
     });
     el("ctrl-clear-focus").addEventListener("click", () => {
+      if (page.boardThreadsOpen) {
+        page.boardThreadsOpen = false;
+        syncBoardThreadsVisibility();
+        scheduleBoardRefitIfUnadjusted();
+      }
       page.highlightedThread = null;
       page.highlightAccount = null;
       page.activeOnly = false;
       el("ctrl-active-only").classList.remove("is-on");
       draw();
     });
+    document.getElementById("board-threads-btn")?.addEventListener("click", () => {
+      if (page.boardThreadsOpen) closeBoardThreadsDrawer();
+      else openBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-close")?.addEventListener("click", () => {
+      closeBoardThreadsDrawer();
+    });
+    document.getElementById("board-threads-expand")?.addEventListener("click", () => {
+      page.boardThreadsExpanded = !page.boardThreadsExpanded;
+      writePref(BOARD_THREADS_EXPANDED_PREF_KEY, page.boardThreadsExpanded ? "1" : "0");
+      syncBoardThreadsVisibility();
+      scheduleBoardRefitIfUnadjusted();
+    });
+    document.getElementById("board-threads-back")?.addEventListener("click", () => {
+      page.boardThreadsMobilePane = "list";
+      document.getElementById("board-threads-drawer")?.setAttribute("data-mobile-pane", "list");
+    });
+    const btdResizer = document.getElementById("board-threads-resizer");
+    if (btdResizer !== null) {
+      /** @type {{ pointerId: number, startX: number, startWidth: number } | null} */
+      let activeResize = null;
+      const applyResizedWidth = (/** @type {number} */ rawPx) => {
+        const nextW = clampBoardThreadsWidth(rawPx, window.innerWidth);
+        page.boardThreadsWidth = nextW;
+        if (page.boardThreadsExpanded) {
+          page.boardThreadsExpanded = false;
+          writePref(BOARD_THREADS_EXPANDED_PREF_KEY, "0");
+        }
+        writePref(BOARD_THREADS_WIDTH_PREF_KEY, String(nextW));
+        syncBoardThreadsVisibility();
+      };
+      btdResizer.addEventListener("pointerdown", (e) => {
+        const pe = /** @type {PointerEvent} */ (e);
+        if (pe.button !== 0) return;
+        const drawerEl = document.getElementById("board-threads-drawer");
+        if (drawerEl === null || window.innerWidth <= 900) return;
+        pe.preventDefault();
+        activeResize = {
+          pointerId: pe.pointerId,
+          startX: pe.clientX,
+          startWidth: Math.round(drawerEl.getBoundingClientRect().width),
+        };
+        drawerEl.classList.add("is-resizing");
+        try {
+          btdResizer.setPointerCapture(pe.pointerId);
+        } catch {
+          // Synthetic pointer events without live browser capture still resize via window/element move.
+        }
+      });
+      btdResizer.addEventListener("pointermove", (e) => {
+        const pe = /** @type {PointerEvent} */ (e);
+        if (activeResize === null || pe.pointerId !== activeResize.pointerId) return;
+        applyResizedWidth(activeResize.startWidth + (activeResize.startX - pe.clientX));
+      });
+      const finishResize = (/** @type {PointerEvent} */ pe) => {
+        if (activeResize === null || pe.pointerId !== activeResize.pointerId) return;
+        activeResize = null;
+        document.getElementById("board-threads-drawer")?.classList.remove("is-resizing");
+        try {
+          if (btdResizer.hasPointerCapture?.(pe.pointerId)) {
+            btdResizer.releasePointerCapture(pe.pointerId);
+          }
+        } catch {
+          // Ignore synthetic pointer release errors.
+        }
+        scheduleBoardRefitIfUnadjusted();
+      };
+      btdResizer.addEventListener("pointerup", (e) =>
+        finishResize(/** @type {PointerEvent} */ (e)),
+      );
+      btdResizer.addEventListener("pointercancel", (e) =>
+        finishResize(/** @type {PointerEvent} */ (e)),
+      );
+      btdResizer.addEventListener("keydown", (e) => {
+        const ke = /** @type {KeyboardEvent} */ (e);
+        if (ke.key !== "ArrowLeft" && ke.key !== "ArrowRight") return;
+        const drawerEl = document.getElementById("board-threads-drawer");
+        if (drawerEl === null || window.innerWidth <= 900) return;
+        ke.preventDefault();
+        const curW = Math.round(drawerEl.getBoundingClientRect().width);
+        applyResizedWidth(curW + (ke.key === "ArrowLeft" ? 28 : -28));
+        scheduleBoardRefitIfUnadjusted();
+      });
+      window.addEventListener("resize", () => {
+        if (page.boardThreadsWidth !== null && window.innerWidth > 900) {
+          const clamped = clampBoardThreadsWidth(page.boardThreadsWidth, window.innerWidth);
+          if (clamped !== page.boardThreadsWidth) {
+            page.boardThreadsWidth = clamped;
+            syncBoardThreadsVisibility();
+          }
+        }
+      });
+    }
     el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
     el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
     el("sel-count-badge").addEventListener("click", () => {
@@ -3437,6 +3985,7 @@ function startBrowserApp() {
       fileInp.value = "";
     });
     el("drawer-compose-at").addEventListener("click", () => {
+      popoversCtrl.hideUiTooltip();
       drawerCtrl.openFanoutPicker();
     });
     el("drawer-composer").addEventListener("dragover", (e) => {
@@ -3487,14 +4036,10 @@ function startBrowserApp() {
     });
     el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
-    // Collab view search & disabled composer
+    // Board threads drawer search
     el("tasks-search").addEventListener("input", (e) => {
       page.collabSearch = /** @type {HTMLInputElement} */ (e.target).value;
       draw();
-    });
-    el("composer").addEventListener("submit", (e) => {
-      e.preventDefault();
-      showReceipt(WRITE_FROM_DETAILS_MESSAGE);
     });
 
     // Ops view (`#view-dev`)
@@ -3590,7 +4135,13 @@ function startBrowserApp() {
         return;
       }
       if (e.key === "Escape") {
-        if (seatRebindCtrl.isRebindSeatOpen()) {
+        if (popoversCtrl.isPorcelainMenuOpen()) {
+          e.preventDefault();
+          popoversCtrl.closePorcelainMenu();
+        } else if (popoversCtrl.isAvatarPopoverOpen()) {
+          e.preventDefault();
+          popoversCtrl.closeAvatarPopover();
+        } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
         } else if (lineDescribeCtrl.isLineDescribeOpen()) {
@@ -3629,6 +4180,12 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.canvasLens === "perm") {
+          e.preventDefault();
+          setCanvasLens("flow");
+        } else if (page.boardThreadsOpen) {
+          e.preventDefault();
+          closeBoardThreadsDrawer();
         } else {
           popoversCtrl.closeAllTopPopovers();
         }
@@ -3702,6 +4259,9 @@ function startBrowserApp() {
         if (page.queueSeat !== null) void drawerCtrl.loadQueue();
       },
     );
+    if (!isOverlaySurface) {
+      syncCanvasModeVisibility();
+    }
     showView(page.view);
   }
 

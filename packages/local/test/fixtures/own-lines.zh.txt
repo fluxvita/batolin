@@ -1,0 +1,13 @@
+# device join, both having a line work
+中枢上有一条给这台电脑的 line work，而这台电脑上已经有一条自己的 line work，上面有席位 dev、qa。
+要让你自己的这条，带着上面的东西一起参加吗？
+# answered no, or Enter alone
+它照旧，只在这台电脑上。以后要参加：batolin device lines add work
+# answered yes
+这台电脑参加了 work。
+# device lines add, the confirm key gone
+这台电脑的确认密钥不见了，没法核对是不是你本人，什么都没有变。要一把新的：请中枢的管理员执行 batolin hub user reset <your account>，再在这里执行 batolin device confirm-key reset --code -。你就是管理员的：在中枢那台电脑上用 --local
+# device lines add work other, work on the hub's list already
+中枢已经给这台电脑列了 work，还没有列 other：分两次执行，先 batolin device lines add work，再 batolin device lines add other
+# status, once: a new name
+中枢 https://192.0.2.7:7443 让这台电脑参加了 line work。不要的话：batolin device lines remove work

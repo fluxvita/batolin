@@ -11,8 +11,7 @@ export const en = {
     "this device has not joined a LAN hub: proposals are confirmed with a confirm key on a LAN hub only (on a public deployment, on its web page)",
   no_key:
     "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
-  handover_here:
-    "a hand-over of the hub to this device is confirmed by taking it over: {command} (nothing signed)",
+  handover_here: "The hub is to move to this computer. Run here: {command}",
   no_content: "the hub's proposal has no content",
   other_content: "the hub gave another proposal's content than {id}'s: nothing sent",
   bad_listed: "the hub listed a proposal id that is not one",
@@ -22,7 +21,7 @@ export const en = {
   decided_approve: "proposal {id} is {state}: nothing to approve",
 
   to_confirm: "To confirm: {summary}",
-  to_reject: "To reject: {summary}",
+  to_reject: "To drop: {summary}",
   ask_confirm: "Your batolin passphrase on this computer, to confirm it",
   ask_reject: "Your batolin passphrase on this computer, to reject it",
   ask_confirm_or_not:
@@ -32,16 +31,17 @@ export const en = {
   not_sent: "{why}: nothing sent",
   cannot_sign: "cannot sign: {why} (cloud.json's network_id, or the hub's nonce): nothing sent",
 
-  which_confirm: "Which proposal do you want to confirm?",
-  which_reject: "Which proposal do you want to reject?",
-  a_proposal: "A proposal is a change to the network, asked for and not made yet.",
+  which_confirm: "{n} things wait for you to confirm. Which one do you want to see?",
+  which_reject: "{n} things are not confirmed yet. Which one do you want to drop?",
+  a_proposal: "Nothing changes until you do.",
   not_terminal:
     "not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n{list}",
   listed: "{id}  {kind}  expires {time}",
   none_confirm: "nothing to confirm",
   none_reject: "nothing to reject",
 
-  nothing_sent: "nothing sent",
+  not_confirmed: "Not confirmed: nothing has changed. To confirm it, by {time}: batolin confirm",
+  not_dropped: "Left as it is: it still waits for you to confirm it (open until {time})",
   confirmed: "proposal {id}: confirmed",
   rejected: "proposal {id}: rejected",
   failed: "proposal {id}: failed ({reason}); nothing was changed",
@@ -119,7 +119,7 @@ export const zh: Chinese<typeof en> = {
     "这台电脑没有加入局域网中枢。只有局域网中枢上的改动在终端里确认；公网的在它的网页上确认",
   ],
   no_key: ["af15c88f", "这台电脑没有确认密钥。加入局域网中枢时会生成：batolin device join --lan"],
-  handover_here: ["9ed8ef88", "中枢移交给这台电脑，要用接手来确认：{command}。这次什么都没有签"],
+  handover_here: ["7f9ea5d5", "中枢移交到这台电脑，要在这里执行：{command}"],
   no_content: ["957d36f7", "中枢给的提案没有内容"],
   other_content: ["84cf786f", "中枢给的不是提案 {id} 的内容。什么都没有发出去"],
   bad_listed: ["a251d594", "中枢列出的一个提案编号不合格"],
@@ -129,7 +129,7 @@ export const zh: Chinese<typeof en> = {
   decided_approve: ["9abc8077", "提案 {id} 是 {state}，不能再批准"],
 
   to_confirm: ["7bec26f7", "要确认的是：{summary}"],
-  to_reject: ["5e47f895", "要拒绝的是：{summary}"],
+  to_reject: ["b1b4733c", "要去掉的是：{summary}"],
   ask_confirm: ["290de9ee", "输入这台电脑的 batolin 口令来确认"],
   ask_reject: ["fbfc171e", "输入这台电脑的 batolin 口令来拒绝"],
   ask_confirm_or_not: ["a87318fa", "输入这台电脑的 batolin 口令来确认（直接回车：先不确认）"],
@@ -140,9 +140,9 @@ export const zh: Chinese<typeof en> = {
     "没法签名：{why}（cloud.json 里的 network_id，或中枢给的 nonce）。什么都没有发出去",
   ],
 
-  which_confirm: ["9ffbd596", "要确认哪一份？"],
-  which_reject: ["bc899cfd", "要拒绝哪一份？"],
-  a_proposal: ["d06af59f", "提案是有人提出、还没有生效的改动。"],
+  which_confirm: ["47a22d21", "有 {n} 件事等你确认，要看哪一件？"],
+  which_reject: ["335604d1", "有 {n} 件事还没有确认，要去掉哪一件？"],
+  a_proposal: ["32afd38b", "确认之前什么都不会变。"],
   not_terminal: [
     "9576dc8e",
     "不在终端里：写明提案编号（batolin confirm -- <proposal_id>）。在等的有：\n{list}",
@@ -151,7 +151,11 @@ export const zh: Chinese<typeof en> = {
   none_confirm: ["c27b51ae", "没有要确认的"],
   none_reject: ["67a0004c", "没有要拒绝的"],
 
-  nothing_sent: ["32ea96a6", "什么都没有发出去"],
+  not_confirmed: [
+    "c7ac3394",
+    "还没有确认，什么都没有变。要接着确认，{time} 之前执行：batolin confirm",
+  ],
+  not_dropped: ["8122d150", "没有动，它还在等你确认（{time} 前有效）"],
   confirmed: ["04ebca1f", "提案 {id}：confirmed（已确认）"],
   rejected: ["6b8b579d", "提案 {id}：rejected（已拒绝）"],
   failed: ["0f8fa8a3", "提案 {id}：failed（没有做成：{reason}）。什么都没有变"],

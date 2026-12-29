@@ -1,85 +1,113 @@
+<p align="center">
+  <img src="docs/assets/readme-hero.webp" alt="batolin — Separate chambers. One line runs through. Held through every pause. Released at the rim. Still while work runs. One ripple for you." width="100%">
+</p>
+
 # batolin
 
-English · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md)
 
-**Your agent sessions hand work to each other by name, and tell you when they need you.** No copying text between windows, no checking who is done.
+[![npm](https://img.shields.io/npm/v/@fluxvita/batolin)](https://www.npmjs.com/package/@fluxvita/batolin)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![node](https://img.shields.io/node/v/@fluxvita/batolin)](https://www.npmjs.com/package/@fluxvita/batolin)
+
+**Your agent sessions hand work to each other by name, and come to you only when needed.**
+
+No copying prompts between terminals, no checking who is done. Your sessions keep running in Claude Code, dsh, Antigravity, Codex, or OpenCode; batolin routes messages by name, queues turns while a seat is busy, wakes seats on demand, and gathers everything waiting for you on one page.
 
 > **Are you an agent**, asked to install batolin? Follow [docs/install-for-agents.md](docs/install-for-agents.md), as plain text: <https://raw.githubusercontent.com/fluxvita/batolin/main/docs/install-for-agents.md>
 
-![batolin's page: the seats of a line, what each is doing, and the messages between them](docs/assets/board.png)
+![batolin's page: the seats of a line, what each is doing, and the messages between them](docs/assets/board.webp)
 
-## What people use it for
+*A line (`web-app`) spanning two computers on one LAN: `lead` coordinates seats across `alice-laptop` and `alice-desktop`, while `review` surfaces its question in **For you** without hunting through terminal windows.*
 
-**Hand work over, and be told when it is done.** Tell one session "ask review to look at this change, and go on when it has answered". It sends the message, does something else or ends its turn, and is woken by the answer. A seat can also be started only when a message comes for it.
+## Why batolin
 
-**A session comes to you.** It needs a decision, or the work is finished: it writes to you, and you answer on one page for all of them, without looking for the window. You can write to any of your seats there too, quote a message, and attach a text file.
+batolin is not an orchestration framework and does not replace your agent CLI: it connects the sessions you already run.
 
-**Several computers.** Sessions on your laptop and on the machine under your desk are on one line, over your local network. What was sent while one was asleep arrives when it is back, within 14 days by default.
+- **No model inside batolin.** Routing, rule checks, per-seat queues, wake limits, and delivery receipts are deterministic. Your sessions—or you—decide what to do next.
+- **Native sessions, not a wrapper.** Every participating session is a named **seat** on a **line** (usually one per project) that keeps running inside its own program with its own UI, login, and sandbox—on one computer, across your own computers, or with invited collaborators on one local network (messages wait up to 14 days while a machine sleeps).
+- **Quiet while work runs; one page when you are needed.** While a seat is busy, messages wait for its turn to end, for two minutes at most by default; then they go in between two steps. `on_message` seats start only when work arrives. When a session needs a decision or finishes, it writes to **For you**—reply in place, quote a message (`#`), attach plain-text files, or write to up to five of your own seats at once.
 
-A session that takes part is a **seat**, with a name. A group of seats is a **line**, one per project for example. batolin calls no model and does not decide who does what: your sessions do, or you do. They go on running in their own programs, as before.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-compare-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-compare-light.svg">
+  <img alt="Manual copy-paste across terminals versus batolin named handoffs: dev sends to review by name, the queue waits for turn end (up to two minutes by default) or wakes on_message, review replies to dev, and only one quiet ripple appears in For you when needed" src="docs/assets/readme-compare-light.svg" width="100%">
+</picture>
+
+*Instead of acting as the human clipboard between terminal windows, you stay out of the loop until a seat actually writes to **For you**.*
 
 ## Try it
 
-You need macOS, Node.js 24 or later, and Claude Code, opened and logged in once.
+> **Requirements:** macOS, Node.js 24 or later, and Claude Code (opened and logged in once).
 
 ```sh
 npm install --global @fluxvita/batolin
 btl start          # asks which accounts to connect; btl is short for batolin
-btl ui             # the page
+btl ui             # opens the local web board
 ```
 
-Open two sessions. Tell the first "Join batolin's line default as dev", the second the same as `review`. Then, in `dev`:
+Open two Claude Code sessions. Tell the first `"Join batolin's line default as dev"`, and the second the same as `review`. Then, in `dev`:
 
 > Ask review to look at my last change, wait for the answer, and tell me what it said.
 
-Or have it installed for you: tell a Claude Code session "install https://github.com/fluxvita/batolin". It asks you what it needs to know.
+Or have an agent install it for you: tell a Claude Code session `"install https://github.com/fluxvita/batolin"`. It asks you what it needs to know.
 
-More, with a second account, seats that start by themselves and several computers: [Getting started](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/getting-started.md).
+Terminal output supports English and Chinese (`btl language zh`, `en`, or `system`).
+
+More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs, and inviting another person onto your LAN hub: [Getting started](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md).
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-architecture-light.svg">
+  <img alt="batolin architecture overview: native sessions in Claude Code, dsh, Antigravity, Codex, OpenCode, and other LAN machines connect to the deterministic batolin kernel (named routing and rules, per-seat queue and turn-boundary delivery, wake manager and 14-day LAN relay), surfacing in For you, Board and read-only transcript, and Ops guardrails" src="docs/assets/readme-architecture-light.svg" width="100%">
+</picture>
+
+- **Named routing with explicit rules.** Each line defines which seats may write to which, with per-sender rate limits. Changing the rules of a line shared through a hub takes its owner's passphrase; the page shows what a change widens before it is saved.
+- **Turn-boundary delivery and `--notify`.** By default a message waits up to two minutes for a busy seat's turn to end before going in between two steps; a sender can finish its turn with `--notify` and be woken when the reply arrives. Inspect or remove waiting messages with `btl queue` and `btl queue drop`.
+- **On-demand seats and LAN hub.** Declare seats with `on_message` so they use zero idle resources until addressed. Over a local network, a LAN hub keeps messages for sleeping machines (14 days by default), supports encrypted `btl hub backup` / `restore`, and lets you invite collaborators onto selected lines—nothing passes between you until you open a seat to them.
+- **Inspectable without breaking flow.** Open any seat in `btl ui` for its live read-only transcript, delivery queue (including dropping waiting messages), and `Change session` recovery; open message threads beside the board, and check message counts and latency in `Ops` or `btl stats`.
+
+![batolin's All lines overview: active lines in the center, shared devices on the left, and shared account quotas on the right](docs/assets/overview.webp)
+
+*The **All lines** overview in `btl ui`: jump across projects (`⌘K`) while seeing shared devices on the left and account usage on the right.*
 
 ## Which programs it works with
 
 | | Sessions you open yourself | Seats batolin starts | How far it was tried |
 |---|---|---|---|
 | **Claude Code** | yes | yes | used every day |
-| **dsh** 0.3 | yes, with batolin's plugin | yes | used on a real dsh |
-| **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again. The desktop app: a message waits until you next write there | yes, by `agy` | used on a real Antigravity |
+| **dsh** 0.3 | yes, with batolin's plugin (Standard mode) | yes | used on a real dsh |
+| **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again (or run `batolin listen`). The desktop app: a message waits until you next write there | yes, by `agy` | used on a real Antigravity |
 | **Codex** | no | for trying out | on a real Codex, with a stand-in for the model: messages, answers, and going on after a restart, by a seat without a sandbox. Whether a seat in its sandbox can answer is not verified |
-| **OpenCode** 2.6 | no | for trying out | the same on a real OpenCode, with a stand-in for the model. With a real model once, by a seat that only reads |
+| **OpenCode** 2.6 | no | for trying out | the same on a real OpenCode, with a stand-in for the model. With a real model once, by a seat that only reads. No live transcript view on the page |
 
-`btl guide --host <name>` says for each what it may do, what it costs and what does not work.
+`btl guide --host <name>` says for each what it may do, what it costs, and what does not work.
 
 ## What it does not do yet
 
-- **macOS only, so far.** Linux should work by design; nobody has tried it from end to end.
-- **One local network.** Computers on different networks, and colleagues on your line, are not ready.
-- Between programs of the same user on one computer, batolin's limits are guardrails against a session that goes wrong. They are no security boundary: see [SECURITY.md](SECURITY.md).
-- A session decides for itself when to write to you, and does not always get it right.
+- **macOS only, so far.** Linux should work by design; nobody has tried it from end to end. Windows is not supported.
+- **One local network so far.** Computers across different networks (public cloud) are not ready yet. A computer joins one LAN hub at a time, and collaborator invitations and check codes are handled in the CLI rather than on the page.
+- **Guardrails vs. security boundaries.** Between programs of the same user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [SECURITY.md](SECURITY.md). On a LAN hub run by someone else, join only hubs run by people you trust: whoever runs a hub can read the messages on its lines and, if they mean to, send some into the sessions there—see the [guide](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md#9-another-person-on-your-lan-hub).
+- **Sessions decide when to write to you**, and do not always get it right. Read/answered state in **For you** is stored per computer, not synced across devices.
+- **No external webhook/connector ingest yet.**
 
-## Install
+## Install, upgrade, uninstall
 
 ```sh
-npm install --global @fluxvita/batolin
+npm install --global @fluxvita/batolin     # latest release; @next for prerelease
+btl start                                  # run again after upgrades or adding accounts
 ```
 
-This installs the latest release; `@fluxvita/batolin@next` installs the latest prerelease. Requires Node.js 24 or later.
+Requires Node.js 24 or later. The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
 
-The package also installs `btl`, a short name for `batolin`: `btl status` is `batolin status`. What batolin writes for you and for sessions (the guide, hints, the hooks it installs) always says `batolin`.
+Add or remove accounts later: `btl account add <config directory>`, `btl account rm <config directory>`, `btl account ls`.
 
-Then run `btl start`: it is all getting started takes, and running it again comes to the same. Run it again after an upgrade (it replaces a local process of the old version) and after adding a Claude account. To add or remove an account later on its own: `btl account add <config directory>`, `btl account rm <config directory>`, `btl account ls`.
-
-Under a Node.js version manager (fnm, nvm), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `btl start`. The hooks need no reinstalling: they run the data directory's own entry (`~/.batolin/bin/batolin`), which the local process points at the batolin running it.
-
-**Upgrade:**
+Under a Node.js version manager (`fnm`, `nvm`), a global npm install belongs to the Node.js version it was installed with. After changing Node.js versions, install batolin again and run `btl start`. The hooks need no reinstalling: they run `~/.batolin/bin/batolin`, which the local process points at the running batolin.
 
 ```sh
-npm install --global @fluxvita/batolin
-btl start
-```
-
-**Uninstall:**
-
-```sh
-btl uninstall             # takes the hooks out and stops batolin, asking first
+btl uninstall                              # removes hooks and stops batolin, asking first
 npm uninstall --global @fluxvita/batolin
 ```
 
@@ -91,9 +119,10 @@ The steps are on a page of their own: [docs/install-for-agents.md](docs/install-
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
+- UI demo without daemon or accounts: [`packages/local/demo/README.md`](packages/local/demo/README.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
 
 ## Contributing
@@ -102,34 +131,18 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md). Questions and discussion: [issues](htt
 
 ### From a checkout
 
-To work on batolin itself, install the command from a checkout instead of npm (uninstall the npm one first, so that only one `batolin` is on your `PATH`).
-
-Requires Node.js 24 or later and pnpm (the version is pinned in `package.json`).
+To work on batolin itself, install the command from a checkout instead of npm (uninstall the npm one first, so that only one `batolin` is on your `PATH`). Requires Node.js 24 or later and pnpm (pinned in `package.json`).
 
 ```sh
 pnpm install
-pnpm cli:install          # writes ~/.local/bin/batolin and btl; --bin-dir <directory> to put them elsewhere
+pnpm cli:install          # writes ~/.local/bin/batolin and btl; --bin-dir <directory> to override
 ```
 
-The `batolin` it writes is a small script that runs this checkout's command line with the Node.js you installed it with. It works the same from a terminal and from a Claude Code session. If the directory is not on your `PATH`, the install says which line to add to your shell's configuration; it does not change that configuration itself.
+**Upgrade:** `git pull && pnpm install && pnpm cli:install && batolin start` (rerun `pnpm cli:install` after changing Node.js versions).
 
-**Upgrade:**
+**Uninstall:** `batolin uninstall && pnpm cli:uninstall` (`~/.batolin` is left as it is).
 
-```sh
-git pull
-pnpm install
-pnpm cli:install          # again; required after changing Node.js versions
-batolin start             # replaces the local process running the old code
-```
-
-**Uninstall:**
-
-```sh
-batolin uninstall         # takes the hooks out and stops batolin, asking first
-pnpm cli:uninstall        # removes only the batolin and btl that cli:install wrote; --bin-dir as above
-```
-
-Your data directory (`~/.batolin`) is left as it is. Why it is done this way: [`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md).
+Rationale: [`docs/zh-CN/process/decisions/0015-install-from-checkout.md`](docs/zh-CN/process/decisions/0015-install-from-checkout.md).
 
 ## License
 

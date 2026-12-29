@@ -997,6 +997,17 @@ test("transcript.open follows the held conversation's record; transcript.close s
     appendFileSync(path, stepLine("three"));
     await new Promise((res) => setTimeout(res, 40));
     assert.equal(ops().length, 3, "nothing after the close");
+    // Line breaks for a stream that asks (#1096).
+    appendFileSync(path, stepLine("# four\n\n- a"));
+    const again = { event: "transcript.open", instance: "1.1", session_id: C1, tail: 1 } as const;
+    await r.adapter.onEvent({ ...again, tid: "t2", line_breaks: true });
+    await r.adapter.onEvent({ ...again, tid: "t3" });
+    assert.deepEqual(
+      ops()
+        .slice(3)
+        .map((s) => (s["entries"] as { text: string }[])[0]?.text),
+      ["# four\n\n- a", "# four  - a"],
+    );
   } finally {
     await r.done();
   }

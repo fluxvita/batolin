@@ -1,5 +1,94 @@
 # @fluxvita/batolin
 
+## 0.6.1
+
+### Patch Changes
+
+- cfbfa56: `batolin device approve` says what an approved computer may do, and asks whose it is: "The same, and it is mine", "It is somebody else's", or neither, which Enter alone takes. Only the first approves it; for somebody else's it says how to let them in with an account of their own. To say no, no passphrase is needed: Enter alone leaves the request, which ends by itself. A computer that joins again is still asked about with yes or no.
+- af2103d: `batolin hub user add <name> --line <line>` gives you, beside the pairing code, a text to send to your colleague for their agent: it installs batolin, waits until they have joined and takes a seat, and leaves them one command to run. That command ends with their computer's check code and whom to read it to.
+- be0ec30: `batolin confirm` says what each thing that waits for you does and on which computer it was asked for, in place of its id and kind; with only one waiting, it is shown at once. The same words are the first line of the page to confirm, stand before the passphrase, and are in the list of `batolin ui`. After Enter alone at the passphrase, it says that nothing has changed, and how to go on. A new computer is no longer approved there without comparing its check code, as in `batolin device approve`: only in a terminal, so a script with `--passphrase-file` that did this is refused (it can still reject one).
+- ec6994f: A message that may wake a seat wakes an idle Claude Code session of any version. On versions batolin had not measured, messages between two people waited until somebody wrote in that session. And what waited for a usage limit goes by itself once that frees up.
+- 222ccc6: A message to be delivered as `turn` that waited for a closed Claude Code session is no longer pushed the moment the session is opened again, where it could be lost: it goes in with the first thing written there. A session that comes back to its seat is told how many messages may not have reached it, and how to read them (#1154).
+- c6e7ca6: Once somebody has accepted your invitation, both sides are told what is left: `batolin status <line>` names whoever takes part with no seat yet, and `batolin invite open` and `batolin invite accept` say what to tell which session. `batolin join` typed in a terminal says that too.
+- 12b3594: A seat whose session joined without its host adapter tracking it (such as an ordinary-titled conversation in Antigravity's app) now says calmly in `batolin ui` and `batolin seat show --follow --transcript` that its conversation cannot be read there, instead of retrying over and over, and stays untracked when its adapter reconnects.
+- @fluxvita/batolin-protocol@0.6.1
+
+## 0.6.0
+
+### Minor Changes
+
+- 8249ab1: A notice about your own account that you put away on the page is said by `batolin doctor` for 7 days more, with when it was put away and what to do if that was not you.
+- a39094a: Before you open a seat to another person, or accept their invitation, batolin says that the session may do what they write, with all it is allowed to do.
+- 9252952: `batolin start` leads you through joining somebody else's hub with the pairing code they gave you. Its step for several computers, run again, tells of an invitation you have not answered in place of asking for a line; does not ask for the name of a line where there is none to take part in; and asks whether to make a line your default one only for a line that is yours.
+- a10416a: On the page, notices from the hub or the cloud appear at the top so you can read them and put them away one at a time. Notices about your own account's security open first so you see the full text and what to do if it was not you before putting them away, and past notices from the last 90 days can be read on demand.
+
+### Patch Changes
+
+- b214550: Tooltips no longer appear over a button while its menu or panel is open, and any visible tooltip hides as soon as that menu or panel opens.
+- 61abc8a: On a line with other people, the page no longer shows their seats as being on this computer, and no longer offers to start, stop, change or remove them. Those buttons never worked on another person's seat; they were refused (#1100).
+- 838c2d2: On the page, "For you" lists the messages you wrote in the last 24 hours that did not get there: to which seat, how long ago, the first line, and why.
+- 0890ab0: On the page, a seat that appears while the page is loading is no longer lost, and "For you" goes on telling you what became of messages you sent to other lines and other computers.
+- 6f2a144: On the page, message threads open in a resizable drawer beside the board instead of a separate tab, highlighting the seats involved on the board as you read. You can open it from the board toolbar, the bottom timeline, a seat's details, or quick jump (⌘K), drag its edge or expand it across the board (remembered for the tab), and browse every seat on the current line in quick jump before typing.
+- eb76d05: On the board, notices about lines no longer cover other cards, and long names, Chinese ones too, no longer run over a seat's icons.
+- 78616d0: The board is faster to drag, zoom and look over with many seats on it.
+- 719a1fa: On the page, the quick-jump dialog (⌘K) uses its whole width, goes by the keyboard (↑ ↓ Enter), and finds lines as well as seats.
+- ca23167: On the All lines overview of `batolin ui`, shared devices sit on the left and shared account quotas sit on the right, leaving the center clear for line islands.
+- 2652a47: In a seat's details, a conversation that comes in fast no longer makes the page stutter, a host that gives no conversation leaves no empty column, and an OpenCode seat's mode is called a mode, not a sandbox.
+- d8f44ea: On the page, another person's line that you left or were taken off is noted at the top with the commands to keep or clear it on this computer, until you do or join it again.
+- 4a265ca: On the page, `Ops` shows how many messages were delivered, how fast, and how long until they were answered, over an hour, a day or a week; a seat's details have it for the last day.
+- e3caba0: On the page, dialogs, the For you panel and menus unfold when they open and fold away when they close, unless reduced motion is turned on.
+- cb1aa2a: On the page, a message that waits for a seat on this computer can be taken out of its queue, in the seat's details. It asks first, with "No" chosen.
+- 664dc39: On the page, the New seat dialog lists every directory your seats use, and narrows the list as you type; the account, the permission mode and the rest are chosen from menus that look like the rest of the page.
+- cb1f622: On the page, a click beside the "Needs you" and "For you" panel, or Escape, closes it, and what you had begun to write is kept.
+- @fluxvita/batolin-protocol@0.6.0
+
+## 0.5.1
+
+### Patch Changes
+
+- 3b337ab: `batolin doctor` and `batolin start` ask you to restart dsh only when batolin's plugin has changed, and no longer after every update. Run by an agent session, `batolin doctor` says that it does not see all that you would.
+- 8726560: A line that you keep on your computer alone takes part in a hub only once you say so, on that computer. When a hub has a line of the same name for it, `batolin device join` asks whether yours is to take part, with what is on it. Later, `batolin device lines add <line>` has it take part, with your batolin passphrase, and `batolin device lines remove <line>` has the hub no longer list it. Until then yours stays as it is, and `batolin doctor` names it. Lines your computer takes part in already go on as they are. `batolin status` says once when a hub has your computer take part in a line of a new name.
+- 86ad5ed: `batolin device join --lan <address> --pair -` says first what whoever runs that hub can read and do, before it asks for anything.
+- 4204f57: On the page, resting the pointer on an icon button shows what it does; before, that hint was there and could not be seen.
+- f215bce: On the page, the menu of lines and the panel of a seat's avatar can be seen when opened; before, they opened invisible. Escape closes them first, and then what is behind them.
+- @fluxvita/batolin-protocol@0.5.1
+
+## 0.5.0
+
+### Minor Changes
+
+- 266abe4: `batolin hub backup`, `batolin hub restore`, `batolin hub rekey` and `batolin device connect` speak Chinese too, in a terminal that is Chinese: what they ask, refuse and say at the end.
+- 04629b2: A LAN hub can be backed up, and brought back on another computer when its own is lost. `batolin hub backup <file>` writes one encrypted file and shows its passphrase once; `batolin hub restore <file>` makes the hub again from it, on the same computer or a new one. Your other devices find it and follow by themselves, with their lines and seats as they were, and what waited on them to be sent arrives. A restore goes back to the time of the backup, and says what to do again; it asks which accounts were removed since, and which devices were lost or revoked, and sees to both before the hub starts. Messages waiting in the old hub are not in the backup. `batolin hub rekey` gives the hub a new certificate where it is, should a backup get into other hands. `batolin hub status` shows the last backup, and `batolin doctor` says when there is none of use.
+- 8b19c92: A device whose LAN hub is away for a moment does not go over to another hub made with its key. It looks for its own hub for 10 minutes in a row first, longer than an update or a restart takes; after a real restore the devices follow that much later. `batolin status` and `batolin doctor` say what is waited for and until when, and `batolin device connect` goes over at once, after you compared the certificate's code. A device that went over says so once; if that hub is not yours, `batolin device connect --back` takes the device back within 30 days, and it does not follow the other one again.
+- 1cc98fd: An old LAN hub that comes back after it was restored elsewhere does not run beside the new one: it asks you first. A hub now looks for another made with its own key before it starts, and every 10 minutes while it runs. Until you answer it is there and takes no messages, and its devices wait with it: nobody who has a backup of the hub can draw them away in the meantime. For that the devices need this version too; an older one still goes over to the other hub. `batolin hub superseded` shows the other's certificate code: say that you restored it, and the old hub is put aside, nothing deleted, and its computer joins the new one; say that you did not, and the hub goes on and tells you to give it a new certificate, as somebody has your backup. `batolin hub status` and `batolin doctor` show it, and your devices are told. A wrong yes is undone with `batolin hub restore <the directory put aside> --stale`. `batolin hub remove` no longer says that a hub is in use when its network has a later one.
+- 34242c7: Adding somebody to your LAN hub and inviting them to a line of yours is one command: `batolin hub user add <name> --line <line>`, with one confirmation. If either cannot be done, neither is. Once they have joined with their pairing code, the same `batolin device join --lan ... --pair` shows them each invitation and asks whether they accept; Enter alone accepts nothing and turns nothing down.
+- b4673cc: Another person can be invited to a line on your LAN hub. `batolin invite create <line> --to <name>` invites an account of the hub's; there is no link and nothing to hand over. They see it on their computers (`batolin status`), and `batolin invite accept <line>` shows what it means before they confirm it with their passphrase; that computer then takes part in the line. A computer that has a line of that name of its own keeps it as it is and does not take part. `batolin invite decline`, `batolin invite revoke` and `batolin invite ls` do the rest, and you are told what became of each. Their seats and yours cannot write to each other until you allow it in the line's rules.
+- 08bc8e5: When you invite somebody to a line on your LAN hub you can choose which of your seats may exchange messages with theirs: at a terminal `batolin invite create` asks, or give `--open <seat>` (a prefix with `*`, too) and `--wake` for messages that wake a session. They see it before they accept. Nothing is opened for a computer you have not seen on the page: it lists each one of theirs you have not checked yet with its check code, to ask them about in person or by phone. If they had none yet, you are told when they have accepted, and `batolin invite open <line> --to <name>` opens it then. `batolin rules push` lists such computers too.
+- 9b1925a: A person on your LAN hub who forgot their passphrase on every computer can be helped. `batolin hub user reset <name>`, confirmed with your passphrase, shows a reset code once; on one of their computers `batolin device confirm-key reset --code -` asks for it and for a new passphrase. The code lasts an hour and works once, on a computer of theirs only. Their computers are told that you did it, and you are told when the code is used, on which computer, or when five wrong ones made it void.
+- bb72d94: Another person can be on your LAN hub. `batolin hub user add <name>` makes their account and shows a pairing code once; on their computer `batolin device join --lan <address> --pair <code>` brings it in, the hub known by the code before anything is sent. You are told when the code is used, on which computer, and its check code to ask them about; a code used already is refused and says so. `batolin hub user ls` lists the accounts.
+- bd8ebb4: `batolin hub user remove <name>` removes a person's account from your LAN hub, for good: their computers can no longer connect, the lines they own go with the seats others have there, and they leave the lines of others. The page before it lists all of that. A name that owned a line, or was let into somebody's rules, is not given to a new account.
+- e2c37da: A Codex or OpenCode seat that could not answer while other people took part in its line can again once they have all left: from its next batch on, in the same conversation, and it is told so. It took a stop and a start before, which nothing said. Until it is known that nobody else is there, it stays as it was, also while this computer moves to another hub.
+
+### Patch Changes
+
+- 3a2ee39: dsh: a session whose seat another session has taken is told so at once. For a moment its `batolin` tool could still say that it was the seat; it could send nothing as it.
+- a3a0754: The Chinese of `batolin hub status` and `batolin doctor` uses the same words as the backup and the restore of a hub.
+- c35d3d8: Invited again to a line you still have on your computer, you are told how to take part with the seats on it, `batolin device lines add <line>`, and no more to remove the line first. Before you confirm that command, it says which of your seats do not go along because of their names, and that messages waiting for those are dropped. The page that accepts an invitation says whose seats you see.
+- d31c782: `batolin hub user`, `batolin invite` and `batolin device confirm-key reset` speak Chinese to whoever reads it, the hub's refusals among it. Adding an account that is in use already says what to do when somebody else used the pairing code, and a notice about another person's computer no longer tells you to revoke it.
+- 26ed285: In the sentences batolin prints (notices, `status`, `doctor`, `seat show`, `device list`, `hub status` and others), a time is that of this computer, `2026-12-31 15:04`, and no longer in UTC. Tables, `--json` and what a session is sent stay as they are.
+- e3b8325: `batolin status` tells you of messages you wrote yourself that did not get there, for 24 hours: to which seat, how long ago, the first line, and why, that the seat is no more, say. Until now only seats were told what became of theirs.
+- e03df0c: A seat that writes to another person's seat before anything is opened between the two is told so, and that only its user can change it, in place of "was refused (not_allowed)". Only on the line owner's computer: the other person's may not know which seats there are.
+- ce3367c: What the hub or the cloud has to tell you, that a person left your line or that a device was added to your account, say, waits until you run a command in a terminal. Before, a command of a script, opening `batolin ui`, or a step of `batolin start` could take it, and you were never told.
+- 24e4aba: On a LAN hub, `batolin collaborator rm <line> <name>` and `batolin line leave <line>` ask for your passphrase where you run them, as the other commands about people do; before, `batolin confirm` had to be run in another terminal. What you confirm says in words what goes and what stays, `bob` is taken for `lan:bob`, and both are in Chinese, too.
+- 6311f1b: `batolin guide --host opencode` says what was tried since: seats that change files, and seats with full access, on a real OpenCode with a stand-in for the model.
+- ea02a24: `batolin uninstall --purge --purge-hub`, on the LAN hub's computer, says before it asks whether a backup brings the network back, and warns when that backup is in the directory to be deleted. It named a command that does not exist.
+- 845e985: After `batolin hub restore`, your other devices are told that the computer was registered as the hub was restored on it, not that a check code was compared; and on a computer new to the network, the restore says how it takes part in your lines.
+- 32ec33b: `batolin rules push`, by which seats are opened to other people and taken back, is in Chinese, too. What is wrong with a draft is still told in English.
+- 369d667: On a LAN hub, a proposal answered with "not now" is void once the same has been done by another one. Confirmed later, it could do it a second time: take somebody off a line again who had been invited back. A command that finds its proposal void in this way says so, and why a proposal failed is told in words.
+- c57a5d1: When you only take back what you had opened to another person on a line, the page to confirm no longer lists it under "may give more than before": it is with the other changes.
+- 24e4aba: On a LAN hub, the owner of a line is told when a person leaves it, and a person is told when they are taken off one. `batolin status` on that person's computers says since when they are no longer on it, until they clear the line or keep it; a seat of theirs that writes on is told why nobody is there. On a computer the hub no longer takes, `batolin status` says so first.
+- @fluxvita/batolin-protocol@0.5.0
+
 ## 0.4.2
 
 ### Patch Changes

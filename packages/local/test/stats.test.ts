@@ -7,13 +7,17 @@ import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { statsPage, took } from "../src/cli/commands/stats.ts";
 import { width } from "../src/cli/picker.ts";
+import { eventText } from "../src/cli/text.ts";
 import { statsWords } from "../src/cli/words/stats.ts";
 import { unknownUser } from "../src/cloud/parties.ts";
 import { GATHER_MS } from "../src/local/delivery.ts";
 import { localParts } from "../src/local/process.ts";
 import { type Stats, statsOf, timesOf, waitedFor } from "../src/local/stats.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { VERSION } from "../src/version.ts";
+import { portsOf } from "./by-line.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { hubsOver } from "./two-hubs.ts";
 import { code, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -185,6 +189,255 @@ describe("log.stats (4.14)", () => {
     assert.equal(all.seats.find((x) => x.seat === "fe")?.received, 10);
   });
 
+  const MIN = 60_000;
+  /** log.stats of `fe` and `ops`, from T for an hour unless told otherwise, in steps of ten minutes. */
+  const stepped = (store: Store, more: { to?: number; step?: number; from?: number } = {}) =>
+    statsOf(
+      {
+        ...{ store, parties: () => ({ collaborators: [] }), self: () => null, gatherMs: 1_500 },
+        ...{ seatNames: () => ["fe", "ops"], now: () => T + (more.to ?? 60 * MIN) },
+      },
+      "default",
+      T + (more.from ?? 0),
+      more.step ?? 10 * MIN,
+    );
+  const seatIn = (s: Stats, name: string) => s.seats.find((x) => x.seat === name);
+
+  // Fails if a step's counts are by another time than the specification's, do not add up to those of
+  // the whole span, or are nought where nobody was there to count; or if a wait on purpose is among
+  // the quick ones.
+  it("by steps: each under the time it is counted by; none is told from not known", async (t) => {
+    const w = await world(t);
+    for (const s of ["fe", "ops"]) await w.seat(s);
+    const { sent, state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    state(-DAY, "fe", "idle");
+    // Written in the first step, handed over in the second.
+    sent("ops", "fe", [9 * MIN, 9 * MIN, 11 * MIN]);
+    state(12 * MIN, "fe", "working");
+    sent("ops", "fe", [13 * MIN, 13 * MIN, 15 * MIN]);
+    event(16 * MIN, "rejected", { subject: "seat.fe" });
+    // The same message given up twice is one.
+    event(17 * MIN, "not_sent", { subject: "seat.fe", message_id: "01LOST" });
+    event(31 * MIN, "not_sent", { subject: "seat.fe", message_id: "01LOST" });
+    event(50 * MIN, "away", { action: at(25 * MIN) });
+    const s = await stepped(w.store);
+    const b = s.buckets ?? [];
+    assert.deepEqual(
+      b.map((x) => [x.at, x.received, x.sent, x.not_delivered, x.free.n, x.turn.n, x.off_ms]),
+      [
+        [at(0), 0, 1, 0, 0, 0, 0],
+        [at(10 * MIN), 2, 1, 2, 1, 1, 0],
+        [at(20 * MIN), 0, 0, 0, 0, 0, 5 * MIN],
+        [at(30 * MIN), null, null, null, 0, 0, 10 * MIN],
+        [at(40 * MIN), null, null, null, 0, 0, 10 * MIN],
+        [at(50 * MIN), 0, 0, 0, 0, 0, 0],
+      ],
+    );
+    assert.equal(b[1]?.free.half, 2 * MIN);
+    assert.deepEqual(seatIn(s, "fe")?.received_by, [0, 2, 0, null, null, 0]);
+    assert.deepEqual(seatIn(s, "ops")?.sent_by, [1, 1, 0, null, null, 0]);
+    const given = Object.values(s.not_delivered).reduce((n, x) => n + x, 0);
+    assert.equal(
+      b.reduce((n, x) => n + (x.not_delivered ?? 0), 0),
+      given,
+    );
+    assert.equal(s.step_ms, 10 * MIN);
+    // Something written while it is said to be away: as when it left soon after it was last noted.
+    sent("ops", "fe", [35 * MIN, 35 * MIN, 35 * MIN]);
+    assert.equal((await stepped(w.store)).buckets?.[3]?.received, 1);
+  });
+
+  // Fails if a seat is said to be idle when that is not known, open when it is closed, or at work
+  // while the computer slept; if the parts are not the whole; or if a source is taken for a seat.
+  it("what a seat was over the span, not known where it is not", async (t) => {
+    const w = await world(t);
+    const { state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    state(-DAY, "fe", "working");
+    state(5 * MIN, "fe", "blocked");
+    state(8 * MIN, "fe", "running");
+    state(10 * MIN, "fe", "idle");
+    event(12 * MIN, "state", { seat: "fe", reason: "connected" });
+    // Two that overlap, as after a clock set back: one absence.
+    event(30 * MIN, "away", { action: at(20 * MIN) });
+    event(32 * MIN, "away", { action: at(28 * MIN) });
+    event(40 * MIN, "exited", { seat: "fe" });
+    event(45 * MIN, "claimed", { seat: "fe" });
+    state(46 * MIN, "fe", "idle");
+    const s = await stepped(w.store);
+    assert.deepEqual(seatIn(s, "fe")?.spent, {
+      ...{ turn_ms: 7 * MIN, blocked_ms: 3 * MIN, idle_ms: (10 + 8 + 14) * MIN },
+      ...{ closed_ms: 5 * MIN, off_ms: 12 * MIN, unknown_ms: MIN },
+    });
+    // Nothing kept of it: not idle, and nought of it either.
+    assert.deepEqual(seatIn(s, "ops")?.spent, {
+      ...{ turn_ms: 0, blocked_ms: 0, idle_ms: 0, closed_ms: 0 },
+      ...{ off_ms: 12 * MIN, unknown_ms: 48 * MIN },
+    });
+  });
+
+  // Fails if what a seat was before batolin started again is taken to go on, though nobody told of it
+  // since; if that is done where the computer only slept; or if a seat known to have no session is
+  // not known any more.
+  it("started again: not known until told, but closed is closed", async (t) => {
+    const w = await world(t);
+    const { state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    const names = ["fe", "ops", "shut"];
+    state(-DAY, "fe", "running");
+    state(-DAY, "ops", "idle");
+    state(-DAY, "shut", "working");
+    event(5 * MIN, "exited", { seat: "shut" });
+    // Asleep, the same process: it goes on.
+    event(20 * MIN, "away", { action: at(10 * MIN) });
+    const all = async () => {
+      const s = await statsOf(
+        {
+          ...{ store: w.store, parties: () => ({ collaborators: [] }), self: () => null },
+          ...{ gatherMs: 0, seatNames: () => names, now: () => T + 60 * MIN },
+        },
+        "default",
+        T,
+        10 * MIN,
+      );
+      return names.map((n) => {
+        const spent = seatIn(s, n)?.spent;
+        assert.ok(spent);
+        const { turn_ms, idle_ms, closed_ms, off_ms, unknown_ms } = spent;
+        return [turn_ms, idle_ms, closed_ms, off_ms, unknown_ms].map((ms) => ms / MIN);
+      });
+    };
+    assert.deepEqual(await all(), [
+      [50, 0, 0, 10, 0],
+      [0, 50, 0, 10, 0],
+      [5, 0, 45, 10, 0],
+    ]);
+    event(30 * MIN, "process_started", {});
+    state(40 * MIN, "ops", "idle");
+    assert.deepEqual(await all(), [
+      [20, 0, 0, 10, 30],
+      [0, 40, 0, 10, 10],
+      [5, 0, 45, 10, 0],
+    ]);
+  });
+
+  // Fails if a start before the span is passed over: what a seat was before that is not known.
+  it("started again before the span", async (t) => {
+    const w = await world(t);
+    const { state, event } = log(w.store);
+    w.store.presence.write({ since: T - DAY, last: T });
+    state(-DAY, "fe", "idle");
+    event(-DAY / 2, "process_started", {});
+    const spent = seatIn(await stepped(w.store), "fe")?.spent;
+    assert.deepEqual([spent?.idle_ms, spent?.unknown_ms], [0, 60 * MIN]);
+  });
+
+  // Fails if a start is not in the run log, or is told as of a line, or without the version.
+  it("each start is in the run log", async (t) => {
+    const w = await world(t);
+    const starts = w.store.events().filter((e) => e.type === "process_started");
+    assert.deepEqual(
+      starts.map((e) => [e.message, e.line]),
+      [[VERSION, undefined]],
+    );
+    assert.match(eventText({ ...starts[0] }), /process_started {2}message="\d/);
+  });
+
+  // Fails if a time from before absences were noted is said to be without any.
+  it("before absences were noted: not known", async (t) => {
+    const w = await world(t);
+    const { state } = log(w.store);
+    state(-DAY, "fe", "idle");
+    w.store.presence.write({ since: T + 25 * MIN, last: T + 25 * MIN });
+    const s = await stepped(w.store);
+    assert.deepEqual(
+      s.buckets?.map((b) => b.off_ms),
+      [null, null, null, 0, 0, 0],
+    );
+    assert.equal(s.buckets?.[0]?.received, 0, "what the log has is counted all the same");
+    const spent = seatIn(s, "fe")?.spent;
+    assert.deepEqual([spent?.unknown_ms, spent?.idle_ms], [25 * MIN, 35 * MIN]);
+  });
+
+  // Fails if steps begin where the span does and not on a round time, or the last is left out.
+  it("cut at whole steps of UTC, the first and the last not whole", async (t) => {
+    const w = await world(t);
+    w.store.presence.write({ since: T - DAY, last: T });
+    log(w.store).event(30 * MIN, "away", { action: at(0) });
+    const s = await stepped(w.store, { from: 7 * MIN, to: 23 * MIN });
+    assert.deepEqual(
+      s.buckets?.map((b) => [b.at, b.off_ms]),
+      [
+        [at(0), 3 * MIN],
+        [at(10 * MIN), 10 * MIN],
+        [at(20 * MIN), 3 * MIN],
+      ],
+    );
+    assert.equal(s.buckets?.[0]?.received, null, "all of it that is in the span");
+  });
+
+  // Fails if answers no longer kept are passed over in silence, or missed where all is kept.
+  it("answers may be too few: said when messages are gone, with steps or without", async (t) => {
+    const w = await world(t);
+    const { sent } = log(w.store);
+    sent("ops", "fe", [0, 0, 1_600]);
+    assert.equal("answered_partial" in (await stepped(w.store)), false);
+    sent("ops", "fe", [5_000, null, 6_000], { gone: true });
+    assert.equal((await stepped(w.store)).answered_partial, true);
+  });
+
+  // Fails if other people's seats come in with the steps, or the names the pairs keep back.
+  it("by steps: other people's seats are in none of it", async (t) => {
+    const w = await world(t);
+    const { sent, state } = log(w.store);
+    state(0, "boss", "working");
+    sent("boss", "ann-fe", [0, 0, 1_600]);
+    sent("boss", "boss-two", [5_000, null, null]);
+    const collaborators = [{ user: "lan:ann", prefix: "ann-" }];
+    const ownerOf = (name: string) => (name.startsWith("ann-") ? "lan:ann" : null);
+    const o = { store: w.store, gatherMs: 0, now: () => T + 60 * MIN, self: () => "lan:ann" };
+    const more = { parties: () => ({ collaborators, ownerOf }), seatNames: () => ["ann-fe"] };
+    const s = await statsOf({ ...o, ...more }, "default", T, 10 * MIN);
+    assert.deepEqual(
+      s.seats.map((x) => x.seat),
+      ["ann-fe"],
+    );
+    assert.deepEqual([s.buckets?.[0]?.received, s.buckets?.[0]?.sent], [1, 0]);
+    assert.doesNotMatch(JSON.stringify(s), /boss/);
+  });
+
+  // Fails if a request without steps gets more than it did; if a step out of bounds, or too many,
+  // is taken; or if the time since the last note is left out because the minute is not over.
+  it("asked: a step from a minute to an hour, two hundred at most", async (t) => {
+    const w = await world(t);
+    await w.seat("fe");
+    const op = await w.open();
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const plain = ok(await op.request("log.stats", { from: ago(60 * MIN) }));
+    for (const k of ["step_ms", "buckets"]) assert.equal(k in plain, false, k);
+    assert.deepEqual(
+      Object.keys((plain as unknown as Stats).seats[0] ?? {}).filter((k) => /_by$|spent/.test(k)),
+      [],
+    );
+    for (const step_ms of [59_999, 60 * MIN + 1, 90_000.5, "60000", null, 0])
+      assert.equal(
+        code(await op.request("log.stats", { from: ago(MIN), step_ms })),
+        "bad_request",
+        String(step_ms),
+      );
+    assert.equal(
+      code(await op.request("log.stats", { from: ago(202 * MIN), step_ms: MIN })),
+      "bad_request",
+    );
+    const kept = w.store.presence.read();
+    assert.ok(kept, "noted as it started");
+    w.store.presence.write({ since: Date.now() - DAY, last: Date.now() - 30 * MIN });
+    const r = ok(await op.request("log.stats", { from: ago(60 * MIN), step_ms: 60 * MIN }));
+    const off = (r as unknown as Stats).buckets?.reduce((n, b) => n + (b.off_ms ?? 0), 0) ?? 0;
+    assert.ok(off >= 30 * MIN && off < 31 * MIN, String(off));
+  });
+
   // Fails if a seat, or a session that is none, learns from it who writes to whom.
   it("an operator's alone; no further back than the log is kept; a time is needed", async (t) => {
     const w = await world(t);
@@ -235,6 +488,35 @@ describe("log.stats (4.14)", () => {
     assert.deepEqual(await asked(), [["others", "seat"]], "the owner's not named, hers is");
     lines.setSelfUser(null);
     assert.deepEqual(await asked(), [["others", "others"]], "not known who");
+  });
+
+  // Fails if who this computer's person is on a line is what another hub says they are (0043).
+  it("on two hubs: by the user the line's own hub says", async (t) => {
+    let two!: ReturnType<typeof hubsOver>;
+    const w = await world(t, { version: 1 }, (store) => {
+      two = hubsOver(t, store);
+      return { ...portsOf(two.hubs), cloud: two.a.parts.cloud };
+    });
+    const now = Date.now();
+    log(w.store, "beta", now).sent("boss", "ann-fe", [0, 0, 1_600]);
+    two.joined(two.a, "alpha");
+    const its = w.store.cloudLines.of("second");
+    its.setJoined(["beta"]);
+    its.put({
+      ...{ line: "beta", version: 1, retention_days: 14, rulesProblem: null, subscriptions: [] },
+      rulesText: JSON.stringify({ version: 3 }),
+      names: [{ kind: "seat", name: "ann-fe", device: null, holder: 1, user: "lan:ann" }],
+      ...{ view: "collaborator", owner: "lan:boss" },
+      collaborators: [{ user: "lan:ann", name: "Ann", prefix: "ann-" }],
+    });
+    const op = await w.open({ line: "beta" });
+    const asked = async () => {
+      const s = ok(await op.request("log.stats", { from: at(-DAY, now) })) as unknown as Stats;
+      return s.pairs.map((p) => [p.from.kind, p.to.kind]);
+    };
+    w.store.cloudLines.of("").setSelfUser("lan:else");
+    its.setSelfUser("lan:ann");
+    assert.deepEqual(await asked(), [["others", "seat"]]);
   });
 
   // Fails if other people's seats are named, or told apart, to one who shares a line with them: the

@@ -151,14 +151,8 @@ describe("cloud.confirmable (4.13)", () => {
 describe("what status and doctor say of them (4.13)", () => {
   // Fails if none, an unknown count or not a count is said, or the line is not 4.13's.
   it("the line; doctor's warning; nothing for none or unknown", () => {
-    assert.equal(
-      waitingProposals("en", 2),
-      "2 proposals wait for this device's confirmation: batolin confirm",
-    );
-    assert.equal(
-      waitingProposals("en", 1),
-      "1 proposal waits for this device's confirmation: batolin confirm",
-    );
+    assert.equal(waitingProposals("en", 2), "2 things wait for you to confirm: batolin confirm");
+    assert.equal(waitingProposals("en", 1), "1 thing waits for you to confirm: batolin confirm");
     for (const none of [0, null, undefined, -1, 1.5, "3"]) {
       assert.equal(waitingProposals("en", none), null, String(none));
     }
@@ -170,7 +164,7 @@ describe("what status and doctor say of them (4.13)", () => {
     );
     assert.match(
       found[0]?.message ?? "",
-      /^2 proposals wait .*: batolin confirm \(a proposal expires/,
+      /^2 things wait .*: batolin confirm \(a proposal expires/,
     );
     assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: 0 }, Date.now()), []);
     assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: null }, Date.now()), []);

@@ -14,8 +14,52 @@ export const SEAT_STATE_TEXT = {
   start_failed: "start fail",
   starting: "starting",
   stopped: "stopped",
-  unknown: "offline",
+  unknown: "unknown",
 };
+
+/**
+ * Whether a seat object represents an offline/unreachable holder (spec §4.7 / §4.14).
+ * A live/local seat reporting `state: "unknown"` (for example, a joined session whose adapter
+ * does not report idle/working state) has `remote_reason: null` and is NOT offline.
+ * @param {Record<string, unknown> | null | undefined} obj
+ * @param {string} [st]
+ * @returns {boolean}
+ */
+export function isSeatOffline(obj, st = "") {
+  if (st === "offline") return true;
+  if (obj === null || obj === undefined) return false;
+  const raw = typeof obj["state"] === "string" ? obj["state"] : st;
+  if (raw === "offline") return true;
+  if (raw !== "unknown") return false;
+  const reason = typeof obj["remote_reason"] === "string" ? obj["remote_reason"] : "";
+  return reason === "holder_offline" || reason === "offline";
+}
+
+/**
+ * Honest display label for a seat's state object (spec §4.7 / §4.14).
+ * Never labels a live `state: "unknown"` seat `"offline"`.
+ * @param {Record<string, unknown> | null | undefined} obj
+ * @param {string} st normalized `stateClass(obj["state"])`
+ * @returns {string}
+ */
+export function seatStateLabel(obj, st) {
+  if (st !== "unknown") return SEAT_STATE_TEXT[st] ?? st;
+  const reason =
+    obj !== null &&
+    obj !== undefined &&
+    typeof obj["remote_reason"] === "string" &&
+    obj["remote_reason"] !== ""
+      ? obj["remote_reason"]
+      : "";
+  if (reason === "holder_offline" || reason === "offline") return "offline";
+  if (reason !== "") return reason.replaceAll("_", " ");
+  const hasInstance =
+    obj !== null &&
+    obj !== undefined &&
+    typeof obj["instance"] === "string" &&
+    obj["instance"] !== "";
+  return hasInstance ? "joined" : "unknown";
+}
 
 /** @param {Document} doc @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 export const te = (doc, tag, text, o) => textElement(doc, tag, text, o);

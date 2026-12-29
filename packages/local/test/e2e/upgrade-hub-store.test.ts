@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { MIGRATIONS } from "../../src/local/store/schema.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
@@ -17,7 +18,7 @@ import {
 } from "./steps.ts";
 
 // What a device keeps of its hub, taken over from a released batolin (#529: it is kept by hub from
-// here on, for every device, also one in a single hub). The released version itself makes it, run
+// 0.5.0 on, for every device, also one in a single hub). The released version itself makes it, run
 // from its tag; the hub on the other computer stays the released one's all along.
 
 const queued = async (d: Device, to: string) =>
@@ -32,12 +33,14 @@ const queued = async (d: Device, to: string) =>
     .filter((e) => e.message.from.kind === "seat")
     .map((e) => e.message.body);
 
-for (const tag of [LATEST]) {
+// The release before this; and v0.4.2, the last to keep it for one hub alone.
+for (const tag of [...new Set([LATEST, "v0.4.2"])]) {
   // Fails if a message written while the hub was away, and not sent before the update, is lost by it
   // or goes twice; if the line, the seats of either computer or who this is are; or if a line this
   // computer had left, or one removed for all, is taken part in again.
   // Or if the released version, put back after that, does more with a store it does not know than
-  // say so: what was there has to be there still for the version that does.
+  // say so: what was there has to be there still for the version that does. With no step to the
+  // store since, it is one it knows: it goes on with it, all of it there.
   it(`from ${tag}: what waited for the hub goes once, a line left stays left; and back`, {
     skip: NOT_AMONG_FEW || withoutTag(tag),
     timeout: 240_000,
@@ -105,12 +108,23 @@ for (const tag of [LATEST]) {
       assert.deepEqual(await lines(), ["team"], "none taken part in again");
     });
 
-    await all.step(`${tag} again on laptop: says what is wrong, and leaves it`, async () => {
+    const then = (await import(`${old}local/store/schema.ts`)) as { MIGRATIONS: readonly string[] };
+    const knows = then.MIGRATIONS.length === MIGRATIONS.length;
+    const does = knows ? "goes on with it" : "says what is wrong, and leaves it";
+    await all.step(`${tag} again on laptop: ${does}`, async () => {
       await laptop.ok(["local", "stop"]);
       laptop.runs(old);
       const r = await laptop.cli(["status", "team"]);
-      assert.notEqual(r.code, 0, r.all);
-      assert.match(r.all, /newer/, r.all);
+      if (knows) {
+        assert.equal(r.code, 0, r.all);
+        await connected(all, laptop);
+        assert.deepEqual(await lines(), ["team"]);
+        assert.deepEqual(await queued(laptop, "ops"), ["and back"]);
+        await laptop.ok(["local", "stop"]);
+      } else {
+        assert.notEqual(r.code, 0, r.all);
+        assert.match(r.all, /newer/, r.all);
+      }
       laptop.runs(null);
       await laptop.ok(["line", "ls"]);
       await connected(all, laptop);

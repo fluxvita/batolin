@@ -22,6 +22,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
+import { isSamePlugin } from "../../adapters/dsh/plugin-files.ts";
 import { type Check, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
@@ -71,7 +72,9 @@ import { type Renewed, renewHub } from "../hub-renew.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps, tilde } from "../look.ts";
+import { noClaudeCode } from "../next-step.ts";
 import type { Terminal } from "../picker.ts";
+import { visible } from "../picker.ts";
 import {
   isSession,
   looksLikeAccount,
@@ -85,6 +88,7 @@ import { type Answers, askAll, type DshOffer, GaveUp } from "../start-questions.
 import { markOf, personLooks, waiting } from "../waiting.ts";
 import type { Language } from "../words/catalogue.ts";
 import { ours } from "../words/catalogue.ts";
+import { nextWords } from "../words/next-step.ts";
 import { type StartWords, startWords } from "../words/start.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctorReport, findingLine } from "./doctor.ts";
@@ -99,6 +103,7 @@ import {
   setUpdating,
 } from "./dsh-account.ts";
 import { allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
+import { accountName } from "./invites.ts";
 import {
   allowAnswered,
   answeredAllow,
@@ -1347,6 +1352,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
       let lineNow = line;
       let hint = false;
+      // Invitations accepted here: what is next is on those lines, not on the current one (#1114).
+      let accepted: string[] = [];
       // Stopped before it was done: what goes on is said there, and nothing is next here.
       let stopped: string[] | null = null;
       if (interactive && !yes && !ctx.json) {
@@ -1367,6 +1374,14 @@ export function startCommand(deps: StartDeps = {}): Command {
           };
           stopped = r.stopped;
           lineNow = r.line ?? now.current_line ?? line;
+          if (r.accepted.length > 0) {
+            const any = await noClaudeCode(client, ctx.signal);
+            const to = nextWords(out);
+            accepted = r.accepted.map(({ line, prefix, inviter }) => {
+              const given = { line, prefix: visible(prefix), user: accountName(inviter) };
+              return any ? to("once_checked_any", given) : to("once_checked", given);
+            });
+          }
         } else hint = before && !(await sharesLine(client, ctx.signal));
       }
 
@@ -1386,6 +1401,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             (await client.request("local.status", {}, { signal: ctx.signal })) as object,
           version: VERSION,
           upgraded,
+          replacedSame: dshPlugin?.same === true,
           open,
           until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
         });
@@ -1398,6 +1414,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       );
       if (hint) last.push(w("several"));
       if (stopped !== null) last.push(...stopped);
+      else if (accepted.length > 0) last.push(...accepted, w("more"));
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
         // Each in its own language, for whoever reads neither page well (decision 0054, 2). Last,
@@ -1407,7 +1424,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           ready: well ? w("ready") : null,
           after,
           next:
-            stopped !== null
+            stopped !== null || accepted.length > 0
               ? null
               : {
                   how: w("next"),
@@ -1416,7 +1433,7 @@ export function startCommand(deps: StartDeps = {}): Command {
                 },
         });
       } else {
-        if (stopped === null) {
+        if (stopped === null && accepted.length === 0) {
           last.push(w("next_plain", { line: lineNow }));
         }
         for (const text of last) say(text);
@@ -1616,6 +1633,8 @@ async function findHosts(
 export interface DshPluginStep {
   dsh: { path: string; version: string } | null;
   profiles: { name: string; plugin: "installed" | "added" | "updated" | "skipped" | "failed" }[];
+  /** Some were updated, each from a plugin that is the same but for its version. */
+  same: boolean;
   failed: boolean;
 }
 
@@ -1652,15 +1671,16 @@ async function dshProfiles(
       return {
         dsh: null,
         profiles: o.named.map((name) => ({ name, plugin: "failed" })),
-        failed: true,
+        ...{ same: false, failed: true },
       };
     }
     if (names.length > 0) o.say(w("dsh_none_listed"));
-    return { dsh: null, profiles: [], failed: false };
+    return { dsh: null, profiles: [], same: false, failed: false };
   }
   const home = resolveHome(ctx.env);
   const installed = new Set(new AccountRefs(home).profilesOf("dsh", realOrSelf(o.dshHome)));
   const profiles: DshPluginStep["profiles"] = [];
+  const replaced: boolean[] = [];
   let failed = false;
   for (const name of names) {
     const has = installed.has(name);
@@ -1693,6 +1713,7 @@ async function dshProfiles(
       if (!has) o.say(w("dsh_put", { name }));
       else if (typeof before !== "string") o.say(w("dsh_back", { name }));
       else o.say(w("dsh_updated", { name, was: before, version: VERSION }));
+      if (has) replaced.push(typeof before === "string" && isSamePlugin(before, VERSION));
       profiles.push({ name, plugin: has ? "updated" : "added" });
     } else {
       failed = true;
@@ -1708,7 +1729,8 @@ async function dshProfiles(
       profiles.push({ name, plugin: "failed" });
     }
   }
-  return { dsh: { path: o.exe, version: o.version }, profiles, failed };
+  const same = replaced.length > 0 && replaced.every((s) => s);
+  return { dsh: { path: o.exe, version: o.version }, profiles, same, failed };
 }
 
 /** The profiles dsh makes from its own templates that no window is opened with. */

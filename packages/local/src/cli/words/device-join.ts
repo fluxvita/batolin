@@ -134,6 +134,9 @@ export const en = {
 
   pair_alone: "--pair says the account: no --{option}",
   pair_whole: "--pair takes the whole pairing code the administrator gave you",
+  // Before anything is asked: what the person decides on (5.6, 8.2).
+  pair_who_reads:
+    "Whoever runs this hub can read what goes through it: the messages on its lines, the names of your seats and computers, what state your seats are in and what they ask you, and the names and usage of the agent accounts on this computer. If they mean to, they can also change the rules of those lines, and send messages to your sessions on them, which act on them. Join only the hub of somebody you trust. Not to join: Ctrl-C.",
   pair_asked: "The pairing code (what you paste is not shown): ",
   pair_not_hidden:
     "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --pair - (with --passphrase-file)",
@@ -148,11 +151,16 @@ export const en = {
   pair_expired:
     "this pairing code is no longer valid (it lasts 24 hours, and a newer one replaces it): ask the hub's administrator for a new one",
   pair_refused: "the hub did not take the pairing code ({why})",
-  paired:
-    "This computer is {account}'s. Tell the administrator its check code, {code}, so that they know it is you (batolin device list shows it again).",
+  paired: "This computer is {account}'s.",
   paired_only: "It is the account's only device.",
   paired_others:
     "The account has other devices too: {devices}. One you do not know: tell the administrator at once.",
+  check_code: "This computer has joined. Its check code: {code}",
+  read_to:
+    "Read it to {owner} now, in person or by phone, not by chat. Nothing gets through until they have checked it. batolin device list shows it again.",
+  read_to_admin:
+    "Read it to the hub's administrator now, in person or by phone, not by chat, so that they know it is you. batolin device list shows it again.",
+  next: "If an agent gave you this command, go back to it: it goes on from here. If not: once they have checked it, open a new session of Claude Code and tell it: join batolin's line {line} as {prefix}desk",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -335,6 +343,10 @@ export const zh: Chinese<typeof en> = {
 
   pair_alone: ["d269f726", "--pair 已经带着账号，不能再写 --{option}"],
   pair_whole: ["8a11954c", "--pair 要写管理员给你的整个配对码"],
+  pair_who_reads: [
+    "d9325c0f",
+    "这个中枢的主人读得到经过它的东西：它的 line 上的消息，你的席位和电脑的名字，席位的状态和它们问你的问题，这台电脑上 Agent 账号的名字和用量。存心的话，还能改这些 line 的规则，往你在上面的会话里送消息，会话会照着做。只加入你信得过的人的中枢。不想加入：按 Ctrl-C。",
+  ],
   pair_asked: ["dffa6133", "配对码（粘贴的内容不会显示）："],
   pair_not_hidden: [
     "4b0dfb99",
@@ -359,12 +371,22 @@ export const zh: Chinese<typeof en> = {
     "这个配对码已经失效（它只在 24 小时内有效，有了新的，旧的就作废）。请中枢的管理员给你一个新的",
   ],
   pair_refused: ["d07d1ad6", "中枢没有接受这个配对码（{why}）"],
-  paired: [
-    "cc60ba6f",
-    "这台电脑现在属于 {account}。把它的核对码 {code} 告诉管理员，好确认加入的是你（以后再看：batolin device list）。",
-  ],
+  paired: ["f6e49fa9", "这台电脑现在属于 {account}。"],
   paired_only: ["204c32fc", "这个账号只有这一台电脑。"],
   paired_others: ["5c37da7a", "这个账号还有别的电脑：{devices}。有你不认识的，马上告诉管理员。"],
+  check_code: ["7ebe99d0", "这台电脑加入了。核对码：{code}"],
+  read_to: [
+    "9cfa17ec",
+    "现在当面或打电话念给 {owner}，不要用聊天发。TA 核对完，两边才通。以后再看：batolin device list。",
+  ],
+  read_to_admin: [
+    "f7e71e4a",
+    "现在当面或打电话念给中枢的管理员，不要用聊天发，好确认加入的是你。以后再看：batolin device list。",
+  ],
+  next: [
+    "10f25b8f",
+    "这条命令是 Agent 给你的：回到它那里，它会接着做。不是的：等 TA 核对完，开一个新的 Claude Code 会话，对它说：加入 batolin 的 {line} 这条 line，当 {prefix}desk",
+  ],
 };
 
 export const joinWords = (language: Language) => speaker(en, zh, language);

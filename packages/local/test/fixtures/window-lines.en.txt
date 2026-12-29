@@ -1,9 +1,13 @@
 # confirm a new device en, 60 columns
-Proposal pppppppppppppppppppppp: device.approve             |
+Make the computer "mini" one of yours                       |
   a new device asks to join lan:alice; compare the check    |
       code (asked for at 2026-01-15 08:00, open until       |
       2026-01-15 08:15)                                     |
-  approve it into your account                              |
+  Once approved, it is a computer of yours: it can take     |
+      part in every line of yours, give your sessions work  |
+      and, with a passphrase of its own, change rules,      |
+      invite people, and approve or revoke computers of     |
+      yours. Approve only computers of your own.            |
   the name it gives itself:                                 |
   │ "mini"                                                  |
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
@@ -11,9 +15,11 @@ Proposal pppppppppppppppppppppp: device.approve             |
       KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK           |
   check code: 7KQ2M-9XTRB (refuse if the device is not      |
       at hand)                                              |
+  Id pppppppppppppppppppppp (device.approve)                |
 
 # confirm a device with a long name, one that tries to pass for the page en, 60 columns
-Proposal pppppppppppppppppppppp: device.revoke              |
+Revoke the computer "mini\"? ␣its key: xxxxxx…" (77         |
+      characters): it cannot connect any more               |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
@@ -27,9 +33,10 @@ Proposal pppppppppppppppppppppp: device.revoke              |
   its names on every line released, what the relay holds    |
       for it dropped, its token and its confirm key void    |
   to be used again, it joins anew                           |
+  Id pppppppppppppppppppppp (device.revoke)                 |
 
 # confirm a person added and invited at the same time en, 60 columns
-Proposal pppppppppppppppppppppp: user.add                   |
+Add lan:bob to the hub, and invite them to the line "team"  |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
@@ -52,28 +59,28 @@ Proposal pppppppppppppppppppppp: user.add                   |
       write to each other                                   |
   lan:bob has no device yet: they see the invitation        |
       once their first one has joined                       |
+  Id pppppppppppppppppppppp (user.add)                      |
 
 # confirm names widened en, 60 columns
-Proposal pppppppppppppppppppppp: line.rules                 |
+Change the rules of the line "team"                         |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
-  change the rules of line "team"                           |
   MAY GIVE MORE THAN BEFORE:                                |
     names widened: ["dev"] -> ["dev","test"]                |
   new rules:                                                |
     {"version":4,"names":["dev","test"]}                    |
   rules now:                                                |
     {"version":4,"names":["dev"]}                           |
+  Id pppppppppppppppppppppp (line.rules)                    |
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 60 columns
-Proposal pppppppppppppppppppppp: invite.create              |
+Invite lan:bob to the line "team"                           |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
-  invite lan:bob to the line "team"                         |
   their seats there get names that begin with "bob-"        |
   they accept it on their own computer, until 2026-01-16    |
       08:00                                                 |
@@ -81,6 +88,10 @@ Proposal pppppppppppppppppppppp: invite.create              |
       name and state                                        |
   once they accept, these seats of yours and all of         |
       theirs can write to each other: api                   |
+  NOTE: what lan:bob writes there, the sessions of these    |
+      seats may do, with all they are allowed to do on the  |
+      computer they run on: read files, run commands. Open  |
+      only seats that you would let lan:bob give work to    |
   such messages do not wake a session: they come with       |
       its next turn                                         |
   they see these seats of yours, by name and state          |
@@ -94,9 +105,10 @@ Proposal pppppppppppppppppppppp: invite.create              |
   another code, or a computer they do not know: somebody    |
       else may have used their pairing code. Do not confirm,|
       and tell this hub's administrator                     |
+  Id pppppppppppppppppppppp (invite.create)                 |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept en, 60 columns
-Proposal pppppppppppppppppppppp: user.remove                |
+Remove the account lan:bob, for good                        |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
@@ -122,14 +134,14 @@ Proposal pppppppppppppppppppppp: user.remove                |
   whatever lan:bob adds before you confirm goes as well;    |
       if that takes more of what is other people's, nothing |
       is done, and you are shown it first                   |
+  Id pppppppppppppppppppppp (user.remove)                   |
 
 # confirm rules that may give more en, 60 columns
-Proposal pppppppppppppppppppppp: line.rules                 |
+Change the rules of the line "team"                         |
   proposed by lan:alice, asked for at 2026-01-15 08:00,     |
       open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
-  change the rules of line "team"                           |
   MAY GIVE MORE THAN BEFORE:                                |
     a device's names changed: "laptop" (check code          |
         00000-00000): ["a"] -> ["a","c"]                    |
@@ -164,6 +176,7 @@ Proposal pppppppppppppppppppppp: line.rules                 |
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
   rules now:                                                |
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+  Id pppppppppppppppppppppp (line.rules)                    |
 
 # guide null en, 60 columns
 For an agent in a session: batolin guide --for-session      |
@@ -240,18 +253,23 @@ What it costs                                               |
   that account, as if you had typed.                        |
 
 # confirm a new device en, 80 columns
-Proposal pppppppppppppppppppppp: device.approve                                 |
+Make the computer "mini" one of yours                                           |
   a new device asks to join lan:alice; compare the check code (asked for at     |
       2026-01-15 08:00, open until 2026-01-15 08:15)                            |
-  approve it into your account                                                  |
+  Once approved, it is a computer of yours: it can take part in every line      |
+      of yours, give your sessions work and, with a passphrase of its own,      |
+      change rules, invite people, and approve or revoke computers of yours.    |
+      Approve only computers of your own.                                       |
   the name it gives itself:                                                     |
   │ "mini"                                                                      |
   its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |
   its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK                  |
   check code: 7KQ2M-9XTRB (refuse if the device is not at hand)                 |
+  Id pppppppppppppppppppppp (device.approve)                                    |
 
 # confirm a device with a long name, one that tries to pass for the page en, 80 columns
-Proposal pppppppppppppppppppppp: device.revoke                                  |
+Revoke the computer "mini\"? ␣its key: xxxxxx…" (77 characters): it cannot      |
+      connect any more                                                          |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
@@ -265,9 +283,10 @@ Proposal pppppppppppppppppppppp: device.revoke                                  
   its names on every line released, what the relay holds for it dropped, its    |
       token and its confirm key void                                            |
   to be used again, it joins anew                                               |
+  Id pppppppppppppppppppppp (device.revoke)                                     |
 
 # confirm a person added and invited at the same time en, 80 columns
-Proposal pppppppppppppppppppppp: user.add                                       |
+Add lan:bob to the hub, and invite them to the line "team"                      |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
@@ -288,33 +307,36 @@ Proposal pppppppppppppppppppppp: user.add                                       
       their seats and yours still cannot write to each other                    |
   lan:bob has no device yet: they see the invitation once their first one       |
       has joined                                                                |
+  Id pppppppppppppppppppppp (user.add)                                          |
 
 # confirm names widened en, 80 columns
-Proposal pppppppppppppppppppppp: line.rules                                     |
+Change the rules of the line "team"                                             |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
-  change the rules of line "team"                                               |
   MAY GIVE MORE THAN BEFORE:                                                    |
     names widened: ["dev"] -> ["dev","test"]                                    |
   new rules:                                                                    |
     {"version":4,"names":["dev","test"]}                                        |
   rules now:                                                                    |
     {"version":4,"names":["dev"]}                                               |
+  Id pppppppppppppppppppppp (line.rules)                                        |
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 80 columns
-Proposal pppppppppppppppppppppp: invite.create                                  |
+Invite lan:bob to the line "team"                                               |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
-  invite lan:bob to the line "team"                                             |
   their seats there get names that begin with "bob-"                            |
   they accept it on their own computer, until 2026-01-16 08:00                  |
   once they accept, you see their seats on this line, by name and state         |
   once they accept, these seats of yours and all of theirs can write to each    |
       other: api                                                                |
+  NOTE: what lan:bob writes there, the sessions of these seats may do, with     |
+      all they are allowed to do on the computer they run on: read files, run   |
+      commands. Open only seats that you would let lan:bob give work to         |
   such messages do not wake a session: they come with its next turn             |
   they see these seats of yours, by name and state                              |
   nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST,    |
@@ -325,9 +347,10 @@ Proposal pppppppppppppppppppppp: invite.create                                  
   its check code: 0G842-10G84, joined at 2026-01-15 05:13                       |
   another code, or a computer they do not know: somebody else may have used     |
       their pairing code. Do not confirm, and tell this hub's administrator     |
+  Id pppppppppppppppppppppp (invite.create)                                     |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept en, 80 columns
-Proposal pppppppppppppppppppppp: user.remove                                    |
+Remove the account lan:bob, for good                                            |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
@@ -349,14 +372,14 @@ Proposal pppppppppppppppppppppp: user.remove                                    
       may still take a new one for this one                                     |
   whatever lan:bob adds before you confirm goes as well; if that takes more     |
       of what is other people's, nothing is done, and you are shown it first    |
+  Id pppppppppppppppppppppp (user.remove)                                       |
 
 # confirm rules that may give more en, 80 columns
-Proposal pppppppppppppppppppppp: line.rules                                     |
+Change the rules of the line "team"                                             |
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
       2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
-  change the rules of line "team"                                               |
   MAY GIVE MORE THAN BEFORE:                                                    |
     a device's names changed: "laptop" (check code 00000-00000): ["a"] ->       |
         ["a","c"]                                                               |
@@ -386,6 +409,7 @@ Proposal pppppppppppppppppppppp: line.rules                                     
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
   rules now:                                                                    |
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+  Id pppppppppppppppppppppp (line.rules)                                        |
 
 # guide null en, 80 columns
 For an agent in a session: batolin guide --for-session                          |

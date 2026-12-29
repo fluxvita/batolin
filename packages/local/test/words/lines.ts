@@ -5,7 +5,12 @@ export const words: Words = {
   catalogue,
   saidBy: {
     "device lines": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
-    "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
+    "device lines add": [
+      "commands/device-lines.ts",
+      "cloud-lines.ts",
+      "coming-along.ts",
+      "own-lines.ts",
+    ],
     "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
   },
   englishStill: { "commands/device-lines.ts": ["deviceLinesRemove"] },

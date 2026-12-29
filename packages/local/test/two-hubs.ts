@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
-import type { LinkParams } from "../src/cloud/cloud-link.ts";
+import { dispatchEvent, type LinkParams } from "../src/cloud/cloud-link.ts";
 import { NameLocks } from "../src/cloud/names.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { hubParts } from "../src/local/hub-parts.ts";
@@ -16,6 +16,9 @@ import { Store } from "../src/local/store/store.ts";
 import { Sandbox } from "./helpers.ts";
 
 type Reply = Record<string, unknown>;
+/** By name, whose device it is. */
+type Names = Record<string, string>;
+type Hold = { prefix: string; device: string; max_names: number };
 
 export interface TestHub {
   hub: string;
@@ -26,6 +29,14 @@ export interface TestHub {
   up: boolean;
   /** What it was asked: `<op> <line>/<name>`. */
   asked: string[];
+  /** The same with all that was given. */
+  sent: { op: string; params: Reply; id: string }[];
+  /** An event it sends down. */
+  tell: (frame: Reply) => void;
+  /** Whether it takes a person's messages (0042). */
+  people: boolean;
+  /** Whether it takes quotes and files with them (0059). */
+  quotes: boolean;
   answer: (op: string, params: Reply) => Reply;
 }
 
@@ -55,7 +66,15 @@ export function hubsOver(
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const device = deviceKey(dir).thumbprint;
     writeCloudFile(dir, { origin, device_id: device, device_name: "box" });
-    const its = { hub, device, up: true, asked: [] as string[] } as TestHub;
+    const its = {
+      hub,
+      device,
+      up: true,
+      asked: [],
+      sent: [],
+      people: true,
+      quotes: true,
+    } as unknown as TestHub;
     its.answer = () => ({ ok: true, result: { holder: 1 } });
     its.parts = hubParts({
       ...{ hub, dir, home: sb.home, store, locks },
@@ -65,16 +84,23 @@ export function hubsOver(
       accounts: () => [],
       localChanges: new ChangeSignal(),
       lineRemovedSink: { take: () => ({ own: false }), left: () => {} },
-      makeLink: (_: LinkParams) => ({
-        get state() {
-          return its.up ? ("connected" as const) : ("offline" as const);
-        },
-        ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
-        request: async (op: string, params: Reply) => {
-          its.asked.push(`${op} ${String(params["line"])}/${String(params["name"])}`);
-          return its.answer(op, params);
-        },
-      }),
+      makeLink: (p: LinkParams) => {
+        its.tell = (frame) => void dispatchEvent(p.handlers ?? [], frame, () => {});
+        return {
+          get state() {
+            return its.up ? ("connected" as const) : ("offline" as const);
+          },
+          ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
+          ...{ takesPeople: () => its.people, takesParts: () => its.quotes },
+          request: async (op: string, params: Reply = {}, named?: (id: string) => void) => {
+            const id = `${hub}-${its.sent.length}`;
+            named?.(id);
+            its.sent.push({ op, params, id });
+            its.asked.push(`${op} ${String(params["line"])}/${String(params["name"])}`);
+            return its.answer(op, params);
+          },
+        };
+      },
     });
     its.parts.cloud.start();
     t.after(() => its.parts.cloud.stop());
@@ -87,17 +113,21 @@ export function hubsOver(
   const hubs = new Hubs(all as never, store.cloudLines, {
     throughAlways: o.throughAlways === true,
   });
-  /** `line` is one of `h`'s, as pulled, with these seats on it by whose device they are. */
-  const joined = (h: TestHub, line: string, names: Record<string, string> = {}) => {
-    const lines = store.cloudLines.of(h.hub);
-    lines.setJoined([...lines.joined(), line]);
-    lines.put({
+  /** `line` of `h`'s as pulled, with these seats on it by whose device they are. */
+  const pulled = (h: TestHub, line: string, names: Names = {}, holds: Hold[] = []) => {
+    store.cloudLines.of(h.hub).put({
       ...{ line, version: 1, retention_days: 14, rulesText: '{"version": 1}', rulesProblem: null },
       names: Object.entries(names).map(([name, device]) => ({
         ...{ kind: "seat" as const, name, device, holder: 7, device_name: null, user: null },
       })) as never,
-      subscriptions: [],
+      ...{ subscriptions: [], holds },
     });
   };
-  return { sb, store, config, logs, a, b, hubs, joined };
+  /** `line` is one of `h`'s from now on, and pulled. */
+  const joined = (h: TestHub, line: string, ...more: [names?: Names, holds?: Hold[]]) => {
+    const lines = store.cloudLines.of(h.hub);
+    lines.setJoined([...lines.joined(), line]);
+    pulled(h, line, ...more);
+  };
+  return { sb, store, config, logs, a, b, hubs, joined, pulled };
 }

@@ -137,6 +137,8 @@ a dsh with /Users/alice/.dsh still runs batolin's plugin 0.3.0, which does not w
 a dsh that is open may still run batolin's older plugin: restart it to load 0.4.0
 # plugin_not_reloaded
 dsh (profile work) still runs batolin's plugin 0.3.0: restart it to load 0.4.0
+# asked_by_session
+run from an agent session, batolin doctor does not see what only you are told, such as an open dsh with an older plugin or a session that is not the seat it joined: run it in your own terminal for those
 # not_taken_in
 seat dev on line team runs in /Users/alice/.claude-work, which is not taken in, so it is not started (those that are: /Users/alice/.claude): run batolin account add --host codex, or name an account that is taken in with CLAUDE_CONFIG_DIR in the seat's start.env in config.json
 seat dev on line team runs in claude-code's default account (no CLAUDE_CONFIG_DIR in its start.env), which is not taken in, so it is not started (none is): run batolin account add --host codex, or name an account that is taken in with CLAUDE_CONFIG_DIR in the seat's start.env in config.json
@@ -297,6 +299,8 @@ cloud.json or the device key cannot be used: permission denied
 cloud.json or the device key cannot be used: unknown
 # leaving
 permission denied; no line on https://192.0.2.7:7443 is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)
+# not_asked
+https://192.0.2.7:7443 lists line team for this computer, which has a line team of its own: nobody asked here to take part, so it does not, and yours is as it was. To have it take part: batolin device lines add team. Not wanted: batolin device lines remove team, and the hub lists it no more
 # name_not_registered
 seat laptop on line team is not registered on https://192.0.2.7:7443: offline; it gets no Thread messages there until it is, tried again at the next connection
 source gh on line team is not registered on https://192.0.2.7:7443: not_allowed; it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push team)
@@ -337,8 +341,8 @@ the LAN hub was last backed up at 2026-12-26 01:00: should this machine be lost,
 # hub_offline_long
 the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # proposals_expire
-1 proposal waits for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
-3 proposals wait for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+1 thing waits for you to confirm: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+3 things wait for you to confirm: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
 # user_reset
 the administrator's confirm key was reset locally on the hub's machine (2026-12-26 01:00): if it was not you, look at that machine
 # hub_unchecked

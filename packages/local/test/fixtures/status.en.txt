@@ -5,7 +5,7 @@ In the last 24 hours, 5 messages you wrote did not get there:
   written 8 d ago to team:ops: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
   written 2 h ago to team:ops: "?[31mred"
   and 2 more: batolin log
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x
 wildcard seat qa… on line team: on another device (a new name under it is started there)
 this computer has 20 of 200 wake-ups left today on line team
@@ -69,7 +69,7 @@ In the last 24 hours, 5 messages you wrote did not get there:
   written 8 d ago to team:ops: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
   written 2 h ago to team:ops: "?[31mred"
   and 2 more: batolin log
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x
 wildcard seat qa… on line team: on another device (a new name under it is started there)
 line team, its owner says of it: "Tools."

@@ -115,7 +115,8 @@ const waiting = async (d: Device, name: string) =>
  * from the first. With no step to run there is nothing to be killed in.
  */
 const KILLED: readonly (readonly [string, readonly Chain[]])[] = [
-  ["v0.4.2", ["local.db", "control.db", "control.db, LAN"]],
+  ["v0.5.1", ["local.db"]],
+  ["v0.4.2", ["control.db", "control.db, LAN"]],
   ["v0.2.0", ["local.db", "control.db", "control.db, LAN"]],
 ];
 

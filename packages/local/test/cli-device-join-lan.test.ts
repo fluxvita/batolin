@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   unlinkSync,
@@ -28,7 +29,7 @@ import {
 } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
-import { writeSecretCode } from "../src/hub/lan/secret-code.ts";
+import { secretHash, writeSecretCode } from "../src/hub/lan/secret-code.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
@@ -410,6 +411,76 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     assert.match(said.stderr, /batolin device reset-key/, "which makes a new key");
     const known = r.reopen().prepare("SELECT 1 FROM devices WHERE id = ?").get(key.thumbprint);
     assert.equal(known, undefined);
+  });
+
+  /** A pairing code of the hub's that nobody has used, and what the hub has of it and of devices. */
+  async function given(t: TestContext) {
+    const r = await rig(t);
+    const secret = Buffer.alloc(16, 7).toString("base64url");
+    const db = r.reopen();
+    db.prepare(
+      `INSERT INTO lan_pair_codes (key_hash, user_id, created, expires, fingerprint)
+       SELECT ?, id, 0, ?, ? FROM users LIMIT 1`,
+    ).run(secretHash(secret), Date.now() + 600_000, r.fingerprint);
+    const atHub = () => [
+      db.prepare("SELECT count(*) AS n FROM devices").get()?.["n"],
+      db.prepare("SELECT used FROM lan_pair_codes").get()?.["used"],
+    ];
+    const code = writeSecretCode({ secret, fingerprint: r.fingerprint });
+    return { code, at: `127.0.0.1:${new URL(r.origin).port}`, atHub };
+  }
+  const WHO_READS = "Whoever runs this hub can read what goes through it: ";
+
+  // Fails if a person who joins another's hub is asked for anything before being told what its owner
+  // can read and do; or if Ctrl-C then leaves a key here, or anything at the hub.
+  for (const [asked, first] of [
+    ["the pairing code", /The pairing code \(what you paste is not shown\): $/],
+    ["the passphrase", /passphrase[^\n]*: $/],
+  ] as const) {
+    it(`a pairing code: said who can read, before ${asked}; Ctrl-C leaves nothing`, async (t) => {
+      const h = await given(t);
+      const before = h.atHub();
+      const { sb, env } = joiner(t);
+      const was = readdirSync(sb.home);
+      const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+      let shown = "";
+      let stopped = false;
+      const screen = () =>
+        Object.assign(new PassThrough(), { isTTY: true }).on("data", (d: Buffer) => {
+          shown += d.toString();
+          if (stopped || !first.test(shown)) return;
+          stopped = true;
+          setImmediate(() => input.write("\x03"));
+        });
+      const code = await main(
+        ["device", "join", "--lan", h.at, "--pair", asked === "the passphrase" ? h.code : "-"],
+        {
+          ...{ env: { ...env, NO_COLOR: "1" }, stdin: input, stdout: screen(), stderr: screen() },
+          inHostSession: async () => false,
+        },
+        COMMANDS,
+      );
+      assert.ok(stopped, shown);
+      if (asked === "the passphrase") assert.match(shown, /nothing [^\n]*sent/);
+      else assert.notEqual(code, EXIT.ok);
+      assert.ok(shown.startsWith(WHO_READS), shown);
+      assert.equal(shown.split(WHO_READS).length, 2, "once");
+      assert.deepEqual(readdirSync(sb.home), was, "nothing made here");
+      assert.deepEqual(h.atHub(), before, "nor at the hub, and the code is unused");
+    });
+  }
+
+  // Fails if it is left out where nobody is asked, gets into the result, or is said of one's own hub.
+  it("a pairing code off a terminal, --json: said on standard error; without one, not", async (t) => {
+    const h = await given(t);
+    const j = joiner(t);
+    const args = (...more: string[]) => ["device", "join", "--lan", h.at, "--json", ...more];
+    const file = ["--passphrase-file", join(j.sb.home, "none")];
+    const paired = await cli(args("--pair", h.code, ...file), j.env);
+    assert.ok(paired.stderr.startsWith(WHO_READS), paired.stderr);
+    assert.doesNotMatch(paired.stdout, /Whoever runs/);
+    const own = await cli(args("--account", "lan:joseph", ...file), j.env);
+    assert.doesNotMatch(own.stderr + own.stdout, /Whoever runs/);
   });
 
   // Fails if the steps to join elsewhere leave out the account where it must be said (--json, run

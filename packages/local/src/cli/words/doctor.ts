@@ -93,6 +93,8 @@ export const en = {
   plugin_may_be_old:
     "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
   plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
+  asked_by_session:
+    "run from an agent session, batolin doctor does not see what only you are told, such as an open dsh with an older plugin or a session that is not the seat it joined: run it in your own terminal for those",
   plugin_home: "a {host} with {home}",
   plugin_profile: "{host} (profile {profile})",
 
@@ -275,6 +277,8 @@ export const en = {
   unknown: "unknown",
   leaving:
     "{why}; no line on {hub} is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)",
+  not_asked:
+    "{hub} lists line {line} for this computer, which has a line {line} of its own: nobody asked here to take part, so it does not, and yours is as it was. To have it take part: batolin device lines add {line}. Not wanted: batolin device lines remove {line}, and the hub lists it no more",
   name_not_registered: "{kind} {name} on line {line} is not registered on {hub}: {code}; {after}",
   kind_seat: "seat",
   kind_source: "source",
@@ -320,8 +324,8 @@ export const en = {
   never_connected: "never connected yet",
   last_connected: "last connected {time}",
   proposals_wait: {
-    one: "{n} proposal waits for this device's confirmation: batolin confirm",
-    other: "{n} proposals wait for this device's confirmation: batolin confirm",
+    one: "{n} thing waits for you to confirm: batolin confirm",
+    other: "{n} things wait for you to confirm: batolin confirm",
   },
   proposals_expire:
     "{waiting} (a proposal expires: then whoever submitted it has to submit it again)",
@@ -500,6 +504,10 @@ export const zh: Chinese<typeof en> = {
   plugin_not_reloaded: [
     "87b4723e",
     "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
+  ],
+  asked_by_session: [
+    "0d716557",
+    "在会话里执行的 batolin doctor 看不到只告诉你本人的几项，例如哪个开着的 dsh 还在用旧插件、哪个会话没有当上它加入的席位：要看这些，在你自己的终端里执行它",
   ],
   plugin_home: ["ed617bd3", "{host}（{home}）"],
   plugin_profile: ["91438691", "{host}（profile {profile}）"],
@@ -795,6 +803,10 @@ export const zh: Chinese<typeof en> = {
     "c37b85ff",
     "{why}。修好之前，不会参加 {hub} 上新的 line（删掉 leaving.json，等于放弃还没有告诉对方的那几次退出）",
   ],
+  not_asked: [
+    "e1af5b7f",
+    "{hub} 给这台电脑列了 line {line}，而这台电脑上已经有一条自己的 {line}。没有人在这台电脑上要参加它，所以没有参加，你自己的那条照旧。要参加：batolin device lines add {line}。不要它：batolin device lines remove {line}，中枢就不再列它",
+  ],
   name_not_registered: [
     "45f840a4",
     "line {line} 上的{kind} {name} 没有在 {hub} 登记：{code}。{after}",
@@ -866,7 +878,7 @@ export const zh: Chinese<typeof en> = {
   ],
   never_connected: ["e18fd013", "还从来没有连上过"],
   last_connected: ["92d79e1e", "上次连上是 {time}"],
-  proposals_wait: ["115ba14d", "有 {n} 份提案等这台电脑确认：batolin confirm"],
+  proposals_wait: ["edc05589", "有 {n} 件事在等你确认：batolin confirm"],
   proposals_expire: ["dfb2113e", "{waiting}（提案会过期，过期后要由提出的人重新提）"],
   user_reset: [
     "16286bdf",

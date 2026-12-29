@@ -1931,6 +1931,16 @@ test("transcript.open gives the last entries, follows, and stops on transcript.c
     appendFileSync(path, `${line("four")}\n`);
     await sleep(40);
     assert.equal(r.link.ops("adapter.transcript").length, 2, "nothing after the close");
+    // Line breaks for a stream that asks (#1096); the one above did not.
+    appendFileSync(path, `${line("# five\n\n- a\tb")}\n`);
+    const again = { event: "transcript.open", instance: "1.1", session_id: S1, tail: 1 } as const;
+    await r.link.emit({ ...again, tid: "t2", line_breaks: true });
+    await r.link.emit({ ...again, tid: "t3" });
+    const [kept, flat] = ["t2", "t3"].map((tid) => {
+      const sent = r.link.ops("adapter.transcript").find((s) => s.params["tid"] === tid);
+      return ((sent?.params["entries"] ?? []) as { text: string }[])[0]?.text;
+    });
+    assert.deepEqual([kept, flat], ["# five\n\n- a\tb", "# five  - a b"]);
   } finally {
     await r.done();
   }

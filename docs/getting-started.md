@@ -339,7 +339,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 
-**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Use dsh's Standard mode: in Chat mode (from dsh 0.3.0-rc.3 on) a session does not have batolin's tool, and can neither join nor send nor reply. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`). An open dsh goes on with the plugin it has loaded, until you restart it or it loads its plugins anew (when you change one in it). Restarting always works. `btl doctor` says which dsh still has an old one.
+**Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Use dsh's Standard mode: in Chat mode (from dsh 0.3.0-rc.3 on) a session does not have batolin's tool, and can neither join nor send nor reply. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`). An open dsh goes on with the plugin it has loaded, until you restart it or it loads its plugins anew (when you change one in it). Restarting always works. `btl doctor` says which dsh still has an old one; after an update that leaves the plugin as it was, there is none, and nothing to restart.
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
 
@@ -431,24 +431,26 @@ btl device approve
 With one join waiting, it takes that one; with several, it lists them (index, device name, address, since when) for you to choose. `btl device approve VQBC-WKMG`, with the user code the new device shows, takes that one instead. Either way, the check code compared next is what makes sure it is the device in front of you. It shows what you are approving, and asks:
 
 ```
-Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
+Make the computer "laptop" one of yours
   a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
-  approve it into your account
+  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.
   the name it gives itself:
   │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
+  Id yqRGhACfYejyI_wnRoIu8Q (device.approve)
 
-◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
-│  ○ Yes
-│  ● No
+◆  Does that computer show V6PEC-1MKA2 too, and whose is it?
+│  ○ The same, and it is mine
+│  ○ It is somebody else's
+│  ● It is not the same, or I am not adding a computer
 │
-│  ↑↓ or y/n move · enter choose
+│  ↑↓ or m/t/n move · enter choose
 └
 ```
 
-Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:alice. Is it yours?`, and once you answer `y`:
+Choose the first (press `m`, then Enter) only if the laptop is in front of you, shows the same check code, and is your own. Do not approve somebody else's computer this way: it would be as good as one of yours. To let somebody else in, use `btl hub user add <name>`. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:alice. Is it yours?`, and once you answer `y`:
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -459,7 +461,7 @@ joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8z
 While proposals wait for this device's confirmation (this approval, a line to share, a rule change), `btl status` says so on its first line and `btl doctor` warns, with the same words:
 
 ```
-1 proposal waits for this device's confirmation: batolin confirm
+1 thing waits for you to confirm: batolin confirm
 ```
 
 The next command you run on each of your other devices shows what happened to your account (box says nothing of it: you approved the laptop there):
@@ -533,9 +535,8 @@ btl rules push team
 It shows the proposal and asks for your batolin passphrase, which confirms it (Enter alone: not now):
 
 ```
-Proposal FR-MvKb_caNMIPV6lObxYA: line.rules
+Change the rules of the line "team"
   ...
-  change the rules of line "team"
   nothing that may give more than before
   new rules:
   ...
@@ -547,7 +548,7 @@ the rules of team are changed (confirmed); they take effect here once pulled
 
 The page lists first what may give more than before. On another device, `btl rules pull team` writes the hub's rules into its draft before you change them there.
 
-A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` lists what waits for your account and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
+A proposal not confirmed on the spot (you pressed Enter alone, or ran the command off a terminal without `--passphrase-file`) waits. `btl confirm` shows it; with several waiting, it lists what each does and lets you pick one. `btl confirm <proposal id>` confirms one, and `btl confirm --reject <proposal id>` rejects it.
 
 ### 8.7 Hand the hub over to another computer
 
@@ -683,7 +684,7 @@ btl device revoke desk
 ```
 
 ```
-Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
+Revoke the computer "desk": it cannot connect any more
   proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
@@ -693,6 +694,7 @@ Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
   its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
+  Id mZX7aO6t35fRAX7gkw8zcg (device.revoke)
 ...
 the device "desk" is revoked
 ```
@@ -770,6 +772,8 @@ What they get, and do not get:
 - They see only those of your seats that you open to them, by name and state: not what such a seat says of itself, where it runs, or why it stopped.
 - Nothing is delivered between their seats and yours until you have checked that the computer is theirs.
 - Each of you pays for your own sessions.
+- It goes both ways: what the seats you open write to them, their sessions may do too (9.1).
+- **Whoever has the hub's computer can read what goes through it**: the messages on its lines, the names of seats and computers, the state of the seats and the questions they ask their own person, and the names and usage of the agent accounts that the joined computers report. **Somebody who means to can also change it**: the rules of those lines, and what is sent into the sessions on them. Beyond what is said above, batolin does not show you this, and it has no command for changing it that way, but on your own computer nothing except trust keeps you from it. Tell the other person so before they join.
 
 ### 9.1 Add them and invite them (on box)
 
@@ -779,23 +783,35 @@ btl hub user add bob --line team
 
 It asks which of your seats may exchange messages with theirs, all of theirs, and whether such messages may wake a session, which costs the person whose session it is. With none chosen, which is what Enter alone does, nothing gets through; you can open some later (9.4). Then it shows the page to confirm, and asks for your passphrase.
 
-After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+**Which seats to open.** What the other person writes, the session of that seat may do, with all it is allowed to do on its computer: the files it can read, the commands it can run. batolin decides which seat a message gets to, not whether a session does what it says. So:
+- Have one seat for them, and open only that one, never `*`. What is opened is the name: it stays open when another session takes the seat.
+- Run its session in a permission mode that asks you before it runs commands, in a directory without secrets. While you are away it waits there for you to allow them, which is what you want. A read-only sandbox can still read your files, and what it reads can go into a reply. Whether a Codex or OpenCode seat can answer on such a line: 9.3.
+- Not waking a session only means later, not safer.
+- It can, as a rule, write to your other seats on the same line, and ask them to do it. Keep sessions that may do much on another line.
+
+After that it shows two things, apart from each other:
+1. A **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+2. **A text to send to bob**, by any chat: the code is not in it. They hand it to their Claude Code, which installs batolin, connects it, gives them the one command to run themselves (9.2), waits until they have joined, and takes the seat `bob-desk`.
 
 ### 9.2 They join, and accept (on desk)
 
-With batolin installed and `btl start` done:
+bob's agent, given the text of 9.1, has installed batolin, and gives them this line for a terminal of their own. Without an agent: install batolin, run `btl start`, then
 
 ```sh
 btl device join --lan 192.168.1.20 --pair -
 ```
 
+Or they run `btl start --several` and choose "Somebody gave me a pairing code": it finds the hub, or takes the address you gave them, and does the same.
+
 It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
+
+Last it shows the **check code** of that computer, and whom to read it to: in person or by phone, not by chat.
 
 A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.
 
 ### 9.3 Check that the computer is theirs (on box)
 
-You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (`btl device list` there). Then:
+You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (shown when they joined, and by `btl device list` there). Then:
 
 ```sh
 btl invite open team --to bob
@@ -805,7 +821,7 @@ The page shows the code of each computer of theirs that you have not checked yet
 
 Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
 
-Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
+Now they have a session take a seat, if their agent has not done so already (`btl status team` on box says who has none yet), by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
 An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
 

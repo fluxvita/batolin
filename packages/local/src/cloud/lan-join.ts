@@ -157,34 +157,51 @@ export function joinedAlready(
   );
 }
 
-/** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
-export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
-  const language = o.language;
-  const say = joinWords(language);
-  const address = cloudAddress(o.origin);
-  if (o.rejoin === undefined) {
-    const had = joinedAlready(o.home, o.origin, o.account, language);
-    if (had !== null) return had;
-  }
-  const now = o.now ?? Date.now;
-  const sleep = o.sleep ?? abortableSleep;
-  const dir = o.rejoin?.dir ?? newRegistrationDir(o.home);
-  const had = o.rejoin?.file;
-  const key = deviceKey(dir);
-  const observing = observingFetch();
-  const client = new TokenClient({ key, address, fetch: observing.fetch, now, signal: o.signal });
+/** What a hub gave for a join that waits to be approved. */
+export interface JoinAsked {
+  networkId: string;
+  /** The certificate the hub showed on the first connection: every later one is held to it. */
+  pin: Pin;
+  /** The device code: with the device key, what the token is asked for with. */
+  code: string;
+  userCode: string;
+  /** Computed here over what this device saw, and the hub's is the same. */
+  checkCode: string;
+  /** Seconds, as the hub gave it. */
+  expiresIn: number;
+  /** Seconds between two polls, within bounds. */
+  interval: number;
+}
+
+/**
+ * Asks a hub to let this device in (5.11 "设备加入" steps 1 to 3): commits to n_d, sees n_h, reveals
+ * n_d, and computes the check code over what it saw. Throws when the hub refuses, answers what
+ * cannot be used, or shows another check code than the one computed here.
+ */
+export async function askToJoin(o: {
+  address: CloudAddress;
+  client: Pick<TokenClient, "post">;
+  key: DeviceKey;
+  /** The certificate of the connections so far; null when none was seen. */
+  pin: () => Pin | null;
+  /** The commit's parameters besides the device's key and the hash. */
+  form: Record<string, string>;
+  checkCode: (seen: { device: string; certificate: string; nD: string; nH: string }) => string;
+  /** Looks at the network the hub says it is, before anything is revealed; throws to stop. */
+  network?: (id: string) => void;
+  signal: AbortSignal;
+  say: JoinWords;
+}): Promise<JoinAsked> {
+  const { say } = o;
   const post = (path: string, form: Record<string, string>) =>
-    client.post(`${address.origin}${path}`, form);
+    o.client.post(`${o.address.origin}${path}`, form);
 
   // Commit to n_d, see n_h, reveal n_d.
   const nD = randomBytes(32);
   const committed = await post("/lan/join/commit", {
-    device_jwk: JSON.stringify(publicJwk(key.jwk)),
-    confirm_jwk: JSON.stringify(o.confirmJwk),
-    // A rejoin's name is the one it joined with (cloud.json's), whatever o.name says.
-    device_name: had?.device_name ?? o.name,
+    device_jwk: JSON.stringify(publicJwk(o.key.jwk)),
+    ...o.form,
     commit: createHash("sha256").update(nD).digest().toString("base64url"),
-    rejoin: o.rejoin === undefined ? "false" : "true",
   });
   stopIfAborted(o.signal);
   if (committed.kind !== "ok") throw refusal(committed, "hub_refused", say);
@@ -192,13 +209,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
     throw unreachable(say("bad_commit"));
   }
-  if (o.rejoin !== undefined && networkId !== had?.network_id) {
-    throw new LanJoinError({
-      code: "not_allowed",
-      message: say("other_network"),
-    });
-  }
-  const pin = observing.pin();
+  o.network?.(networkId);
+  const pin = o.pin();
   if (pin === null) throw unreachable(say("no_certificate"));
   const revealed = await post("/lan/join/reveal", {
     join_id: joinId,
@@ -223,9 +235,8 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
   // Computed here over what this device saw: a hub in the middle shows another.
   let checkCode: string;
   try {
-    checkCode = joinCheckCode({
-      device: key.thumbprint,
-      confirmKey: thumbprint(o.confirmJwk),
+    checkCode = o.checkCode({
+      device: o.key.thumbprint,
       certificate: pin.fingerprint,
       nD: nD.toString("base64url"),
       nH,
@@ -239,10 +250,64 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       message: say("other_code"),
     });
   }
-  let interval =
+  const interval =
     typeof b["interval"] === "number" && Number.isSafeInteger(b["interval"]) && b["interval"] > 0
       ? Math.min(b["interval"], MAX_INTERVAL_S)
       : DEFAULT_INTERVAL_S;
+  return { networkId, pin, code, userCode, checkCode, expiresIn, interval };
+}
+
+/** Asks once whether the join of `code` was approved: the token's answer when it was. */
+export function askForToken(
+  client: Pick<TokenClient, "post">,
+  address: CloudAddress,
+  code: string,
+): Promise<OAuthReply> {
+  return client.post(`${address.origin}/oauth/token`, {
+    grant_type: DEVICE_CODE_GRANT,
+    device_code: code,
+    client_id: CLIENT_ID,
+  });
+}
+
+/** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
+export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
+  const language = o.language;
+  const say = joinWords(language);
+  const address = cloudAddress(o.origin);
+  if (o.rejoin === undefined) {
+    const had = joinedAlready(o.home, o.origin, o.account, language);
+    if (had !== null) return had;
+  }
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? abortableSleep;
+  const dir = o.rejoin?.dir ?? newRegistrationDir(o.home);
+  const had = o.rejoin?.file;
+  const key = deviceKey(dir);
+  const observing = observingFetch();
+  const client = new TokenClient({ key, address, fetch: observing.fetch, now, signal: o.signal });
+  const asked = await askToJoin({
+    address,
+    client,
+    key,
+    pin: () => observing.pin(),
+    form: {
+      confirm_jwk: JSON.stringify(o.confirmJwk),
+      // A rejoin's name is the one it joined with (cloud.json's), whatever o.name says.
+      device_name: had?.device_name ?? o.name,
+      rejoin: o.rejoin === undefined ? "false" : "true",
+    },
+    checkCode: (seen) => joinCheckCode({ ...seen, confirmKey: thumbprint(o.confirmJwk) }),
+    network: (id) => {
+      if (o.rejoin !== undefined && id !== had?.network_id) {
+        throw new LanJoinError({ code: "not_allowed", message: say("other_network") });
+      }
+    },
+    signal: o.signal,
+    say,
+  });
+  const { networkId, pin, code, userCode, checkCode, expiresIn } = asked;
+  let interval = asked.interval;
   o.onPending({
     user_code: userCode,
     verification_uri: null,
@@ -264,11 +329,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       });
     }
     sent = now();
-    const reply = await post("/oauth/token", {
-      grant_type: DEVICE_CODE_GRANT,
-      device_code: code,
-      client_id: CLIENT_ID,
-    });
+    const reply = await askForToken(client, address, code);
     if (reply.kind === "ok") {
       // Approved, whatever comes next: the hub has registered the confirm key (5.11).
       o.onApproved?.();

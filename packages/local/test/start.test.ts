@@ -18,6 +18,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
+import { PLUGIN_SINCE } from "../src/adapters/dsh/plugin-files.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { decline, isDeclined } from "../src/cli/commands/several.ts";
@@ -1422,6 +1423,12 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const commands = TEST_COMMANDS.map((c) => (c.name === "start" ? startCommand(deps) : c));
     await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
     assert.match(seen.join(""), /a dsh that is open may still run batolin's older plugin: restart/);
+    // The same, from a version whose plugin is this one (#1072): updated, and no word of restarting.
+    version(PLUGIN_SINCE);
+    seen.length = 0;
+    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+    assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
+    assert.doesNotMatch(seen.join(""), /restart/);
     // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
     assert.doesNotMatch(said, /restart/);
     const conn = await s.sb.raw();
@@ -2101,7 +2108,7 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
     await first.type("Several computers used together?", KEY.enter);
     const r = await within(run, `not ended: ${first.out()}`, 20_000);
     assert.equal(r.code, EXIT.ok, first.out());
-    assert.match(flat(first.out()), /A hub connects your computers.*● Not now \(default\)/s);
+    assert.match(flat(first.out()), /A hub connects computers.*● Not now \(default\)/s);
     assert.match(first.out(), /◇ {2}Several computers used together\? {2}Not now/);
     const again = terminal();
     const second = startIn(s, again, [], undefined, false);
