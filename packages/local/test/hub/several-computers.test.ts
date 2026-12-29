@@ -851,7 +851,11 @@ describe("two computers, start to end", () => {
       readStdin: async () => "",
       language: async () => "en",
     } as unknown as CommandContext;
-    const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
+    const approve = deviceApproveCommand({
+      ask: async () => true,
+      whose: async () => "mine",
+      passphrase: async () => PASS,
+    });
     const extra: Record<string, OptionValues> = {
       "hub start": { listen, admin: "joseph", "same-user": true },
       "device join": { account: "lan:joseph", name: "desk", timeout: "30" },
