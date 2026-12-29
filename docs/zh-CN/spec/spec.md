@@ -929,6 +929,7 @@ flowchart LR
 | 在浏览器里看 batolin：各条 line 的席位和状态、消息流、排队、账号和 hook、`doctor` 的结果、生效的规则（见下） | `batolin ui` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
+| 退回升级之前的数据，好装回旧版本；反悔（见下「退回升级前的样子」）。只有操作者能用 | `batolin local go-back [--yes]`、`batolin local go-back --undo` |
 | 选终端里给人看的文字用哪种语言，或者看现在用哪种、依据是什么（见下「终端里的语言」） | `batolin language [zh\|en\|system]` |
 | 看命令行自己的版本（见下） | `batolin --version` |
 
@@ -1163,6 +1164,18 @@ flowchart LR
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`leaving_problem` 不为 `null` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。声明了而名字归别的设备的，看 `declared_elsewhere`，报 `warning`：写出是哪台设备（知道时），说明它在本机起不来，以及两个办法（从本机配置里去掉，或者在那台设备上 `batolin seat unregister`）。
+- **升级前留的一份**（决定记录 0066）：
+  - 本机进程、中枢打开自己的库，发现要迁移（库里的步数比程序的少，而且不是新建的）时，**在第一步之前**先留一份：`local.db` 用 SQLite 自己的备份接口写到 `before-upgrade/local.db`，中枢的整个 `hub/` 目录写到 `before-upgrade/hub/`，两个库同样用备份接口。先写进临时目录，读回核对（打得开、步数和原来一样），再改名。只有属主能读写，按 4.2 打开。旁边的 `about.json` 记 `{from, to, at, parts}`：从哪个版本升到哪个版本、什么时候、有哪几样。旧程序会整份拒收的 `config.json` 也留一份。
+  - 原来的版本从库里记着的上一次启动的版本取，没有记的写不知道。
+  - 留不成的（空着的地方不到要写的 1.2 倍，或者出错）：什么都不迁移，进程不起来，`batolin start` 写明要腾出多少、或者带 `--no-copy` 明说不要。
+  - 只留最近一次的，新的写好才删旧的；14 天（初值）后由本机进程删掉，`uninstall --purge` 一起删。
+  - 升级以后第一次 `batolin start` 写一行：留了一份、到几时、怎么退回；`doctor` 在留着的时候给 `info`。
+- **退回升级前的样子**：`batolin local go-back`，只有操作者能用，会话里执行回 `not_allowed`；要趁新版本的程序还在时执行。
+  - 先列出会没有的：从什么时候起的消息、席位、规则改动，中枢在这台上的，另列之后请进来的人、批准和吊销过的设备。问一次，默认不退；不在交互终端里要 `--yes`。
+  - 停下中枢和本机进程，把现在的挪到 `after-upgrade/`（留 14 天，后悔了还换得回：再执行一次 `batolin local go-back --undo`），再换上留着的那份。
+  - `local.db`：副本里还在排队、而现在的库里已经交出去、取走、去掉或者过期的，从副本里去掉，免得会话把做过的事再做一遍。
+  - 中枢：不原样换回，照 5.11「备份和恢复」里从挪开的目录恢复的办法，留给旧版本的 `hub restore … --stale` 做。
+  - 最后写明接下来依次执行哪几条：装回 `about.json` 里的那个版本、`batolin start`，中枢在这台上的再加恢复那一条。装回之前不要再执行别的 `batolin` 命令：新版本会把它又升上去；为此留一个标记，新版本看到它不迁移、不起来，说明正在退回，`--undo` 去掉它。
 - **命令行自己的版本**：`--version` 是全局参数（和 `--json`、`--help` 一样，放在 `--` 之前的任何位置都行），输出命令行自己的版本，退出码 `0`；不连本机进程，也不拉起它。带 `--json` 时输出 `{version}`。升级之后，旧版本拉起的本机进程还在跑旧代码，`batolin local status` 和 `doctor` 里本机进程的版本因此可能和命令行的不同。
 - **`batolin ui`**：本机的网页界面，在浏览器里看 batolin 在做什么。它是又一个操作者客户端：一个单独的进程，经本机 socket 以操作者身份连本机进程（4.14），能做的不超过操作者用命令行能做的，本机进程不因它多出任何网络入口。只有操作者能用，会话里执行回 `not_allowed`。
   - **起停**：`batolin ui [--port <端口>] [--no-open]` 在前台运行，`Ctrl-C` 或关掉终端就结束，界面随之不可用。只听 `127.0.0.1`（不听 `localhost`、`::1`），端口不写时随机；`--port` 给的端口被占用时报错退出（退出码 `1`）。
