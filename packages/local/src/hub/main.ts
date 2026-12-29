@@ -14,7 +14,8 @@ import { startWaitingHub } from "./lan/waiting.ts";
 // The command that started this process reads stderr only until the hub answers.
 process.stderr.on("error", () => {});
 
-const dir = hubDir(resolveHome());
+const home = resolveHome();
+const dir = hubDir(home);
 const log = new LocalLog(join(dir, HUB_LOG));
 let stopping = false;
 const say = (line: string) => log.write(line);
@@ -22,6 +23,8 @@ const start = (answered = false): Promise<Pick<LanHub, "close">> =>
   startLanHub(dir, {
     log: say,
     answered,
+    // Unless its person does without (batolin start --no-copy).
+    ...(process.argv.includes("--no-copy") ? {} : { keepIn: home }),
     // Handed over and past hub.moved's exp: retired, nothing more to run (5.11).
     onRetired: () => process.exit(0),
     // A new certificate (hub.rekey): the same hub started anew with it, in this process.

@@ -43,6 +43,7 @@ import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { Admissions } from "./admissions.ts";
 import { keepAwake } from "./awake.ts";
+import { keepHubBefore } from "./before-upgrade.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
@@ -150,6 +151,11 @@ export interface LanHubOptions {
    * anew, in the same process (main.ts).
    */
   onRekeyed?: () => void;
+  /**
+   * The data directory in which the hub is kept as it was, before its storage takes a new form (4.13);
+   * not given: it is not kept (batolin start --no-copy, a hub in a test).
+   */
+  keepIn?: string;
   /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
   peerAddress?: (req: IncomingMessage) => string;
   /**
@@ -315,6 +321,14 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     const lanAddress = hub.file.listen.address;
     if (lanAddress !== null && listenProblem(lanAddress) !== null) {
       throw new LanHubStartError(`cannot listen on ${lanAddress}: ${listenProblem(lanAddress)}`);
+    }
+    // Before this version changes the form of its storage (4.13, decision 0066): what it was.
+    if (options.keepIn !== undefined) {
+      const kept = await keepHubBefore(checked.path, {
+        ...{ home: options.keepIn, to: VERSION },
+        ...now,
+      });
+      if (kept) log("kept the hub from before this upgrade in before-upgrade/hub/");
     }
     const stores = openLanStores(checked.path);
     const { control: db, relay: relayDb } = stores;
