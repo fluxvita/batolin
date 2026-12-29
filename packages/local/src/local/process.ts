@@ -20,7 +20,7 @@ import type { CloudInbox } from "../cloud/inbox.ts";
 import type { LanInbox } from "../cloud/lan-inbox.ts";
 import type { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames, NameLocks } from "../cloud/names.ts";
-import { helloNotices, withHubFollowed } from "../cloud/notices.ts";
+import { helloNotices, type OpeningOf, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -29,6 +29,7 @@ import { remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats } from "../cloud/status-link.ts";
 import { keepSubscriptions } from "../cloud/subscriptions.ts";
 import type { WaitingInvites } from "../cloud/waiting-invites.ts";
+import { openingNow } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -210,6 +211,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly personNotices: PersonNotices | null;
+  /** How it is now with what an invitation that waited for the owner opens (4.14 `opening`). */
+  private readonly openingOf: OpeningOf;
   private readonly seatDescribe: SeatDescribe | null;
   private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
@@ -854,12 +857,19 @@ export class LocalProcess {
       store === null || queries === null
         ? null
         : new PersonInbox(store, () => queries.pageBudget());
+    this.openingOf = (invite) =>
+      openingNow(
+        invite,
+        extra.waitingInvites?.openingsNow() ?? null,
+        store?.cloudLines.get(invite.line) ?? null,
+      );
     this.personNotices =
       store === null || queries === null
         ? null
         : new PersonNotices({
             store,
             link: () => this.cloud,
+            opening: (invite) => this.openingOf(invite),
             budget: () => queries.pageBudget(),
           });
     this.delivery =
@@ -1515,7 +1525,9 @@ export class LocalProcess {
             caller.kind !== "operator" || store === null || conn.hello?.client.notices === false
               ? null
               : withHubFollowed(
-                  helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+                  helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null, (invite) =>
+                    this.openingOf(invite),
+                  ),
                   this.cloud,
                 );
           // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the

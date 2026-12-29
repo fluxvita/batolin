@@ -348,6 +348,52 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
+  // Fails if the owner's second computer still asks for the check that was done on the first (#1120).
+  it("opened on one computer of the owner's: the other says that it is done", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, desk, laptop] = [all.device("box"), all.device("desk"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, desk, laptop]);
+    await hubUp(all, box, port);
+    await joined(all, box, desk, port);
+    await shared(box);
+    await desk.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
+    await seat(box, "dev");
+    const code = await added(box);
+    await box.ok(["invite", "create", "team", "--to", "alice", "--open", "dev"], { answers: MINE });
+    await paired(all, laptop, `127.0.0.1:${port}`, code);
+    await seesIt(all, laptop);
+    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    // Read without a terminal: the notice is left for the person.
+    const waits = async (d: Device) =>
+      (await d.json<{ openings: unknown[] }>(["local", "status"])).openings.length;
+    for (const d of [box, desk]) {
+      await all.wait(`${d.name} knows that it waits`, async () =>
+        (await waits(d)) === 1 ? true : null,
+      );
+    }
+    const told = async (d: Device) => (await d.ok(["status"], { answers: [] })).stderr;
+    const first = await told(box);
+    assert.match(first, /ask them whether it is theirs, then: batolin invite open team --to alice/);
+    assert.doesNotMatch(first, /another computer of yours/);
+    await box.ok(["invite", "open", "team", "--to", "alice"], { answers: MINE });
+    await all.wait("desk has the rules that open it", async () =>
+      (await waits(desk)) === 0 &&
+      (await desk.ok(["rules", "show", "--line", "team"])).stdout.includes("lan:alice")
+        ? true
+        : null,
+    );
+    const later = await told(desk);
+    assert.match(
+      later,
+      /lan:alice takes part in the line team, from "laptop"\. Checked and opened/,
+    );
+    assert.doesNotMatch(later, /invite open/);
+    all.done();
+  });
+
   // Fails if a message passes before the owner has confirmed whose computer it is, or none after; or
   // if more than the seats that were chosen is opened.
   it("seats opened, once the owner confirmed whose computer it is", {

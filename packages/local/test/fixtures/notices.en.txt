@@ -34,6 +34,15 @@ batolin: !! 2026-12-26 10:00: lan:bob accepted your invitation to ops: your seat
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops: confirm whose computer it is: batolin invite open ops --to bob. Until then, no message passes
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB): ask them whether it is theirs, then: batolin invite open ops --to bob. Until then, no message passes
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB), "desk" (check code 7KQ2M-9XTRB): ask them whether they are theirs, then: batolin invite open ops --to bob. Until then, no message passes; after 2026-01-02 10:00 it is not opened
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops. Checked and opened already: nothing is left to do
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, from "mini". Checked and opened already: nothing is left to do
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, from "mini", "desk". Checked and opened already: nothing is left to do
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops; nothing waits for you there any more
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops; nothing waits for you there any more
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops; nothing waits for you there any more
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops: confirm whose computer it is: batolin invite open ops --to bob. Until then, no message passes. If you have done so on another computer of yours, nothing is left to do
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB): ask them whether it is theirs, then: batolin invite open ops --to bob. Until then, no message passes. If you have done so on another computer of yours, nothing is left to do
+batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB), "desk" (check code 7KQ2M-9XTRB): ask them whether they are theirs, then: batolin invite open ops --to bob. Until then, no message passes; after 2026-01-02 10:00 it is not opened. If you have done so on another computer of yours, nothing is left to do
 
 batolin: !! notices from the cloud about your account:
 batolin: !! 2026-12-26 10:00: a passkey was registered on your account

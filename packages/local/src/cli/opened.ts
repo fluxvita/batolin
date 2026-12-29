@@ -71,3 +71,20 @@ export function acceptedWaits(
   const all = { ...given, end, devices: inARow(on, language) };
   return on.length === 1 ? say("accepted_on", all) : say("accepted_on_several", all);
 }
+
+/** What the notice says once nothing waits for the owner any more, whichever computer it is read on. */
+export function openingOver(
+  now: "opened" | "gone",
+  o: { line: string; user: string; devices: readonly { device_name: string }[] },
+  language: Language,
+): string {
+  const say = openedWords(language);
+  const { line, user } = o;
+  if (now === "gone") return say("over", { line, user });
+  if (o.devices.length === 0) return say("opened", { line, user });
+  const devices = inARow(
+    o.devices.map((d) => quoted(d.device_name)),
+    language,
+  );
+  return say("opened_on", { line, user, devices });
+}

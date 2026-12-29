@@ -13,10 +13,11 @@ import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
 import { hubFollowedText } from "./doctor-lan.ts";
 import type { Language } from "./language.ts";
-import { acceptedWaits, namesOpened } from "./opened.ts";
+import { acceptedWaits, namesOpened, openingOver } from "./opened.ts";
 import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
+import { openedWords } from "./words/opened.ts";
 
 type Said = Record<
   "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
@@ -113,7 +114,13 @@ function inviteSaid(
       if (notice["opens"] === "waiting") {
         const devices = Array.isArray(notice["devices"]) ? notice["devices"] : [];
         const until = notice["until"] as number | undefined;
-        return acceptedWaits(line, account, devices, until, language);
+        const now = notice["opening"];
+        if (now === "opened" || now === "gone") {
+          return openingOver(now, { line, user: account, devices }, language);
+        }
+        const waits = acceptedWaits(line, account, devices, until, language);
+        // Not known, or not said by an earlier batolin: it may be done, on another computer (#1120).
+        return now === "waiting" ? waits : `${waits}${openedWords(language)("or_done")}`;
       }
       if (notice["opens"] === "now") {
         const names = namesOpened(notice["match"], language);

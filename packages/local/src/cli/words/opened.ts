@@ -14,6 +14,11 @@ export const en = {
     "{user} accepted {line}, on {devices}: ask them whether it is theirs, then: batolin invite open {line} --to {name}. Until then, no message passes{end}",
   accepted_on_several:
     "{user} accepted {line}, on {devices}: ask them whether they are theirs, then: batolin invite open {line} --to {name}. Until then, no message passes{end}",
+  opened: "{user} takes part in the line {line}. Checked and opened already: nothing is left to do",
+  opened_on:
+    "{user} takes part in the line {line}, from {devices}. Checked and opened already: nothing is left to do",
+  over: "{user} accepted {line}; nothing waits for you there any more",
+  or_done: ". If you have done so on another computer of yours, nothing is left to do",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -35,6 +40,13 @@ export const zh: Chinese<typeof en> = {
     "2a842ef1",
     "{user} 接受了邀请，参加了 line {line}，电脑是 {devices}。先问对方这几台是不是都是自己的，再执行：batolin invite open {line} --to {name}。在那之前，一条消息都过不去{end}",
   ],
+  opened: ["668ec3b9", "{user} 参加了 line {line}。电脑核对过，也放开了，不用再做什么"],
+  opened_on: [
+    "fe3b2259",
+    "{user} 参加了 line {line}，电脑是 {devices}。核对过，也放开了，不用再做什么",
+  ],
+  over: ["d0e65285", "{user} 接受了邀请，参加了 line {line}；现在没有在等你做的了"],
+  or_done: ["ea0939e0", "。在你的另一台电脑上做过了的话，就不用再做"],
 };
 
 export const openedWords = (language: Language) => speaker(en, zh, language);

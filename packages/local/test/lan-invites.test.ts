@@ -17,7 +17,7 @@ import { waitingInviteLine, waitingInvites } from "../src/cli/waiting-invites.ts
 import { RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { parseNotice } from "../src/cloud/notices.ts";
-import { LOOK_AGAIN_MS, WaitingInvites } from "../src/cloud/waiting-invites.ts";
+import { LOOK_AGAIN_MS, openingNow, WaitingInvites } from "../src/cloud/waiting-invites.ts";
 import { createConfirmKey } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { HOME_ENV, prepareHome } from "../src/home.ts";
@@ -513,6 +513,63 @@ describe("the notices of invitations", () => {
     assert.match(opened, /lan:alice confirmed your computer: seats of theirs and yours on ops can/);
   });
 
+  // Fails if the owner is told on a second computer to do again what was done on the first, or that
+  // it is done where that is not known (#1120).
+  it("accepted, read later or on another computer: how it is by now", () => {
+    const say = (opening: unknown, language: "en" | "zh" = "en") => {
+      const devices = [{ device_name: "bob-laptop", check_code: "7KQ2M-X4T9P" }];
+      const n = { action: "invite.accepted", at: CREATED, line: "ops", account: "lan:bob" };
+      const all = [{ ...n, opens: "waiting", match: ["api"], devices, opening }];
+      return noticesText(all, "the hub", language);
+    };
+    const todo = /batolin invite open ops --to bob/;
+    assert.match(say("waiting"), todo);
+    assert.doesNotMatch(say("waiting"), /another computer of yours/);
+    // Not to be had, or from an earlier batolin's process, which does not say.
+    for (const unknown of [null, undefined, "more"]) {
+      assert.match(say(unknown), todo);
+      assert.match(say(unknown), /If you have done so on another computer of yours/);
+    }
+    assert.match(say("opened"), /lan:bob takes part in the line ops, from "bob-laptop"\. Checked/);
+    assert.match(say("gone"), /nothing waits for you there any more/);
+    for (const over of ["opened", "gone"]) {
+      for (const language of ["en", "zh"] as const) {
+        assert.doesNotMatch(say(over, language), /invite open|7KQ2M/);
+      }
+    }
+  });
+
+  // Fails if what is merely not in the list is said to be opened: past its time, the person off the
+  // line, or the list not there yet.
+  it("how it is by now: opened only by the line's rules", () => {
+    const invite = { line: "ops", account: "lan:bob" };
+    const line = (user: string | null, on = ["lan:bob"]) => ({
+      rulesText: JSON.stringify({
+        version: 4,
+        ...(user === null ? {} : { open: [{ from: { user }, to: { seat: "api" } }] }),
+      }),
+      collaborators: on.map((u) => ({ user: u })),
+    });
+    const wait = { line: "ops", user: "lan:bob", role: "owner", until: 1 } as const;
+    const open = line("lan:bob");
+    assert.equal(openingNow(invite, [wait], line(null)), "waiting");
+    // Opened before, and more of it waits now.
+    assert.equal(openingNow(invite, [wait], open), "waiting");
+    assert.equal(openingNow(invite, [], open), "opened");
+    const others = [
+      { ...wait, line: "other" },
+      { ...wait, user: "lan:eve" },
+      { ...wait, role: "invited" as const },
+    ];
+    assert.equal(openingNow(invite, others, open), "opened");
+    assert.equal(openingNow(invite, [], line(null)), "gone");
+    assert.equal(openingNow(invite, [], line("lan:eve", ["lan:bob", "lan:eve"])), "gone");
+    assert.equal(openingNow(invite, [], line("lan:bob", [])), "gone");
+    assert.equal(openingNow(invite, [], { ...open, rulesText: "{" }), "gone");
+    assert.equal(openingNow(invite, null, open), null);
+    assert.equal(openingNow(invite, [], null), null);
+  });
+
   it("taken only when they name a line and an account", () => {
     const ok = parseNotice({ event: "invite.waiting", ...frame, prefix: "bob-", expires: 1 });
     assert.deepEqual((ok as { invite?: object }).invite, { line: "ops", account: "lan:bob" });
@@ -630,6 +687,34 @@ describe("the invitations that wait (local.status `invites`)", () => {
     m.later(60_000);
     assert.deepEqual(m.w.openings(), []);
     assert.deepEqual(waitingOpenings({}), []);
+  });
+
+  // Fails if an empty list is taken for an answer: before the hub's first, after a change it has not
+  // answered for yet, while it is away, or from a hub that does not say.
+  it("what waits to be opened now: not known until the hub said so", async () => {
+    const m = make();
+    assert.equal(m.w.openingsNow(), null);
+    m.opening({ line: "ops", user: "lan:bob", role: "owner", until: 9_000_000, devices: [] });
+    m.w.state("connected");
+    assert.equal(m.w.openingsNow(), null);
+    await settle();
+    assert.equal(m.w.openingsNow()?.length, 1);
+    // Looked at again a while later: what is known is not forgotten meanwhile.
+    m.later(LOOK_AGAIN_MS + 1);
+    assert.equal(m.w.openingsNow()?.length, 1);
+    // A change while that ask is out: its answer may be from before it.
+    m.w.event({ event: "proposals.changed" });
+    m.opening();
+    assert.equal(m.w.openingsNow(), null);
+    await settle();
+    await settle();
+    assert.deepEqual(m.w.openingsNow(), []);
+    m.w.state("offline");
+    assert.equal(m.w.openingsNow(), null);
+    m.received();
+    m.w.state("connected");
+    await settle();
+    assert.equal(m.w.openingsNow(), null, "an earlier hub: no openings in its answer");
   });
 
   it("a line of status for each, with both commands", () => {
