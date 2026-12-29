@@ -4,8 +4,9 @@
 # (docs/zh-CN/process/decisions/0002-implementation-baseline.md).
 #
 #   typecheck, lint:  on the oldest supported Node line (24)
-#   test:             on Node 24 and Node 26, on Linux, as the runner's unprivileged user (root
-#                     skips permission checks, so the permission tests refuse to run as root)
+#   test:             on Linux, as the runner's unprivileged user (root skips permission checks, so
+#                     the permission tests refuse to run as root): on Node 26 for a pull request,
+#                     once it is no draft; on Node 24 and Node 26 for main and release branches
 #   browser:          the web page in Chrome (pnpm test:browser), on Node 26, on its own: its answer
 #                     is there in minutes, whatever the other tests take or say
 #   dco:              pull requests only: every commit signed off by its author (CONTRIBUTING.md);
@@ -14,6 +15,10 @@
 # Runs on pull requests and on pushes to main and to release branches (`release/0.<minor>`): the
 # release workflow publishes a release branch's commit only once this one passed on it
 # (decision record 0017).
+#
+# A draft is run again, whole, when it is marked ready for review (`ready_for_review`): only then is
+# there a check called `test (Node 26)`, which main requires. GitHub counts a skipped check as
+# passed, so what a draft skips goes by another name.
 #
 # A newer push to the same pull request cancels the runs of the older one. The actions are pinned
 # to commit SHAs (the tag in the comment beside each); pnpm is installed at the version pinned in
@@ -24,6 +29,7 @@ name: check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, "release/**"]
 
@@ -72,13 +78,14 @@ jobs:
         run: node scripts/release-check.ts
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        node: ["24", "26"]
-    name: test (Node ${{ matrix.node }})
+        node: ${{ fromJSON(github.event_name == 'pull_request' && '["26"]' || '["24", "26"]') }}
+    name: ${{ github.event.pull_request.draft && 'test (not on a draft)' || format('test (Node {0})', matrix.node) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
