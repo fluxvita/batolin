@@ -739,3 +739,41 @@ test("ui.primary: <line>:<seat> pairs", () => {
   }
   assert.ok(rejected({ version: 1, ui: { other: 1 } }).some((p) => p.path === "/ui/other"));
 });
+
+// Fails if the hours without work (4.15 `hours`) are not read as written, a day is taken twice or
+// out of order, or a mistake in one is passed over: the whole file is refused, not work taken by
+// surprise.
+test("hours: spans, whom they hold back, and seats of their own", () => {
+  const span = { days: ["sun", "mon", "mon"], from: "22:00", to: "08:00" };
+  const seats = [{ line: "team", seat: "ci", closed: [{ ...span, days: ["sat"] }] }];
+  const v = validateConfig(
+    JSON.stringify({ version: 1, hours: { closed: [span], own_seats: true, seats } }),
+  );
+  assert.deepEqual(v.config?.hours, {
+    closed: [{ days: ["mon", "sun"], from: "22:00", to: "08:00" }],
+    own_seats: true,
+    tell_others: false,
+    seats,
+  });
+  assert.deepEqual(defaultConfig().hours, {
+    ...{ closed: [], own_seats: false, tell_others: false, seats: [] },
+  });
+  const wrong: [object, string][] = [
+    [{ closed: [{ ...span, from: "24:00" }] }, "/hours/closed/0/from"],
+    [{ closed: [{ ...span, to: "8:00" }] }, "/hours/closed/0/to"],
+    [{ closed: [{ ...span, to: "22:00" }] }, "/hours/closed/0"],
+    [{ closed: [{ ...span, days: [] }] }, "/hours/closed/0/days"],
+    [{ closed: [{ ...span, days: ["monday"] }] }, "/hours/closed/0/days"],
+    [{ closed: [{ from: "22:00", to: "08:00" }] }, "/hours/closed/0"],
+    [{ closed: {} }, "/hours/closed"],
+    [{ closed: Array.from({ length: 33 }, () => span) }, "/hours/closed"],
+    [{ own_seats: "yes" }, "/hours/own_seats"],
+    [{ seats: [...seats, ...seats] }, "/hours/seats/1"],
+    [{ seats: [{ ...seats[0], seat: "C I" }] }, "/hours/seats/0/seat"],
+    [{ open: [] }, "/hours/open"],
+  ];
+  for (const [hours, path] of wrong) {
+    const at = rejected({ version: 1, hours }).map((p) => p.path);
+    assert.ok(at.includes(path), `${JSON.stringify(hours)}: ${at.join(", ")}`);
+  }
+});

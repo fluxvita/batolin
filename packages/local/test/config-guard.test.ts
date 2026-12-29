@@ -43,6 +43,8 @@ const REQUESTS: [string, Record<string, unknown>][] = [
   ["local.stop", {}],
   ["seat.add", {}],
   ["seat.remove", { name: "dev" }],
+  ["hours.set", { spans: [] }],
+  ["hours.now", { state: "open" }],
 ];
 
 async function serve(t: TestContext, read: () => Promise<string>, extra: Partial<Registry> = {}) {
@@ -51,13 +53,13 @@ async function serve(t: TestContext, read: () => Promise<string>, extra: Partial
   const local = inProcessWithStore(t, sb, (store) => ({
     ...localParts(sb.paths, store, () => {}),
     snapshots: new ProcessSnapshots({ now: () => (clock += 5_000), read }),
-    // Each of the seven is served, and says it was reached: the guard alone decides here.
+    // Each of the nine is served, and says it was reached: the guard alone decides here.
     requests: [...CONFIG_REQUESTS].map((op) => [op, () => ({ reached: true })]),
     ...extra,
   }));
   await local.start(identity(sb.home));
   const store = local.store as Store;
-  /** What each of the seven answers this caller: "reached", or the refusal. */
+  /** What each of the nine answers this caller: "reached", or the refusal. */
   const ask = async (hello: Record<string, unknown>) => {
     const out: string[] = [];
     for (const [op, params] of REQUESTS) {
@@ -116,13 +118,13 @@ async function serve(t: TestContext, read: () => Promise<string>, extra: Partial
 }
 
 const all = (answers: string[], what: RegExp) => {
-  assert.equal(answers.length, 7);
+  assert.equal(answers.length, REQUESTS.length);
   for (const a of answers) assert.match(a, what);
 };
 
-describe("the seven requests that change batolin's configuration (4.13)", () => {
-  // Fails if one of the seven the specification names is left out, or others are caught too.
-  it("are these seven, and no other request", async (t) => {
+describe("the nine requests that change batolin's configuration (4.13)", () => {
+  // Fails if one of the nine the specification names is left out, or others are caught too.
+  it("are these nine, and no other request", async (t) => {
     assert.deepEqual([...CONFIG_REQUESTS].sort(), REQUESTS.map(([op]) => op).sort());
     const s = await serve(t, async () => TABLE);
     const conn = await s.sb.raw();
@@ -131,9 +133,9 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
     assert.equal((await conn.request("status.get", {}))["ok"], true);
   });
 
-  // Fails if one of the seven is served under another name than the guard has, so that it guards
-  // nothing (the other tests answer all seven themselves), or a refused seat.add writes a seat.
-  it("the local process's own seven are the ones guarded", async (t) => {
+  // Fails if one of the nine is served under another name than the guard has, so that it guards
+  // nothing (the other tests answer all nine themselves), or a refused seat.add writes a seat.
+  it("the local process's own nine are the ones guarded", async (t) => {
     const s = await serve(t, async () => TABLE, { requests: [] });
     const config = join(s.sb.home, "config.json");
     const before = readFileSync(config, "utf8");

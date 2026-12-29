@@ -108,7 +108,7 @@ const WORDS = { title: "官网改版", about: "The new home page." };
 /** What `batolin status` prints in `language`. */
 async function page(
   language: Language,
-  o: { seats?: object[]; words?: object; local?: object; home?: string } = {},
+  o: { seats?: object[]; words?: object; local?: object; home?: string; hours?: object } = {},
 ): Promise<string> {
   let text = "";
   const client = {
@@ -118,7 +118,9 @@ async function page(
         ? (o.seats ?? SEATS)
         : op === "local.status"
           ? (o.local ?? LOCAL)
-          : (o.words ?? WORDS),
+          : op === "hours.get"
+            ? (o.hours ?? { closed: false, waiting_long: [] })
+            : (o.words ?? WORDS),
   };
   const ctx = {
     // Never the data directory of whoever runs this: what it is joined to is said on the page.
@@ -284,6 +286,27 @@ describe("batolin status, in both languages", () => {
       assert.match(said, dropped);
       assert.match(said, ended);
     }
+  });
+
+  // Fails if it is not said, before the table and once, that this computer takes no work now; if a
+  // seat closed by itself, or on another computer, does not say so in its note; or if what has
+  // waited long is not said when the computer takes work again.
+  it("a computer, and a seat, that takes no work now", async () => {
+    const until = new Date();
+    until.setHours(23, 59, 0, 0);
+    const closed = { until: until.toISOString(), others_only: true };
+    const seats = [{ ...SEATS[0], closed }];
+    const long = [{ line: "team", seat: "ci", count: 2 }];
+    const hours = { closed: true, until: closed.until, waiting: 3, waiting_long: [] };
+    const whole = await page("zh", { seats, hours });
+    const says = "这台电脑现在不接活，到 23:59；3 条在等。现在就接：batolin hours open";
+    assert.equal(whole.split(says).length, 2, whole);
+    assert.equal(whole.split("现在不接活").length, 2, "once");
+    const one = await page("zh", { seats, hours: { closed: false, waiting_long: long } });
+    assert.match(one, /现在不接活，到 23:59/);
+    assert.match(one, /^team:ci 有 2 条消息等了 7 天以上，因为一直不接活：batolin hours$/m);
+    const away = { ...SEATS[0], closed: { ...closed, until: null }, device_name: "laptop" };
+    assert.match(await page("en", { seats: [away], hours }), / takes no work now$/m);
   });
 
   // Fails if the columns do not stand under their headings: a Chinese character is two columns.

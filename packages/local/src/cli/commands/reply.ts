@@ -9,6 +9,7 @@
 
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { sayWaits } from "../closed-seat.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { withCommand } from "../marker-for-id.ts";
@@ -123,6 +124,7 @@ export const reply: Command = {
     }
     if (from.kind === "seat") await settled(ctx, client, result, from.name ?? "");
     emitSent(ctx, client, result);
+    if (from.kind === "seat") await sayWaits(ctx, client, result, from.name ?? "");
     sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;

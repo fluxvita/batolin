@@ -5,6 +5,7 @@ import { type Part, partsBytes } from "@fluxvita/batolin-protocol/parts.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
+import type { HoursNow } from "../hours.ts";
 import type { StatsLog } from "../stats.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
@@ -577,7 +578,7 @@ export class Store {
       (
         await rows(
           `SELECT count(*) AS n FROM deliveries
-         WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+         WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender NOT GLOB 'system*'`,
           ...[line, from],
         )
       )[0]?.["n"] ?? 0,
@@ -844,6 +845,31 @@ export class Store {
          ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
       )
       .run(line);
+  }
+
+  /** What was set for now over the hours without work (4.13, 0061); null: nothing. */
+  hoursNow(): HoursNow | null {
+    const r = this.db.prepare("SELECT value FROM local_settings WHERE key = 'hours_now'").get() as
+      | { value: string }
+      | undefined;
+    if (r === undefined) return null;
+    const v = parseJson(r.value);
+    const { state, until } = (v.ok ? v.value : null) as Partial<HoursNow>;
+    if (state !== "closed" && state !== "open") return null;
+    return { state, until: typeof until === "number" ? until : null };
+  }
+
+  setHoursNow(now: HoursNow | null): void {
+    if (now === null) {
+      this.db.prepare("DELETE FROM local_settings WHERE key = 'hours_now'").run();
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('hours_now', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify(now));
   }
 
   /** What is remembered of the hub of one registration, by its place ("" the first). */

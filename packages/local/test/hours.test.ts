@@ -1,0 +1,345 @@
+import assert from "node:assert/strict";
+import { describe, it, type TestContext } from "node:test";
+import { NO_PARTIES } from "@fluxvita/batolin-protocol/rules.ts";
+import { type Batch, Delivery } from "../src/local/delivery.ts";
+import { type HoursNow, isOthers, LocalHours } from "../src/local/hours.ts";
+import type { StoredMessage } from "../src/local/store/store.ts";
+import { type Hours, noHours } from "../src/protocol/config.ts";
+import type { Capabilities } from "../src/protocol/hello.ts";
+import { DAYS } from "../src/protocol/hours.ts";
+import { assertNotRoot, type RawConn, sleep, until } from "./helpers.ts";
+import { ALICE, BOB, relayed, serve } from "./shared-line.ts";
+import { ok } from "./world.ts";
+
+assertNotRoot();
+
+// The hours in which a computer takes no work (4.6 item 6, 4.10, 4.13, decision 0061).
+
+const NIGHT = { days: DAYS, from: "22:00", to: "08:00" };
+const at = (iso: string) => Date.parse(iso);
+const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString().slice(5, 16));
+
+describe("the judgement", () => {
+  function rig(hours: Partial<Hours> = {}, start = "2026-12-29T12:00:00Z") {
+    let clock = at(start);
+    let kept: HoursNow | null = null;
+    const h: Hours = { ...noHours(), closed: [NIGHT], ...hours };
+    const local = new LocalHours({
+      hours: () => h,
+      kept: {
+        get: () => kept,
+        set: (now) => {
+          kept = now;
+        },
+      },
+      parties: () => NO_PARTIES,
+      now: () => clock,
+      zone: () => "UTC",
+    });
+    const is = () => {
+      const { closed, until, why } = local.computer();
+      return [closed, iso(until), why];
+    };
+    const seat = (name: string) => {
+      const { closed, until } = local.of("ops", name);
+      return [closed, iso(until)];
+    };
+    const go = (to: string) => {
+      clock = at(to);
+    };
+    return { local, h, is, seat, go, kept: () => kept };
+  }
+
+  // Fails if what is set for now does not go over the usual hours, does not end by itself, or is
+  // said to end when the usual hours go on just as they were.
+  it("for now, over the usual, and as usual again by itself", () => {
+    const r = rig();
+    assert.deepEqual(r.is(), [false, "12-29T22:00", null]);
+    r.local.setNow("closed");
+    assert.deepEqual(r.is(), [true, "12-30T08:00", "now"], "up to when they next take work");
+    r.go("2026-12-30T08:00:00Z");
+    assert.deepEqual(r.is(), [false, "12-30T22:00", null]);
+    r.local.setNow("closed", at("2026-12-30T23:00:00Z"));
+    assert.deepEqual(r.is(), [true, "12-31T08:00", "now"], "the usual go on from there");
+    r.local.setNow("normal");
+    assert.deepEqual(r.is(), [false, "12-30T22:00", null]);
+    r.go("2026-12-30T23:30:00Z");
+    assert.deepEqual(r.is(), [true, "12-31T08:00", "spans"]);
+    r.local.setNow("open");
+    assert.deepEqual(r.is(), [false, "12-31T22:00", "now"]);
+    r.local.setNow("open", at("2026-12-31T01:00:00Z"));
+    assert.deepEqual(r.is(), [false, "12-31T01:00", "now"]);
+    r.go("2026-12-31T01:00:00Z");
+    assert.deepEqual(r.is(), [true, "12-31T08:00", "spans"]);
+  });
+
+  // Fails if with no usual hours what is closed for now ends, or `open` is kept as something set.
+  it("with no usual hours: until it is changed back", () => {
+    const r = rig({ closed: [] });
+    r.local.setNow("open");
+    assert.equal(r.kept(), null);
+    r.local.setNow("closed");
+    assert.deepEqual(r.is(), [true, null, "now"]);
+    assert.deepEqual(r.seat("dev"), [true, null]);
+    r.local.setNow("normal");
+    assert.deepEqual(r.is(), [false, null, null]);
+  });
+
+  // Fails if a seat's own hours go for another, do not add to the computer's, or it is said to take
+  // work at the end of the one while the other goes on.
+  it("a seat's own hours, besides the computer's", () => {
+    const own = { days: DAYS, from: "06:00", to: "10:00" };
+    const r = rig({ seats: [{ line: "ops", seat: "ci", closed: [own] }] }, "2026-12-29T23:00:00Z");
+    assert.deepEqual(r.seat("ci"), [true, "12-30T10:00"]);
+    assert.deepEqual(r.seat("dev"), [true, "12-30T08:00"]);
+    r.go("2026-12-30T09:00:00Z");
+    assert.deepEqual(r.seat("ci"), [true, "12-30T10:00"]);
+    assert.deepEqual(r.seat("dev"), [false, "12-30T22:00"]);
+    assert.deepEqual(r.is(), [false, "12-30T22:00", null]);
+    r.go("2026-12-30T11:00:00Z");
+    assert.deepEqual(r.seat("ci"), [false, "12-30T22:00"]);
+  });
+
+  // Fails if one's own are held back unasked, or, asked for, anything but the person's own word and
+  // batolin's own notices goes in; or batolin starts seats then, or none by the usual hours alone.
+  it("whose messages wait", () => {
+    const holds = (r: ReturnType<typeof rig>) =>
+      (["seat:orch", "source:gh", "person:corp:alice", "system", "system:b-two"] as const).filter(
+        (s) => r.local.holds("ops", "dev", s),
+      );
+    const night = "2026-12-29T23:00:00Z";
+    const usual = rig({}, night);
+    assert.deepEqual(holds(usual), ["system:b-two"]);
+    assert.equal(usual.local.startsNone("ops", "dev"), false);
+    const all = rig({ own_seats: true }, night);
+    assert.deepEqual(holds(all), ["seat:orch", "source:gh", "system:b-two"]);
+    assert.equal(all.local.startsNone("ops", "dev"), true);
+    all.go("2026-12-30T12:00:00Z");
+    assert.deepEqual(holds(all), []);
+    assert.equal(all.local.startsNone("ops", "dev"), false);
+  });
+
+  // Fails if another user's seat, source or person is taken for the owner's, or the other way.
+  it("whose a sender is", () => {
+    const parties = { collaborators: [{ user: BOB, prefix: "b-" }] };
+    const others = (sender: Parameters<typeof isOthers>[0], seat = "a-dev", self = ALICE) =>
+      isOthers(sender, seat, parties, self);
+    assert.equal(others("seat:b-two"), true);
+    assert.equal(others("source:b-gh"), true);
+    assert.equal(others("seat:a-far"), false);
+    assert.equal(others("source:gh"), false);
+    assert.equal(others("seat:a-far", "b-dev", BOB), true, "on the collaborator's computer");
+    assert.equal(others("seat:b-two", "b-dev", BOB), false);
+    assert.equal(others(`person:${ALICE}`), false);
+    assert.equal(others(`person:${BOB}`), true);
+    assert.equal(others("system"), false);
+  });
+
+  // Fails if nobody is told when the hours begin or end, or at what is set for now; or is told each
+  // time the clock is only looked at.
+  it("says so once when it changes", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const r = rig({}, "2026-12-29T21:58:30Z");
+    let told = 0;
+    r.local.onChange(() => {
+      told += 1;
+    });
+    r.local.start();
+    r.go("2026-12-29T21:59:30Z");
+    t.mock.timers.tick(60_000);
+    assert.equal(told, 0);
+    r.go("2026-12-29T22:00:00Z");
+    t.mock.timers.tick(30_000);
+    assert.equal(told, 1, "at that moment, not at the next minute");
+    // It slept: hours gone while the timer did not run.
+    r.go("2026-12-30T09:00:00Z");
+    t.mock.timers.tick(60_000);
+    assert.equal(told, 2);
+    r.local.setNow("closed");
+    assert.equal(told, 3);
+    r.local.stop();
+    r.go("2026-12-31T09:00:00Z");
+    t.mock.timers.tick(600_000);
+    assert.equal(told, 3);
+  });
+});
+
+/** Alice's: every seat of Bob's may write to her a-dev, and wake it; ten messages fill a queue. */
+const RULES = {
+  version: 3,
+  grants: [{ user: BOB }],
+  open: [
+    { from: { user: BOB, match: [{ prefix: "b-" }] }, to: { match: ["a-dev"] }, deliver: "turn" },
+    { from: { match: [{ prefix: "a-" }] }, to: { user: BOB, match: [{ prefix: "b-" }] } },
+  ],
+  limits: { queue_messages: 10 },
+};
+
+describe("on the owner's computer", () => {
+  async function rig(t: TestContext, hours: object = {}, capabilities?: Capabilities) {
+    const s = await serve(t, { role: "owner", rules: RULES, others: ["b-three"], hours });
+    const dev = await s.seat("a-dev", capabilities);
+    let n = 0;
+    const id = () => `01HZZZZZZZZZZZZZZZZZ${String(++n).padStart(6, "0")}`;
+    const messages = s.local.messages;
+    const clock = s.local.hours;
+    assert.ok(messages && clock);
+    /** From a seat elsewhere, by the relay; the code it was refused with, or null. */
+    const from = (name: string, more: Partial<StoredMessage> = {}) => {
+      const m = { ...relayed(name, id(), "seat.a-dev", "turn"), body: name, ...more };
+      return messages.receiveRelayed(m, ["a-dev"], Date.now(), () => true)[0]?.reason ?? null;
+    };
+    const person = () => from("", { from: { kind: "person", user: ALICE }, body: "alice" });
+    const take = async (conn: RawConn = dev, where = "turn_start") => {
+      const r = ok(await conn.request("inbox.take", { at: where }));
+      return (r["batches"] as { text: string }[]).map((b) => b.text).join("\n");
+    };
+    return { ...s, dev, from, person, take, clock, messages };
+  }
+
+  // Fails if what another user's seat sent is given to a turn, wakes the session, or goes along
+  // with what may; if one's own waits; or if what waited does not go once the hours are over.
+  it("another's messages wait, and go together afterwards", async (t) => {
+    const r = await rig(t);
+    r.clock.setNow("closed");
+    assert.equal(r.from("b-two", { body: "one of b-two" }), null);
+    assert.equal(r.from("b-three", { body: "one of b-three", urgent: true }), null);
+    assert.equal(await r.take(r.dev, "idle"), "");
+    assert.equal(await r.take(), "");
+    assert.equal(r.from("a-far", { body: "one of a-far" }), null);
+    assert.equal(r.person(), null);
+    const goes = await r.take();
+    assert.match(goes, /one of a-far/);
+    assert.match(goes, /alice/);
+    assert.doesNotMatch(goes, /b-two|b-three/);
+    r.clock.setNow("normal");
+    const after = await r.take();
+    assert.match(after, /one of b-two/);
+    assert.match(after, /one of b-three/);
+  });
+
+  // Fails if a session that waits for messages is not given what waited once the hours are over,
+  // but only when its wait ends.
+  it("goes by itself once they are over: to one that waits", async (t) => {
+    const r = await rig(t);
+    r.clock.setNow("closed");
+    r.from("b-two", { body: "one of b-two" });
+    const waits = r.dev.request("inbox.take", { at: "idle", wait_ms: 20_000 });
+    await sleep(200);
+    const began = Date.now();
+    r.clock.setNow("normal");
+    const got = ok(await waits)["batches"] as { text: string }[];
+    assert.ok(Date.now() - began < 10_000);
+    assert.match(got[0]?.text ?? "", /one of b-two/);
+  });
+
+  // Fails if it is pushed in those hours, or not by itself, all of it at once, when they are over.
+  it("goes by itself once they are over: pushed", async (t) => {
+    const r = await rig(t, {}, { push: ["now", "turn"], take: [], confirms: false });
+    const pushed: Batch[] = [];
+    const d = new Delivery({
+      ...{ store: r.store, messages: r.messages, hours: r.clock, stateOf: () => "idle" },
+      gather: { idle: 0, busy: 0 },
+      port: {
+        push: async (_line, _seat, batch) => {
+          pushed.push(batch);
+          return true;
+        },
+      },
+    });
+    t.after(() => d.stop());
+    r.clock.onChange(() => d.hoursChanged());
+    r.clock.setNow("closed");
+    for (const name of ["b-two", "b-three"]) r.from(name);
+    d.queued("ops", ["a-dev"]);
+    await sleep(200);
+    assert.equal(pushed.length, 0);
+    r.person();
+    d.queued("ops", ["a-dev"]);
+    await until(() => pushed.length === 1, 5_000);
+    assert.match(pushed[0]?.text ?? "", /alice/);
+    assert.doesNotMatch(pushed[0]?.text ?? "", /b-two|b-three/, "not with it either");
+    r.clock.setNow("normal");
+    await until(() => pushed.length === 2, 5_000);
+    assert.equal(pushed[1]?.ids.length, 2, "together");
+  });
+
+  // Fails if with --own-seats one's own seats still go in, or the person's own word does not.
+  it("one's own as well, where that is asked for", async (t) => {
+    const r = await rig(t, { closed: [], own_seats: true });
+    r.clock.setNow("closed");
+    r.from("a-far", { body: "one of a-far" });
+    assert.equal(await r.take(), "");
+    r.person();
+    const goes = await r.take();
+    assert.match(goes, /alice/);
+    assert.doesNotMatch(goes, /a-far/);
+  });
+
+  // Fails if several seats of another user's together fill the queue, so that neither the owner's
+  // own seats nor their person get in: in the hours without work, or with nobody taking any.
+  it("another's together hold half of a queue at most", async (t) => {
+    for (const closed of [true, false]) {
+      const r = await rig(t);
+      if (closed) r.clock.setNow("closed");
+      const sent = (name: string) => Array.from({ length: 4 }, () => r.from(name));
+      // One's own first: they take nothing of the half that is others'.
+      assert.deepEqual([r.from("a-far"), r.from("a-far")], [null, null]);
+      assert.deepEqual(sent("b-two"), [null, null, null, null]);
+      assert.deepEqual(sent("b-three"), [null, "queue_full", "queue_full", "queue_full"]);
+      assert.equal(r.person(), null);
+      assert.deepEqual([r.from("a-far"), r.from("a-far")], [null, null]);
+      assert.equal(r.from("a-far"), "queue_full", "it is full now");
+    }
+  });
+
+  // Fails if one's own seats that wait take all of the queue, the person's half included.
+  it("what waits holds half at most, one's own too", async (t) => {
+    const r = await rig(t, { closed: [], own_seats: true });
+    r.clock.setNow("closed");
+    for (const name of ["a-far", "b-two", "a-far", "b-three", "a-far"]) {
+      assert.equal(r.from(name), null);
+    }
+    assert.equal(r.from("a-far"), "queue_full");
+    assert.equal(r.from("b-two"), "queue_full");
+    assert.equal(r.person(), null);
+  });
+
+  // Fails if a notice of what another user's seat did wakes the session then, though it did not
+  // ask; or one it asked for (`notify`), or one of an own seat's, waits.
+  it("a notice of another's doing waits, unless it was asked for", async (t) => {
+    const r = await rig(t);
+    ok(await r.dev.request("cap.set", { subject: "$sys.notice.a-dev", deliver: "turn" }));
+    r.clock.setNow("closed");
+    const tell = (recipient: string) =>
+      r.messages.noticeInTransaction("ops", {
+        ...{ kind: "delivered_late", seat: "a-dev", id: "01HZZZZZZZZZZZZZZZZZ999999", recipient },
+      });
+    r.store.transaction(() => tell("b-two"));
+    assert.equal(await r.take(), "");
+    r.store.transaction(() => tell("a-far"));
+    const own = await r.take();
+    assert.match(own, /a-far/);
+    assert.doesNotMatch(own, /b-two/);
+    r.store.transaction(() =>
+      r.messages.noticeInTransaction("ops", {
+        kind: "finish",
+        seat: "a-dev",
+        items: [{ id: "01HZZZZZZZZZZZZZZZZZ999998", recipient: "b-three", how: "done" }],
+      }),
+    );
+    assert.match(await r.take(), /b-three/);
+    r.clock.setNow("normal");
+    assert.match(await r.take(), /b-two/);
+  });
+
+  // Fails if what was set for now is lost with the process that keeps it.
+  it("what is set for now is kept", async (t) => {
+    const r = await rig(t);
+    const ends = Date.now() + 3_600_000;
+    r.clock.setNow("closed", ends);
+    assert.deepEqual(r.store.hoursNow(), { state: "closed", until: ends });
+    r.clock.setNow("normal");
+    await until(() => r.store.hoursNow() === null);
+  });
+});

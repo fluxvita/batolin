@@ -8,16 +8,19 @@ import { atSeat, seatHere } from "../no-seat.ts";
 import { visible } from "../picker.ts";
 import { type From, onLine } from "../text.ts";
 import { type Language, ours } from "../words/catalogue.ts";
+import { hoursWords } from "../words/hours.ts";
 import { type QueueWords, queueWords } from "../words/queue.ts";
 
 export interface Entry {
   message: { id: string; ts: string; subject: string; from?: From; body?: string };
-  stage: "queued" | "hold" | "handed" | "unconfirmed" | "failed";
+  stage: "closed" | "queued" | "hold" | "handed" | "unconfirmed" | "failed";
   mode: string | null;
   /** The limit it waits for, how many that allows, and from when it goes in (4.14); else none. */
   limited_by?: string;
   max?: number;
   resets_at?: string | null;
+  /** Of those that wait as the seat takes no work now (0061): until when. */
+  until?: string | null;
 }
 
 /** Who a message is from, in words. */
@@ -133,7 +136,20 @@ export function queuePage(
   ]);
   const there = EXPLAINED.filter((w) => r.some((e) => e.stage === w || e.mode === w));
   const meant = language === "zh" ? there.map((w) => `${say(`is_${w}`)}\n`) : [];
-  const held = limitedLines(r, seat, now, language).map((l) => `${l}\n`);
+  const closed = r.find((e) => e.stage === "closed");
+  const hours = hoursWords(language);
+  const waits =
+    closed === undefined
+      ? []
+      : [
+          closed.until == null
+            ? hours("queue")
+            : hours("queue_until", { time: clock(closed.until, now) }),
+        ];
+  const held = [
+    ...waits.map((text) => `closed: ${text}`),
+    ...limitedLines(r, seat, now, language),
+  ].map((l) => `${l}\n`);
   return [table(["ID", ...heads], rows), ...[held, meant].map((t) => t.join(""))]
     .filter((t) => t !== "")
     .join("\n");

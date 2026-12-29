@@ -16,7 +16,7 @@
 import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { type Messages, waitingMode } from "./messages.ts";
-import { owesOutcome } from "./store/messaging.ts";
+import { isSystem, owesOutcome } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 
 /** One day in milliseconds (retention settings are in days). */
@@ -144,7 +144,7 @@ export class Cleanup {
         });
         // A queued message that never went out: its seat hears of it (4.10). Not for a
         // system notice itself, which would only beget another.
-        if (d.stage === "queued" && d.sender !== "system") {
+        if (d.stage === "queued" && !isSystem(d.sender)) {
           this.o.messages.noticeInTransaction(d.line, {
             kind: "expired",
             seat: d.seat,

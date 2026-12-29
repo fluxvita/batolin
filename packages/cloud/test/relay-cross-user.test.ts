@@ -142,6 +142,37 @@ describe("msg.send across users (6.2)", () => {
   });
 });
 
+describe("what several of another user's hold of a queue (4.10, 5.10)", () => {
+  // Fails if several seats of another user's together fill the queue of a seat whose computer is
+  // off, so that neither its own user's seats nor their person get in; or if one's
+  // own are counted with them.
+  it("half at most, by count and by bytes; its own user's and their person get in", (t) => {
+    const open = [
+      { from: { user: "corp:bob", match: [{ prefix: "bobs" }] }, to: { match: ["dev"] } },
+    ];
+    for (const limits of [{ queue_messages: 8 }, { queue_bytes: 6000 }]) {
+      const r = rig(t);
+      setRules(r, { version: 3, grants: [BOB], open, limits });
+      r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs2" });
+      const body = "queue_bytes" in limits ? "x".repeat(400) : "x";
+      const from = (name: string, c = B1) =>
+        reason(
+          send(r, { subject: "seat.dev", from: { kind: "seat", name, instance: "1.1" }, body }, c),
+        );
+      // One's own first: they take nothing of the half that is others'.
+      assert.deepEqual([from("ops", A2), from("ops", A2)], ["accepted", "accepted"]);
+      const one = [from("bobs"), from("bobs"), from("bobs")];
+      const two = [from("bobs2"), from("bobs2"), from("bobs2")];
+      assert.deepEqual(one, ["accepted", "accepted", "accepted"]);
+      assert.equal(two.at(-1), "queue_full");
+      const theirs = [...one, ...two].filter((x) => x === "accepted").length;
+      assert.ok(theirs >= 4 && theirs < 6, String(theirs));
+      assert.equal(from("bobs"), "queue_full");
+      assert.equal(from("ops", A2), "accepted");
+    }
+  });
+});
+
 describe("seeing another user's seats (6.2)", () => {
   // Fails if the owner does not see a collaborator's seat; if a collaborator sees one of the
   // owner's without an open entry between them, or is told it exists; or does not see it with

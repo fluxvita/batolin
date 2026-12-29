@@ -31,6 +31,7 @@ export type LauncherView =
         | "rules_invalid"
         | "paused"
         | "waiting_for_message"
+        | "closed"
         | "start_changed"
         | "stopping_previous"
         | "not_declared"

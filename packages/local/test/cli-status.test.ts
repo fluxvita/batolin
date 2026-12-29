@@ -33,6 +33,9 @@ import {
 } from "./helpers.ts";
 import { GH, ok, world } from "./world.ts";
 
+/** hours.get of a computer that takes work at any time. */
+const OPEN_HOURS = { closed: false, waiting_long: [] };
+
 assertNotRoot();
 
 function start(argv: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal) {
@@ -655,6 +658,7 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
               remote_wildcard_seats: [{ line: "team", prefix: "wk" }],
             };
           }
+          if (op === "hours.get") return OPEN_HOURS;
           throw new Error(op);
         },
         close: () => {},
@@ -695,6 +699,7 @@ describe("batolin status: sessions not back in the seat they joined (4.2)", () =
         request: async (op: string) => {
           if (op === "status.get") return [seat];
           if (op === "local.status" && !json) return { joins_refused: [refused] };
+          if (op === "hours.get") return OPEN_HOURS;
           throw new Error(op);
         },
         close: () => {},
@@ -727,6 +732,7 @@ describe("batolin status: proposals waiting for this device (4.13 #258)", () => 
         asked.push(op);
         if (op === "status.get") return [];
         if (op === "local.status") return { cloud };
+        if (op === "hours.get") return OPEN_HOURS;
         throw new Error(op);
       },
       close: () => {},
@@ -770,6 +776,7 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       request: async (op: string) => {
         asked.push(op);
         if (op === "status.get") return [];
+        if (op === "hours.get") return OPEN_HOURS;
         return {
           cloud: { confirmable: 1 },
           wildcard_seats: [
@@ -804,6 +811,6 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       "1 thing waits for you to confirm: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
-    assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);
+    assert.deepEqual(asked, ["status.get", "local.status", "line.describe", "hours.get"]);
   });
 });

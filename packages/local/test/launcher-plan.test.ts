@@ -739,3 +739,18 @@ test("not registered on the cloud: not started, reported not_registered", () => 
   );
   assert.equal(only([seat()], { notRegistered: () => false })?.kind, "launch");
 });
+
+// Fails if batolin starts an always seat, the first time or after an exit, while it takes no work
+// from the owner's own either (0061); stops one that runs; or holds back one that a message is to
+// wake.
+test("its hours without work: none started, none stopped", () => {
+  const always = spec({ run: "always" });
+  const closed = { kind: "report", line: "default", seat: "dev", reason: { code: "closed" } };
+  const crashed = history({ lastExit: { at: T - 60_000, abnormal: true } });
+  assert.deepEqual(only([seat({ spec: always, notNow: true })]), closed);
+  assert.deepEqual(only([seat({ spec: always, notNow: true, history: crashed })]), closed);
+  assert.deepEqual(only([seat({ spec: always, notNow: false })]), launch());
+  assert.notEqual(only([seat({ spec: always, notNow: true, current: running() })])?.kind, "stop");
+  const woken = seat({ spec: spec({ run: "on_message" }), wake: true, notNow: true });
+  assert.deepEqual(only([woken]), launch());
+});

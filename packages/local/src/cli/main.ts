@@ -49,6 +49,14 @@ import { doctor } from "./commands/doctor.ts";
 import { guide, guideRules, guideSkill } from "./commands/guide.ts";
 import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
+import {
+  hours,
+  hoursClear,
+  hoursClose,
+  hoursClosed,
+  hoursNormal,
+  hoursOpen,
+} from "./commands/hours.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubBackup } from "./commands/hub-backup.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
@@ -181,6 +189,12 @@ export const COMMANDS: readonly Command[] = [
   msgRecent,
   probeMark,
   publish,
+  hours,
+  hoursClosed,
+  hoursClear,
+  hoursClose,
+  hoursOpen,
+  hoursNormal,
   queue,
   queueDrop,
   rulesCheck,

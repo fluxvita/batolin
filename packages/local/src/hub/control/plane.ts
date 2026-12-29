@@ -33,6 +33,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { closedIn, type SeatClosed } from "../../protocol/closed.ts";
 import { type Description, describedIn, describeProblem } from "../../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
@@ -205,6 +206,11 @@ export interface SeatStatus extends Partial<Description> {
    * collaborator's with the question as `{kind, since}` only (shown).
    */
   signals?: ShownSignals;
+  /**
+   * It takes no work for now (0061). `tell`: until when is for other users too; without it they are
+   * given none.
+   */
+  closed?: SeatClosed & { tell?: true };
   /** The command to attach to it on its device (4.14 `attach`'s argv): the user's own only. */
   attach_argv?: string[];
   /** The account it runs in (4.13, opaque): the user's own devices only. */
@@ -1663,6 +1669,7 @@ export class ControlPlane implements ControlView {
       capabilities: s.capabilities,
       ...(s.lost === true ? { lost: true } : {}),
       ...(s.signals === undefined ? {} : { signals: signalsForCollaborator(s.signals) }),
+      ...(s.closed === undefined ? {} : { closed: closedForOthers(s.closed) }),
     };
   }
 
@@ -2905,9 +2912,23 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
     ...extra,
+    ...reportedClosed(p),
     // 0057: one that is not right is dropped, not the whole report with it.
     ...describedIn(p),
   };
+}
+
+/** 0061: whether it takes no work for now; what is not right is dropped, as with 0057's. */
+function reportedClosed(p: Record<string, unknown>): Pick<SeatStatus, "closed"> {
+  const closed = closedIn(p);
+  if (closed === null) return {};
+  const tell = (p["closed"] as Record<string, unknown>)["tell"] === true;
+  return { closed: { ...closed, ...(tell ? { tell } : {}) } };
+}
+
+/** What another user is given of it: that it takes no work, and until when only where told. */
+function closedForOthers({ tell, ...closed }: NonNullable<SeatStatus["closed"]>): SeatClosed {
+  return tell === true ? closed : { ...closed, until: null };
 }
 
 /** An instance is `<holder>.<local sequence>` (4.14, 5.4). */

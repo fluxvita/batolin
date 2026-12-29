@@ -45,6 +45,7 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { HoursView } from "../../local/hours-requests.ts";
 import {
   type Guarded,
   guardedBy,
@@ -109,6 +110,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
+import { longWaits } from "./hours.ts";
 import { type CheckResult, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -483,6 +485,22 @@ export function dayCheck(language: Language, line: string, objects: readonly obj
       }),
     },
   ];
+}
+
+/** The seats of the line whose messages have waited long, as they take no work (4.13, 0061). */
+async function longCheck(client: Client, line: string, language: Language): Promise<Finding[]> {
+  let h: HoursView;
+  try {
+    h = (await client.request("hours.get")) as HoursView;
+  } catch (err) {
+    // An earlier batolin runs, which has none.
+    if (err instanceof RequestError) return [];
+    throw err;
+  }
+  const waiting_long = h.waiting_long.filter((w) => w.line === line);
+  return longWaits({ ...h, waiting_long }, language).map((message) => ({
+    ...{ level: "warning", code: "hours_long", host: line, message },
+  }));
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -1651,6 +1669,7 @@ export async function doctorReport(
       if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
     checks.push(...dayCheck(language, line, objects));
+    checks.push(...(await longCheck(there, line, language)));
     checks.push(
       ...seatChecks(
         language,

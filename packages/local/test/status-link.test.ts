@@ -60,6 +60,7 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     unconfirmed: 0,
     usage: [],
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: [],
     name_mismatch: null,
@@ -134,6 +135,27 @@ describe("StatusReporter", () => {
     });
     assert.equal(cutBytes("aé", 2), "a", "not inside a character");
     assert.equal(r.report(seat("ops", "w-1", { instance: null })).instance, null);
+  });
+
+  // Fails if a hub that is not known to be one's own is told until when no work is taken (0061),
+  // for its owner would read it there; or one's own is not, or not that others may know.
+  it("until when it takes no work: to one's own hub only, or where it is for everybody", () => {
+    const until = "2026-12-30T00:00:00.000Z";
+    const closed = { until, others_only: true };
+    const report = (own: boolean, tell: boolean) =>
+      new StatusReporter({
+        ...{ lines: LINES, deviceId: () => ME, log: () => {} },
+        send: async () => ({ ok: true, result: {} }),
+        ...{ ownHub: () => own, tellOthers: () => tell },
+      }).report(seat("ops", "w-1", { closed }));
+    assert.deepEqual(report(false, false).closed, { until: null, others_only: true });
+    assert.ok(!JSON.stringify(report(false, false)).includes(until));
+    assert.deepEqual(report(true, false).closed, closed);
+    assert.deepEqual(report(false, true).closed, { ...closed, tell: true });
+    assert.deepEqual(reporter().r.report(seat("ops", "w-1", { closed })).closed, {
+      until: null,
+      others_only: true,
+    });
   });
 
   // Fails if anything is reported before the connection is ready or after it is gone, a seat
@@ -453,6 +475,7 @@ describe("seats on other devices", () => {
       unconfirmed: null,
       usage: [],
       waiting_for: "approval",
+      closed: null,
       attention: null,
       same_name: [],
       name_mismatch: null,

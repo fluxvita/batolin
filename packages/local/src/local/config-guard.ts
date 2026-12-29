@@ -34,6 +34,8 @@ export const CONFIG_REQUESTS: ReadonlySet<string> = new Set([
   "seat.remove",
   "account.add",
   "account.remove",
+  "hours.set",
+  "hours.now",
   "line.use",
   "setup.record",
   "local.stop",

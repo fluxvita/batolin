@@ -29,7 +29,18 @@ export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed"
 export const COUNTED: readonly Stage[] = ["queued"];
 
 /** Who a delivery counts against in the queue share: a seat, a source, or nobody (system). */
-export type Sender = `seat:${string}` | `source:${string}` | `person:${string}` | "system";
+export type Sender =
+  | `seat:${string}`
+  | `source:${string}`
+  | `person:${string}`
+  | "system"
+  /** A notice of what the seat named, another user's, did (0061): waits as their messages do. */
+  | `system:${string}`;
+
+/** Whether it is one of batolin's own notices, whoever brought it about. */
+export function isSystem(sender: string): boolean {
+  return sender === "system" || sender.startsWith("system:");
+}
 
 /** A delivery to write when a message is accepted. */
 export interface NewDelivery {
@@ -256,7 +267,7 @@ export class Messaging {
                 coalesce(sum(sender = ?), 0) AS sender_messages,
                 coalesce(sum(CASE WHEN sender = ? THEN bytes ELSE 0 END), 0) AS sender_bytes
          FROM deliveries
-         WHERE line = ? AND seat = ? AND sender != 'system' AND stage IN (${COUNTED_SQL})`,
+         WHERE line = ? AND seat = ? AND sender NOT GLOB 'system*' AND stage IN (${COUNTED_SQL})`,
       )
       .get(sender, sender, line, seat) as Record<string, number>;
     return {
@@ -265,6 +276,49 @@ export class Messaging {
       senderMessages: Number(r["sender_messages"]),
       senderBytes: Number(r["sender_bytes"]),
     };
+  }
+
+  /** What is queued and not handed over, on every line, by seat and sender; `old`: before then. */
+  queuedBySender(
+    before = "",
+  ): { line: string; seat: string; sender: Sender; messages: number; old: number }[] {
+    return this.db
+      .prepare(
+        `SELECT line, seat, sender, count(*) AS messages, sum(queued_at < ?) AS old FROM deliveries
+         WHERE stage = 'queued' GROUP BY line, seat, sender`,
+      )
+      .all(before)
+      .map((r) => ({
+        line: String(r["line"]),
+        seat: String(r["seat"]),
+        sender: String(r["sender"]) as Sender,
+        messages: Number(r["messages"]),
+        old: Number(r["old"]),
+      }));
+  }
+
+  /** The seats something is queued for. */
+  seatsQueued(): { line: string; seat: string }[] {
+    return this.db
+      .prepare("SELECT DISTINCT line, seat FROM deliveries WHERE stage = 'queued'")
+      .all()
+      .map((r) => ({ line: String(r["line"]), seat: String(r["seat"]) }));
+  }
+
+  /** The same, by sender (4.10: what several of them hold together). */
+  queueBySender(line: string, seat: string): { sender: Sender; messages: number; bytes: number }[] {
+    return this.db
+      .prepare(
+        `SELECT sender, count(*) AS messages, coalesce(sum(bytes), 0) AS bytes FROM deliveries
+         WHERE line = ? AND seat = ? AND sender NOT GLOB 'system*' AND stage IN (${COUNTED_SQL})
+         GROUP BY sender`,
+      )
+      .all(line, seat)
+      .map((r) => ({
+        sender: String(r["sender"]) as Sender,
+        messages: Number(r["messages"]),
+        bytes: Number(r["bytes"]),
+      }));
   }
 
   /**

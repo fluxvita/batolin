@@ -285,6 +285,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
           const none: Record<string, unknown> = {
             "log.query": { events: [], next: null },
             "notice.list": { notices: [], next: null },
+            "hours.get": { closed: false, waiting_long: [] },
           };
           const a = answers[op] ?? none[op];
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;

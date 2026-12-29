@@ -17,11 +17,13 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
+import type { SeatClosed } from "../protocol/closed.ts";
 import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
+import type { HoursGate } from "./hours.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
@@ -95,6 +97,8 @@ export interface SeatStatus {
   title_by: DescribedBy | null;
   about_by: DescribedBy | null;
   waiting_for: string | null;
+  /** It takes no work for now (0061): until when, and whose messages wait; null while it does. */
+  closed: SeatClosed | null;
   /**
    * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
    * seats only: not sent to a cloud or a hub, and null for another device's seat.
@@ -275,6 +279,9 @@ export interface StatusOptions {
     /** The latest state of a remote seat followed now, or null. */
     latest?(line: string, seat: string): unknown;
   };
+  /** The hours without work (0061), and whether the owner's own seats wait then too. */
+  hours?: Pick<HoursGate, "of">;
+  ownSeatsWait?: () => boolean;
   now?: () => number;
   /** Tests only: in place of SIGNALS_EVENT_MS. */
   signalsEventMs?: number;
@@ -410,6 +417,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     ...NOT_DESCRIBED,
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: null,
     name_mismatch: null,
@@ -816,6 +824,7 @@ export class Status {
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       ...store.descriptions.get(line, seat),
+      closed: this.closedOf(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
@@ -828,6 +837,23 @@ export class Status {
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
+  }
+
+  private closedOf(line: string, seat: string): SeatClosed | null {
+    const { closed, until } = this.o.hours?.of(line, seat) ?? { closed: false, until: null };
+    if (!closed) return null;
+    return {
+      until: until === null ? null : iso(until),
+      others_only: this.o.ownSeatsWait?.() !== true,
+    };
+  }
+
+  /** The hours without work are otherwise (0061): every seat's object is computed again. */
+  hoursChanged(): void {
+    if (this.stopped) return;
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) this.touch("seat", line, seat);
+    }
   }
 
   /**
@@ -1708,7 +1734,7 @@ function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
         ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
-        ...[o.title, o.title_by, o.about, o.about_by],
+        ...[o.title, o.title_by, o.about, o.about_by, o.closed],
       ])
     : JSON.stringify([o.state, o.since]);
 }

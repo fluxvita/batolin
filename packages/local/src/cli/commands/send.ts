@@ -15,6 +15,7 @@ import { type Client, RequestError } from "../../client.ts";
 import { quoted } from "../../names.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { seen } from "../../seen.ts";
+import { sayWaits, waitsText } from "../closed-seat.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { visible } from "../picker.ts";
@@ -23,6 +24,8 @@ import { waiting } from "../waiting.ts";
 interface Delivery {
   seat: string;
   mode: string | null;
+  /** The seat takes no work now (0061): until when. */
+  closed?: { until: string | null };
 }
 
 /**
@@ -105,7 +108,8 @@ export interface SentResult extends Sent {
  * What comes next of a message for one seat (4.13), in words: at the moment of sending nothing is
  * delivered yet, and the mode alone (`review now`) read as if it were.
  */
-export function goesIn({ seat, mode }: Delivery): string {
+export function goesIn({ seat, mode, closed }: Delivery): string {
+  if (closed !== undefined) return waitsText(seat, closed.until, true);
   switch (mode) {
     case "now":
       return `${seat}: accepted, goes in as soon as it can`;
@@ -345,6 +349,7 @@ export const send: Command = {
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
+    if (!to.includes(".")) await sayWaits(ctx, client, result, to);
     sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     if (values["notify"] === true && result.notify !== true) {

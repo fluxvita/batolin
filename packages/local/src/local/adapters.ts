@@ -52,6 +52,7 @@ import { SessionTitles } from "./session-titles.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord, RecordedSession } from "./store/identities.ts";
 import type { DepartureRecord, JoinRecord } from "./store/joins.ts";
+import { isSystem } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
 import { type WasSeat, wasSeat } from "./was-seat.ts";
@@ -891,7 +892,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         identities.seat(line, seat) === null
           ? null
           : // Without batolin's own notices: what somebody sent it.
-            messaging.queueOf(line, seat, ["queued"]).filter((d) => d.sender !== "system").length,
+            messaging.queueOf(line, seat, ["queued"]).filter((d) => !isSystem(d.sender)).length,
     });
   }
 

@@ -185,6 +185,11 @@ export interface Usage {
   chargeStart(line: string, seat: string): void;
 }
 
+/** The hours without work (0061): whether batolin starts the seat of its own accord. */
+export interface StartHours {
+  startsNone(line: string, seat: string): boolean;
+}
+
 /** An instance on a declared seat that batolin did not start (a claimed session). */
 export interface ClaimedInstances {
   current(line: string, seat: string): string | null;
@@ -253,6 +258,7 @@ export interface LauncherOptions {
   ) => { env: Record<string, string>; left: string };
   idle?: IdleSource;
   wake?: WakeSource;
+  hours?: StartHours;
   usage?: Usage;
   claimed?: ClaimedInstances;
   /** Whether a host kind declared `instances: per_batch` (4.14); default never. */
@@ -883,6 +889,7 @@ export class Launcher implements AdapterListener {
           waiting: this.waiting.get(seatKey(line, name)) ?? null,
         },
         wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
+        notNow: !this.askedFor.has(key) && this.o.hours?.startsNone(line, name) === true,
         // Its previous session (ended for a stale holder) still runs: waited for, then resumed.
         stoppingPrevious: l === null && stale.has(key),
       });

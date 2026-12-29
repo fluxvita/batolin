@@ -15,6 +15,7 @@ import {
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { BASE_VARIABLES, SESSION_VARIABLES, VARIABLE_NAME } from "../env.ts";
+import { DAYS, type Day, type Span } from "./hours.ts";
 
 export type Run = "always" | "on_message" | "manual";
 export type Restart = "permanent" | "transient" | "temporary";
@@ -125,7 +126,24 @@ export interface Config {
   delivery: { truncate_bytes: number };
   /** batolin ui (4.13, 4.15 `ui`): the seats its board puts first, as written. */
   ui: { primary: { line: string; seat: string }[] };
+  /** When this computer, or one of its seats, takes no work (4.13, decision 0061). */
+  hours: Hours;
 }
+
+/** 4.15 `hours`: the spans without work, and whom they hold back. */
+export interface Hours {
+  /** The whole computer's. */
+  closed: Span[];
+  /** Holds back what comes from the owner's own seats and sources as well. */
+  own_seats: boolean;
+  /** Other users are told until when. */
+  tell_others: boolean;
+  /** Seats with spans of their own, besides the computer's. */
+  seats: { line: string; seat: string; closed: Span[] }[];
+}
+
+/** The most spans in one list: more than anybody writes, and few enough to go through each time. */
+export const MAX_SPANS = 32;
 
 /** The initial values of the settings (4.8, 4.6, 4.12, 4.14; the example of 4.15). */
 export const CONFIG_DEFAULTS = {
@@ -139,6 +157,11 @@ export const CONFIG_DEFAULTS = {
   delivery: { truncate_bytes: 4096 },
 } as const;
 
+/** None written: work is taken at any time. */
+export function noHours(): Hours {
+  return { closed: [], own_seats: false, tell_others: false, seats: [] };
+}
+
 /** The configuration when there is no file and none was ever adopted. */
 export function defaultConfig(): Config {
   return {
@@ -149,6 +172,7 @@ export function defaultConfig(): Config {
     retention: { ...CONFIG_DEFAULTS.retention },
     delivery: { ...CONFIG_DEFAULTS.delivery },
     ui: { primary: [] },
+    hours: noHours(),
   };
 }
 
@@ -316,6 +340,7 @@ const TOP_KEYS = [
   "retention",
   "delivery",
   "ui",
+  "hours",
   "templates",
 ];
 const START_KEYS = [
@@ -637,7 +662,68 @@ export function validateConfig(text: string, file = "config.json"): ValidatedCon
     }
   }
 
+  if (top["hours"] !== undefined) {
+    const o = c.object(top["hours"], ["hours"], ["closed", "own_seats", "tell_others", "seats"]);
+    if (o?.["closed"] !== undefined) {
+      config.hours.closed = spans(c, o["closed"], ["hours", "closed"]);
+    }
+    for (const key of ["own_seats", "tell_others"] as const) {
+      if (o?.[key] !== undefined) config.hours[key] = c.bool(o[key], ["hours", key]) ?? false;
+    }
+    if (o?.["seats"] !== undefined) {
+      const list = c.array(o["seats"], ["hours", "seats"]) ?? [];
+      for (const [i, item] of list.entries()) {
+        const at = ["hours", "seats", i];
+        const keys = ["line", "seat", "closed"];
+        const e = c.object(item, at, keys, keys);
+        if (e === null) continue;
+        const { line, seat } = e;
+        if (!isName(line)) c.error([...at, "line"], NOT_A_NAME);
+        if (!isName(seat)) c.error([...at, "seat"], NOT_A_NAME);
+        const closed = spans(c, e["closed"], [...at, "closed"]);
+        if (!isName(line) || !isName(seat)) continue;
+        if (config.hours.seats.some((s) => s.line === line && s.seat === seat)) {
+          c.error(at, `${line}:${seat} is written twice`);
+          continue;
+        }
+        config.hours.seats.push({ line, seat, closed });
+      }
+    }
+  }
+
   return { config: c.failed ? null : config, problems: c.problems };
+}
+
+const NOT_A_NAME = "must be a name: [a-z0-9_-]+, at most 64 bytes";
+const HHMM = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+/** One list of spans (4.15 `hours`). */
+function spans(c: Checker, value: JsonValue | undefined, path: Path): Span[] {
+  const list = c.array(value, path) ?? [];
+  if (list.length > MAX_SPANS) c.error(path, `at most ${MAX_SPANS} spans`);
+  const out: Span[] = [];
+  for (const [i, item] of list.slice(0, MAX_SPANS).entries()) {
+    const at = [...path, i];
+    const o = c.object(item, at, ["days", "from", "to"], ["days", "from", "to"]);
+    if (o === null) continue;
+    const { from, to } = o;
+    const days = c.array(o["days"], [...at, "days"]) ?? [];
+    const known = days.filter((d): d is Day => (DAYS as readonly unknown[]).includes(d));
+    if (known.length === 0 || known.length !== days.length) {
+      c.error([...at, "days"], `must be some of ${DAYS.join(", ")}`);
+    }
+    const timed = (v: JsonValue | undefined, key: string): v is string => {
+      if (typeof v === "string" && HHMM.test(v)) return true;
+      c.error([...at, key], "must be a time of day, HH:MM, from 00:00 to 23:59");
+      return false;
+    };
+    const both = [timed(from, "from"), timed(to, "to")].every(Boolean);
+    if (both && from === to) c.error(at, "from and to must not be the same time");
+    // As written once each, in the order of the week.
+    const week = DAYS.filter((d) => known.includes(d));
+    if (both) out.push({ days: week, from: from as string, to: to as string });
+  }
+  return out;
 }
 
 // ---- the checks that need an adapter's declaration ----

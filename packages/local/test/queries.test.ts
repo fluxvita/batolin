@@ -396,6 +396,7 @@ describe("queue.list (4.13, 4.14)", () => {
     raw(w.store).prepare("UPDATE deliveries SET turn_seen = 1 WHERE message_id = ?").run(held);
     assert.deepEqual(await list("none"), []);
     assert.deepEqual([...QUEUE_STAGES].sort(), [
+      "closed",
       "failed",
       "handed",
       "hold",

@@ -26,6 +26,7 @@ import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, partOf, shortIds } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
+import type { HoursGate } from "./hours.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type RulesSource, waitingMode } from "./messages.ts";
 import { mayRead } from "./seat-gate.ts";
@@ -35,7 +36,14 @@ import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type HeldBy, type UsageLimits, wakes } from "./usage.ts";
 
 /** queue.list's stage values (4.14). `hold` is derived, never stored. */
-export const QUEUE_STAGES = ["queued", "hold", "handed", "unconfirmed", "failed"] as const;
+export const QUEUE_STAGES = [
+  "closed",
+  "queued",
+  "hold",
+  "handed",
+  "unconfirmed",
+  "failed",
+] as const;
 export type QueueStage = (typeof QUEUE_STAGES)[number];
 
 /**
@@ -71,6 +79,8 @@ export interface QueriesOptions {
   rules: RulesSource;
   /** Which limit holds a message back (4.10); absent, none does. */
   usage?: Pick<UsageLimits, "heldBy">;
+  /** The hours without work (0061): what waits for them is said to. */
+  hours?: Pick<HoursGate, "holds" | "of">;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
   now?: () => number;
@@ -303,7 +313,7 @@ export class Queries {
       known.set(sender, held);
       return held;
     };
-    return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
+    return store.messaging.queueOf(line, seat, stages).flatMap((d): object[] => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
       // Finished ones are not listed (4.14): handed to a host that cannot confirm
@@ -313,6 +323,19 @@ export class Queries {
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
       const mode = d.modeUsed ?? waitingMode(caps, d.ceiling);
+      if (d.stage === "queued" && this.o.hours?.holds(line, seat, d.sender) === true) {
+        const until = this.o.hours.of(line, seat).until;
+        return [
+          {
+            message: seen === "full" ? message : envelope(message),
+            ...{
+              stage: "closed",
+              mode,
+              until: until === null ? null : new Date(until).toISOString(),
+            },
+          },
+        ];
+      }
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
       const shown = seen === "full" ? message : envelope(message);
