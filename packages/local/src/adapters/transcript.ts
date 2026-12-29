@@ -51,26 +51,46 @@ export type TranscriptEnd = "gone" | "unreadable";
 
 /** `text`'s limit in bytes of UTF-8 (4.14, initial value). */
 export const TEXT_MAX_BYTES = 2048;
+/** An `assistant` entry's, where line breaks were asked for (4.14, initial value). */
+export const REPLY_MAX_BYTES = 16 * 1024;
+/**
+ * With line breaks, the most the latest entries before `synced` may have together to be given whole,
+ * in bytes as they are written in JSON (4.14, initial value): the local process drops events for a
+ * reader with 1 MiB waiting on its connection, and 200 entries come at once.
+ */
+export const TAIL_MAX_BYTES = 256 * 1024;
 
 // Control and invisible characters (5.10 status.report), and lone surrogates, which the hub
 // refuses: each is shown as "?". Line breaks and tabs become a space first, so a multi-line
 // message stays readable as one line of plain text.
 export const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Cs}]/gu;
 
-/** The text made visible and cut to TEXT_MAX_BYTES at a character boundary. */
-export function clip(text: string): { text: string; truncated: boolean } {
-  const visible = text.replace(/\r\n|[\n\r\t]/g, " ").replace(UNSEEN, "?");
+/**
+ * The text made visible and cut to `max` bytes at a character boundary: in one line, or with
+ * `lineBreaks` its line breaks (as `\n`) and tabs kept, and nothing else that is not seen.
+ */
+export function clip(
+  text: string,
+  { lineBreaks = false, max = TEXT_MAX_BYTES } = {},
+): { text: string; truncated: boolean } {
+  const visible = lineBreaks
+    ? text.replace(/\r\n?/g, "\n").replace(UNSEEN, (c) => (c === "\n" || c === "\t" ? c : "?"))
+    : text.replace(/\r\n|[\n\r\t]/g, " ").replace(UNSEEN, "?");
   const bytes = Buffer.from(visible, "utf8");
-  if (bytes.length <= TEXT_MAX_BYTES) return { text: visible, truncated: false };
-  let end = TEXT_MAX_BYTES;
+  if (bytes.length <= max) return { text: visible, truncated: false };
+  let end = max;
   // Back off to the start of a character: continuation bytes are 10xxxxxx.
   while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
 }
 
+/** An entry's text as a stream that asked for `lineBreaks`, or did not, has it (4.14). */
+export const clipEntry = (kind: string, text: string, lineBreaks: boolean) =>
+  clip(text, { lineBreaks, max: lineBreaks && kind === "assistant" ? REPLY_MAX_BYTES : undefined });
+
 /** A raw entry with the limits applied. */
-export function finish(raw: RawEntry): TranscriptEntry {
-  const { text, truncated } = clip(raw.text);
+export function finish(raw: RawEntry, lineBreaks = false): TranscriptEntry {
+  const { text, truncated } = clipEntry(raw.kind, raw.text, lineBreaks);
   return {
     at: raw.at,
     kind: raw.kind,
@@ -80,6 +100,36 @@ export function finish(raw: RawEntry): TranscriptEntry {
       : {}),
     ...(truncated ? { truncated: true as const } : {}),
   };
+}
+
+/** What `c` takes as it is written in JSON, in bytes: a quote, a line break and such take two. */
+const inJson = (c: string) => Buffer.byteLength(JSON.stringify(c)) - 2;
+
+/**
+ * The entries before `synced`, whole from the latest back while they fit in TAIL_MAX_BYTES. The
+ * older ones, of every kind, have TEXT_MAX_BYTES each, as written in JSON too: so all of them
+ * together have a bound, whatever is in them.
+ */
+export function withinTail(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+  let left = TAIL_MAX_BYTES;
+  const out: TranscriptEntry[] = [];
+  for (const e of [...entries].reverse()) {
+    const size = inJson(e.text);
+    if (left >= 0) left -= size;
+    if (left >= 0 || size <= TEXT_MAX_BYTES) {
+      out.push(e);
+      continue;
+    }
+    let text = "";
+    let taken = 0;
+    for (const c of e.text) {
+      taken += inJson(c);
+      if (taken > TEXT_MAX_BYTES) break;
+      text += c;
+    }
+    out.push({ ...e, text, truncated: true });
+  }
+  return out.reverse();
 }
 
 /** Turns one line of the host's file into entries; keeps what it needs across lines itself. */
@@ -93,6 +143,8 @@ export interface FollowOptions {
   parser: () => LineParser;
   /** Hands entries on; `synced` once the last `tail` are given, `end` when following stops. */
   send: (entries: TranscriptEntry[], synced: boolean, end: TranscriptEnd | null) => Promise<void>;
+  /** Asked for with line breaks (4.14 `line_breaks`). */
+  lineBreaks?: boolean;
   pollMs?: number;
   /** How far back from the end to look for the last `tail` entries (lines only). */
   maxBackBytes?: number;
@@ -206,9 +258,11 @@ export class TranscriptFollower {
       return;
     }
     if (this.closed) return;
-    await this.deliver(entries, true, null);
+    await this.deliver(this.o.lineBreaks === true ? withinTail(entries) : entries, true, null);
     this.schedule();
   }
+
+  private readonly finish = (raw: RawEntry) => finish(raw, this.o.lineBreaks === true);
 
   close(): void {
     this.closed = true;
@@ -306,7 +360,7 @@ export class TranscriptFollower {
     if (!atStart) lines.shift();
     const parse = this.o.parser();
     this.parse = parse;
-    return lines.flatMap((line) => safeParse(parse, line)).map(finish);
+    return lines.flatMap((line) => safeParse(parse, line)).map(this.finish);
   }
 
   private parse: LineParser | null = null;
@@ -348,7 +402,7 @@ export class TranscriptFollower {
         .slice(0, lastNewline)
         .split("\n")
         .flatMap((line) => safeParse(parse, line))
-        .map(finish),
+        .map(this.finish),
       ...skipped,
     ];
   }
@@ -473,7 +527,7 @@ export class TranscriptFollower {
         .toString("utf8")
         .split("\n")
         .flatMap((line) => safeParse(parse, line))
-        .map(finish);
+        .map(this.finish);
     } finally {
       await file.close();
     }
@@ -500,6 +554,13 @@ function endOf(error: unknown): TranscriptEnd {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : "unreadable";
 }
 
+/** What a `transcript.open` says of how a record is read. */
+export interface Asked {
+  tid: string;
+  tail: unknown;
+  line_breaks?: unknown;
+}
+
 /**
  * The records an adapter follows for the local process, by its `tid` (4.14 `transcript.open`,
  * `transcript.close`): each is handed back through `adapter.transcript`. Every host's adapter
@@ -519,11 +580,11 @@ export class TranscriptStreams {
 
   /**
    * Starts following `path` for `tid`: the last `tail` entries (1 to 200, else 50), then each
-   * new one. A null path (no instance held, no record) ends at once as `gone`.
+   * new one. A null path (no instance held, no record) ends at once as `gone`. `asked`: the
+   * `transcript.open` it is for.
    */
   async start(
-    tid: string,
-    tail: unknown,
+    { tid, tail, line_breaks: lineBreaks }: Asked,
     path: string | null,
     parser: () => LineParser,
     framing: "lines" | "zstd" = "lines",
@@ -549,6 +610,7 @@ export class TranscriptStreams {
       parser,
       send,
       framing,
+      lineBreaks: lineBreaks === true,
       ...(this.o.pollMs === undefined ? {} : { pollMs: this.o.pollMs }),
     });
     this.open.get(tid)?.close();

@@ -552,6 +552,19 @@ test("transcript.open follows a held session's zstd record; others end gone", as
     ],
   );
   await r.adapter.onEvent({ event: "transcript.close", tid: "t" });
+  // Line breaks for a stream that asks (#1096).
+  const more = line.replace("hello", "# hello\\n\\n- a");
+  writeFileSync(join(r0, "rec.zstd"), zstdCompressSync(Buffer.from(`${more}\n`)));
+  const again = { event: "transcript.open", instance: "1.1", session_id: S1, tail: 1 } as const;
+  await r.adapter.onEvent({ ...again, tid: "t2", line_breaks: true });
+  await r.adapter.onEvent({ ...again, tid: "t3" });
+  assert.deepEqual(
+    r
+      .ops("adapter.transcript")
+      .slice(2)
+      .map((s) => (s.params["entries"] as { text: string }[])[0]?.text),
+    ["# hello\n\n- a", "# hello  - a"],
+  );
   assert.equal(declaration().transcript, true);
 });
 

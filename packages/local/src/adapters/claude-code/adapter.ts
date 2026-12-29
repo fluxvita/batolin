@@ -450,7 +450,7 @@ export class ClaudeCodeAdapter {
       await this.transcripts.fail(e.tid, "unreadable");
       return;
     }
-    await this.transcripts.start(e.tid, e.tail, path, claudeParser);
+    await this.transcripts.start(e, path, claudeParser);
   }
 
   /** An account's configuration directory: its own, else the default account's, else ~/.claude. */

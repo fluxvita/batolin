@@ -325,7 +325,7 @@ export class AntigravityAdapter {
               )
             : Promise.resolve(null);
         return path
-          .then((p) => this.transcripts.start(event.tid, event.tail, p, antigravityParser))
+          .then((p) => this.transcripts.start(event, p, antigravityParser))
           .catch((e) => this.o.log(`transcript.open: ${(e as Error).message}`));
       }
       case "transcript.close":
