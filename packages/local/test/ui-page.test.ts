@@ -217,11 +217,13 @@ import {
 } from "../src/ui/page/ops-view.js";
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas, summarizeGroupPermission } from "../src/ui/page/overview.js";
+import { renderPermissionInspector } from "../src/ui/page/perm-inspector.js";
 import {
   computeUiTooltipPosition,
   createPopoversController,
   isExpandedControl,
   shouldDismissTriageOutside,
+  shouldHideUiTooltipOnScroll,
 } from "../src/ui/page/popovers.js";
 import {
   createSeatDrawerController,
@@ -20516,7 +20518,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "my-fleet",
       );
 
-      // Live stream (`board.follow`) adds `live-during-status` while `status.get` is in flight.
+      // Live stream (`board.follow`) adds `live-during-status` and updates an existing seat while `status.get` is in flight.
       snap.objects.set("live-during-status", {
         seat: "live-during-status",
         state: "working",
@@ -20527,11 +20529,24 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         state: "working",
         instance: { pid: 22 },
       });
+      snap.objects.set("live-updated", {
+        seat: "live-updated",
+        state: "unknown",
+        instance: "inst-live",
+      });
+      activeObjects.set("live-updated", {
+        seat: "live-updated",
+        state: "unknown",
+        instance: "inst-live",
+      });
 
-      // `status.get` answers (omitting `stale-seat` and predating `live-during-status`), while `log.query` is still pending.
+      // `status.get` answers (omitting `stale-seat`, predating `live-during-status`, and carrying an older `live-updated` state), while `log.query` is still pending.
       resolveStatus({
         ok: true,
-        result: [{ seat: "orch", state: "working", instance: { pid: 1 } }],
+        result: [
+          { seat: "orch", state: "working", instance: { pid: 1 } },
+          { seat: "live-updated", state: "idle", instance: null },
+        ],
       });
       await new Promise((r) => setTimeout(r, 0));
 
@@ -20545,6 +20560,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       assert.equal(snap.objects.get("orch")?.["state"], "working");
       assert.equal(activeObjects.get("orch")?.["state"], "working");
+      assert.equal(
+        snap.objects.get("live-updated")?.["state"],
+        "unknown",
+        "does not clobber newer live status event with older in-flight status.get reply",
+      );
+      assert.equal(activeObjects.get("live-updated")?.["instance"], "inst-live");
       assert.equal(
         snap.objects.has("live-during-status"),
         true,
@@ -24925,6 +24946,391 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("cross-user open gates and permission lens DOM (#1101)", () => {
+    it("draws zero airlocks without open, preserves owner+peer gates on collaborator view, and enforces unidirectional permission lens", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+        "perm-inspector",
+      ]);
+      try {
+        const rulesClosed = { version: 3 };
+        const rulesOpen = {
+          version: 3,
+          grants: [
+            { user: "lan:alice", seats: ["alice-desk", "alice-secret"] },
+            { user: "lan:bob", seats: ["bob-qa"] },
+          ],
+          open: [
+            {
+              from: { match: ["dev"] },
+              to: { user: "lan:alice", match: ["alice-desk"] },
+              deliver: "turn",
+            },
+            {
+              from: { user: "lan:alice", match: [{ prefix: "alice-" }] },
+              to: { match: ["dev"] },
+            },
+            {
+              from: { user: "lan:bob", match: ["bob-qa"] },
+              to: { user: "lan:alice", match: ["alice-desk"] },
+            },
+          ],
+        };
+        const aliceCollabView = {
+          version: 3,
+          grants: [{ user: "lan:alice", seats: ["alice-desk", "alice-secret"] }],
+          open: rulesOpen.open,
+        };
+
+        const josephSeats = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              user: "lan:joseph",
+              device_name: "joseph-mac",
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          [
+            "hiddenowner",
+            {
+              seat: "hiddenowner",
+              user: "lan:joseph",
+              device_name: "joseph-mac",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+          [
+            "alice-desk",
+            {
+              seat: "alice-desk",
+              user: "lan:alice",
+              device_name: null,
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "alice-secret",
+            {
+              seat: "alice-secret",
+              user: "lan:alice",
+              device_name: null,
+              state: "idle",
+              instance: "i4",
+            },
+          ],
+          [
+            "bob-qa",
+            {
+              seat: "bob-qa",
+              user: "lan:bob",
+              device_name: null,
+              state: "idle",
+              instance: "i5",
+            },
+          ],
+        ]);
+
+        const renderCanvas = (
+          rules: Record<string, unknown>,
+          objects: Map<string, Record<string, unknown>>,
+          me: string,
+          lineRole: "owner" | "collaborator",
+          rev: string,
+        ) => {
+          renderTerritoryCanvas({
+            doc: dom.doc as never,
+            viewportEl: dom.el("territory-viewport") as never,
+            graphHost: dom.el("territory-graph") as never,
+            minimapEl: dom.el("canvas-minimap") as never,
+            tooltipEl: dom.el("canvas-tooltip") as never,
+            metaEl: dom.el("canvas-meta") as never,
+            accountRailEl: dom.el("account-rail") as never,
+            lineBadgesEl: dom.el("line-badges") as never,
+            clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+            resetPosBtn: dom.el("ctrl-reset-pos") as never,
+            objects,
+            line: "shared-line",
+            lineRole,
+            rules,
+            messages: new Map() as never,
+            threads: new Map(),
+            seenPairs: new Set(),
+            localDevice: me === "lan:alice" ? "alice-mac" : "joseph-mac",
+            me,
+            lens: "flow",
+            permActor: "__person__",
+            permDryVerdict: null,
+            showRules: true,
+            activeOnly: false,
+            selectedSeat: null,
+            selectedNodes: new Set(),
+            highlightedThread: null,
+            highlightAccount: null,
+            expandedPools: new Set(),
+            collabVisibility: new Map(),
+            nodeOffsets: new Map(),
+            renderRev: rev,
+            getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+            onPanToSvg: () => {},
+            onInteractionChange: () => {},
+            onOffsetsChanged: () => {},
+            onSelectSeat: () => {},
+            onClickOperator: () => {},
+            onSelectPermActor: () => {},
+            onInspectAirlock: () => {},
+            onToggleNodeSelect: () => {},
+            onPortConnect: () => {},
+            onTogglePool: () => {},
+            onToggleCollabVis: () => {},
+            onHoverAccount: () => {},
+            onClickAccount: () => {},
+          });
+        };
+
+        // #1: No `open` in rules -> zero airlock pills rendered across the membrane
+        renderCanvas(rulesClosed, josephSeats, "lan:joseph", "owner", "r-1101-closed");
+        const graph = dom.el("territory-graph");
+        assert.equal(
+          dom.findAll(graph, (n) => typeof n.attrs["data-airlock"] === "string").length,
+          0,
+          "must render zero airlocks when rules has no open entries",
+        );
+
+        // #3: On alice's page, omitted `user` resolves to line owner `lan:joseph`, keeping all 3 gates
+        const aliceVisibleSeats = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              user: "lan:joseph",
+              device_name: null,
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          [
+            "alice-desk",
+            {
+              seat: "alice-desk",
+              user: "lan:alice",
+              device_name: "alice-mac",
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "alice-secret",
+            {
+              seat: "alice-secret",
+              user: "lan:alice",
+              device_name: "alice-mac",
+              state: "idle",
+              instance: "i4",
+            },
+          ],
+          [
+            "bob-qa",
+            {
+              seat: "bob-qa",
+              user: "lan:bob",
+              device_name: null,
+              state: "idle",
+              instance: "i5",
+            },
+          ],
+        ]);
+        renderCanvas(
+          aliceCollabView,
+          aliceVisibleSeats,
+          "lan:alice",
+          "collaborator",
+          "r-1101-alice",
+        );
+        const aliceAirlocks = dom.findAll(
+          graph,
+          (n) => typeof n.attrs["data-airlock"] === "string",
+        );
+        assert.equal(
+          aliceAirlocks.length,
+          3,
+          "alice's board must draw both gates with joseph plus bob's gate",
+        );
+
+        // #4: Permission lens dry-run inspector reflects unidirectional `open`
+        const piEl = dom.el("perm-inspector");
+        const devToAlice = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "dev",
+          dryTarget: "alice-desk",
+          dryTier: "turn",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(devToAlice.verdict, "allow");
+        const devPiText = dom
+          .findAll(piEl, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(devPiText, /Allowed · @dev → @alice-desk \(turn\)/);
+
+        const devToSecret = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "dev",
+          dryTarget: "alice-secret",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(devToSecret.verdict, "deny");
+
+        const bobToAlice = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "bob-qa",
+          dryTarget: "alice-desk",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(bobToAlice.verdict, "allow");
+
+        const aliceToBob = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesOpen,
+          objects: josephSeats,
+          me: "lan:joseph",
+          lineRole: "owner",
+          actor: "alice-desk",
+          dryTarget: "bob-qa",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(aliceToBob.verdict, "deny");
+        const reversePiText = dom
+          .findAll(piEl, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(reversePiText, /Isolated · @alice-desk ✕ @bob-qa/);
+
+        // #5 (#1112 @xihera review): neither `user: null` (#1134) nor an absent `user` (older local
+        // process) on an off-computer seat is taken for `me`; only seats of this computer are mine without it.
+        const mixedLegacyAndNullSeats = new Map<string, Record<string, unknown>>([
+          ["local-null", { seat: "local-null", user: null, state: "idle", instance: "i1" }],
+          ["local-legacy", { seat: "local-legacy", state: "working", instance: "i2" }],
+          [
+            "remote-null",
+            {
+              seat: "remote-null",
+              user: null,
+              device_name: null,
+              remote_reason: null,
+              state: "idle",
+              instance: "i3",
+            },
+          ],
+          [
+            "remote-legacy",
+            {
+              seat: "remote-legacy",
+              device_name: "mystery-box",
+              remote_reason: null,
+              account: "~/.claude-secret",
+              state: "working",
+              instance: "i4",
+              signals: { quota_level: "at" },
+            },
+          ],
+        ]);
+        renderCanvas(
+          rulesClosed,
+          mixedLegacyAndNullSeats,
+          "lan:joseph",
+          "owner",
+          "r-1101-legacy-null",
+        );
+        const badges = dom.findAll(dom.el("line-badges"), (n) => n.className.includes("lb-chip"));
+        assert.equal(
+          badges.some((b) => b.title.includes("devices")),
+          false,
+          "off-computer seats without user===me must not inflate own device count badge",
+        );
+        const collabChip = badges.find((b) => b.title.includes("collaborators"));
+        assert.equal(
+          collabChip?.title,
+          "2 collaborators (isolated + open gates)",
+          "me + unknown off-computer seats must count as 2 parties, never collapsed into me",
+        );
+        const railText = dom
+          .findAll(dom.el("account-rail"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(
+          railText.includes("claude-secret"),
+          false,
+          "off-computer seats without user===me must not leak accounts into own #account-rail",
+        );
+        const legacyProbe = renderPermissionInspector({
+          doc: dom.doc as never,
+          el: piEl as never,
+          visible: true,
+          rules: rulesClosed,
+          objects: mixedLegacyAndNullSeats,
+          me: "lan:joseph",
+          localDevice: "joseph-mac",
+          lineRole: "owner",
+          actor: "local-null",
+          dryTarget: "remote-legacy",
+          dryTier: "passive",
+          onChangeTarget: () => {},
+          onChangeTier: () => {},
+          onExitPermLens: () => {},
+        });
+        assert.equal(legacyProbe.verdict, "deny");
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
   describe("default All lines landing view", () => {
     it("serves #constellation-view visible and #territory-viewport hidden by default in index HTML", () => {
       const assets = uiAssets();
@@ -25111,6 +25517,371 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         } else {
           delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
         }
+        dom.restore();
+      }
+    });
+  });
+
+  describe("collaborator seats stay out of Needs you and decision sheet stays honest", () => {
+    it("deduplicates identical title/detail and names own remote computer on decision sheet", () => {
+      const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "office-dev",
+            {
+              seat: "office-dev",
+              state: "blocked",
+              waiting_for: "input needed",
+              device_name: "office-mac",
+              remote_reason: null,
+              instance: "1.1",
+            },
+          ],
+          [
+            "local-dev",
+            {
+              seat: "local-dev",
+              state: "blocked",
+              waiting_for: "Approve Bash",
+              device_name: "my-mac",
+              instance: "1.2",
+            },
+          ],
+          [
+            "mick-desk",
+            {
+              seat: "mick-desk",
+              state: "blocked",
+              waiting_for: "input needed",
+              device_name: null,
+              remote_reason: null,
+              instance: "1.3",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "saveslot-apps",
+          me: "zoe",
+          localDevice: "my-mac",
+          status: { objects },
+          allLines: new Map(),
+          localRawStatus: { adapters: [] },
+          activeProposal: null,
+          activeJoin: null,
+          activeDecision: null,
+        };
+        const ctrl = createInboxSheetController({
+          page,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: {} })) as never,
+          isOverlaySurface: false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          draw: () => {},
+          renderOverlay: () => {},
+          refreshInbox: async () => {},
+          recordHistory: () => {},
+          showReceipt: () => {},
+          enterSeatAction: async () => {},
+          openSeatDrawer: () => {},
+          snoozeBlocker: () => {},
+        });
+
+        // 1. Own remote computer seat with duplicate title === detail
+        ctrl.openDecisionSheet({
+          key: "k1",
+          line: "saveslot-apps",
+          seat: "office-dev",
+          priority: "P1",
+          title: "input needed",
+          detail: "input needed",
+          question: {
+            kind: "permission",
+            text: "input needed",
+            optionItems: [],
+            hostOnly: true,
+          } as never,
+        });
+        const sheet = dom.el("proposal-sheet");
+        assert.equal(
+          dom.findAll(sheet, (n) => n.className === "prop-lines").length,
+          0,
+          "duplicate detail matching title must not render a second text box",
+        );
+        const remoteHint = dom.findAll(sheet, (n) => n.className === "hint")[0]?.textContent ?? "";
+        assert.equal(
+          remoteHint,
+          'Answer this prompt in the host session window on your computer "office-mac".',
+        );
+
+        // 2. Local host-only prompt keeps local window instruction
+        ctrl.openDecisionSheet({
+          key: "k2",
+          line: "saveslot-apps",
+          seat: "local-dev",
+          priority: "P1",
+          title: "Approve Bash",
+          detail: "Run npm test",
+          question: {
+            kind: "permission",
+            text: "Run npm test",
+            optionItems: [],
+            hostOnly: true,
+          } as never,
+        });
+        assert.equal(dom.findAll(sheet, (n) => n.className === "prop-lines").length, 1);
+        assert.equal(
+          dom.findAll(sheet, (n) => n.className === "hint")[0]?.textContent,
+          "Answer this prompt directly in the host session window.",
+        );
+
+        // 3. Collaborator seat never offers Open terminal and gives honest foreign hint
+        ctrl.openDecisionSheet({
+          key: "k3",
+          line: "saveslot-apps",
+          seat: "mick-desk",
+          priority: "P1",
+          title: "input needed",
+          detail: "input needed",
+          question: {
+            kind: "permission",
+            text: "input needed",
+            optionItems: [],
+            hostOnly: true,
+          } as never,
+        });
+        assert.equal(
+          dom
+            .findAll(sheet, (n) => n.tag === "button")
+            .some((b) => b.textContent.includes("Open terminal")),
+          false,
+        );
+        assert.match(
+          dom.findAll(sheet, (n) => n.className === "hint")[0]?.textContent ?? "",
+          /belongs to another user/,
+        );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("excludes collaborator seats from triage dock, constellation alerts, and seat composer", async () => {
+      const { renderTriageDock } = await import("../src/ui/page/triage-dock.js");
+      const dom = installFakeDom([
+        "triage-dock",
+        "needs-pill",
+        "cosmos-viewport",
+        "cosmos-stage",
+        "cosmos-tooltip",
+        "seat-drawer",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-detail",
+        "drawer-queue-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-health-sec",
+        "drawer-health",
+        "drawer-describe-sec",
+        "drawer-sandbox-sec",
+        "drawer-reply-blocked-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-now",
+        "drawer-compose-turn",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-compose-now-note",
+        "drawer-sent-list",
+        "drawer-compose-hint",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-pane-overview",
+        "drawer-pane-transcript",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "mick-desk",
+            {
+              seat: "mick-desk",
+              state: "blocked",
+              waiting_for: "input needed",
+              host: null,
+              device_name: null,
+              remote_reason: null,
+              instance: "1.1",
+            },
+          ],
+          [
+            "sam-core",
+            {
+              seat: "sam-core",
+              user: "lan:sam",
+              state: "blocked",
+              waiting_for: "Approve Bash",
+              device_name: "sam-mbp",
+              remote_reason: null,
+              instance: "1.2",
+            },
+          ],
+        ]);
+        const res = renderTriageDock({
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          objects,
+          threads: new Map(),
+          localDevice: "my-mac",
+          me: "lan:zoe",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          triageOpen: true,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.parse("2026-12-29T07:30:00Z"),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(res.count, 0);
+        assert.equal(res.totalAllLines, 0);
+        assert.equal(dom.el("needs-pill").hidden, true);
+
+        // Constellation island ignores collaborator blocked seats for alert orbit/badge
+        renderConstellationCosmos({
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          viewportEl: dom.el("cosmos-viewport") as never,
+          stageEl: dom.el("cosmos-stage") as never,
+          tooltipEl: dom.el("cosmos-tooltip") as never,
+          currentLine: "saveslot-apps",
+          me: "lan:zoe",
+          islands: [
+            {
+              line: "saveslot-apps",
+              mode: "mesh",
+              team: true,
+              hubName: null,
+              seats: [...objects.values()],
+              blockedCount: 0,
+              workingCount: 0,
+              waitCount: 0,
+              doneTasks: 0,
+              totalTasks: 0,
+            },
+          ],
+          resources: { devices: [], quotas: [] },
+          offsets: new Map(),
+          focusKey: null,
+          onFocusChange: () => {},
+          onSelectLine: () => {},
+          onQuickDispatchLine: () => {},
+        });
+        assert.equal(
+          dom.findAll(dom.el("cosmos-stage"), (n) => n.className.includes("cosmos-alert-badge"))
+            .length,
+          0,
+          "collaborator blocked seats must not add an alert badge on the constellation island",
+        );
+
+        // Opening 0.6.x blocked collaborator seat drawer disables composer cleanly
+        const page: Record<string, unknown> = {
+          line: "saveslot-apps",
+          me: "lan:zoe",
+          localDevice: "my-mac",
+          status: { objects },
+          allLines: new Map(),
+          threads: new Map(),
+          messages: new Map(),
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          knownDeviceNames: new Map(),
+          cannotAnswerByLine: new Map(),
+          capabilities: { supportsApiV1: true, supportsTranscript: true },
+          localRawStatus: { adapters: [] },
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "overview",
+          transcriptEntries: [],
+          queueTickets: { begin: () => 1, current: () => true },
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          draw: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+        });
+        drawerCtrl.openSeatDrawer("mick-desk");
+        await flush();
+        assert.equal(
+          (dom.el("drawer-compose-input") as unknown as { disabled: boolean }).disabled,
+          true,
+        );
+        assert.match(dom.el("drawer-compose-hint").textContent, /another user's seat/);
+        assert.equal(dom.findAll(dom.el("drawer-actions"), (n) => n.tag === "button").length, 0);
+        drawerCtrl.closeDrawer();
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("shouldHideUiTooltipOnScroll (#1182)", () => {
+    it("hides only on document/root scrolling or an ancestor container holding activeTipTarget", () => {
+      const dom = installFakeDom(["zoom-fit-btn", "timeline-track", "for-you-sec"]);
+      try {
+        const zoomBtn = dom.el("zoom-fit-btn");
+        const timelineTrack = dom.el("timeline-track");
+        const forYouSec = dom.el("for-you-sec");
+        const replyBtn = dom.doc.createElement("button");
+        forYouSec.append(replyBtn);
+
+        assert.equal(shouldHideUiTooltipOnScroll(null, zoomBtn as never, dom.doc as never), false);
+        assert.equal(
+          shouldHideUiTooltipOnScroll(timelineTrack as never, null, dom.doc as never),
+          false,
+        );
+        // Unrelated sibling scroll container (`#timeline-track` scrolling while hovering `#zoom-fit-btn`)
+        assert.equal(
+          shouldHideUiTooltipOnScroll(timelineTrack as never, zoomBtn as never, dom.doc as never),
+          false,
+        );
+        // Ancestor scroll container (`#for-you-sec` scrolling while hovering a button inside it)
+        assert.equal(
+          shouldHideUiTooltipOnScroll(forYouSec as never, replyBtn as never, dom.doc as never),
+          true,
+        );
+        // Document / root scrolling
+        assert.equal(
+          shouldHideUiTooltipOnScroll(dom.doc as never, zoomBtn as never, dom.doc as never),
+          true,
+        );
+        assert.equal(
+          shouldHideUiTooltipOnScroll(dom.doc.body as never, zoomBtn as never, dom.doc as never),
+          true,
+        );
+      } finally {
         dom.restore();
       }
     });

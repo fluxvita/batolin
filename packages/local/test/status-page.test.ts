@@ -50,6 +50,11 @@ const SEATS = [
   seat("a", "idle", { name_mismatch: "Notes" }),
   seat("b", "idle", { name_mismatch: "team:c", follows_name: false }),
   seat("mute", "idle", { reply_blocked: "no_tool" }),
+  seat("open", "idle", {
+    asks: "never",
+    mode: "full",
+    opened_to: [{ user: "lan:ann", name: "Ann" }],
+  }),
   seat("lost", "idle", { session_not_found: true, undelivered: 1 }),
   seat("odd", "idle", { reply_blocked: "newer", launcher: { code: "odd", n: 1 } }),
   seat("again", "working", { host_note: { note: "retrying", batches: 0 } }),

@@ -253,6 +253,20 @@ describe("notice.dismiss", () => {
     assert.equal(notices.length, 4);
     const own = notices.find((one) => one.action === "join_seated");
     assert.deepEqual({ ...own, ...seated }, own);
+    // Beside the other kind this computer writes, one after the other: neither takes the number of
+    // the other, nor is said as the hub's.
+    const users = [{ user: "lan:ann", name: "Ann" }];
+    const unasked = { line: "ops", seat: "dev", users };
+    r.cloudNotices.keepOwn(DEVICE, { event: "seat_stopped_asking", at: 1, unasked });
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_not_seated", at: 1, seated });
+    const kept = r.cloudNotices.all(DEVICE);
+    assert.equal(kept.length, 6);
+    assert.equal(new Set(kept.map((one) => one.seq)).size, 6);
+    const [asked, not] = ["seat_stopped_asking", "join_not_seated"].map((e) =>
+      kept.find((one) => one.event === e),
+    );
+    assert.deepEqual([asked?.unasked, not?.seated], [unasked, seated]);
+    assert.equal(r.cloudNotices.contiguous(DEVICE), 1);
   });
 
   // Fails if one of another account's is marked said, or is an error, as is one unknown.
