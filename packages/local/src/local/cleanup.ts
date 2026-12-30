@@ -50,6 +50,8 @@ export interface CleanupOptions {
   reserved?: (messageId: string, seat: string) => boolean;
   /** Writes a line to the local process's log. */
   log?: (line: string) => void;
+  /** What else goes when its time is over (the copy from before an upgrade, 4.13). */
+  also?: () => void;
   now?: () => number;
 }
 
@@ -78,8 +80,12 @@ export class Cleanup {
 
   /** Runs now, then every CLEANUP_INTERVAL_MS until stop(). */
   start(): void {
-    this.runQuietly();
-    this.timer = setInterval(() => this.runQuietly(), CLEANUP_INTERVAL_MS);
+    const all = () => {
+      this.quietly(() => void this.run());
+      this.quietly(() => this.o.also?.());
+    };
+    all();
+    this.timer = setInterval(all, CLEANUP_INTERVAL_MS);
     this.timer.unref();
   }
 
@@ -88,9 +94,9 @@ export class Cleanup {
     this.timer = null;
   }
 
-  private runQuietly(): void {
+  private quietly(f: () => void): void {
     try {
-      this.run();
+      f();
     } catch (err) {
       // Cleanup failing leaves things as they were; the next run tries again. Said in the log,
       // so a failure every hour does not go unseen.

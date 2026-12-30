@@ -73,6 +73,7 @@ import { lineKeep, lineRemove } from "./commands/line-remove.ts";
 import { lineShare } from "./commands/line-share.ts";
 import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
+import { localGoBack } from "./commands/local-go-back.ts";
 import { log } from "./commands/log.ts";
 import { mcp } from "./commands/mcp.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -163,6 +164,7 @@ export const COMMANDS: readonly Command[] = [
   lineShare,
   localStatus,
   localStop,
+  localGoBack,
   hubBackup,
   hubRestore,
   hubSuperseded,
