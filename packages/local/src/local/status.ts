@@ -89,6 +89,12 @@ export interface SeatStatus {
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
   /**
+   * Whose it is (4.14 `user`): the stable identifier of its user, on a line on the cloud only; null
+   * when it is not known, and on a line of this computer's alone. Compared with local.status's
+   * `user`, never told from the seat's name.
+   */
+  user?: string | null;
+  /**
    * The seat's name and description (0057), and who wrote each last; null for none. To every
    * caller here and the same user's other devices, never to a collaborator's.
    */
@@ -253,6 +259,13 @@ export interface StatusOptions {
   notify?: (n: SeatNotice) => void;
   /** Told of each change of a state object followers hear of, as reportedSeat gives it (5.10). */
   changed?: (object: StatusObject) => void;
+  /** Whose the seats on a line are, as this device last heard (4.14 `user`). */
+  users?: {
+    /** This device's user, on the hub that has `line`; null on none. */
+    self(line: string): string | null;
+    /** Of a seat another device holds; null when it is not said. */
+    of(line: string, seat: string): string | null;
+  };
   /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
   remote?: {
     isRemote(line: string, seat: string): boolean;
@@ -391,6 +404,8 @@ interface RemoteName {
   holder: number;
   /** The last object given of it. */
   last: unknown;
+  /** Whose it was then. */
+  user: string | null;
   /** Stops watching it (a seat); null for a source. */
   unwatch: (() => void) | null;
 }
@@ -613,6 +628,25 @@ export class Status {
     return (this.asReported(k.object) as SeatStatus).signals ?? null;
   }
 
+  /** Whose `seat` is (4.14 `user`): one here this device's user's, registered yet or not. */
+  private userOf(line: string, seat: string): string | null {
+    const { users, remote, store, declared } = this.o;
+    if (users === undefined) return null;
+    const here = store.identities.seat(line, seat) !== null || declared(line).includes(seat);
+    return here && remote?.isRemote(line, seat) !== true ? users.self(line) : users.of(line, seat);
+  }
+
+  /** `line`'s users may have changed (pulled, joined, left): its seats followed look again. */
+  usersChanged(line: string): void {
+    if (this.stopped) return;
+    for (const k of this.known.values()) {
+      if (k.line !== line || k.kind !== "seat" || k.object === null) continue;
+      const was = (k.object as SeatStatus).user ?? null;
+      if (was !== this.userOf(line, k.name)) this.touch("seat", line, k.name);
+    }
+    this.namesChanged(line);
+  }
+
   /** `k`'s object was given to one follower, or to the reporter: a change is one to it too. */
   private gave(k: Known): void {
     const now = this.signalsNow(k);
@@ -830,6 +864,7 @@ export class Status {
       unconfirmed: counts.unconfirmed,
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
+      user: this.userOf(line, seat),
       ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       attention: state === "blocked" ? (view?.attention ?? null) : null,
@@ -1103,6 +1138,7 @@ export class Status {
     // (a remote seat's, from a peer of another version or one that should not have sent them).
     // The account's identifier and display name, as to an operator: a caller here is this user's
     // (0033: the display name is for the same user's devices; its path for operators only).
+    const whose = (o: SeatStatus) => ({ user: this.userOf(o.line, o.seat) });
     if (caller.kind !== "operator") {
       return (o) => {
         if (!("instance" in o)) return o;
@@ -1117,13 +1153,18 @@ export class Status {
           account_label: _l,
           ...rest
         } = o as SeatStatus;
-        return { ...rest, launcher: launcherForOthers(rest.launcher), ...accountPart(o) };
+        return {
+          ...rest,
+          launcher: launcherForOthers(rest.launcher),
+          ...accountPart(o),
+          ...whose(o),
+        };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
       const instance = instanceOf(o);
-      const ref = accountPart(o);
+      const ref = { ...accountPart(o), ...whose(o) };
       // Of a seat of this device, by what is known here: never what another device sent.
       const here = this.seatNames(o.line).includes(o.seat);
       const asked = {
@@ -1386,6 +1427,7 @@ export class Status {
       last:
         (kind === "seat" ? remote?.latest?.(f.line, name) : null) ??
         unknownObject(f.line, name, kind),
+      user: this.userOf(f.line, name),
       unwatch: null,
     };
     f.remote.set(name, r);
@@ -1463,6 +1505,12 @@ export class Status {
       if (sameRemote(remote.get(name), r)) continue;
       // Still there under another holder code: released and registered again (4.14).
       this.dropRemote(f, name, joined ? "released" : "not_joined");
+    }
+    for (const [name, r] of f.remote) {
+      const user = this.userOf(f.line, name);
+      if (r.kind !== "seat" || r.user === user) continue;
+      r.user = user;
+      this.emitRaw(f, r.last);
     }
     for (const [name, n] of now) {
       if (f.names.has(name)) continue;
@@ -1611,13 +1659,14 @@ export class Status {
       );
     this.onConnClose(ctx.conn, cancel, true);
     try {
-      return await (this.o.remote as NonNullable<StatusOptions["remote"]>).wait(
+      const object = await (this.o.remote as NonNullable<StatusOptions["remote"]>).wait(
         line,
         seat,
         new Set(until as string[]),
         timeout as number | undefined,
         aborted.signal,
       );
+      return isSeatObject(object) ? { ...object, user: this.userOf(line, seat) } : object;
     } finally {
       this.onConnClose(ctx.conn, cancel, false);
     }
@@ -1737,7 +1786,7 @@ function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
         ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
-        ...[o.title, o.title_by, o.about, o.about_by],
+        ...[o.title, o.title_by, o.about, o.about_by, o.user ?? null],
       ])
     : JSON.stringify([o.state, o.since]);
 }
