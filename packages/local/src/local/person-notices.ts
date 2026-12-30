@@ -8,7 +8,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLink } from "../cloud/cloud-link.ts";
-import { followedNotice, givenNotice, type HelloNotice } from "../cloud/notices.ts";
+import { followedNotice, givenNotice, type HelloNotice, type OpeningOf } from "../cloud/notices.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext } from "./connections.ts";
 import { count } from "./queries.ts";
@@ -42,6 +42,7 @@ export interface PersonNoticesOptions {
   store: Store;
   /** The link to the hub; null: none. */
   link(): Pick<CloudLink, "deviceId" | "status" | "hubFollowedSeen"> | null;
+  opening: OpeningOf;
   /** How many bytes of notices a page takes at most (the frame's limit). */
   budget(): number;
 }
@@ -52,7 +53,7 @@ const seconds = (ms: number | null) => (ms === null ? null : Math.floor(ms / 100
 export class PersonNotices {
   private readonly o: PersonNoticesOptions;
   private rev = 0;
-  /** The ids of those waiting when last counted. */
+  /** Those waiting when last counted: their ids, and what is said of them that changes. */
   private last = "[]";
 
   constructor(o: PersonNoticesOptions) {
@@ -68,11 +69,11 @@ export class PersonNotices {
 
   /** local.status's `notices`: how many were not said yet, and a number that tells of a change. */
   waiting(): { waiting: number; rev: number } {
-    const ids = this.entries(false).map((e) => e.id);
-    const now = JSON.stringify(ids);
+    const given = this.entries(false).map((e) => e.given());
+    const now = JSON.stringify(given.map((n) => [n.id, n.opening]));
     if (now !== this.last) this.rev += 1;
     this.last = now;
-    return { waiting: ids.length, rev: this.rev };
+    return { waiting: given.length, rev: this.rev };
   }
 
   private list(ctx: RequestContext): { notices: ListedNotice[]; next: string | null } {
@@ -140,7 +141,7 @@ export class PersonNotices {
       (n): Entry => ({
         ...{ id: n.id, said: n.shown_at !== null, came: n.received_at },
         given: () => ({
-          ...{ id: n.id, ...givenNotice(n) },
+          ...{ id: n.id, ...givenNotice(n, this.o.opening) },
           ...{ said_at: seconds(n.shown_at), put_away_at: seconds(n.put_away_at) },
         }),
         putAway: () => cloudNotices.putAway(n.id),

@@ -72,6 +72,23 @@ export function acceptedWaits(
   return on.length === 1 ? say("accepted_on", all) : say("accepted_on_several", all);
 }
 
+/** What the notice says once nothing waits for the owner any more, whichever computer it is read on. */
+export function openingOver(
+  now: "opened" | "lapsed" | "gone",
+  o: { line: string; user: string; devices: readonly { device_name: string }[] },
+  language: Language,
+): string {
+  const say = openedWords(language);
+  const { line, user } = o;
+  if (now !== "opened") return say(now, { line, user });
+  if (o.devices.length === 0) return say("opened", { line, user });
+  const devices = inARow(
+    o.devices.map((d) => quoted(d.device_name)),
+    language,
+  );
+  return say(o.devices.length === 1 ? "opened_on" : "opened_on_several", { line, user, devices });
+}
+
 /** A seat's object (an operator's, 4.14): open to somebody, and run without asking (0065). */
 export function opensUnasked(o: object): boolean {
   const { asks, opened_to: to } = o as { asks?: unknown; opened_to?: unknown };

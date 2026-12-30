@@ -57,9 +57,11 @@ const OPENED = [
   },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
-  { ...ACCEPTED, opens: "waiting" },
-  { ...ACCEPTED, opens: "waiting", devices: [MINI] },
-  { ...ACCEPTED, opens: "waiting", devices: [MINI, DESK], until: LONG_AGO },
+  ...["waiting", "opened", "lapsed", "gone", null].flatMap((opening) => [
+    { ...ACCEPTED, opens: "waiting", opening },
+    { ...ACCEPTED, opens: "waiting", opening, devices: [MINI] },
+    { ...ACCEPTED, opens: "waiting", opening, devices: [MINI, DESK], until: LONG_AGO },
+  ]),
 ];
 const CLOUD = [
   ...["passkey.added", "passkey.removed", "passkey.reset", "passkey.counter_regressed"].map(
