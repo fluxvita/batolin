@@ -145,7 +145,7 @@ it("the declaration: modes it has, each one way", () => {
   assert.equal("asks" in parseAdapter(without), false);
 });
 
-async function rig(t: TestContext, seated = true) {
+async function rig(t: TestContext, seated = true, skip = CLAUDE.skip_permission_modes) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
   const seat = {
@@ -173,7 +173,7 @@ async function rig(t: TestContext, seated = true) {
       client: { kind: "adapter", version: "1" },
       adapter: testDeclaration("claude-code", {
         ...{ permission_modes: CLAUDE.permission_modes, asks: ASKS },
-        skip_permission_modes: CLAUDE.skip_permission_modes,
+        skip_permission_modes: skip,
       }),
     });
     ok(await a.request("adapter.attach"));
@@ -410,6 +410,46 @@ it("no more sessions kept than there may be", () => {
   m.note(of(0), "plan");
   m.note(of(SESSIONS_KEPT), "auto");
   assert.deepEqual([m.of("h", "s0"), m.of("h", "s1"), m.of("h", "s2")], ["plan", null, "auto"]);
+});
+
+/** What the page would open with, of the session that asked: as the person's own terminal has it. */
+const INVITE = (() => {
+  const open = { match: ["lin-desk"], to: "mick-desk", wake: true };
+  return writeInvite({
+    ...{ id: Buffer.alloc(16, 4).toString("base64url"), origin: "https://192.168.1.5:7443" },
+    ...{ fingerprint: Buffer.alloc(32, 3).toString("base64url"), from: "lin", name: "mick" },
+    ...{ line: "team", prefix: "mick-", open, expires: Date.now() + 3_600_000 },
+  });
+})();
+
+// Fails if a session that is a seat already is shown as not known, by its own word or by batolin
+// having found that what is pushed to it waits for a person.
+it("the page of an invitation: a session that is a seat already", async (t) => {
+  const { s, connect, says, restart, hint } = await rig(t);
+  const asks = async () => {
+    const session = await connect({ client: { kind: "cli", version: "1" }, session_hint: hint });
+    ok(await session.request("join.ask", { invite: INVITE }));
+    const seen = ok(await (await connect()).request("join.answer", { invite: INVITE }));
+    return (seen["session"] as { asks: unknown }).asks;
+  };
+  await says("default");
+  assert.equal(await asks(), null);
+  const { identities } = s.local.store as Store;
+  const seq = identities.seat("default", "dev")?.instance?.seq as number;
+  identities.setSkipsConfirmation(seq, "skip_permission_hook");
+  await restart();
+  await says("default");
+  assert.equal(await asks(), false, "it was found to wait");
+});
+
+// Of a host where nothing pushed waits for a person: by the mode alone.
+it("the page of an invitation: a seat that says it does not ask", async (t) => {
+  const { connect, says, hint } = await rig(t, true, []);
+  await says("bypassPermissions");
+  const session = await connect({ client: { kind: "cli", version: "1" }, session_hint: hint });
+  ok(await session.request("join.ask", { invite: INVITE }));
+  const seen = ok(await (await connect()).request("join.answer", { invite: INVITE }));
+  assert.equal((seen["session"] as { asks: unknown }).asks, false);
 });
 
 // Fails if a session that does not ask is offered on the page as one of which that is not known; if
