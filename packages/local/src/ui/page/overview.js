@@ -40,7 +40,7 @@ import {
   svgEl,
   te,
 } from "./canvas-shared.js";
-import { describeReplyBlocked } from "./capabilities.js";
+import { describeReplyBlocked, describeSeatOpenExposure } from "./capabilities.js";
 import {
   clip,
   contextHealth,
@@ -2280,6 +2280,13 @@ export function renderTerritoryCanvas(ctx) {
       const rb = !n.isBlackbox
         ? describeReplyBlocked(n.obj["reply_blocked"], { cause: rbCause })
         : null;
+      const openExp =
+        !n.isBlackbox && !n.isForeign
+          ? describeSeatOpenExposure(n.obj, { localDevice: ctx.localDevice })
+          : null;
+      const unaskedOpen = openExp?.opensUnasked === true ? openExp : null;
+      const bottomPillBusy = st === "blocked" || st === "failed" || rb !== null;
+      const hasUnaskedTopPip = unaskedOpen !== null && bottomPillBusy;
 
       const isOfflineSeat = isSeatOffline(n.obj, st);
       const ng = svgEl(doc, "g", {
@@ -2292,6 +2299,7 @@ export function renderTerritoryCanvas(ctx) {
           isEphemeral ? "is-ephemeral" : "",
           rb !== null ? "is-reply-blocked" : "",
           rb?.passesByItself ? "is-reply-pending" : "",
+          unaskedOpen !== null ? "is-open-unasked" : "",
           isSel && !isPerm ? "is-selected" : "",
           isMulti ? "is-multi-sel" : "",
           isHi ? "is-hi" : "",
@@ -2304,6 +2312,7 @@ export function renderTerritoryCanvas(ctx) {
         "data-seat": n.name,
         "data-drag-key": n.name,
         ...(rb !== null ? { "data-reply-blocked": rb.reason } : {}),
+        ...(unaskedOpen !== null ? { "data-open-unasked": "1" } : {}),
       });
 
       if (showManageRing) {
@@ -2514,7 +2523,8 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 2.9, class: `t-dot-${st}` }));
 
         const titleFontPx = n.isHub ? 13 : 12;
-        const topRightLimit = n.w - (hasPrimaryStar ? 40 : 26);
+        const topRightReserve = (hasPrimaryStar ? 40 : 26) + (hasUnaskedTopPip ? 14 : 0);
+        const topRightLimit = n.w - topRightReserve;
         const maxTopPx = Math.max(36, topRightLimit - (textLeft - n.x));
         const maxPairSubPx = Math.max(36, n.w - 26 - (textLeft - n.x));
         const nameY = n.y + (n.isHub ? (hasPairRow ? 18.5 : 25) : hasPairRow ? 15.5 : 22);
@@ -2728,11 +2738,40 @@ export function renderTerritoryCanvas(ctx) {
           doc,
           ng,
           "star-solid",
-          n.x + n.w - 36,
+          n.x + n.w - (hasUnaskedTopPip ? 49 : 36),
           n.y + (n.isHub ? 15 : 13.5),
           9,
           "t-primary-star",
         );
+      }
+      // 0065 compact top-right warning pip when bottom-right pill slot is already occupied
+      if (hasUnaskedTopPip && unaskedOpen !== null) {
+        const pipX = n.x + n.w - 31;
+        const pipY = n.y + (n.isHub ? 19.5 : 18);
+        const ug = svgEl(doc, "g", {
+          class: "t-unasked-pip",
+          "data-unasked-pill": n.name,
+        });
+        const uTitle = svgEl(doc, "title", {});
+        uTitle.textContent = unaskedOpen.fullText;
+        const uTxt = svgEl(doc, "text", {
+          x: pipX,
+          y: pipY + 3.1,
+          "text-anchor": "middle",
+          class: "t-unasked-pip-txt",
+        });
+        uTxt.textContent = "!";
+        ug.append(
+          uTitle,
+          svgEl(doc, "circle", {
+            cx: pipX,
+            cy: pipY,
+            r: 5.5,
+            class: "t-unasked-pip-bg",
+          }),
+          uTxt,
+        );
+        ng.append(ug);
       }
 
       const signals =
@@ -2791,6 +2830,35 @@ export function renderTerritoryCanvas(ctx) {
         rTxt.textContent = rb.passesByItself ? "Pending" : "No reply";
         rg.append(rTxt);
         ng.append(rg);
+      } else if (unaskedOpen !== null) {
+        const ug = svgEl(doc, "g", {
+          class: "t-unasked-pill",
+          "data-unasked-pill": n.name,
+        });
+        const uTitle = svgEl(doc, "title", {});
+        uTitle.textContent = unaskedOpen.fullText;
+        const pillW = 48;
+        const pillX = n.x + n.w - pillW - 10;
+        ug.append(
+          uTitle,
+          svgEl(doc, "rect", {
+            x: pillX,
+            y: n.y + n.h - 20,
+            width: pillW,
+            height: 14,
+            rx: 4,
+            class: "t-unasked-pill-bg",
+          }),
+        );
+        const uTxt = svgEl(doc, "text", {
+          x: pillX + pillW / 2,
+          y: n.y + n.h - 10,
+          "text-anchor": "middle",
+          class: "t-unasked-pill-txt",
+        });
+        uTxt.textContent = unaskedOpen.badge ?? "No ask";
+        ug.append(uTxt);
+        ng.append(ug);
       } else if (
         steps !== undefined &&
         typeof steps.done === "number" &&
@@ -2818,8 +2886,11 @@ export function renderTerritoryCanvas(ctx) {
 
       const health = n.isBlackbox ? null : contextHealth(n.obj);
       const hasReplyPill = rb !== null && st !== "blocked" && st !== "failed";
+      const hasUnaskedPill =
+        !hasReplyPill && unaskedOpen !== null && st !== "blocked" && st !== "failed";
+      const hasWideBottomPill = hasReplyPill || hasUnaskedPill;
       const hasStepsPill =
-        !hasReplyPill &&
+        !hasWideBottomPill &&
         st !== "blocked" &&
         st !== "failed" &&
         steps !== undefined &&
@@ -2830,7 +2901,7 @@ export function renderTerritoryCanvas(ctx) {
         n.y +
         n.h -
         (hasPairRow ? (health !== null ? (n.isHub ? 7.5 : 5.5) : n.isHub ? 10 : 9) : 11);
-      const rightReserve = hasReplyPill
+      const rightReserve = hasWideBottomPill
         ? health !== null && health.tier !== "healthy"
           ? 68
           : 64
@@ -2880,7 +2951,7 @@ export function renderTerritoryCanvas(ctx) {
         );
         ng.append(sub);
       } else {
-        const subRightReserve = hasReplyPill
+        const subRightReserve = hasWideBottomPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
             ? 46
@@ -3131,11 +3202,30 @@ export function renderTerritoryCanvas(ctx) {
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         if (rb !== null) {
-          nodeTipHead = `${headLabel} · ${rb.badge}`;
-          nodeTipSub = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          nodeTipHead =
+            unaskedOpen !== null
+              ? `${headLabel} · ${rb.badge} · No ask`
+              : `${headLabel} · ${rb.badge}`;
+          const baseRb = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          nodeTipSub = unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb;
+        } else if (unaskedOpen !== null) {
+          nodeTipHead = `${headLabel} · Open, runs unasked`;
+          nodeTipSub = waitTxt ? `${waitTxt} — ${unaskedOpen.fullText}` : unaskedOpen.fullText;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
-          nodeTipSub = waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
+          const openTail =
+            openExp !== null
+              ? ` · Open to ${openExp.namesText}${
+                  openExp.asks === "host_decides"
+                    ? " (host decides when to ask)"
+                    : openExp.asks === "unknown"
+                      ? " (asking not known)"
+                      : openExp.mode !== null
+                        ? ` (mode: ${openExp.mode})`
+                        : ""
+                }`
+              : "";
+          nodeTipSub = (waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) + openTail;
         }
       }
 

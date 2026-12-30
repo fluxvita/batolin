@@ -3443,6 +3443,28 @@ button.skydive-pill:not(:disabled):active {
 .t-reply-pill-txt.is-pending {
   fill: #075985;
 }
+.t-node.is-open-unasked .t-node-box {
+  stroke: rgba(185, 48, 32, 0.36);
+}
+.t-unasked-pill-bg {
+  fill: rgba(217, 72, 50, 0.13);
+  stroke: rgba(185, 48, 32, 0.35);
+  stroke-width: 0.9;
+}
+.t-unasked-pill-txt {
+  font: 600 8.5px var(--sans);
+  fill: #8f2418;
+  letter-spacing: 0.01em;
+}
+.t-unasked-pip-bg {
+  fill: rgba(217, 72, 50, 0.16);
+  stroke: rgba(185, 48, 32, 0.42);
+  stroke-width: 0.9;
+}
+.t-unasked-pip-txt {
+  font: 700 8.5px var(--sans);
+  fill: #8f2418;
+}
 .t-node-ic {
   color: var(--ink-3);
   opacity: 0.66;
@@ -6647,6 +6669,44 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
 }
 .drawer-reply-blocked p {
   margin: 0;
+}
+.drawer-open-exposure {
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font: 500 11.5px / 1.45 var(--sans);
+}
+.drawer-open-exposure.is-unasked {
+  background: rgba(217, 72, 50, 0.11);
+  border-left: 2.5px solid rgba(185, 48, 32, 0.72);
+  color: #8f2418;
+}
+.drawer-open-exposure.is-host-decides {
+  background: rgba(245, 184, 46, 0.14);
+  border-left: 2.5px solid rgba(217, 119, 6, 0.62);
+  color: #7c4d03;
+}
+.drawer-open-exposure.is-unknown {
+  background: rgba(120, 113, 108, 0.12);
+  border-left: 2.5px solid rgba(120, 113, 108, 0.56);
+  color: var(--ink-1);
+}
+.drawer-open-exposure.is-reported {
+  background: rgba(15, 23, 42, 0.045);
+  border-left: 2.5px solid rgba(100, 116, 139, 0.45);
+  color: var(--ink-1);
+}
+.drawer-open-exposure .drawer-subhead {
+  color: inherit;
+  margin-bottom: 2px;
+}
+.drawer-open-exposure p {
+  margin: 0;
+}
+.ctx-health-pill.is-neutral {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--ink-1);
 }
 .sandbox-pill {
   font-family: var(--mono);

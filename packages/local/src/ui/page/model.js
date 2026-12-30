@@ -2,7 +2,11 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
-import { describeReplyBlocked, resolveSeatSandbox } from "./capabilities.js";
+import {
+  describeReplyBlocked,
+  describeSeatOpenExposure,
+  resolveSeatSandbox,
+} from "./capabilities.js";
 import { quoted } from "./text.js";
 
 /**
@@ -267,6 +271,7 @@ export function seatRow(o, opts = {}) {
     host: typeof o["host"] === "string" ? o["host"] : null,
     adapters: opts.adapters ?? null,
   });
+  const openExp = describeSeatOpenExposure(o);
   const openLine = formatOpenCommand(o["open"]);
   const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
   const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;
@@ -304,6 +309,14 @@ export function seatRow(o, opts = {}) {
     ["account", text(o["account"])],
     ["running", o["instance"] === null ? "no" : "yes"],
     ["waiting for", text(o["waiting_for"])],
+    ...(openExp?.opensUnasked === true
+      ? [
+          /** @type {[string, string]} */ ([
+            "exposure",
+            "open to others, and runs commands without asking",
+          ]),
+        ]
+      : []),
     ...(rb !== null ? [/** @type {[string, string]} */ (["reply", rb.fullText])] : []),
     ["usage", usageText],
     [

@@ -18,6 +18,7 @@ import {
   DELIVER_NOW_NOTE,
   describeQueueDropReply,
   describeReplyBlocked,
+  describeSeatOpenExposure,
   extractHandedLogRecord,
   extractRejectedLogRecord,
   extractTurnEndedLogRecord,
@@ -4920,24 +4921,55 @@ export function createSeatDrawerController(deps) {
 
     // Context health, sandbox mode & reference links (strictly from spec signals and declarations)
     const healthSec = el("drawer-health-sec");
+    const openExp = !isForeign
+      ? describeSeatOpenExposure(o, { localDevice: page.localDevice })
+      : null;
     const ctxVal = !isForeign && o !== undefined ? context(o) : null;
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
-    if (health !== null || sandboxInfo !== null || rb !== null || refLinks.length > 0) {
+    if (
+      openExp !== null ||
+      health !== null ||
+      sandboxInfo !== null ||
+      rb !== null ||
+      refLinks.length > 0
+    ) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (openExp !== null) {
+        const expTone =
+          openExp.asks === "never"
+            ? "is-unasked"
+            : openExp.asks === "host_decides"
+              ? "is-host-decides"
+              : openExp.asks === "unknown"
+                ? "is-unknown"
+                : "is-reported";
+        const expBox = document.createElement("div");
+        expBox.className = `drawer-open-exposure ${expTone}`;
+        expBox.setAttribute("data-seat-asks", openExp.asks);
+        expBox.append(
+          t("div", openExp.heading, { className: "drawer-subhead" }),
+          t("p", openExp.fullText),
+        );
+        healthSec.append(expBox);
+      }
       if (sandboxInfo !== null) {
         const sbChip = document.createElement("div");
         const sbTone =
+          o?.["asks"] === "never" ||
           sandboxInfo.mode === "danger-full-access" ||
           caps.skipPermissionModes.includes(sandboxInfo.mode)
             ? "is-critical"
-            : sandboxInfo.mode === "workspace-write" ||
+            : o?.["asks"] === "host_decides" ||
+                sandboxInfo.mode === "workspace-write" ||
                 sandboxInfo.mode === "edit" ||
                 sandboxInfo.mode === "acceptEdits"
               ? "is-warm"
-              : "is-healthy";
+              : openExp !== null
+                ? "is-neutral"
+                : "is-healthy";
         sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;
         sbChip.setAttribute("data-seat-sandbox", sandboxInfo.mode);
         sbChip.append(

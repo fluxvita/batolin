@@ -5096,6 +5096,118 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("marks local seats open to others that run commands without asking, and keeps unknown asks honest (0065, #1171)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="spec"][data-open-unasked="1"]\') !== null && document.querySelector(\'#territory-graph [data-unasked-pill="spec"]\') !== null',
+      );
+
+      // 1. Geometric check on @spec card: `No ask` badge is visible and has zero overlap with title, subtitle, avatar, or host icon
+      const geom = await cdp.eval<{
+        pillText: string;
+        otherPills: string[];
+        overlaps: string[];
+      }>(`(() => {
+        const card = document.querySelector('#territory-graph [data-seat="spec"]');
+        const pill = card?.querySelector('[data-unasked-pill="spec"]');
+        const nameEl = card?.querySelector('.t-node-name');
+        const subEl = card?.querySelector('.t-node-sub');
+        const hostIc = card?.querySelector('.t-node-ic');
+        const hit = (a, b) =>
+          a && b &&
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right - 0.5 && a.right > b.left + 0.5 &&
+          a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5;
+        const pr = pill?.getBoundingClientRect();
+        const overlaps = [];
+        if (!pr || pr.width < 30 || pr.height < 10) overlaps.push("pill missing or collapsed");
+        if (hit(pr, nameEl?.getBoundingClientRect())) overlaps.push("pill overlaps title");
+        if (hit(pr, subEl?.getBoundingClientRect())) overlaps.push("pill overlaps subtitle");
+        if (hit(pr, hostIc?.getBoundingClientRect())) overlaps.push("pill overlaps host icon");
+        const otherPills = Array.from(document.querySelectorAll('#territory-graph [data-unasked-pill]'))
+          .map((el) => el.getAttribute("data-unasked-pill") ?? "")
+          .filter((s) => s !== "spec");
+        return {
+          pillText: (pill?.querySelector(".t-unasked-pill-txt")?.textContent ?? "").trim(),
+          otherPills,
+          overlaps,
+        };
+      })()`);
+      assert.equal(geom.pillText, "No ask");
+      assert.deepEqual(
+        geom.otherPills,
+        [],
+        "collaborator and non-never seats must not get No ask pill",
+      );
+      assert.deepEqual(geom.overlaps, []);
+      await cdp.screenshot("0065-board-open-unasked");
+
+      // 2. Hover @spec card -> tooltip names peers and bypassPermissions mode
+      const pt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const r = document.querySelector('#territory-graph [data-seat="spec"]').getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: pt.x,
+        y: pt.y,
+      });
+      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      const tipText = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip")?.textContent ?? ""',
+      );
+      assert.match(tipText, /Open, runs unasked/);
+      assert.match(tipText, /Sam \(passive\), Mia \(turn\)/);
+      assert.match(tipText, /bypassPermissions/);
+
+      // 3. Open Seat Drawer on @spec -> shows `data-seat-asks="never"` exposure callout + critical mode chip
+      await cdp.clickReal('#territory-graph [data-seat="spec"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector(\'#drawer-health-sec [data-seat-asks="never"]\') !== null',
+      );
+      const drawerNever = await cdp.eval<string>(
+        'document.getElementById("drawer-health-sec")?.textContent ?? ""',
+      );
+      assert.match(drawerNever, /Open to others · runs commands without asking/);
+      assert.match(drawerNever, /Sam \(passive\), Mia \(turn\)/);
+      await cdp.screenshot("0065-drawer-open-unasked");
+
+      // 4. Open Seat Drawer on @design (open to Sam, `asks: null` on Antigravity) -> no board alarm badge, drawer reports "not known" (never "safe" or green)
+      await cdp.clickReal("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="design"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.querySelector(\'#drawer-health-sec [data-seat-asks="unknown"]\') !== null',
+      );
+      const drawerUnknown = await cdp.eval<{ text: string; hasGreenPill: boolean }>(`(() => {
+        const sec = document.getElementById("drawer-health-sec");
+        return {
+          text: sec?.textContent ?? "",
+          hasGreenPill: sec?.querySelector(".sandbox-pill.is-healthy") !== null,
+        };
+      })()`);
+      assert.match(drawerUnknown.text, /command asking not known/i);
+      assert.doesNotMatch(drawerUnknown.text, /\bsafe\b/i);
+      assert.equal(drawerUnknown.hasGreenPill, false);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {
