@@ -27,10 +27,10 @@ export interface JoinPartsOptions {
   sessionOf: (ctx: RequestContext) => RecordedSession | null;
   /** session.list's: names and directories as the hosts give them. */
   openSessions: () => Promise<OpenSession[]>;
-  /** Whether that seat's session is known to run commands without asking. */
-  skips: (line: string, seat: string) => boolean;
+  /** Whether that session, a seat or not, is known to run commands without asking. */
+  skips: JoinDeskOptions["skips"];
   /** How the session that was chosen is given its seat (join-desk.ts). */
-  desk: Pick<JoinDeskOptions, "ready" | "skips" | "seat" | "tellSession" | "tellPerson">;
+  desk: Pick<JoinDeskOptions, "ready" | "seat" | "tellSession" | "tellPerson">;
   log: (line: string) => void;
   /** Tests only. */
   hub?: AdmissionWaitOptions["hub"];
@@ -74,6 +74,7 @@ export class JoinParts {
     });
     this.desk = new JoinDesk({
       ...o.desk,
+      skips: o.skips,
       wait: this.wait,
       nameOf: async (host, id) =>
         (await o.openSessions()).find((s) => s.host === host && s.session_id === id)
@@ -129,14 +130,12 @@ export class JoinParts {
     const listed = (await this.o.openSessions()).find(
       (s) => s.host === host && s.session_id === sessionId,
     );
-    const { caller } = ctx;
-    // Not known to skip is not known to ask.
-    const skips = caller.kind === "seat" && this.o.skips(caller.line, caller.name);
     return {
       key: `${host} ${sessionId}`,
       name: listed?.session_name ?? null,
       directory: listed?.cwd ?? null,
-      asks: skips ? false : null,
+      // Not known to skip is not known to ask.
+      asks: this.o.skips(host, sessionId) ? false : null,
       process: pid === null || start === null ? null : { pid, start },
     };
   }

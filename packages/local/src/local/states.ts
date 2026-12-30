@@ -15,7 +15,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { ENTERED_MAX } from "../markers.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import type { RequestContext } from "./connections.ts";
+import type { Conn, RequestContext } from "./connections.ts";
 import type { RawSignals } from "./signals.ts";
 import type { InstanceRecord } from "./store/identities.ts";
 import type { RunEvent, Store } from "./store/store.ts";
@@ -53,6 +53,8 @@ export const BLOCKED_AFTER_PUSH_MS = 10_000;
 export const IDLE_SETTLE_MS = 5000;
 
 const MAX_TEXT = 256;
+/** A permission mode as a session that is no seat may give it: a word, not a text. */
+const isMode = (v: string) => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(v);
 
 interface AdapterReport {
   seq: number;
@@ -388,6 +390,9 @@ export class States {
 
   // ---- seat.report ----
 
+  /** A session that is no seat said which permission mode it is in (SessionModes). */
+  onUnseatedMode: ((conn: Conn, mode: string) => void) | null = null;
+
   private report(ctx: RequestContext): unknown {
     const caller = ctx.caller;
     const p = ctx.request.frame;
@@ -433,6 +438,10 @@ export class States {
       instance = current;
       kind = "own";
     } else {
+      // Refused as ever; but the mode it is in is noted, should it become a seat (0065).
+      const mode = (p["observed"] as { permission_mode?: unknown } | undefined)?.permission_mode;
+      if (caller.kind === "unclaimed" && typeof mode === "string" && isMode(mode))
+        this.onUnseatedMode?.(ctx.conn, mode);
       throw new ProtocolError(
         "not_allowed",
         `a caller of kind ${caller.kind} cannot report a state`,

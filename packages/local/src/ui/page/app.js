@@ -60,10 +60,13 @@ import {
 import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
+  beginStatusFetch,
+  createStatusLiveTracker,
   evictRemovedSeat,
   latestOnly,
   lineRows,
   logParams,
+  markSeatLiveTouched,
   reconcileStatusObjects,
   refresher,
   statusView,
@@ -313,6 +316,7 @@ function normalizeAttachmentName(file, isImage) {
  *   msgRev: number,
  *   objRev: number,
  *   threadCacheKey: string,
+ *   live: import("./model.js").StatusLiveTracker,
  * }} LineSnapshot
  */
 
@@ -335,10 +339,60 @@ export function ensureLineSnapshot(allLines, line) {
       msgRev: 0,
       objRev: 0,
       threadCacheKey: "",
+      live: createStatusLiveTracker(),
     };
     allLines.set(line, snap);
+  } else if (!snap.live) {
+    snap.live = createStatusLiveTracker();
   }
   return snap;
+}
+
+/**
+ * Applies a live `board.follow` `status` event for `line`, marking the seat as live-touched so
+ * in-flight `status.get` replies never overwrite it (#1207).
+ * @param {{
+ *   line: string | null,
+ *   status: { objects: Map<string, Record<string, unknown>> },
+ *   allLines: Map<string, LineSnapshot>,
+ * }} targetPage
+ * @param {string} line
+ * @param {Record<string, unknown>} status
+ * @returns {string}
+ */
+export function applyLiveBoardStatus(targetPage, line, status) {
+  const seat = typeof status["seat"] === "string" ? status["seat"] : "";
+  if (seat === "") return "";
+  const snap = ensureLineSnapshot(targetPage.allLines, line);
+  snap.objects.set(seat, status);
+  markSeatLiveTouched(snap.live, seat);
+  bumpLineObjectsRev(targetPage.allLines, line);
+  if (line === targetPage.line) {
+    targetPage.status.objects.set(seat, status);
+  }
+  return seat;
+}
+
+/**
+ * Applies a live `board.follow` `gone` event for `(line, seat)`, marking the seat as live-touched
+ * so an earlier in-flight `status.get` reply never puts it back (#1207).
+ * @param {{
+ *   line: string | null,
+ *   status: { objects: Map<string, Record<string, unknown>> },
+ *   allLines: Map<string, LineSnapshot>,
+ * }} targetPage
+ * @param {string} line
+ * @param {string} seat
+ */
+export function applyLiveBoardGone(targetPage, line, seat) {
+  if (seat === "") return;
+  const snap = ensureLineSnapshot(targetPage.allLines, line);
+  snap.objects.delete(seat);
+  markSeatLiveTouched(snap.live, seat);
+  bumpLineObjectsRev(targetPage.allLines, line);
+  if (line === targetPage.line) {
+    targetPage.status.objects.delete(seat);
+  }
 }
 
 /**
@@ -520,19 +574,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
  */
 export async function backfillLineState(ctx, line) {
   const snap = ensureLineSnapshot(ctx.page.allLines, line);
-  const knownSnapBefore = new Map(snap.objects);
-  const knownActiveBefore = line === ctx.page.line ? new Map(ctx.page.status.objects) : null;
+  const fetchTicket = beginStatusFetch(snap.live);
 
   const stTask = ctx.ask("status.get", {}, line).then((stRes) => {
     if (stRes?.ok && Array.isArray(stRes.result)) {
       const curSnap = ensureLineSnapshot(ctx.page.allLines, line);
-      reconcileStatusObjects(curSnap.objects, stRes.result, knownSnapBefore);
+      reconcileStatusObjects(curSnap.objects, stRes.result, fetchTicket);
       if (line === ctx.page.line) {
-        reconcileStatusObjects(
-          ctx.page.status.objects,
-          stRes.result,
-          knownActiveBefore ?? knownSnapBefore,
-        );
+        reconcileStatusObjects(ctx.page.status.objects, stRes.result, fetchTicket);
       }
       bumpLineObjectsRev(ctx.page.allLines, line);
       rebuildAllLineThreads(ctx.page, ctx.getForYouThreadState?.() ?? null);
@@ -1740,10 +1789,13 @@ function startBrowserApp() {
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
     const snap = ensureLineSnap(line);
-    const knownBefore = new Map(snap.objects);
+    const fetchTicket = beginStatusFetch(snap.live);
     const stTask = ask("status.get", {}, line).then((stRes) => {
       if (stRes.ok && Array.isArray(stRes.result)) {
-        reconcileStatusObjects(snap.objects, stRes.result, knownBefore);
+        reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
+        if (line === page.line) {
+          reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+        }
         bumpLineObjectsRev(page.allLines, line);
       }
     });
@@ -2094,14 +2146,8 @@ function startBrowserApp() {
       ) {
         const ln = ev["line"];
         const st = /** @type {Record<string, unknown>} */ (ev["status"]);
-        const seat = typeof st["seat"] === "string" ? st["seat"] : "";
+        const seat = applyLiveBoardStatus(page, ln, st);
         if (seat !== "") {
-          const snap = ensureLineSnap(ln);
-          snap.objects.set(seat, st);
-          bumpLineObjectsRev(page.allLines, ln);
-          if (ln === page.line) {
-            page.status.objects.set(seat, st);
-          }
           if (ln === (page.queueLine ?? page.line) && page.queueSeat === seat) {
             drawerCtrl.renderSeatDrawer();
           }
@@ -2112,10 +2158,7 @@ function startBrowserApp() {
         typeof ev["line"] === "string" &&
         typeof ev["seat"] === "string"
       ) {
-        const snap = ensureLineSnap(ev["line"]);
-        snap.objects.delete(ev["seat"]);
-        bumpLineObjectsRev(page.allLines, ev["line"]);
-        if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
+        applyLiveBoardGone(page, ev["line"], ev["seat"]);
         // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
         // another session's by then.
         forYouCtrl.lookAtSeats();
@@ -2158,9 +2201,9 @@ function startBrowserApp() {
     }
 
     if (id === page.statusId) {
-      applyStatus(page.status, /** @type {never} */ (ev));
-      if (page.line !== null) {
-        const snap = ensureLineSnap(page.line);
+      const snap = page.line !== null ? ensureLineSnap(page.line) : null;
+      applyStatus(page.status, /** @type {never} */ (ev), snap?.live ?? null);
+      if (snap !== null && page.line !== null) {
         snap.objects = new Map(page.status.objects);
         bumpLineObjectsRev(page.allLines, page.line);
       }
