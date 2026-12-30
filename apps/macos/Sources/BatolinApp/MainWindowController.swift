@@ -290,24 +290,21 @@ final class MainWindowController: NSObject,
         }
       };
 
-      document.addEventListener("mousedown", (e) => {
+      document.addEventListener("pointerdown", (e) => {
         \(dragGuard)
         const target = e.target instanceof Element ? e.target : null;
         if (
           target &&
           target.closest(
-            "button, a, input, select, textarea, [role='button'], [role='menuitem'], [role='option'], [role='dialog'], .top-left, .top-left-group, .views, .top-right, .triage-dock, .cmd-palette, .seat-drawer, .board-threads-drawer, .proposal-sheet, .seat-sheet, .ui-menu, .avatar-popover, .bg-popover, .history-popover, .notify-popover"
+            "button, a, input, select, textarea, [role='button'], [role='menuitem'], [role='option'], [role='dialog'], .top-left, .top-left-group, .views, .top-right, .triage-dock, .cmd-palette, .seat-drawer, .board-threads-drawer, .proposal-sheet, .seat-sheet, .ui-menu, .avatar-popover, .bg-popover, .history-popover, .notify-popover, .hours-popover, .canvas-view-popover"
           )
         ) {
           return;
         }
         e.preventDefault();
         e.stopPropagation();
-        if (e.detail >= 2) {
-          post({ type: "windowAction", action: "zoomMain" });
-        } else {
-          post({ type: "windowAction", action: "startDrag" });
-        }
+        e.stopImmediatePropagation();
+        post({ type: "windowAction", action: "startDrag" });
       }, true);
 
       const start = () => {
@@ -784,11 +781,14 @@ final class MainWindowController: NSObject,
     case .windowAction(let action):
       switch action {
       case .startDrag:
-        if (NSEvent.pressedMouseButtons & 1) != 0,
-           let downEv = webView.lastMouseDownEvent,
+        if let downEv = webView.lastMouseDownEvent,
            abs(ProcessInfo.processInfo.systemUptime - downEv.timestamp) < 0.35
         {
-          window.performDrag(with: downEv)
+          if downEv.clickCount >= 2 {
+            window.performZoom(nil)
+          } else if (NSEvent.pressedMouseButtons & 1) != 0 {
+            window.performDrag(with: downEv)
+          }
         }
       case .zoomMain:
         window.performZoom(nil)

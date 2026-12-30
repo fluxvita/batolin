@@ -17068,6 +17068,7 @@ html[data-batolin-surface="desktop"] .workspace-shell {
 html[data-batolin-surface="desktop"] .top {
   height: 40px;
   padding: 6px 14px 6px 80px;
+  pointer-events: auto;
 }
 html[data-batolin-surface="desktop"][data-batolin-fullscreen="1"] .top {
   height: 44px;
