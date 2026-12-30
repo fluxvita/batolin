@@ -151,11 +151,11 @@ describe("batolin local go-back (4.13, 0066)", () => {
   // Fails if the hub is put aside while it still runs: what it writes then would be lost.
   it("a hub that does not stop: nothing changed", async (t) => {
     const h = await upgraded(t);
-    const { stopHub } = goBackHooks;
+    const { stopHubProcess } = goBackHooks;
     t.after(() => {
-      goBackHooks.stopHub = stopHub;
+      goBackHooks.stopHubProcess = stopHubProcess;
     });
-    goBackHooks.stopHub = async () => ({ state: "timeout", pid: 4242, sure: true });
+    goBackHooks.stopHubProcess = async () => ({ state: "timeout", pid: 4242, sure: true });
     await assert.rejects(run(h.home, { yes: true }), /could not be stopped \(pid 4242\)/);
     assert.equal(goingBack(h.home), null);
     assert.ok(existsSync(join(h.dir, "hub.json")));

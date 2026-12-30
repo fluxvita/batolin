@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AFTER_UPGRADE, COPY_KEPT_MS } from "../../before-upgrade.ts";
 import { RequestError } from "../../client.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
-import { stopHub } from "../../hub/lan/control.ts";
+import { stopHubProcess } from "../../hub/lan/control.ts";
 import {
   BEFORE_THIS,
   commandsAfter,
@@ -35,7 +35,7 @@ import { operatorHubDir } from "./hub.ts";
 const DAY_MS = 24 * 3600_000;
 
 /** Replaced by tests. */
-export const goBackHooks = { stopHub, stopLocalProcess };
+export const goBackHooks = { stopHubProcess, stopLocalProcess };
 
 /** What a person is told before they are asked; what does not apply is not said. */
 export function goesBack(plan: Plan, language: Language): string[] {
@@ -170,7 +170,8 @@ async function stopAll(home: string, dir: string, language: Language): Promise<v
   const say = goingBackWords(language);
   const refused = (message: string) => new RequestError({ code: "internal", message });
   if (existsSync(dir)) {
-    const hub = await goBackHooks.stopHub(dir);
+    // Its enabled mark stays: undone, batolin start starts it again as before.
+    const hub = await goBackHooks.stopHubProcess(dir);
     if (hub.state === "timeout" || hub.state === "unsure") {
       throw refused(say("hub_stays", { pid: String(hub.pid) }));
     }
