@@ -837,6 +837,8 @@ export function renderTerritoryCanvas(ctx) {
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const nodeGroupRefs = new Map();
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const rescueBadgeRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const poolGroupRefs = new Map();
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const srcGroupRefs = new Map();
@@ -905,6 +907,8 @@ export function renderTerritoryCanvas(ctx) {
       for (const n of nextLay.nodes) {
         const ref = nodeGroupRefs.get(n.name);
         if (ref !== undefined) setTranslate(ref.el, n.x - ref.x, n.y - ref.y);
+        const rRef = rescueBadgeRefs.get(n.name);
+        if (rRef !== undefined) setTranslate(rRef.el, n.x - rRef.x, n.y - rRef.y);
       }
       for (const p of nextLay.pools) {
         const ref = poolGroupRefs.get(`pool:${p.key}`);
@@ -2728,7 +2732,10 @@ export function renderTerritoryCanvas(ctx) {
         appendSvgIcon(doc, ng, "lock", n.x + n.w - 20, n.y + 13, 11, "t-node-ic");
       }
 
-      // D2 45° lineless flat rescue flame badge on top-right shoulder of ephemeral collaborative seats
+      // D2 45° lineless flat rescue flame badge on top-right shoulder of seats needing rescue.
+      // Mounted as a sibling overlay so the seat card keeps its true 166x54 bounding box.
+      /** @type {SVGElement | null} */
+      let rescueBadge = null;
       if (isEphemeral) {
         const fg = svgEl(doc, "g", {
           class: "t-rescue-flame",
@@ -2757,7 +2764,7 @@ export function renderTerritoryCanvas(ctx) {
           hideTip();
           live().onSelectSeat(n.name);
         });
-        ng.append(fg);
+        rescueBadge = fg;
       }
 
       // External Dream Cloud floating above the seat's top-right shoulder (100% decoupled from avatar!)
@@ -3290,6 +3297,10 @@ export function renderTerritoryCanvas(ctx) {
       });
       nodeGroupRefs.set(n.name, { el: ng, x: n.x, y: n.y });
       svg.append(ng);
+      if (rescueBadge !== null) {
+        rescueBadgeRefs.set(n.name, { el: rescueBadge, x: n.x, y: n.y });
+        svg.append(rescueBadge);
+      }
     }
 
     // Dashed multi-selection bounding box around selected board items.
