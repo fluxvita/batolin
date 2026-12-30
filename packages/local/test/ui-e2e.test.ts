@@ -102,6 +102,69 @@ class CdpSession {
     await session.send("Page.enable");
     await session.send("Runtime.enable");
     await session.send("Log.enable");
+    const installLayoutRpcTracker = `(() => {
+      if (window.__btlLayoutRpcTrackerInstalled) return;
+      const origFetch = window.fetch;
+      if (typeof origFetch !== "function") return;
+      window.__btlLayoutRpcTrackerInstalled = true;
+      window.__btlLayoutRpcInFlight = 0;
+      const LAYOUT_OPS = new Set([
+        "status.get",
+        "rules.show",
+        "log.query",
+        "msg.get",
+        "primary.list",
+        "line.list",
+        "local.status",
+      ]);
+      window.fetch = function (input, init) {
+        let tracked = false;
+        try {
+          const url = typeof input === "string" ? input : input?.url ?? "";
+          if ((url === "api" || url.endsWith("/api")) && typeof init?.body === "string") {
+            const op = JSON.parse(init.body)?.op;
+            if (LAYOUT_OPS.has(op)) {
+              tracked = true;
+              window.__btlLayoutRpcInFlight = (window.__btlLayoutRpcInFlight || 0) + 1;
+            }
+          }
+        } catch {}
+        if (!tracked) return origFetch.apply(this, arguments);
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          window.__btlLayoutRpcInFlight = Math.max(0, (window.__btlLayoutRpcInFlight || 0) - 1);
+        };
+        try {
+          return Promise.resolve(origFetch.apply(this, arguments)).then(
+            (res) => {
+              if (res && typeof res.clone === "function") {
+                res
+                  .clone()
+                  .arrayBuffer()
+                  .catch(() => {})
+                  .finally(() => setTimeout(done, 0));
+              } else {
+                setTimeout(done, 0);
+              }
+              return res;
+            },
+            (err) => {
+              done();
+              throw err;
+            },
+          );
+        } catch (err) {
+          done();
+          throw err;
+        }
+      };
+    })();`;
+    await session.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: installLayoutRpcTracker,
+    });
+    await session.eval(installLayoutRpcTracker).catch(() => {});
     await session.send("Emulation.setDeviceMetricsOverride", {
       width: 1360,
       height: 860,
@@ -224,47 +287,204 @@ class CdpSession {
   }
 
   /**
-   * A press and release of the mouse where `selector` is. It may move between being measured and
-   * pressed: on a slow computer the map is drawn first and fitted to the window a third of a second
-   * later. So what was pressed is looked at, and one that was missed is measured again.
+   * A press and release of the mouse where `selector` is. After a line switch or initial load,
+   * asynchronous `rules.show` / `log.query` / `status.get` replies and the 250 ms timeline settle
+   * `fitToView()` glide can shift seats across the board: pressing before the target settles and
+   * passes `elementFromPoint` can click a neighbouring seat and open `#seat-drawer` over the
+   * target. Wait until in-flight layout RPCs settle, `selector`'s box holds steady across
+   * consecutive animation frames, and `elementFromPoint` hits `whole` before dispatching mouse
+   * input; retry cleanly if a concurrent update still moves it.
    */
   async clickReal(selector: string): Promise<void> {
     const q = JSON.stringify(selector);
-    let hit = "";
+    let firstDiag = "";
+    let lastDiag = "";
+    const noteDiag = (detail: string) => {
+      if (firstDiag === "") firstDiag = detail;
+      lastDiag = detail;
+    };
+
+    const drawerClosedAtStart = await this.eval<boolean>(`(() => {
+      const drawer = document.getElementById("seat-drawer");
+      if (!drawer || !drawer.hidden) return false;
+      const n = document.querySelector(${q});
+      return n?.closest("#seat-drawer") == null;
+    })()`);
+
     for (let attempt = 0; attempt < 5; attempt++) {
-      const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
-        const n = document.querySelector(${q});
-        if (!n) return null;
-        const r = n.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return null;
-        window.__pressed = { down: false, up: false, name: "nothing" };
-        const checkHit = (e, phase) => {
-          const n = document.querySelector(${q});
-          const t = e.target;
-          // A box inside a seat is covered by the seat's text: the seat was pressed all the same.
-          const whole = n?.closest("[data-seat]") ?? n;
-          const name = t.nodeName + (t.id ? "#" + t.id : "") + "." + (t.getAttribute?.("class") ?? "");
-          window.__pressed[phase] = whole?.contains(t) === true;
-          window.__pressed.name = name;
+      const settleMs = attempt === 0 ? 4500 : 1800;
+      const probe = await this.eval<{
+        status: "ready" | "invisible" | "covered";
+        x: number;
+        y: number;
+        topName: string;
+      }>(`(async () => {
+        const describeNode = (t) => {
+          if (!t) return "nothing";
+          return (
+            t.nodeName +
+            (t.id ? "#" + t.id : "") +
+            "." +
+            (t.getAttribute?.("class") ?? "")
+          );
         };
-        addEventListener("pointerdown", (e) => checkHit(e, "down"), { capture: true, once: true });
-        addEventListener("pointerup", (e) => checkHit(e, "up"), { capture: true, once: true });
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        const CANDIDATES = [
+          [0.5, 0.5],
+          [0.5, 0.42],
+          [0.42, 0.5],
+          [0.58, 0.5],
+          [0.18, 0.5],
+          [0.82, 0.5],
+        ];
+        const t0 = performance.now();
+        const deadline = t0 + ${settleMs};
+        const rpcDeadline = t0 + 3500;
+        let prevRect = null;
+        let stableFrames = 0;
+        let lastVisible = false;
+        let lastTopName = "nothing";
+        let bestX = 0;
+        let bestY = 0;
+
+        while (performance.now() < deadline) {
+          const n = document.querySelector(${q});
+          if (!n) {
+            prevRect = null;
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+          const whole = n.closest("[data-seat]") ?? n;
+          const inBoard = whole.closest("#territory-viewport") !== null;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) {
+            prevRect = null;
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+          lastVisible = true;
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          bestX = cx;
+          bestY = cy;
+
+          const rpcBusy =
+            (window.__btlLayoutRpcInFlight || 0) > 0 && performance.now() < rpcDeadline;
+          const bootFitPending = inBoard && performance.now() < 280;
+          const dockAnimating =
+            inBoard &&
+            Boolean(
+              document
+                .getElementById("timeline-dock")
+                ?.getAnimations?.()
+                .some((a) => a.playState === "running"),
+            );
+
+          let hitPt = null;
+          for (const [rx, ry] of CANDIDATES) {
+            const px = r.left + r.width * rx;
+            const py = r.top + r.height * ry;
+            if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
+            const topEl = document.elementFromPoint(px, py);
+            if (whole.contains(topEl)) {
+              hitPt = { x: px, y: py };
+              break;
+            }
+            if (rx === 0.5 && ry === 0.5) lastTopName = describeNode(topEl);
+          }
+
+          if (rpcBusy || bootFitPending || dockAnimating || hitPt === null) {
+            prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+
+          bestX = hitPt.x;
+          bestY = hitPt.y;
+          const sameRect =
+            prevRect !== null &&
+            Math.abs(r.left - prevRect.left) < 0.5 &&
+            Math.abs(r.top - prevRect.top) < 0.5 &&
+            Math.abs(r.width - prevRect.width) < 0.5 &&
+            Math.abs(r.height - prevRect.height) < 0.5;
+          prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          stableFrames = sameRect ? stableFrames + 1 : 1;
+
+          if (stableFrames >= 3) {
+            window.__pressed = {
+              down: false,
+              up: false,
+              downName: "nothing",
+              upName: "nothing",
+            };
+            const checkHit = (e, phase) => {
+              const cur = document.querySelector(${q});
+              const t = e.target;
+              // A box inside a seat is covered by the seat's text: the seat was pressed all the same.
+              const curWhole = cur?.closest("[data-seat]") ?? cur;
+              window.__pressed[phase] = curWhole?.contains(t) === true;
+              window.__pressed[phase + "Name"] = describeNode(t);
+            };
+            addEventListener("pointerdown", (e) => checkHit(e, "down"), {
+              capture: true,
+              once: true,
+            });
+            addEventListener("pointerup", (e) => checkHit(e, "up"), {
+              capture: true,
+              once: true,
+            });
+            return { status: "ready", x: bestX, y: bestY, topName: "" };
+          }
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+
+        if (!lastVisible) {
+          return { status: "invisible", x: 0, y: 0, topName: "nothing" };
+        }
+        return { status: "covered", x: bestX, y: bestY, topName: lastTopName };
       })()`);
-      assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
-      const at = { x: pt.x, y: pt.y };
+
+      assert.notEqual(probe.status, "invisible", `clickReal target not visible: ${selector}`);
+      if (probe.status !== "ready") {
+        noteDiag(`attempt#${attempt + 1} covered-by=${probe.topName}`);
+        if (drawerClosedAtStart) {
+          await this.eval(`(() => {
+            const drawer = document.getElementById("seat-drawer");
+            if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
+          })()`);
+        }
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
+
+      const at = { x: probe.x, y: probe.y };
       await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
       const left = { ...at, button: "left", clickCount: 1 };
       await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
       await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
-      const pressed = await this.eval<{ down: boolean; up: boolean; name: string } | null>(
-        "window.__pressed ?? null",
-      );
+      const pressed = await this.eval<{
+        down: boolean;
+        up: boolean;
+        downName: string;
+        upName: string;
+      } | null>("window.__pressed ?? null");
       if (pressed?.down && pressed?.up) return;
-      hit = pressed?.name ?? "nothing";
+      noteDiag(
+        `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`,
+      );
+      if (drawerClosedAtStart) {
+        await this.eval(`(() => {
+          const drawer = document.getElementById("seat-drawer");
+          if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
+        })()`);
+      }
       await new Promise((r) => setTimeout(r, 200));
     }
-    assert.fail(`clickReal pressed ${hit}, not ${selector}`);
+    assert.fail(
+      `clickReal missed ${selector} (first: ${firstDiag || "none"}; last: ${lastDiag || "none"})`,
+    );
   }
 
   /**
