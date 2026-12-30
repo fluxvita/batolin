@@ -13,10 +13,11 @@ import {
   AFTER_UPGRADE,
   aboutCopies,
   BEFORE_UPGRADE,
+  COPY_KEPT_MS,
   copyDir,
   recordCopy,
 } from "../../before-upgrade.ts";
-import { readOwnFile, replaceOwnFile, syncDirectory } from "../../files.ts";
+import { checkOwnDir, readOwnFile, replaceOwnFile, syncDirectory } from "../../files.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { hubDir } from "./control.ts";
 import { readHub } from "./hub-data.ts";
@@ -42,7 +43,7 @@ export interface Plan {
 
 /** Why there is no going back, or not of the hub: said by the command in its words. */
 export class NoWayBack extends Error {
-  readonly why: "no_copy" | "no_hub" | "unreadable";
+  readonly why: "no_copy" | "no_hub" | "too_old" | "unreadable";
   constructor(why: NoWayBack["why"], message: string) {
     super(message);
     this.why = why;
@@ -59,6 +60,7 @@ export function prepareGoBack(home: string): Plan {
   if (about === undefined || !existsSync(kept)) throw new NoWayBack("no_copy", "no copy is kept");
   const now = hubDir(home);
   if (!existsSync(join(now, "control.db"))) throw new NoWayBack("no_hub", "there is no hub here");
+  if (!restores(about.from)) throw new NoWayBack("too_old", `${about.from} restores no hub`);
   const path = join(home, BEFORE_UPGRADE, RESTORABLE);
   rmSync(path, { recursive: true, force: true });
   mkdirSync(path, { mode: 0o700 });
@@ -105,8 +107,14 @@ function open(path: string, readOnly: boolean): DatabaseSync {
 /** The version before this one: what a computer whose data is as it was goes back to. */
 export const BEFORE_THIS = "0.6.1";
 
+/** Whether `from` can restore a hub it is given: `hub restore` came with 0.5.0. */
+export function restores(from: string | null): boolean {
+  const [major = 0, minor = 0] = (from ?? BEFORE_THIS).split(".").map(Number);
+  return major > 0 || minor >= 5;
+}
+
 /** `word` as a shell takes it. */
-const typed = (word: string) =>
+export const typed = (word: string) =>
   /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 
 /** What is to be run next, in turn. */
@@ -126,6 +134,33 @@ export interface GoingBack {
   at: string;
   /** To be run next, in turn. */
   commands: string[];
+  /** The hub this computer was registered with then: a restore gives it a later epoch. */
+  hub: Known | null;
+}
+
+interface Known {
+  network_id: string;
+  epoch: number;
+  fingerprint: string;
+}
+
+/**
+ * This computer's registration; null: there is none, or it cannot be read. Read here, not through
+ * cloud-file.ts: the hub's core stays apart from the device's (0028).
+ */
+function registration(home: string): Partial<Known> | null {
+  const v = parseJson(readOwnFile(join(home, "cloud.json")) ?? "");
+  return v.ok && typeof v.value === "object" ? (v.value as Partial<Known> | null) : null;
+}
+
+/** The hub this computer is registered with; null: with none. */
+function hubKnown(home: string): Known | null {
+  const { network_id, epoch, fingerprint } = registration(home) ?? {};
+  return typeof network_id === "string" &&
+    typeof epoch === "number" &&
+    typeof fingerprint === "string"
+    ? { network_id, epoch, fingerprint }
+    : null;
 }
 
 /**
@@ -137,7 +172,9 @@ export function putBack(home: string, commands: string[], at: Date = new Date())
   const to = join(copyDir(home, AFTER_UPGRADE), "hub");
   // One put aside before is of a going back that was undone, or is over.
   rmSync(to, { recursive: true, force: true });
-  const back: GoingBack = { from: about.from, at: at.toISOString(), commands };
+  const back: GoingBack = { from: about.from, at: at.toISOString(), commands, hub: hubKnown(home) };
+  const mark = () =>
+    replaceOwnFile(copyDir(home), GOING_BACK, `${JSON.stringify(back, null, 2)}\n`);
   recordCopy(
     home,
     "hub",
@@ -145,19 +182,51 @@ export function putBack(home: string, commands: string[], at: Date = new Date())
     AFTER_UPGRADE,
   );
   // The mark first: cut short after it, what is there is told, and --undo makes it as it was.
-  replaceOwnFile(copyDir(home), GOING_BACK, `${JSON.stringify(back, null, 2)}\n`);
+  mark();
   renameSync(hubDir(home), to);
+  // Once more: whatever looked in between saw a hub there, and took it for over (clearOver).
+  mark();
   syncDirectory(home);
   return to;
 }
 
+/** How a going back stands: under way, or over, and what became of its hub. */
+type Standing = "under_way" | "restored" | NonNullable<About["left"]>;
+
 /**
- * The going back that is under way; null: none is. Over as soon as there is a hub again: the
- * version before restored it, or it was undone.
+ * By this computer's registration once there is no hub here: a restore always gives it a later epoch
+ * of the same network, and it keeps that when the hub is removed after. As it was, nothing was
+ * restored: over by its time alone, as --undo is offered for that long. Else it cannot be told.
  */
-export function goingBack(home: string): GoingBack | null {
+function standing(home: string, g: GoingBack, now: number): Standing {
+  if (existsSync(join(hubDir(home), "hub.json"))) return "restored";
+  const [then, is] = [g.hub, hubKnown(home)];
+  const same = JSON.stringify(then) === JSON.stringify(is);
+  const at = Date.parse(g.at);
+  if (same && Number.isFinite(at) && now - at < COPY_KEPT_MS) return "under_way";
+  if (then !== null && is !== null) {
+    if (same) return "unfinished";
+    if (then.network_id === is.network_id && is.epoch > then.epoch) return "restored";
+  }
+  const registered = registration(home);
+  return registered !== null && registered.network_id !== asideNetwork(home)
+    ? "elsewhere"
+    : "unclear";
+}
+
+/** The network of the hub that was put aside; null: there is none, or it is not to be read. */
+function asideNetwork(home: string): string | null {
+  try {
+    return readHub(join(home, AFTER_UPGRADE, "hub"))?.file.network_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function marked(home: string): GoingBack | null {
+  if (!checkOwnDir(join(home, BEFORE_UPGRADE))) return null;
   const text = readOwnFile(join(home, BEFORE_UPGRADE, GOING_BACK));
-  if (text === null || existsSync(join(hubDir(home), "hub.json"))) return null;
+  if (text === null) return null;
   const v = parseJson(text);
   const g = (v.ok ? v.value : {}) as Partial<GoingBack>;
   return {
@@ -166,13 +235,49 @@ export function goingBack(home: string): GoingBack | null {
     commands: Array.isArray(g.commands)
       ? g.commands.filter((c): c is string => typeof c === "string")
       : [],
+    hub: typeof g.hub === "object" ? g.hub : null,
   };
+}
+
+/** The going back that is under way; null: none is, or it is over. */
+export function goingBack(home: string, now: number = Date.now()): GoingBack | null {
+  const g = marked(home);
+  return g !== null && standing(home, g, now) === "under_way" ? g : null;
+}
+
+/**
+ * What a going back that is over left of itself is taken out: it would count again once there is no
+ * hub here any more, and undoing it bring in who was put out since. What it put aside stays, and
+ * past its time too where it may be all there is of that hub; until that one is here again.
+ */
+export function clearOver(home: string, now: number = Date.now()): void {
+  const g = marked(home);
+  const its = aboutCopies(home, AFTER_UPGRADE).hub;
+  const there = existsSync(join(home, AFTER_UPGRADE, "hub"));
+  if (g !== null) {
+    const is = standing(home, g, now);
+    if (is === "under_way") return;
+    // First that it stays: cut short after it, this is done again.
+    if (is !== "restored" && its !== undefined && there) {
+      recordCopy(home, "hub", { ...its, left: is }, AFTER_UPGRADE);
+    }
+    rmSync(join(home, BEFORE_UPGRADE, RESTORABLE), { recursive: true, force: true });
+    rmSync(join(home, BEFORE_UPGRADE, GOING_BACK), { force: true });
+    return;
+  }
+  if (its?.left === undefined || !existsSync(join(hubDir(home), "hub.json"))) return;
+  if (readHub(hubDir(home))?.file.network_id !== asideNetwork(home)) return;
+  const { left: _, ...rest } = its;
+  recordCopy(home, "hub", rest, AFTER_UPGRADE);
 }
 
 /** This version does not start, nor make a hub, in the middle of going back to the one before. */
 export function refuseGoingBack(home: string): void {
   const g = goingBack(home);
-  if (g === null) return;
+  if (g === null) {
+    clearOver(home);
+    return;
+  }
   throw new GoingBackError(
     `going back to ${g.from ?? "the version before"}: this version of batolin does not start meanwhile. Go on with: ${g.commands.join("; ")}. Not going back after all: batolin local go-back --undo`,
   );

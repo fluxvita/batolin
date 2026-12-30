@@ -59,14 +59,17 @@ async function before(t: TestContext, names: string[]) {
   }
   await localsUp(all, [box, ...others]);
   await hubUp(all, box, port, LAN);
+  const next = () => {
+    box.runs(null);
+    box.also("./next-on-one-lan.ts", network);
+  };
   const version = async () =>
     (await box.json<{ version?: string | null }>(["hub", "status"])).version;
   return {
-    ...{ all, box, others, port, version },
+    ...{ all, box, others, port, version, next },
     upgrade: (more: string[] = []) =>
       all.step("this version's start on box", async () => {
-        box.runs(null);
-        box.also("./next-on-one-lan.ts", network);
+        next();
         const r = await box.ok(["start", "--yes", ...more], { ms: 90_000 });
         const keeps = !more.includes("--no-copy");
         assert.equal(/kept until .*batolin local go-back/.test(r.all), keeps, r.all);
@@ -145,6 +148,9 @@ describe("back to the release before, which restores the hub itself", {
     await person(all, box, alices, "alice", port);
     await person(all, box, bobs, "bob", port);
     await seat(box, "dev");
+    // A line of hers, which she removes for good once the hub is upgraded.
+    await alices.ok(["line", "init", "own"]);
+    await alices.ok(["line", "share", "own"], { answers: CONFIRMED });
     // From before the upgrade: of a seat the restored hub does not know, that release drops what waits.
     const qa = await seat(box, "qa");
     const hers = await all.wait("a seat of hers", async () => {
@@ -174,6 +180,10 @@ describe("back to the release before, which restores the hub itself", {
         r["open"] = [];
       });
       await box.ok(["device", "revoke", "spare"], { answers: CONFIRMED });
+      const hers = await alices.ok(["line", "remove", "own"], {
+        answers: [{ when: /Remove it\?[^◇]*$/, type: "y" }, ...MINE],
+      });
+      assert.doesNotMatch(hers.all, /from before the upgrade/, "it is not hers, and stays");
       await box.ok(["collaborator", "rm", "team", "lan:bob"], { answers: MINE });
       const { stdout } = await box.ok(["hub", "user", "reset", "alice"], { answers: MINE });
       const code = /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
@@ -197,6 +207,7 @@ describe("back to the release before, which restores the hub itself", {
     assert.equal(going.from, LATEST.slice(1));
     assert.match(said, /computers you revoked: "?spare"?/);
     assert.match(said, /people taken off a line: bob \(team\)/);
+    assert.match(said, /lines that were removed: own/);
     assert.match(said, /have to be invited again[^\n]*: carol/);
     assert.match(said, /on team, what was open then[^\n]* is closed/);
     assert.match(said, /passphrase reset since then[^\n]*: alice/);
@@ -248,10 +259,16 @@ describe("back to the release before, which restores the hub itself", {
       assert.doesNotMatch(has, /closed since/);
       assert.ok(has.includes("written since, on box"), "this computer's own data stays");
       // Of seats registered since, that release drops what waits or not, by which comes first: this
-      // computer with their names, or the hub's rules. The person is told that it may (hub_messages).
-      t.diagnostic(`from a seat registered since: ${has.includes("from a seat of since")}`);
+      // computer with their names, or the hub's rules. The person is told that it may (hub_messages);
+      // and never without a word: what is dropped, the seat it was for is told of. One was alice's.
+      const dropped = (queue: string) =>
+        [...queue.matchAll(/(\d+) queued messages? (?:was|were) dropped/g)].reduce(
+          (n, m) => n + Number(m[1]),
+          0,
+        );
+      assert.equal(dropped(has), has.includes("from a seat of since") ? 1 : 2, has);
       const its = await box.ok(["queue", "late", "--line", "team", "--json"]);
-      t.diagnostic(`to a seat registered since: ${its.stdout.includes("to a seat of since")}`);
+      assert.equal(dropped(its.stdout), its.stdout.includes("to a seat of since") ? 0 : 1, its.all);
       await box.ok(["line", "init", "more"]);
       await box.ok(["line", "share", "more"], { answers: CONFIRMED });
     });
@@ -296,6 +313,41 @@ describe("back to the release before, which restores the hub itself", {
     await joined(all, box, laptop, port, LAN, true);
     await seat(laptop, "ops");
     await all.wait("its seat there", async () => ((await seats(box)).has("ops") ? true : null));
+    all.done();
+  });
+
+  // Fails if a hub the release before restored, and its person removed there, is one that was never
+  // restored to this version: it would not start, or --undo bring back the hub of before.
+  it("restored, removed there, and upgraded again: it is over", { timeout: 300_000 }, async (t) => {
+    const b = await before(t, []);
+    const { all, box } = b;
+    await b.upgrade();
+    const epoch = () =>
+      (JSON.parse(readFileSync(join(box.home, "cloud.json"), "utf8")) as { epoch: number }).epoch;
+    const was = epoch();
+    const { going } = await goBack(box);
+    await b.follow(going.commands);
+    assert.ok(epoch() > was, "a restore gives it a later epoch");
+    await all.step("the hub removed, with the release before", async () => {
+      await box.ok(["hub", "stop"]);
+      const { network_id } = JSON.parse(
+        readFileSync(join(box.home, "hub", "hub.json"), "utf8"),
+      ) as { network_id: string };
+      const r = await box.ok(["hub", "remove"], {
+        answers: [{ when: /to remove it: $/, type: network_id.slice(0, 8) }],
+      });
+      assert.equal(existsSync(join(box.home, "hub", "hub.json")), false, r.all);
+    });
+    await all.step("this version again", async () => {
+      b.next();
+      const r = await box.cli(["start", "--yes"], { ms: 90_000 });
+      assert.doesNotMatch(r.all, /go-back --undo|hub restore/);
+      assert.equal((await box.json<{ version: string }>(["local", "status"])).version, NEXT);
+      const no = await box.cli(["local", "go-back", "--undo"]);
+      assert.match(no.stderr, /nothing to undo/);
+      assert.equal(existsSync(join(box.home, "hub", "hub.json")), false);
+      assert.ok(existsSync(going.aside), "until its time is over");
+    });
     all.done();
   });
 

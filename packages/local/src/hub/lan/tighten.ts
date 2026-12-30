@@ -19,6 +19,8 @@ export interface Tightened {
   collaborators: { line: string; account: string }[];
   /** Lines with openings that are not there now, or not as they were: closed. */
   closed: string[];
+  /** Lines whose rules differ from those of then in more than what they open: these come back. */
+  rules: string[];
   /** Whose confirm keys of then are not taken any more: they set a passphrase anew. */
   keys: string[];
   /** Came in since: they have to join, or be invited, again. */
@@ -49,6 +51,7 @@ export function tighten(now: DatabaseSync, copy: DatabaseSync): Tightened {
       ...accounts(now, copy),
       lines: linesGone(now, copy),
       collaborators: offLines(now, copy),
+      rules: otherRules(now, copy),
       closed: closeOpenings(now, copy),
       keys: oldKeys(now, copy),
     };
@@ -199,6 +202,21 @@ function closeOpenings(now: DatabaseSync, copy: DatabaseSync): string[] {
     closed.push(line);
   }
   return closed;
+}
+
+/**
+ * Limits added since (deny, narrower subjects, lower numbers) are not taken over: between people
+ * nothing goes without an opening. Only told of.
+ */
+function otherRules(now: DatabaseSync, copy: DatabaseSync): string[] {
+  const rest = (text: unknown) => {
+    const { open: _, grants: __, version: ___, ...r } = JSON.parse(String(text ?? "{}"));
+    return canonicalize(r);
+  };
+  const is = new Map(all(now, "SELECT line, text FROM line_rules").map((r) => [r["line"], r]));
+  return all(copy, "SELECT line, text FROM line_rules ORDER BY line")
+    .filter((r) => rest(r["text"]) !== rest(is.get(r["line"] as string)?.["text"]))
+    .map((r) => text(r["line"]));
 }
 
 /** Confirm keys of then that are not in force now: revoked. Whose they are. */

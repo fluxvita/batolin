@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { aboutCopies, copyFailed, NoRoomError } from "../../src/before-upgrade.ts";
+import { aboutCopies, copyFailed, NoRoomError, recordCopy } from "../../src/before-upgrade.ts";
 import { copyKept, copyKeptOnce, noCopyMade } from "../../src/cli/kept-copy.ts";
 import type { DeviceConnection } from "../../src/hub/device/server.ts";
 import { lanUser } from "../../src/hub/lan/account-rows.ts";
@@ -123,9 +123,32 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
     const by = (user: string | null) => kept.handle({ user } as unknown as DeviceConnection);
     assert.equal(by(lanUser(db, "joseph")).copy?.from, "0.6.1");
     assert.throws(() => by("somebody"), /only the administrator/);
-    kept.drop("a line");
+    // Fails too if a member who removes their own line takes the way back from the administrator, or
+    // the messages put aside stay.
+    const aside = join(h.home, "after-upgrade");
+    mkdirSync(join(aside, "hub"), { recursive: true, mode: 0o700 });
+    const at = "2026-12-30T12:00:00.000Z";
+    recordCopy(h.home, "hub", { from: "0.7.0", to: "0.6.1", at }, "after-upgrade");
+    kept.lineRemoved("somebody");
+    assert.equal(existsSync(aside), false);
+    assert.equal(by(lanUser(db, "joseph")).copy?.from, "0.6.1");
+    assert.ok(existsSync(join(h.copy, "control.db")));
+    kept.lineRemoved(lanUser(db, "joseph") as string);
     assert.equal(by(lanUser(db, "joseph")).copy, null);
     assert.equal(existsSync(join(h.home, "before-upgrade")), false);
+  });
+
+  // Fails if a copy with another number of steps of the LAN's own than was looked at counts.
+  it("not of the steps it had: no copy", async (t) => {
+    const h = older(t);
+    const free = () => {
+      const db = new DatabaseSync(join(h.dir, "control.db"));
+      db.exec("UPDATE meta SET value = '9' WHERE key = 'lan_schema'");
+      db.close();
+      return Number.MAX_SAFE_INTEGER;
+    };
+    await assert.rejects(h.keep({ free }), /another number of steps/);
+    assert.equal(existsSync(h.copy), false);
   });
 
   // Fails if a hub that did not start for want of a copy is said to be stopped for another cause.

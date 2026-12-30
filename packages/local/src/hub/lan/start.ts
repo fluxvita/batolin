@@ -49,6 +49,7 @@ import { keepHubBefore } from "./before-upgrade.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
+import { clearOver } from "./go-back.ts";
 import {
   HANDED_OVER_FILE,
   type HandedOver,
@@ -329,6 +330,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     }
     // Before this version changes the form of its storage (4.13, decision 0066): what it was.
     if (options.keepIn !== undefined) {
+      clearOver(options.keepIn);
       const kept = await keepHubBefore(checked.path, {
         ...{ home: options.keepIn, to: VERSION, without: options.noCopy === true },
         ...now,
@@ -448,7 +450,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // not, that cannot be told (a guardrail).
     const hubIsOn = (ids: readonly string[]) => ids.some((d) => devices?.fromLoopback(d) === true);
     const kept = new KeptCopy({ db, home: options.keepIn ?? null, log });
-    controlPlane.onLineRemoved(() => kept.drop("a line"));
+    controlPlane.onLineRemoved((_, owner) => kept.lineRemoved(owner));
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,

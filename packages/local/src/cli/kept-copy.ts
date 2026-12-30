@@ -2,19 +2,31 @@
 // after the upgrade (batolin start, doctor); and that it goes too, before a line or an account is
 // removed. The hub of the network says whether it has one: it may be on another computer.
 
-import { aboutCopies, keptUntil, missingRoom, recordCopy } from "../before-upgrade.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  AFTER_UPGRADE,
+  aboutCopies,
+  keptUntil,
+  missingRoom,
+  recordCopy,
+} from "../before-upgrade.ts";
 import { type Client, RequestError } from "../client.ts";
-import { BEFORE_THIS } from "../hub/lan/go-back.ts";
+import { hubDir } from "../hub/lan/control.ts";
+import { BEFORE_THIS, restores, typed } from "../hub/lan/go-back.ts";
 import type { CommandContext } from "./command.ts";
 import { localTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import type { Language } from "./words/catalogue.ts";
 import { goingBackWords } from "./words/going-back.ts";
 
-/** That the hub here is kept as it was, until when and how to go back; null: no copy is there. */
+/**
+ * That the hub here is kept as it was, until when and how to go back; null: no copy is there, or it
+ * is of a version that cannot restore it.
+ */
 export function copyKept(home: string, language: Language): string | null {
   const about = aboutCopies(home).hub;
-  if (about === undefined) return null;
+  if (about === undefined || !restores(about.from)) return null;
   return goingBackWords(language)("kept", {
     ...{ date: localTime(keptUntil(about.at)), from: visible(about.from ?? BEFORE_THIS) },
   });
@@ -25,8 +37,25 @@ export function copyKeptOnce(home: string, language: Language): string | null {
   const about = aboutCopies(home).hub;
   if (about === undefined || about.told === true) return null;
   const said = copyKept(home, language);
-  recordCopy(home, "hub", { ...about, told: true });
+  if (said !== null) recordCopy(home, "hub", { ...about, told: true });
   return said;
+}
+
+/**
+ * Once, where the hub put aside by a going back may be all there is of it (go-back.ts): where it is,
+ * and whether to go on with it. Null: nothing of the kind, or there is a hub here.
+ */
+export function asideLeftOnce(home: string, language: Language): string | null {
+  const about = aboutCopies(home, AFTER_UPGRADE).hub;
+  const path = join(home, AFTER_UPGRADE, "hub");
+  if (about?.left === undefined || about.told === true) return null;
+  if (!existsSync(path) || existsSync(join(hubDir(home), "hub.json"))) return null;
+  recordCopy(home, "hub", { ...about, told: true }, AFTER_UPGRADE);
+  const say = goingBackWords(language);
+  const given = { from: visible(about.to || BEFORE_THIS), dir: visible(typed(path)) };
+  if (about.left === "unfinished") return say("unfinished", given);
+  const where = say("left_aside", given);
+  return about.left === "elsewhere" ? where : `${where}${say("left_go_on", { dir: given.dir })}`;
 }
 
 /** That the hub did not start, for no copy could be made of it: `why`, what it wrote (copyFailed). */
@@ -59,8 +88,6 @@ export async function copyGoesToo(
     throw err;
   }
   if (r.copy == null) return null;
-  const { from } = r.copy;
-  return goingBackWords(language)("goes_too", {
-    from: visible(typeof from === "string" ? from : BEFORE_THIS),
-  });
+  const from = typeof r.copy.from === "string" ? r.copy.from : BEFORE_THIS;
+  return restores(from) ? goingBackWords(language)("goes_too", { from: visible(from) }) : null;
 }

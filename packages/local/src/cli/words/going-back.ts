@@ -12,7 +12,9 @@ export const en = {
   again:
     "People let in since then have to be invited again, with a pairing code: {people}. Run batolin hub user add <name> --line <line>. In their own terminal they run, in turn: batolin device reset-key --force, batolin device join --lan <address> --pair -, batolin device lines add <line>",
   computers: "Computers that came since then have to join again: {devices}",
-  still: "What you closed since then stays closed:",
+  still: "Of what you closed since then, this stays closed:",
+  limits:
+    "This does not stay closed: limits you added to the rules since (who may not write to whom, narrower subjects, lower numbers). These lines have their rules of before the upgrade; add the limits again once you are back: {lines}",
   revoked: "computers you revoked: {devices}",
   accounts_gone: "accounts you removed: {people}",
   off_line: "people taken off a line: {people}",
@@ -35,16 +37,30 @@ export const en = {
   done: "The hub's data is as it was before the upgrade. Now run these in turn, and no other batolin command in between:",
   change_mind: "If you change your mind: batolin local go-back --undo, until {date}",
   aside:
-    "The data from after the upgrade is in {dir}, with the hub's key in it. {from} does not delete it for you: once you no longer need it, delete that directory yourself",
+    "The data from after the upgrade is in {dir}, with messages and the hub's key in it. {from} does not delete it for you: once you no longer need it, delete that directory yourself",
   not_needed:
     "This computer does not need this: install {from} again, and it goes on with the same data",
-  no_copy: "There is no data from before an upgrade: none was kept, or the {days} days are over",
+  no_copy:
+    "There is no data from before an upgrade: none was kept, the {days} days are over, or it was deleted along with a line or an account that you removed",
+  too_old:
+    "There is no going back to {from}: that version has no way to restore a hub. Nothing changed",
+  stopped:
+    "Not gone back, and no data has changed, but the hub and batolin are stopped now: {why}. Run batolin start to start them",
+  why_unreadable: "the hub's present data cannot be read",
+  why_gone: "the copy from before the upgrade is not there any more",
   unreadable:
     "Nothing changed. The hub's present data cannot be read, so it is not known whom you revoked or removed since, and they could come in again",
   under_way:
     "Going back to {from} is under way. Go on with the commands below, or: batolin local go-back --undo",
   undone: "Not going back: the hub is as it was. batolin start starts it",
   nothing_to_undo: "there is no going back under way: nothing to undo",
+
+  // Said by batolin start, once: a going back that is over, and no hub is here (go-back.ts).
+  unfinished:
+    "Going back to {from} was not finished, and the hub was not restored. Its data is still in {dir}. To go on with it, run: batolin hub restore {dir}",
+  left_aside:
+    "The hub's data of before you went back to {from} is still in {dir}. If you restored a hub after that, do not use it: computers revoked and people removed since could come in again; delete it yourself once you do not want it.",
+  left_go_on: " If you did not, and want to go on with that hub: batolin hub restore {dir}",
 
   kept: "Your data from before the upgrade is kept until {date}. To go back to {from}: do not uninstall yet, and run batolin local go-back",
   no_room:
@@ -71,7 +87,11 @@ export const zh: Chinese<typeof en> = {
     "之后请进来的人要用配对码重新请：{people}。执行 batolin hub user add <name> --line <line>。TA 们在自己的终端里依次执行 batolin device reset-key --force、batolin device join --lan <address> --pair -、batolin device lines add <line>",
   ],
   computers: ["e30e2e97", "之后加入的电脑要重新加入：{devices}"],
-  still: ["8a349827", "之后收紧过的仍然算数："],
+  still: ["01fd88e4", "之后收紧过的，这几样仍然算数："],
+  limits: [
+    "ed1e1a70",
+    "不算数的：之后给规则加的限制（不许发给谁、收窄的范围、次数）。这几条 line 回到升级前的规则，退回以后请重新加：{lines}",
+  ],
   revoked: ["f246d094", "吊销的电脑：{devices}"],
   accounts_gone: ["8d08a4a6", "删除的账号：{people}"],
   off_line: ["a1fa5c74", "从 line 上移除的人：{people}"],
@@ -103,11 +123,21 @@ export const zh: Chinese<typeof en> = {
   done: ["6c9cb971", "中枢的数据已经换回去了。接着依次执行，中间不要执行别的 batolin 命令："],
   change_mind: ["3182902c", "后悔了：batolin local go-back --undo，{date} 之前都行"],
   aside: [
-    "be9c3e2d",
-    "升级以后的数据挪到了 {dir}，里面有中枢的密钥，{from} 不会替你删。不再需要时，自己把这个目录删掉",
+    "142609ab",
+    "升级以后的数据挪到了 {dir}，里面有消息和中枢的密钥，{from} 不会替你删。不再需要时，自己把这个目录删掉",
   ],
   not_needed: ["8360109c", "这台电脑不用这条命令：直接装回 {from} 就行，数据照旧能用"],
-  no_copy: ["2eb25ba8", "没有升级前的数据可以退回：没有留，或者过了 {days} 天"],
+  no_copy: [
+    "528084ad",
+    "没有升级前的数据可以退回：没有留，或者过了 {days} 天，或者你移除 line、账号的时候一起删掉了",
+  ],
+  too_old: ["7bab7a59", "退不回 {from}：那个版本没有恢复中枢的办法。什么都没改"],
+  stopped: [
+    "843ed9aa",
+    "没有退回，数据没有变，但中枢和 batolin 已经停了：{why}。执行 batolin start 把它们启动起来",
+  ],
+  why_unreadable: ["eaced88c", "现在的中枢数据读不出来"],
+  why_gone: ["b85a6925", "升级前的那一份不在了"],
   unreadable: [
     "d08f282e",
     "什么都没改。现在的中枢数据读不出来，不知道之后吊销、移除过谁，恢复了他们就又进得来",
@@ -119,6 +149,15 @@ export const zh: Chinese<typeof en> = {
   undone: ["8b69a8a4", "不退了：中枢还是原来那样。batolin start 把它启动起来"],
   nothing_to_undo: ["81eb7b80", "没有正在进行的退回：没有可以撤销的"],
 
+  unfinished: [
+    "c62e386a",
+    "上次退回 {from} 没有做完，中枢没有恢复。它的数据还在 {dir}：要接着用，执行 batolin hub restore {dir}",
+  ],
+  left_aside: [
+    "83de33e0",
+    "{dir} 里还有上次退回 {from} 之前的中枢数据。那以后恢复过中枢的，不要用它：之后吊销的电脑、移除的人会重新进得来，不要了就自己删掉。",
+  ],
+  left_go_on: ["09541c65", "没有恢复过、想接着用的，执行 batolin hub restore {dir}"],
   kept: [
     "58fe0855",
     "升级前的数据留了一份，到 {date}。想退回 {from}：先不要卸载，执行 batolin local go-back",

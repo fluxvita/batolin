@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { type About, aboutCopies, recordCopy } from "../src/before-upgrade.ts";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { goBackHooks, goesBack, localGoBack } from "../src/cli/commands/local-go-back.ts";
+import { copyKept, copyKeptOnce } from "../src/cli/kept-copy.ts";
 import { RequestError } from "../src/client.ts";
 import { addLanDevice, lanUser } from "../src/hub/lan/accounts.ts";
 import { initializeHub } from "../src/hub/lan/control.ts";
@@ -161,12 +163,58 @@ describe("batolin local go-back (4.13, 0066)", () => {
     assert.ok(existsSync(join(h.dir, "hub.json")));
   });
 
+  // Fails if --undo with nothing to undo stops the hub all the same: every computer is cut off.
+  it("--undo with nothing to undo: nothing is stopped", async (t) => {
+    const h = await upgraded(t);
+    const { stopHubProcess, stopLocalProcess } = goBackHooks;
+    t.after(() => Object.assign(goBackHooks, { stopHubProcess, stopLocalProcess }));
+    goBackHooks.stopHubProcess = async () => assert.fail("the hub is stopped");
+    goBackHooks.stopLocalProcess = async () => assert.fail("the local process is stopped");
+    await assert.rejects(run(h.home, { undo: true }), /nothing to undo/);
+  });
+
+  // Fails if one from a version that restores no hub is told that its present data is at fault, or
+  // batolin start promises them a way back.
+  it("from before 0.5.0: no way back, said as it is", async (t) => {
+    const h = await upgraded(t);
+    const about = aboutCopies(h.home).hub as About;
+    recordCopy(h.home, "hub", { ...about, from: "0.4.2" });
+    await assert.rejects(
+      run(h.home, { yes: true }),
+      /no going back to 0\.4\.2: that version has no/,
+    );
+    assert.equal(copyKept(h.home, "en"), null);
+    assert.equal(copyKeptOnce(h.home, "en"), null);
+    assert.ok(existsSync(join(h.copy, "control.db")), "the copy stays");
+  });
+
+  // Fails if one that cannot be gone through with once all is stopped does not say that it is.
+  it("not to be compared once stopped: said that all is stopped, nothing changed", async (t) => {
+    const h = await upgraded(t);
+    const { stopLocalProcess } = goBackHooks;
+    t.after(() => {
+      goBackHooks.stopLocalProcess = stopLocalProcess;
+    });
+    const spoilt = "nothing that is a database, though long enough to be one";
+    goBackHooks.stopLocalProcess = async (home) => {
+      writeFileSync(join(h.dir, "control.db"), spoilt);
+      return stopLocalProcess(home);
+    };
+    await assert.rejects(
+      run(h.home, { yes: true }),
+      /stopped now: the hub's present data cannot be read\. Run batolin start/,
+    );
+    assert.equal(goingBack(h.home), null);
+    assert.ok(existsSync(join(h.dir, "hub.json")));
+  });
+
   // Fails if what does not apply is said, or what does is not, in either language.
   it("said: only what applies, each by name", () => {
     const none: Plan = {
       about: { from: "0.6.1", to: "0.7.0", at: "2026-12-30T10:00:00.000Z" },
       since: {
-        ...{ revoke: [], removedUsers: [], lines: [], collaborators: [], closed: [], keys: [] },
+        ...{ revoke: [], removedUsers: [], lines: [], collaborators: [], closed: [] },
+        ...{ keys: [], rules: [] },
         since: { accounts: [], devices: [] },
       },
       ...{ stale: false, devices: 2, restore: { path: "/a dir/it's", options: [] } },
@@ -177,12 +225,13 @@ describe("batolin local go-back (4.13, 0066)", () => {
       since: {
         ...{ revoke: [{ id: SPARE, name: "old" }], removedUsers: ["dan"], lines: ["docs"] },
         ...{ collaborators: [{ line: "team", account: "alice" }], closed: ["team"] },
+        rules: ["notes"],
         ...{ keys: ["cora"], since: { accounts: ["bob"], devices: ["new"] } },
       },
     };
     for (const language of ["en", "zh"] as const) {
       const text = goesBack(all, language).join("\n");
-      for (const name of ["old", "dan", "docs", "alice (team)", "cora", "bob", "new"]) {
+      for (const name of ["old", "dan", "docs", "alice (team)", "notes", "cora", "bob", "new"]) {
         assert.ok(text.includes(name), `${language}: ${name}`);
       }
     }

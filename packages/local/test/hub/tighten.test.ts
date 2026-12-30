@@ -40,6 +40,7 @@ const rulesIn = (db: DatabaseSync, line = "team") =>
 
 const NOTHING = {
   ...{ revoke: [], removedUsers: [], lines: [], collaborators: [], closed: [], keys: [] },
+  rules: [],
   since: { accounts: [], devices: [] },
 };
 
@@ -91,6 +92,59 @@ describe("a hub's storage of before, fit to be restored (4.13, 0066)", () => {
     assert.deepEqual(tighten(h.db, copy).closed, ["team"]);
     assert.deepEqual(rulesIn(copy).open, []);
     assert.deepEqual(tighten(h.db, copy).closed, [], "once is enough");
+  });
+
+  // Fails if a grant taken back is given again; or a limit added since goes with nobody told. The
+  // limit itself comes back as it was: without an opening nothing passes between people.
+  it("a grant taken back: gone; another limit since: told, not taken over", async (t) => {
+    const h = await lived(t);
+    const rules = h.rules();
+    const push = async (more: object) => {
+      const text = JSON.stringify({ ...rules, ...more });
+      await h.done(h.admin, "line.rules", { line: "team", base: h.base(), rules: text });
+    };
+    const copy = h.copied();
+    const grant = { from: "lan:alice", allow: ["seat.*"] };
+    const was = { ...rulesIn(copy), grants: [grant] };
+    copy.prepare("UPDATE line_rules SET text = ? WHERE line = 'team'").run(JSON.stringify(was));
+    const one = tighten(h.db, copy);
+    assert.deepEqual([one.closed, one.rules], [["team"], []]);
+    assert.deepEqual((rulesIn(copy) as { grants?: unknown }).grants, []);
+    await push({ names: ["dev"] });
+    const two = tighten(h.db, copy);
+    assert.deepEqual([two.closed, two.rules], [[], ["team"]]);
+    assert.notDeepEqual(rulesIn(copy).names, ["dev"]);
+  });
+
+  // Fails if a computer its owner no longer vouches for counts as known again.
+  it("a computer not known any more: not known", async (t) => {
+    const h = await lived(t);
+    const known = "SELECT count(*) AS n FROM lan_known_devices";
+    if (count(h.db, known) === 0) {
+      h.db
+        .prepare("INSERT INTO lan_known_devices (owner, device, at) VALUES (?, ?, ?)")
+        .run(h.user("joseph"), h.alice.m.device.id, 1);
+    }
+    const copy = h.copied();
+    h.db.exec("DELETE FROM lan_known_devices");
+    tighten(h.db, copy);
+    assert.equal(count(copy, known), 0);
+  });
+
+  // Fails if a line of the same name that somebody else made since gives them, or whoever had it
+  // before, anything of the one before.
+  it("removed, and made again by somebody else: neither has it", async (t) => {
+    const h = await lived(t);
+    await h.done(h.admin, "line.create", { name: "docs", rules: RULES });
+    const copy = h.copied();
+    await h.done(h.admin, "line.remove", { line: "docs" });
+    await new Promise((r) => setTimeout(r, 5));
+    await h.done(h.alice, "line.create", { name: "docs", rules: RULES });
+    assert.deepEqual(tighten(h.db, copy).lines, ["docs"]);
+    for (const table of ["line_rules", "device_lines", "collaborators"]) {
+      assert.equal(count(copy, `SELECT count(*) AS n FROM ${table} WHERE line = 'docs'`), 0, table);
+    }
+    assert.equal(count(copy, "SELECT count(*) AS n FROM lines WHERE name = 'docs'"), 0);
   });
 
   // Fails if a revoked computer, or an account that was removed, is not named for the command that

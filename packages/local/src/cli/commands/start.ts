@@ -70,7 +70,7 @@ import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
-import { copyKeptOnce, noCopyMade } from "../kept-copy.ts";
+import { asideLeftOnce, copyKeptOnce, noCopyMade } from "../kept-copy.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps, tilde } from "../look.ts";
@@ -932,6 +932,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       // After an upgrade, once (0066).
       const kept = session ? null : copyKeptOnce(home, out);
       if (kept !== null) say(kept);
+      const left = session ? null : asideLeftOnce(home, out);
+      if (left !== null) say(left);
       // This computer back on it before the check below: not said to be offline for that.
       if (hub?.state === "restarted" || hub?.state === "started") {
         await during(x("to_hub"), () => backOnHub(ctx, client));

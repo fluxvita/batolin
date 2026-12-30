@@ -6,7 +6,7 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { AFTER_UPGRADE, COPY_KEPT_MS } from "../../before-upgrade.ts";
+import { AFTER_UPGRADE, aboutCopies, COPY_KEPT_MS } from "../../before-upgrade.ts";
 import { RequestError } from "../../client.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { stopHubProcess } from "../../hub/lan/control.ts";
@@ -68,6 +68,7 @@ export function goesBack(plan: Plan, language: Language): string[] {
     ...(accounts.length === 0 ? [] : [say("again", { people: names(accounts) })]),
     ...(came.length === 0 ? [] : [say("computers", { devices: devices(came) })]),
     ...(still.length === 0 ? [] : [say("still"), ...still.map((l) => `  ${l}`)]),
+    ...(since.rules.length === 0 ? [] : [say("limits", { lines: names(since.rules) })]),
     ...(since.keys.length === 0 ? [] : [say("reset", { people: names(since.keys) })]),
   ];
 }
@@ -88,11 +89,12 @@ export const localGoBack: Command = {
     const dir = await operatorHubDir(ctx, "batolin local go-back");
     const home = prepareHome(resolveHome(ctx.env)).path;
     if (undo) {
+      const nothing = new RequestError({ code: "not_found", message: say("nothing_to_undo") });
+      // Looked at first: a hub that runs is not stopped for nothing.
+      if (goingBack(home) === null) throw nothing;
       // One that was started all the same would have the files in use.
       await stopAll(home, dir, language);
-      if (!undoGoBack(home)) {
-        throw new RequestError({ code: "not_found", message: say("nothing_to_undo") });
-      }
+      if (!undoGoBack(home)) throw nothing;
       ctx.emit({ state: "undone" }, () => out("undone"));
       return EXIT.ok;
     }
@@ -112,6 +114,10 @@ export const localGoBack: Command = {
       if (err.why === "unreadable") {
         throw new RequestError({ code: "internal", message: say("unreadable") });
       }
+      if (err.why === "too_old") {
+        const from = visible(aboutCopies(home).hub?.from ?? BEFORE_THIS);
+        throw new RequestError({ code: "not_found", message: say("too_old", { from }) });
+      }
       // With no hub here nothing has changed its form (0.7.0): the version before reads it.
       if (!existsSync(join(dir, "hub.json"))) {
         const from = BEFORE_THIS;
@@ -128,7 +134,13 @@ export const localGoBack: Command = {
     }
     await stopAll(home, dir, language);
     // As it is now that nothing changes it any more: somebody may have been put out since.
-    plan = prepareGoBack(home);
+    try {
+      plan = prepareGoBack(home);
+    } catch (err) {
+      if (!(err instanceof NoWayBack)) throw err;
+      const why = say(err.why === "unreadable" ? "why_unreadable" : "why_gone");
+      throw new RequestError({ code: "internal", message: say("stopped", { why }) });
+    }
     const commands = commandsAfter(plan);
     const at = new Date();
     putBack(home, commands, at);

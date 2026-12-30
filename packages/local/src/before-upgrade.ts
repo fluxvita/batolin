@@ -45,7 +45,14 @@ export interface About {
   at: string;
   /** Its person was told that it is there (batolin start). */
   told?: true;
+  /**
+   * Of what a going back put aside: it may be all there is of that hub (go-back.ts), so it is not
+   * deleted by itself. `unfinished`: no hub was restored; `unclear`: not known; `elsewhere`: not
+   * known, and this computer is of another network now.
+   */
+  left?: "unfinished" | "unclear" | "elsewhere";
 }
+const LEFT: readonly unknown[] = ["unfinished", "unclear", "elsewhere"];
 
 /** No room for the copy: what `batolin start` says in its own words, with how much is missing. */
 export class NoRoomError extends StoreError {
@@ -105,6 +112,7 @@ export function aboutCopies(
       out[part] = {
         ...{ from: typeof its.from === "string" ? its.from : null, to: its.to, at: its.at },
         ...(its.told === true ? { told: true } : {}),
+        ...(LEFT.includes(its.left) ? { left: its.left } : {}),
       };
   }
   return out;
@@ -245,11 +253,12 @@ const MADE_OF: Record<Part, readonly string[]> = {
   hub: ["hub", "hub-to-restore", "going-back.json"],
 };
 
-/** Takes out the parts kept for longer than COPY_KEPT_MS. */
+/** Takes out the parts kept for longer than COPY_KEPT_MS, but for what may be all there is. */
 export function dropOldCopies(home: string, now: number = Date.now()): void {
   for (const dir of [BEFORE_UPGRADE, AFTER_UPGRADE]) {
     const all = aboutCopies(home, dir);
     const old = (["local", "hub"] as const).filter((p) => {
+      if (all[p]?.left !== undefined) return false;
       const at = Date.parse(all[p]?.at ?? "");
       return Number.isFinite(at) && now - at >= COPY_KEPT_MS;
     });
@@ -262,6 +271,11 @@ export function dropCopies(home: string): boolean {
   const there = [BEFORE_UPGRADE, AFTER_UPGRADE].filter((dir) => checkOwnDir(join(home, dir)));
   for (const dir of there) rmSync(join(home, dir), { recursive: true });
   return there.length > 0;
+}
+
+/** Takes out `part` of what was put aside by a going back. */
+export function dropAside(home: string, part: Part): void {
+  if (checkOwnDir(join(home, AFTER_UPGRADE))) dropParts(home, AFTER_UPGRADE, [part]);
 }
 
 /** Takes out `part` of the copy: an upgrade without one leaves nothing to go back to. */

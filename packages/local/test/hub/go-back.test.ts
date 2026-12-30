@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -14,18 +15,25 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { aboutCopies, dropOldCopies, recordCopy } from "../../src/before-upgrade.ts";
+import { asideLeftOnce } from "../../src/cli/kept-copy.ts";
+import { certificateFingerprint, writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { addLanDevice, addLanUser, lanUser } from "../../src/hub/lan/accounts.ts";
 import { stepsTaken } from "../../src/hub/lan/before-upgrade.ts";
 import { pemOf } from "../../src/hub/lan/certificate.ts";
 import {
+  clearOver,
+  GoingBackError,
   goingBack,
   NoWayBack,
   prepareGoBack,
   putBack,
+  refuseGoingBack,
   undoGoBack,
 } from "../../src/hub/lan/go-back.ts";
 import { initHub, readHub, writeHubFile } from "../../src/hub/lan/hub-data.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
+import { RELAY_MIGRATIONS } from "../../src/hub/storage.ts";
+import { openDatabase } from "../../src/sqlite.ts";
 import { LATEST, released, withoutTag } from "../e2e/release.ts";
 import { removeTree } from "../helpers.ts";
 import { LAN_THEN, older } from "./older-hub.ts";
@@ -110,6 +118,114 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
     const again = await startLanHub(h.dir, { log: () => {}, keepIn: h.home });
     await again.close();
     assert.deepEqual(prepareGoBack(h.home).restore.options, [`--revoke=${SPARE}`], "and again");
+  });
+
+  // Fails if what was closed since is taken out of the copy itself, which is to stay as it was; or
+  // not out of what the version before is given.
+  it("taken out of what is restored, not of the copy", async (t) => {
+    const h = await upgraded(t);
+    const on = (dir: string, f: (db: DatabaseSync) => unknown) => {
+      const db = new DatabaseSync(join(dir, "control.db"));
+      try {
+        return f(db);
+      } finally {
+        db.close();
+      }
+    };
+    const lines = (dir: string) =>
+      on(dir, (db) => db.prepare("SELECT name FROM lines").all().length);
+    on(h.copy, (db) => {
+      const joseph = lanUser(db, "joseph") as string;
+      db.prepare(
+        "INSERT INTO lines (name, owner, version, rules_version, created) VALUES ('docs', ?, 1, 'v', 'x')",
+      ).run(joseph);
+    });
+    const before = h.kept();
+    const plan = prepareGoBack(h.home);
+    assert.deepEqual(plan.since.lines, ["docs"]);
+    assert.equal(lines(plan.restore.path), 0);
+    assert.deepEqual(h.kept(), before);
+  });
+
+  // Fails if one that is over counts again, as this version does not start then and --undo brings
+  // back a hub in which whoever was put out since is in; or if what may be all there is of a hub is
+  // deleted by itself, or it is said to go on with it where one was restored since.
+  const DAY = 24 * 3600_000;
+  const LATER = Date.now() + 15 * DAY;
+  for (const [what, then, is, when, left, said] of [
+    ["not over: as it was", 1, 1, 0, null, null],
+    ["restored, and removed after", 1, 2, 0, undefined, null],
+    ["its time over, nothing restored", 1, 1, LATER, "unfinished", /was not finished, .*: batolin/],
+    ["registered no more", 1, null, 0, "unclear", /If you did not, .*: batolin hub restore/],
+    ["registered no more, its time over", 1, null, LATER, "unclear", /If you did not/],
+    ["never registered, its time over", null, null, LATER, "unclear", /If you did not/],
+    ["another certificate, no later epoch", 1, "other", 0, "unclear", /If you did not/],
+    ["of another network now", 1, "elsewhere", 0, "elsewhere", /do not want it\.$/],
+  ] as const) {
+    it(`over or not, with no hub here: ${what}`, async (t) => {
+      const h = await upgraded(t);
+      const { file } = readHub(h.dir) as NonNullable<ReturnType<typeof readHub>>;
+      const known = (as: number | string | null) => {
+        rmSync(join(h.home, "cloud.json"), { force: true });
+        if (as === null) return;
+        const der = as === 1 ? "first" : "second";
+        writeCloudFile(h.home, {
+          ...{ origin: "https://127.0.0.1:7443", device_id: SPARE, device_name: "box" },
+          ...{ mode: "lan", certificate: Buffer.from(der).toString("base64url") },
+          fingerprint: certificateFingerprint(Buffer.from(der)),
+          network_id: as === "elsewhere" ? `${"E".repeat(21)}A` : file.network_id,
+          epoch: typeof as === "number" ? as : 1,
+        });
+      };
+      known(then);
+      prepareGoBack(h.home);
+      putBack(h.home, []);
+      known(is);
+      const now = when === 0 ? Date.now() : when;
+      clearOver(h.home, now);
+      const mark = join(h.home, "before-upgrade", "going-back.json");
+      if (left === null) {
+        assert.ok(existsSync(mark));
+        assert.throws(() => refuseGoingBack(h.home), GoingBackError);
+        assert.equal(undoGoBack(h.home), true);
+        return;
+      }
+      assert.equal(existsSync(mark), false);
+      assert.equal(existsSync(join(h.home, "before-upgrade", "hub-to-restore")), false);
+      assert.doesNotThrow(() => refuseGoingBack(h.home));
+      assert.equal(undoGoBack(h.home), false);
+      assert.equal(existsSync(h.dir), false, "nothing is brought back");
+      assert.equal(aboutCopies(h.home, "after-upgrade").hub?.left, left);
+      const text = asideLeftOnce(h.home, "en");
+      if (said === null) assert.equal(text, null);
+      else {
+        assert.match(String(text), said);
+        assert.ok(String(text).includes(h.aside));
+      }
+      assert.equal(asideLeftOnce(h.home, "en"), null, "once");
+      dropOldCopies(h.home, LATER);
+      assert.equal(existsSync(h.aside), left !== undefined);
+      if (left === undefined) return;
+      // Restored from there: it is not all there is any more.
+      cpSync(h.aside, h.dir, { recursive: true });
+      clearOver(h.home, now);
+      dropOldCopies(h.home, LATER);
+      assert.equal(existsSync(h.aside), false);
+    });
+  }
+
+  // Fails if one that is over is only passed over, and counts again once the hub is gone.
+  it("a hub that starts again takes the mark out", async (t) => {
+    const h = await upgraded(t);
+    prepareGoBack(h.home);
+    putBack(h.home, []);
+    cpSync(join(h.home, "before-upgrade", "hub-to-restore"), h.dir, { recursive: true });
+    openDatabase(join(h.dir, "relay.db"), { migrations: RELAY_MIGRATIONS }).close();
+    const again = await startLanHub(h.dir, { log: () => {}, keepIn: h.home });
+    await again.close();
+    removeTree(h.dir);
+    assert.equal(goingBack(h.home), null);
+    assert.equal(undoGoBack(h.home), false);
   });
 
   // Fails if there is a hub again, and this version, once more in place, says that it is going back;

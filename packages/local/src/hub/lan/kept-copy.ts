@@ -1,11 +1,13 @@
 // The copy of the hub from before an upgrade (4.13, decision 0066), while the hub runs. What a person
-// removes for good is in it still, so it goes whole with the first line or account removed; that is
-// said to the administrator before, who asks for it here (`hub.kept`). Nobody else is told: it is
-// the administrator's computer that could be brought back.
+// removes for good is in it still, so it goes whole with the first line or account the administrator
+// removes; that is said to them before, who ask for it here (`hub.kept`). A member who removes a line
+// of their own does not take the way back from the administrator: there are no messages in the copy,
+// and going back takes the line out of it (tighten.ts). What a going back put aside has messages,
+// and serves for nothing once the hub runs: that goes with anybody's.
 
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { aboutCopies, dropCopies } from "../../before-upgrade.ts";
+import { aboutCopies, dropAside, dropCopies } from "../../before-upgrade.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { lanAdmin } from "./account-rows.ts";
 
@@ -32,11 +34,20 @@ export class KeptCopy implements LanOps {
     return { copy: about === undefined ? null : { from: about.from, at: about.at } };
   }
 
-  /** `what` was removed for good. Never throws: the removal stands. */
-  drop(what: string): void {
+  /** The line of `owner` was removed for good. */
+  lineRemoved(owner: string): void {
+    this.drop("a line", owner === lanAdmin(this.o.db));
+  }
+
+  /** `what` was removed for good; `whole`: by the administrator. Never throws: the removal stands. */
+  drop(what: string, whole = true): void {
     const { home, log } = this.o;
     if (home === null) return;
     try {
+      if (!whole) {
+        dropAside(home, "hub");
+        return;
+      }
       if (dropCopies(home)) log(`the copy from before the upgrade is deleted: ${what} was removed`);
     } catch (err) {
       log(`the copy from before the upgrade is NOT deleted: ${String(err)}`);
