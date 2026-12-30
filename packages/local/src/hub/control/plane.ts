@@ -307,7 +307,7 @@ export interface ControlView {
    */
   onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
   /** A line was removed (5.10 line.remove): whatever the relay still holds of it goes. */
-  onLineRemoved(listener: (line: string) => void): () => void;
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -519,7 +519,7 @@ export class ControlPlane implements ControlView {
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
-  private readonly lineRemovedListeners = new Set<(line: string) => void>();
+  private readonly lineRemovedListeners = new Set<(line: string, owner: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** By device: the accounts it reported (account.report), in memory only. */
@@ -1095,7 +1095,7 @@ export class ControlPlane implements ControlView {
           this.deliver(a.device, { event: "lines.changed", lines: a.lines });
         }
         for (const listener of [...this.lineRemovedListeners]) {
-          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line));
+          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line, user));
         }
       },
     };
@@ -1969,7 +1969,7 @@ export class ControlPlane implements ControlView {
     return () => this.removedListeners.delete(listener);
   }
 
-  onLineRemoved(listener: (line: string) => void): () => void {
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void {
     this.lineRemovedListeners.add(listener);
     return () => this.lineRemovedListeners.delete(listener);
   }

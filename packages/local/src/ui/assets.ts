@@ -429,7 +429,7 @@ const SHELL = `<!doctype html>
 `;
 
 // Board favicons (same-origin SVG, CSP img-src 'self').
-const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
 <stop offset="0%" stop-color="#38bdf8"/>

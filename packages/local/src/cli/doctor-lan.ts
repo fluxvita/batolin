@@ -12,6 +12,7 @@ import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
+import { copyKept } from "./kept-copy.ts";
 import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
@@ -334,6 +335,8 @@ export async function hubMachineChecks(
       });
     }
   }
+  const kept = copyKept(home, language);
+  if (kept !== null) out.push({ level: "info", code: "hub_copy_kept", host, message: kept });
   const listen = hub.file.listen;
   // Only an address it stopped listening on (listen.lost): a hub on loopback from the start
   // (--listen 127.0.0.1) has none.

@@ -14,6 +14,7 @@ import { colleagueText, type HubAt, withCode } from "../colleague-text.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { copyGoesToo } from "../kept-copy.ts";
 import { localTime, personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
@@ -458,6 +459,9 @@ export const hubUserRemove: Command = {
       });
     }
     const id = submitted.proposal_id;
+    // Before the page, whose last line is the question.
+    const too = await copyGoesToo(ctx, client, language);
+    if (too !== null) ctx.stderr.write(`${too}\n`);
     let answer: Record<string, unknown> = {};
     let page: Record<string, unknown> = {};
     const ask = inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, language) : null;

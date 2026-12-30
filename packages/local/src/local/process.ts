@@ -13,6 +13,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { dropOldCopies } from "../before-upgrade.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -43,6 +44,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, unsafeText, writeHookEntry } from "../hook-entry.ts";
+import { refuseGoingBack } from "../hub/lan/go-back.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
@@ -53,7 +55,7 @@ import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
 import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
-import { Adapters } from "./adapters.ts";
+import { Adapters, type OpenSession } from "./adapters.ts";
 import {
   accountRefOf,
   accountStatuses,
@@ -113,6 +115,7 @@ import {
   type ReporterPort,
   type SubsPort,
 } from "./hubs.ts";
+import { JoinParts, type JoinPartsOptions } from "./join-parts.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
 import { LineDescribe } from "./line-describe.ts";
@@ -215,6 +218,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly personNotices: PersonNotices | null;
+  /** An invitation a session hands over, and its person's answer (0063); null without a store. */
+  private readonly joining: JoinParts | null;
   /** How it is now with what an invitation that waited for the owner opens (4.14 `opening`). */
   private readonly openingOf: OpeningOf;
   private readonly seatDescribe: SeatDescribe | null;
@@ -883,6 +888,44 @@ export class LocalProcess {
             opening: (invite) => this.openingOf(invite),
             budget: () => queries.pageBudget(),
           });
+    this.joining =
+      store === null
+        ? null
+        : new JoinParts({
+            home: paths.home,
+            lines: () => this.knownLines(store),
+            takesPart: (line) => store.cloudLines.isJoined(line),
+            sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
+            openSessions: async () =>
+              ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
+            skips: (line, seat) => this.states?.view(line, seat)?.skipsConfirmation === true,
+            desk: {
+              // As given on the hub: the rules come with it.
+              ready: (line) =>
+                store.cloudLines.isJoined(line) && this.rules?.rules(line).rules != null,
+              skips: (host, id) => {
+                const seat = this.adapters?.bySessionId(host, id)?.claimed ?? null;
+                return (
+                  seat !== null &&
+                  this.states?.view(seat.line, seat.seat)?.skipsConfirmation === true
+                );
+              },
+              seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
+              tellSession: (line, seat) => messages?.admittedNotice(line, seat) ?? false,
+              tellPerson: (seated) => {
+                const device = this.cloud?.deviceId() ?? null;
+                if (device !== null) {
+                  store.cloudNotices.keepOwn(device, {
+                    event: seated.why === undefined ? "join_seated" : "join_not_seated",
+                    at: Math.floor(Date.now() / 1000),
+                    seated,
+                  });
+                }
+              },
+            },
+            log: (line) => log.write(line),
+            ...(extra.joining ?? {}),
+          });
     this.delivery =
       store === null || messages === null
         ? null
@@ -1316,6 +1359,7 @@ export class LocalProcess {
             messages,
             ...(extra.retention === undefined ? {} : { retention: extra.retention }),
             reserved: (messageId, seat) => delivery?.isReserved(messageId, seat) === true,
+            also: () => dropOldCopies(paths.home),
             log: (line) => log.write(line),
           });
     // Dedup records and the run log follow config.json's retention as it is now (4.15).
@@ -1665,6 +1709,7 @@ export class LocalProcess {
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
           ...(this.personNotices?.handlers() ?? []),
+          ...(this.joining?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
           ...(store === null
@@ -2149,6 +2194,7 @@ export class LocalProcess {
     this.clearValues?.start();
     this.recorded?.start();
     this.cloud?.start();
+    this.joining?.start();
     this.builtin?.start();
   }
 
@@ -2516,6 +2562,7 @@ export class LocalProcess {
     // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
     void this.builtin?.stop();
     this.cloud?.stop();
+    this.joining?.stop();
     this.launcher?.stop();
     this.presence?.stop();
     this.unasked?.stop();
@@ -2647,6 +2694,8 @@ export interface Registry {
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
   waitingInvites: WaitingInvites;
+  /** The hub and the browser an invitation is answered with, in place of real ones (tests). */
+  joining: Pick<JoinPartsOptions, "hub" | "open">;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */
@@ -3124,6 +3173,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     return null;
   }
   const log = new LocalLog(paths.log);
+  try {
+    refuseGoingBack(paths.home);
+  } catch (err) {
+    releaseLock(paths);
+    log.write(`refusing to start: ${(err as Error).message}`);
+    throw err;
+  }
   let serving: boolean;
   try {
     // Throws for a socket that is not ours: that is a refusal to start, never a reason to

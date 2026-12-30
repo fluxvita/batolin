@@ -217,6 +217,14 @@ export const en = {
   kept_off:
     "the hub at {address} cannot be reached. This Mac may be keeping batolin off the local network, which has nothing to do with the hub's computer. In System Settings, Privacy & Security, Local Network, turn on every app you run sessions in; then, in one of them, run batolin local stop and batolin start: the switch alone changes nothing. If your app is not in that list, run the two commands in the system's own Terminal: that holds until the computer is restarted. If neither helps, see whether the hub's computer is on",
   kept_off_again: "{what}. Then run this command again",
+  seated:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. To stop that, tell it: run batolin leave',
+  seated_not_woken:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. Go back to it and tell it that you are in: it goes on only then. To stop that, tell it: run batolin leave',
+  not_seated_never:
+    'You are on "{line}". The session {session} now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{seat}',
+  not_seated:
+    'You are on "{line}", but the session {session} has not gone on yet. Go back to it and tell it that you are in',
   hub_followed:
     "this device went over to another hub of your network, made with your hub's key: certificate {code}, at {origin} (before: {before}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until {time}",
 
@@ -510,6 +518,22 @@ export const zh: Chinese<typeof en> = {
     "连不上 {address} 的中枢。可能是这台 Mac 没有让 batolin 访问本地网络，和中枢那台电脑无关。在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开，再在其中一个里面依次执行 batolin local stop、batolin start：只打开开关不管用。列表里没有你的程序，就在系统自带的「终端」里执行这两条，管到下次重启电脑。还是不行，看看中枢那台电脑开着没有",
   ],
   kept_off_again: ["1fb02059", "{what}。再执行一次这条命令"],
+  seated: [
+    "d9ac8a61",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  seated_not_woken: [
+    "60765659",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  not_seated_never: [
+    "b195543e",
+    "你已经进了「{line}」。会话 {session} 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{seat}",
+  ],
+  not_seated: [
+    "234c0a6a",
+    "你已经进了「{line}」，但会话 {session} 还没有接着做。回到那里说一声「放行了」",
+  ],
   hub_followed: [
     "62927bba",
     "这台电脑跟到了你的网络里的另一个中枢，它是用你的中枢的钥匙做的：证书 {code}，在 {origin}（之前在 {before}）。如果在那台电脑上 batolin hub status 显示的核对码一样，它就是你的。不一样的话，就是有人手里有你的中枢的备份，读得到这台电脑发的消息：{time} 之前，在这里执行 batolin device connect --back",
