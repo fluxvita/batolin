@@ -104,6 +104,7 @@ describe("batolin local status", () => {
         protocols: [1],
         data_dir: sb.home,
         started_at: undefined,
+        user: null,
         current_line: null,
         // No adapter is online in this test, none has ever declared itself, no seat is declared.
         adapters: [],

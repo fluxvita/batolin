@@ -29,11 +29,23 @@ export type NoticeEvent =
   | "invite.declined"
   | "invite.expired"
   | "invite.opened"
+  | "admission.asked"
+  | "admission.crowded"
+  | "confirm_key.first"
   /** An account was removed (5.11 "删除账号"): to the administrator, and to owners of its lines. */
   | "user.removed"
   /** Of a person off a line (5.10): to its owner, that they left; to them, on all their devices. */
   | "collaborator.left"
-  | "collaborator.removed";
+  | "collaborator.removed"
+  /** This computer's own, of no hub: an open seat runs commands without asking now (0065). */
+  | "seat_stopped_asking";
+
+/** seat_stopped_asking: which seat, and everybody it is open to. */
+export interface NoticeUnasked {
+  line: string;
+  seat: string;
+  users: { user: string; name: string }[];
+}
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -48,6 +60,7 @@ export interface Notice {
    * user.reset: the device it was confirmed on (`by`), or null.
    */
   method: string | null;
+  unasked?: NoticeUnasked;
   /** confirm_key.added: which key, when the hub said (an older one does not). */
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
@@ -111,6 +124,8 @@ export interface DeviceToAskOf {
 export interface NoticePairing {
   account: string;
   check_code: string;
+  /** confirm_key.first: whether this person administers the hub, and may remove the account. */
+  admin?: true;
 }
 
 /** The line a line.removed notice is of, as it is kept. */
@@ -193,7 +208,7 @@ export class CloudNotices {
       ),
       unshown: db.prepare(
         `SELECT * FROM cloud_notices WHERE device_id = ? AND shown_at IS NULL AND received_at >= ?
-         ORDER BY seq`,
+         ORDER BY received_at, seq`,
       ),
       // Newest first; not the placeholders.
       all: db.prepare(
@@ -233,6 +248,16 @@ export class CloudNotices {
     const statement = this.stmt[name];
     if (statement === undefined) throw new Error(`no statement ${name}`);
     return statement;
+  }
+
+  /** Keeps one of this computer's own: below zero, where no hub numbers any. */
+  keepOwn(deviceId: string, n: Pick<Notice, "event" | "at" | "unasked">): void {
+    const { low } = this.db
+      .prepare(
+        "SELECT min(seq, 0) AS low FROM (SELECT min(seq) AS seq FROM cloud_notices WHERE device_id = ?)",
+      )
+      .get(deviceId) as { low: number | null };
+    this.keep(deviceId, { ...n, seq: (low ?? 0) - 1, device_name: null, method: null });
   }
 
   /** Keeps a notice for `deviceId`; false if it was kept already (the same seq). */
@@ -458,7 +483,8 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
+  const detail =
+    n.unasked ?? n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
   if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
@@ -483,10 +509,11 @@ function more(event: unknown, json: unknown): Partial<Notice> {
   if (typeof json !== "string") return {};
   if (event === "line.removed" || event === "collaborator.removed")
     return { removed: JSON.parse(json) as NoticeRemoved };
-  if (event === "pair_code.used" || String(event).startsWith("reset_code."))
+  if (/^(?:pair_code\.used|confirm_key\.first)$|^reset_code\./.test(String(event)))
     return { pairing: JSON.parse(json) as NoticePairing };
+  if (event === "seat_stopped_asking") return { unasked: JSON.parse(json) as NoticeUnasked };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
-  if (event === "collaborator.left" || String(event).startsWith("invite."))
+  if (event === "collaborator.left" || /^(?:invite|admission)\./.test(String(event)))
     return { invite: JSON.parse(json) as NoticeInvite };
   if (event === "hub.superseded") return { other: JSON.parse(json) as NoticeOther };
   const { restored, ...detail } = JSON.parse(json) as { restored?: true; device_id?: string };

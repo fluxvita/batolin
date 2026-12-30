@@ -117,6 +117,7 @@ const MORE: Partial<Record<Key, Given[]>> = {
   entry_temporary: [{ what: "Node.js" }],
   agy_rules: [{ rules: ["command(batolin)", "unsandboxed(batolin)"] }],
   batches_full: [{ fix: { key: "stop_and_start" } }, { fix: { key: "open_again" } }],
+  open_unasked: [{ user: "Ann" }, { user: ["Ann", "Bob"] }],
   failed_deliveries: [{ n: 1 }, {}],
   turn_stopped: [{ what: { shared: "turn_account" }, fix: { key: "turn_fix_dsh" } }],
   turn_stopped_only: [{ what: { shared: "turn_transient" } }],

@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
+import { isLocalOrigin } from "../../protocol/admission.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { ControlPlane } from "../control/plane.ts";
@@ -40,10 +41,13 @@ import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.t
 import { readAcceptRecord } from "./accept-record.ts";
 import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
+import { Admissions } from "./admissions.ts";
+import { admit } from "./admitting.ts";
 import { keepAwake } from "./awake.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
+import { FirstKey } from "./first-key.ts";
 import {
   HANDED_OVER_FILE,
   type HandedOver,
@@ -458,6 +462,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkUserRemove: (by, params) => checkUserRemove(db, by, params, hubIsOn),
         toRemove: (params) => toRemove(db, params, hubIsOn),
         forgetUser: (r, by, at) => forgetUser(db, r, by, at),
+        admit: (ops, user, params, id, at) => admit(db, ops, user, params, id, at),
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),
@@ -528,7 +533,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       proposals,
       clientIpHeader: null,
       lan: {
-        tokenExtras: (device) => joining.tokenExtras(device),
+        tokenExtras: (device, hash) => joining.tokenExtras(device, hash),
+        invited: (hash) => joining.invited(hash),
         voided: (hash) => joining.voided(hash),
         grant: (grant, req, form) =>
           grant === PAIR_CODE_GRANT
@@ -595,6 +601,20 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Admissions({
+          db,
+          fingerprint: hub.file.certificate.fingerprint,
+          reachable: () => {
+            const { address } = (readHub(checked.path)?.file ?? hub.file).listen;
+            const host = address?.includes(":") === true ? `[${address}]` : address;
+            // On this computer alone: another one is this computer too.
+            return host === null || host === undefined || isLocalOrigin(`https://${host}:7443`);
+          },
+          changed: () => joining.recheck(),
+          cancel: (id) => proposals.cancel(id, "join_rejected"),
+          ...now,
+        }),
+        new FirstKey(db, options.now ?? Date.now),
         new Invites(db, options.now ?? Date.now),
         new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
         new ResetCodes({

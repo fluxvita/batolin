@@ -543,7 +543,10 @@ export class States {
       if (own.turn === "end" && own.backgroundTasks !== null)
         t.tasksAtTurnEnd = own.backgroundTasks;
       if (own.turn === "end" && own.backgroundTasks === null) t.tasksAtTurnEnd = null;
-      if (own.permissionMode !== null) this.checkPermissionMode(t, instance, own.permissionMode);
+      if (own.permissionMode !== null) {
+        this.checkPermissionMode(t, instance, own.permissionMode);
+        this.o.store.reportedModes.set(instance.seq, own.permissionMode);
+      }
       // 4.7: the signals and the account's quota, from the same report (a newer one only).
       if (Object.keys(own.signals).length > 0 || own.turn === "end") {
         const accountRef =

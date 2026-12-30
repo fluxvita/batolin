@@ -65,7 +65,9 @@ import {
   descendants,
   evaluatePermissions,
   formatWildcardTagTitle,
+  isOwnSeat,
   openGates,
+  resolveSeatUser,
   rootOf,
 } from "./threads.js";
 
@@ -97,14 +99,14 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  */
 const TOOLTIP_STATE = new WeakMap();
 
-/** @type {Record<"passive" | "turn" | "now", number>} */
-const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
+/** @type {Record<"hold" | "passive" | "turn" | "now", number>} */
+const DELIVER_RANK = { hold: 0, passive: 1, turn: 2, now: 3 };
 
 /**
  * @typedef {{
  *   target: string,
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   canManage: boolean,
  *   boundary: "same_user" | "cross_user",
  *   ruleSource: string,
@@ -122,7 +124,7 @@ const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
  * counts (e.g. `"2 of 5 seats may"`) instead of plain `"Allowed"`.
  * @param {{
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   allowedCount?: number,
  *   total?: number,
  * } | null} rel
@@ -151,8 +153,7 @@ function formatPermRelationSummary(rel) {
  * @param {string} me
  * @param {readonly string[]} actorSeats
  * @param {string} toName
- * @param {{
- *   localDevice?: string | null,
+ * @param {import("./threads.js").RuleContextOptions & {
  *   matrices?: Map<string, ReturnType<typeof evaluatePermissions>>,
  * }} [opts]
  * @returns {GroupPermissionRelation | null}
@@ -161,13 +162,16 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   const actors = [...new Set(actorSeats)].filter((s) => s !== toName);
   if (actors.length === 0) return null;
 
-  const matrices = opts.matrices;
+  const { matrices, ...ruleCtx } = opts;
   /** @type {import("./threads.js").PermissionRelation[]} */
   const rels = [];
   for (const src of actors) {
     let m = matrices?.get(src);
     if (m === undefined) {
-      m = evaluatePermissions(rules, objects, me, src, { localDevice: opts.localDevice ?? null });
+      m = evaluatePermissions(rules, objects, me, src, {
+        ...ruleCtx,
+        localDevice: ruleCtx.localDevice ?? null,
+      });
       matrices?.set(src, m);
     }
     const r = m.outgoing.get(toName);
@@ -178,7 +182,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   let allowedCount = 0;
   let deniedCount = 0;
   let isolatedCount = 0;
-  /** @type {"passive" | "turn" | "now" | null} */
+  /** @type {"hold" | "passive" | "turn" | "now" | null} */
   let minDeliver = null;
   let allCanManage = true;
   /** @type {"same_user" | "cross_user"} */
@@ -283,6 +287,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
  *   line?: string | null,
+ *   lineRole?: "owner" | "collaborator" | "unknown",
  *   rules: Record<string, unknown> | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -344,7 +349,11 @@ export function renderTerritoryCanvas(ctx) {
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
-  const gates = openGates(ctx.rules, allObjs, ctx.me);
+  const ruleOpts = {
+    localDevice: ctx.localDevice,
+    ...(ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {}),
+  };
+  const gates = openGates(ctx.rules, allObjs, ctx.me, ruleOpts);
   const flowEdges = activeFlowEdges(
     ctx.messages.values(),
     ctx.threads,
@@ -354,7 +363,13 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
     { sent: ctx.sent ?? [] },
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
+  const acctPools = accountQuotaPools(
+    allObjs,
+    ctx.me,
+    ctx.localAccounts,
+    undefined,
+    ctx.localDevice,
+  );
 
   /**
    * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
@@ -436,7 +451,15 @@ export function renderTerritoryCanvas(ctx) {
       )
       .join(";");
     const curPools =
-      c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
+      c === ctx
+        ? acctPools
+        : accountQuotaPools(
+            [...c.objects.values()],
+            c.me,
+            c.localAccounts,
+            undefined,
+            c.localDevice,
+          );
     const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
     const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
     return [
@@ -502,8 +525,12 @@ export function renderTerritoryCanvas(ctx) {
 
     const ownDevCount = new Set(
       seats
-        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+        .filter((s) => isOwnSeat(s, ctx.me, ctx.localDevice))
+        .map((s) =>
+          typeof s["device_name"] === "string" && s["device_name"] !== ""
+            ? s["device_name"]
+            : ctx.localDevice,
+        ),
     ).size;
     if (ownDevCount > 1) {
       const dc = doc.createElement("span");
@@ -513,7 +540,12 @@ export function renderTerritoryCanvas(ctx) {
       lineBadgesEl.append(dc);
     }
     if (curLay.team) {
-      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+      const uCount = new Set(
+        seats.map((s) => {
+          const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
+          return u.startsWith("\0") ? "\0unknown" : u;
+        }),
+      ).size;
       const uc = doc.createElement("span");
       uc.className = "lb-chip";
       uc.title = `${uCount} collaborators (isolated + open gates)`;
@@ -684,9 +716,7 @@ export function renderTerritoryCanvas(ctx) {
   const isSinglePermActor = ctx.permActor === "__person__" || ctx.objects.has(ctx.permActor);
   const permMatrix =
     isPerm && isSinglePermActor
-      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
-          localDevice: ctx.localDevice,
-        })
+      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, ruleOpts)
       : null;
 
   ctx.clearFocusBtn.hidden =
@@ -1729,7 +1759,7 @@ export function renderTerritoryCanvas(ctx) {
       if (editActorSeats.length === 0) return null;
       if (groupRelCache.has(toName)) return groupRelCache.get(toName) ?? null;
       const rel = summarizeGroupPermission(ctx.rules, ctx.objects, ctx.me, editActorSeats, toName, {
-        localDevice: ctx.localDevice,
+        ...ruleOpts,
         matrices: groupPermMatrices,
       });
       groupRelCache.set(toName, rel);
@@ -1966,8 +1996,9 @@ export function renderTerritoryCanvas(ctx) {
         const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
         gt.textContent = gate.maxDeliver === "passive" ? "passive gate" : `${gate.maxDeliver} gate`;
         gg.append(gt);
+        const seatWord = gate.seats.length === 1 ? "seat" : "seats";
         const gateTipHead = `Cross-user gate · max ${gate.maxDeliver}`;
-        const gateTipSub = `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`;
+        const gateTipSub = `${gate.fromUser} → ${gate.toUser} (${gate.seats.length} ${seatWord}) · click for permission lens`;
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();

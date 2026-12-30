@@ -23,6 +23,9 @@ const SHARED = [
   // What a seat's name and description may be (0057), judged alike by the hub and the computers it
   // joins: text to yes or no, no state; description.ts loads nothing.
   "protocol/description.ts",
+  // The invitation of joining with one text and its check code (0063), judged alike by the hub and
+  // the computer that joins: values to values, no state; admission.ts loads hub files besides.
+  "protocol/admission.ts",
   "sqlite.ts",
   "files.ts",
   "home.ts",

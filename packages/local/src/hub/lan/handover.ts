@@ -27,6 +27,7 @@ import { ControlError } from "../control/errors.ts";
 import type { DeviceConnection, LanStreamPort } from "../device/server.ts";
 import { canonicalize } from "../proposals/jcs.ts";
 import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals.ts";
+import { endAllAdmissions } from "./admissions.ts";
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { namedDevice } from "./device-param.ts";
@@ -100,6 +101,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "invites" },
   { db: "control", table: "lan_invite_opens" },
   { db: "control", table: "lan_known_devices" },
+  { db: "control", table: "lan_admitted" },
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },
@@ -350,6 +352,7 @@ export class Handover {
       throw new ControlError("not_allowed", "the administrator's confirmation is not recorded");
     }
     this.o.proposals.cancelPending("hub_moved", proposalId, now);
+    endAllAdmissions(this.o.db, now);
     this.log(`hand-over ${proposalId} to ${params.device}: moving`);
   }
 

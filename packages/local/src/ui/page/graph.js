@@ -54,6 +54,35 @@ export function isSeat(o) {
 }
 
 /**
+ * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2):
+ * - When `o.user` is a non-empty string and `me` is known (non-empty and not `"you"`):
+ *   returns `o.user !== me` (explicit ownership always wins, even while a device is offline).
+ * - On 0.6.x cloud shared lines where `user` is omitted (or `user: null` on a remote seat),
+ *   a remote seat (`"remote_reason" in o`) whose `device_name` is missing/null belongs to
+ *   another person whenever the hub answered (`remote_reason` is not `"offline"` /
+ *   `"hub_offline"`), because the cloud names all of the current user's own devices and
+ *   withholds `device_name` for collaborators.
+ * @param {StateObject | null | undefined} o
+ * @param {string} [me]
+ * @returns {boolean}
+ */
+export function isForeignSeat(o, me = "") {
+  if (o === null || o === undefined) return false;
+  const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
+  const self = typeof me === "string" ? me.trim() : "";
+  if (owner !== "" && self !== "" && self !== "you") {
+    return owner !== self;
+  }
+  const device = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
+  const isRemote = "remote_reason" in o;
+  if (isRemote && device === "") {
+    const reason = o["remote_reason"];
+    return reason !== "offline" && reason !== "hub_offline";
+  }
+  return false;
+}
+
+/**
  * Whether `seatObj` is a seat of this computer (spec §4.13, §4.14): no `remote_reason`,
  * `device_name` not `null`, and either no `device_name` or `device_name === localDevice`.
  * @param {Record<string, unknown> | null | undefined} seatObj
@@ -332,7 +361,66 @@ export function extractStaticEdges(rules, seats, sources, seenPairs = new Set())
     }
   }
 
-  // `grants`: [{ seat/source, publish/subscribe/allow/deny }]
+  // §4.15 `seats`: [{ match: [...], publish?: { allow?, deny? } }]
+  if (Array.isArray(rules["seats"])) {
+    for (const raw of rules["seats"]) {
+      const r = /** @type {Record<string, unknown> | undefined} */ (raw);
+      if (r === undefined || r === null) continue;
+      const matchList = r["match"];
+      if (!Array.isArray(matchList)) continue;
+      const actors = [...seatNames].filter((n) =>
+        matchList.some((item) => {
+          if (typeof item === "string") return item === n;
+          if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+            const p = /** @type {{ prefix?: unknown }} */ (item).prefix;
+            return typeof p === "string" && p !== "" && n.startsWith(p);
+          }
+          return false;
+        }),
+      );
+      const pub = /** @type {{ allow?: unknown, deny?: unknown } | null | undefined} */ (
+        r["publish"]
+      );
+      if (pub !== null && pub !== undefined && typeof pub === "object") {
+        const denyTargets = new Set();
+        if (Array.isArray(pub.deny)) {
+          for (const t of pub.deny) {
+            if (typeof t !== "string") continue;
+            for (const to of matchSeats(t)) {
+              denyTargets.add(to);
+              for (const actor of actors) add(actor, to, "deny", "deny");
+            }
+          }
+        }
+        if (Array.isArray(pub.allow)) {
+          for (const t of pub.allow) {
+            if (typeof t !== "string") continue;
+            for (const to of matchSeats(t)) {
+              if (denyTargets.has(to)) continue;
+              for (const actor of actors) add(actor, to, "allow", "allow");
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // §4.15 `subscriptions`: [{ seat, subject }]
+  if (Array.isArray(rules["subscriptions"])) {
+    for (const raw of rules["subscriptions"]) {
+      const s = /** @type {{ seat?: unknown, subject?: unknown } | undefined} */ (raw);
+      const actor = str(s?.seat);
+      const sub = str(s?.subject);
+      if (actor === null || sub === null) continue;
+      for (const src of sourceNames) {
+        if (sub === `t.${src}` || sub.startsWith(`t.${src}.`) || sub === "t.>" || sub === src) {
+          add(src, actor, "subscribe", sub);
+        }
+      }
+    }
+  }
+
+  // Legacy `grants`: [{ seat/source, publish/subscribe/allow/deny }]
   if (Array.isArray(rules["grants"])) {
     for (const raw of rules["grants"]) {
       const g = /** @type {Record<string, unknown> | undefined} */ (raw);
@@ -1790,12 +1878,15 @@ export function groupTranscriptTurns(entries, opts = {}) {
 
 /**
  * The things waiting for a person on this line: blocked seats, then failed ones.
+ * Collaborator seats on shared lines are excluded because they wait on their own owner.
  * @param {Iterable<StateObject>} objects
+ * @param {string} [me]
  */
-export function inbox(objects) {
+export function inbox(objects, me = "") {
   const rows = [];
   for (const o of objects) {
     if (!isSeat(o)) continue;
+    if (isForeignSeat(o, me)) continue;
     if (o["state"] !== "blocked" && o["state"] !== "failed" && o["state"] !== "start_failed")
       continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
@@ -2137,7 +2228,11 @@ export function territoryLayout(opts) {
   /** Applies user-dragged spatial offset to a node without shifting static frames/viewBox. @param {TNode} n */
   const withOffset = (n) => applyBoxOffset(n, n.name);
 
-  const userOf = (/** @type {StateObject} */ o) => str(o["user"]) ?? me;
+  const userOf = (/** @type {StateObject} */ o) => {
+    const u = str(o["user"]);
+    if (u !== null) return u;
+    return isSeatOnThisComputer(o, opts.localDevice) ? me : "unknown";
+  };
   const users = new Set(seats.map(userOf));
   const team = users.size > 1;
   const foreignUsers = [...users].filter((u) => u !== me).sort();
@@ -2522,17 +2617,71 @@ export function territoryLayout(opts) {
 
     divider = { x: divX, y1: ownZoneY, y2: ownZoneY + totalZonesH };
 
-    // Place explicit `open` Gate Bridges centered on the trust divider, aligned with each collaborator
+    // Place explicit `open` Gate Bridges centered on the trust divider (or between two foreign zones
+    // when an `open` entry links two collaborators directly without touching `me`).
     const rawGates = opts.openGatesList ?? [];
+    /** @type {Map<string, typeof rawGates>} */
+    const dividerGatesByForeign = new Map();
+    /** @type {typeof rawGates} */
+    const peerForeignGates = [];
     for (const g of rawGates) {
-      const fu = g.fromUser === me ? g.toUser : g.fromUser;
+      if (g.fromUser === me || g.toUser === me) {
+        const fu = g.fromUser === me ? g.toUser : g.fromUser;
+        const list = dividerGatesByForeign.get(fu) ?? [];
+        list.push(g);
+        dividerGatesByForeign.set(fu, list);
+      } else {
+        peerForeignGates.push(g);
+      }
+    }
+
+    const gw = 98;
+    const gh = 26;
+    for (const [fu, list] of dividerGatesByForeign) {
       const fz = foreignZoneByUser.get(fu);
-      const gy = fz !== undefined ? Math.round(fz.y + fz.h / 2 - 13) : ownZoneY + 80;
-      const gw = 98;
-      const gh = 26;
+      const centerY = fz !== undefined ? fz.y + fz.h / 2 : ownZoneY + 93;
+      for (let idx = 0; idx < list.length; idx++) {
+        const g = /** @type {(typeof rawGates)[number]} */ (list[idx]);
+        const offset = (idx - (list.length - 1) / 2) * 32;
+        const gy = Math.round(centerY + offset - gh / 2);
+        gates.push({
+          id: g.id,
+          x: Math.round(divX - gw / 2),
+          y: gy,
+          w: gw,
+          h: gh,
+          fromUser: g.fromUser,
+          toUser: g.toUser,
+          maxDeliver: g.maxDeliver,
+          seats: g.seats,
+        });
+        // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
+        if (hubNode !== null && fz !== undefined) {
+          const hx = hubNode.x + hubNode.w;
+          const hy = hubNode.y + hubNode.h / 2;
+          const gxL = divX - gw / 2;
+          const gxR = divX + gw / 2;
+          const gMidY = gy + gh / 2;
+          busPaths.push({
+            key: `gate-wire-${g.id}`,
+            d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
+          });
+        }
+      }
+    }
+
+    for (let idx = 0; idx < peerForeignGates.length; idx++) {
+      const g = /** @type {(typeof rawGates)[number]} */ (peerForeignGates[idx]);
+      const fzA = foreignZoneByUser.get(g.fromUser);
+      const fzB = foreignZoneByUser.get(g.toUser);
+      if (fzA === undefined || fzB === undefined) continue;
+      const upper = fzA.y <= fzB.y ? fzA : fzB;
+      const lower = fzA.y <= fzB.y ? fzB : fzA;
+      const gx = Math.round(foreignX + Math.min(upper.w, lower.w) / 2 - gw / 2 + idx * 14);
+      const gy = Math.round((upper.y + upper.h + lower.y) / 2 - gh / 2);
       gates.push({
         id: g.id,
-        x: Math.round(divX - gw / 2),
+        x: gx,
         y: gy,
         w: gw,
         h: gh,
@@ -2541,18 +2690,11 @@ export function territoryLayout(opts) {
         maxDeliver: g.maxDeliver,
         seats: g.seats,
       });
-      // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
-      if (hubNode !== null && fz !== undefined) {
-        const hx = hubNode.x + hubNode.w;
-        const hy = hubNode.y + hubNode.h / 2;
-        const gxL = divX - gw / 2;
-        const gxR = divX + gw / 2;
-        const gMidY = gy + gh / 2;
-        busPaths.push({
-          key: `gate-wire-${g.id}`,
-          d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
-        });
-      }
+      const gMidX = gx + gw / 2;
+      busPaths.push({
+        key: `gate-wire-${g.id}`,
+        d: `M ${gMidX} ${upper.y + upper.h} V ${gy} M ${gMidX} ${gy + gh} V ${lower.y}`,
+      });
     }
 
     totalW = Math.max(totalW, foreignX + maxForeignW + T_PAD);
@@ -2856,11 +2998,22 @@ export function territoryLayout(opts) {
     const b = anchorOf.get(fe.to);
     if (a === undefined || b === undefined || a === b) continue;
 
-    // Cross-user flows visibly route THROUGH their `open` Gate Bridge on the trust divider!
+    // Cross-user flows visibly route THROUGH their matching `open` Gate Bridge!
     if (fe.boundary === "cross_user" && gates.length > 0) {
+      const fromObj = seats.find((s) => s["seat"] === fe.from);
+      const toObj = seats.find((s) => s["seat"] === fe.to);
+      const fromU = fromObj !== undefined ? userOf(fromObj) : me;
+      const toU = toObj !== undefined ? userOf(toObj) : me;
       const gate =
-        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from)) ?? gates[0];
-      if (gate !== undefined) {
+        gates.find(
+          (g) =>
+            g.fromUser === fromU &&
+            g.toUser === toU &&
+            (g.seats.includes(fe.to) || g.seats.includes(fe.from)),
+        ) ??
+        gates.find((g) => g.fromUser === fromU && g.toUser === toU) ??
+        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from));
+      if (gate !== undefined && (gate.fromUser === me || gate.toUser === me)) {
         const fromLeft = a.x < gate.x;
         const sx = fromLeft ? a.x + a.w : a.x;
         const sy = a.y + a.h / 2;
@@ -3226,8 +3379,9 @@ export function splitIslandMetaBits(metaBits) {
  *   blockedCount: number,
  *   waitCount: number,
  * }} item
+ * @param {string} [me]
  */
-function islandPebbleRadius(item) {
+function islandPebbleRadius(item, me = "") {
   const base = pebbleRadiusForSeats(item.seats.length);
   const hasDistinctTitle = Boolean(
     item.displayName && item.displayName !== "" && item.displayName !== item.line,
@@ -3249,6 +3403,7 @@ function islandPebbleRadius(item) {
   const hasBadge =
     item.blockedCount > 0 ||
     item.seats.some((s) => {
+      if (isForeignSeat(s, me)) return false;
       const st = stateClass(s["state"]);
       return st === "failed" || st === "start_failed" || st === "blocked";
     });
@@ -3416,6 +3571,7 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   offsets?: ReadonlyMap<string, { dx: number, dy: number }>,
  *   savedPositions?: ReadonlyMap<string, { x: number, y: number }>,
  *   showAddGhost?: boolean,
+ *   me?: string,
  * }} opts
  * @returns {{ width: number, height: number, centerX: number, centerY: number, bounds: CosmosBounds,
  *   islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
@@ -3430,7 +3586,7 @@ export function constellationLayout(opts) {
   const wingClearance = 22;
 
   // 1. Seat-scaled base radii + side wing reserves (devices on the left, account quotas on the right)
-  const radii = opts.islands.map((item) => islandPebbleRadius(item));
+  const radii = opts.islands.map((item) => islandPebbleRadius(item, opts.me ?? ""));
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   const rawW = Math.max(960, Math.round(opts.width));
