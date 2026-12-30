@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it, type TestContext } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
+import { host } from "./host.ts";
 import {
   CONFIRMED,
   connected,
@@ -61,6 +64,43 @@ const seesIt = (all: Devices, d: Device) =>
       ? true
       : null;
   });
+
+/**
+ * Fails if a person's own terminal does to `seat`, another's, what is its owner's to do; or if a
+ * refusal leaves a seat of that name on this computer. `own`: a new seat of theirs, for a session
+ * that is there: what is refused for the other's seat is not refused for want of one.
+ */
+async function notTheirs(t: TestContext, d: Device, seat: string, own: string): Promise<void> {
+  const session = `s-${own}`;
+  await (await host(t, d)).open(session, "any other work");
+  const [none, there] = [/not_found: no seat /, /not_local: .* is on another device/];
+  const rebind = (to: string, ...more: string[]) => [
+    ...["seat", "rebind", to, session, "--line", "team"],
+    ...more,
+  ];
+  for (const [args, why] of [
+    [["seat", "start", seat, "--line", "team"], none],
+    [["seat", "stop", seat, "--line", "team"], none],
+    [["seat", "clear", seat, "--line", "team"], none],
+    [rebind(seat), none],
+    [rebind(seat, "--create"), /not_allowed: .* cannot be registered from this device/],
+    [["seat", "rm", `team:${seat}`, "--yes"], /not_found: .* is not declared/],
+    [["seat", "unregister", seat, "--line", "team"], none],
+    [["seat", "describe", `team:${seat}`, "--name", "mine now"], there],
+  ] as [string[], RegExp][]) {
+    const r = await d.cli(args);
+    assert.notEqual(r.code, 0, `${args.join(" ")}: ${r.stdout}`);
+    assert.match(r.stderr, why, args.join(" "));
+  }
+  const db = new DatabaseSync(join(d.home, "local.db"), { readOnly: true, timeout: 5000 });
+  try {
+    const here = db.prepare("SELECT line FROM seats WHERE name = ?").all(seat);
+    assert.deepEqual(here, [], `${seat} was registered on ${d.name}`);
+  } finally {
+    db.close();
+  }
+  await d.ok(rebind(own, "--create"));
+}
 
 describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
   // Fails if whoever is invited before their first computer is there is not told; if accepting does
@@ -348,6 +388,55 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
+  // Fails if the owner's second computer still asks for the check that was done on the first (#1120).
+  it("opened on one computer of the owner's: the other says that it is done", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, desk, laptop] = [all.device("box"), all.device("desk"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, desk, laptop]);
+    await hubUp(all, box, port);
+    await joined(all, box, desk, port);
+    await shared(box);
+    await desk.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
+    await seat(box, "dev");
+    const code = await added(box);
+    await box.ok(["invite", "create", "team", "--to", "alice", "--open", "dev"], { answers: MINE });
+    await paired(all, laptop, `127.0.0.1:${port}`, code);
+    await seesIt(all, laptop);
+    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    // Read without a terminal: the notice is left for the person.
+    const waits = async (d: Device) =>
+      (await d.json<{ openings: unknown[] }>(["local", "status"])).openings.length;
+    for (const d of [box, desk]) {
+      await all.wait(`${d.name} knows that it waits`, async () =>
+        (await waits(d)) === 1 ? true : null,
+      );
+    }
+    const told = async (d: Device) => (await d.ok(["status"], { answers: [] })).stderr;
+    const first = await told(box);
+    assert.match(first, /ask them whether it is theirs, then: batolin invite open team --to alice/);
+    assert.doesNotMatch(first, /another computer of yours/);
+    // Asleep meanwhile: what it kept of the line is from before.
+    await desk.ok(["local", "stop"]);
+    await box.ok(["invite", "open", "team", "--to", "alice"], { answers: MINE });
+    await localsUp(all, [desk]);
+    await all.wait("desk has the rules that open it", async () =>
+      (await waits(desk)) === 0 &&
+      (await desk.ok(["rules", "show", "--line", "team"])).stdout.includes("lan:alice")
+        ? true
+        : null,
+    );
+    const later = await told(desk);
+    assert.match(
+      later,
+      /lan:alice takes part in the line team, on the computer "laptop"\. Your seats/,
+    );
+    assert.doesNotMatch(later, /invite open/);
+    all.done();
+  });
+
   // Fails if a message passes before the owner has confirmed whose computer it is, or none after; or
   // if more than the seats that were chosen is opened.
   it("seats opened, once the owner confirmed whose computer it is", {
@@ -427,6 +516,28 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         : null;
     });
     assert.ok(!(await bodies(laptop, "alice-qa")).includes("too early"));
+    // Whose each is, the same on both sides, and which of them are one's own (4.14, #1100).
+    const whose = async (d: Device) => {
+      const seats = await d.json<{ seat: string; user: string | null }[]>(["status", "team"]);
+      const { user } = await d.json<{ user: string | null }>(["local", "status"]);
+      return [user, Object.fromEntries(seats.map((s) => [s.seat, s.user]))];
+    };
+    const [alices, his] = [{ "alice-qa": "lan:alice" }, { dev: "lan:joseph" }];
+    const everyones = { ...alices, ...his, other: "lan:joseph" };
+    assert.deepEqual(await whose(box), ["lan:joseph", everyones]);
+    assert.deepEqual(await whose(laptop), ["lan:alice", { ...alices, ...his }]);
+    await notTheirs(t, box, "alice-qa", "spare");
+    await notTheirs(t, laptop, "dev", "alice-spare");
+    // Theirs as before; each one's new seat, not opened to the other, only the owner sees both of.
+    const spare = { spare: "lan:joseph", "alice-spare": "lan:alice" };
+    await all.wait("the owner sees her new seat, and whose it is", async () => {
+      const [, seats] = await whose(box);
+      return isDeepStrictEqual(seats, { ...everyones, ...spare }) ? true : null;
+    });
+    assert.deepEqual(await whose(laptop), [
+      "lan:alice",
+      { ...alices, ...his, "alice-spare": "lan:alice" },
+    ]);
     // What was not chosen stays shut, both ways.
     await laptop.cli(["send", "other", "-", "--line", "team"], { ...hers, input: "to other" });
     await box.cli(["send", "alice-qa", "-", "--line", "team"], { ...other, input: "from other" });

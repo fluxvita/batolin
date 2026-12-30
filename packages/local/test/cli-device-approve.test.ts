@@ -591,7 +591,8 @@ describe("device approve against a hub that answers otherwise", () => {
 });
 
 describe("device approve --list against a hub that says more", () => {
-  // Fails if --list passes on what the hub adds beyond 5.11's fields (a user code, say).
+  // Fails if --list passes on what the hub adds beyond 5.11's fields (a user code, say), or has
+  // somebody else's computer among one's own.
   it("only index, device_name, address, created, rejoin", async (t) => {
     const sb = new Sandbox(t);
     writeCloudFile(sb.home, {
@@ -620,6 +621,8 @@ describe("device approve --list against a hub that says more", () => {
             created: "x",
             user_code: "BCDF-GHJK",
           },
+          // Somebody else's, who asked with an invitation (0063): let in with invite admit.
+          { index: 4, device_name: "pc", address: "192.0.2.8", created: "x", admission: {} },
         ],
         close: () => {},
       }),
