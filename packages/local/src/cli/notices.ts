@@ -81,6 +81,13 @@ function saysOf(
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
     case "hub.superseded":
       return say("hub_superseded", { code: n.reason, origin: n.at, time: n.since });
+    case "seat_stopped_asking": {
+      const { seat, users } = n.notice;
+      const names = (Array.isArray(users) ? users : []).map((u) => plain(u?.name));
+      return say("stopped_asking", {
+        ...{ seat: plain(seat), line: n.typed, user: inARow(names, language) },
+      });
+    }
     case "collaborator.left":
       return say("left_yours", { account: n.account, line });
     case "collaborator.removed":
@@ -264,9 +271,11 @@ export function noticesText(
 ): string {
   const line = (n: Record<string, unknown>) =>
     `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
-  const followed = (n: Record<string, unknown>) => n["action"] === "hub.followed";
-  const own = notices.filter(followed).map(line).join("");
-  const theirs = notices.filter((n) => !followed(n));
+  // This computer's own word, not the hub's.
+  const ours = (n: Record<string, unknown>) =>
+    n["action"] === "hub.followed" || n["action"] === "seat_stopped_asking";
+  const own = notices.filter(ours).map(line).join("");
+  const theirs = notices.filter((n) => !ours(n));
   if (theirs.length === 0) return own;
   const say = noticeWords(language);
   const lines = theirs.map(line).join("");

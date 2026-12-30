@@ -88,3 +88,9 @@ export function openingOver(
   );
   return say(o.devices.length === 1 ? "opened_on" : "opened_on_several", { line, user, devices });
 }
+
+/** A seat's object (an operator's, 4.14): open to somebody, and run without asking (0065). */
+export function opensUnasked(o: object): boolean {
+  const { asks, opened_to: to } = o as { asks?: unknown; opened_to?: unknown };
+  return asks === "never" && Array.isArray(to) && to.length > 0;
+}
