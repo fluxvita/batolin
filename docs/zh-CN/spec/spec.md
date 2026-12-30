@@ -931,6 +931,7 @@ flowchart LR
 | 在浏览器里看 batolin：各条 line 的席位和状态、消息流、排队、账号和 hook、`doctor` 的结果、生效的规则（见下） | `batolin ui` |
 | 看本机进程：进程号、版本、支持的协议版本、数据目录、启动时间 | `batolin local status` |
 | 停止本机进程（例如升级之后） | `batolin local stop` |
+| 退回升级之前的数据，好装回旧版本；反悔（见下「退回升级前的样子」）。只有操作者能用 | `batolin local go-back [--yes]`、`batolin local go-back --undo` |
 | 选终端里给人看的文字用哪种语言，或者看现在用哪种、依据是什么（见下「终端里的语言」） | `batolin language [zh\|en\|system]` |
 | 看命令行自己的版本（见下） | `batolin --version` |
 
@@ -1165,6 +1166,42 @@ flowchart LR
   - 没有 `cloud.json`（从没登记过）：没有东西可吊销，直接换密钥，不用确认。`local.status` 的 `cloud.state` 是 `revoked` 时同样不交提案，直接换密钥、删 `cloud.json`：这是从吊销状态出来的唯一办法。
   - `--force`：照样先尝试交吊销的提案、打印确认地址，但不等确认就换密钥。连不上云端、交不了提案、旧密钥文件被拒签不了名时，只有带 `--force` 才继续，不带就退出码 `1` 并说明。带 `--force` 时大声警告：旧设备还没吊销，在人确认吊销之前，拿到旧私钥的一方仍然能以这台设备的身份连云端（8.2 被盗的设备）。
 - **`batolin doctor` 的云端检查**（数据取自 `local.status` 的 `cloud`、`rules.check` 和各席位的状态对象）：`unusable`（`cloud.json` 或设备密钥用不了，原因在 `problem`）、`revoked`、`reregister_required` 是 `error`；`leaving_problem` 不为 `null` 是 `error`；`replaced`、`not_admitted` 是 `warning`；时钟偏差超过 30 秒是 `warning`，超过 60 秒是 `error`（云端只接受 60 秒以内的证明，5.10）。联网的 line 上本机规则文件和云端规则的差异，由 `rules.check` 作为 `warning` 报出（`file` 是 `lines/<line>/rules.json`）；协作者的设备上不比较（它拿到的是视图，本机文件不是它的草稿）。`batolin rules explain` 在协作者的设备上按视图说明。事先声明的席位登记失败，看它状态对象 `launcher` 的 `not_registered` 和 `last_error`。声明了而名字归别的设备的，看 `declared_elsewhere`，报 `warning`：写出是哪台设备（知道时），说明它在本机起不来，以及两个办法（从本机配置里去掉，或者在那台设备上 `batolin seat unregister`）。
+- **升级前留的一份**（决定记录 0066）：
+  - 本机进程、中枢打开自己的库，发现要迁移（库里的步数比程序的少，而且不是新建的）时，**在第一步之前**先留一份：`local.db` 用 SQLite 自己的办法（不是复制文件）写到 `before-upgrade/local.db`，中枢的 `hub/` 目录写到 `before-upgrade/hub/`，`control.db` 同样；`relay.db` 不留，恢复时用不上。先写进临时目录，读回核对（打得开、步数和原来一样），再改名。只有属主能读写，按 4.2 打开。旁边的 `about.json` **按样记**（本机、中枢各一项）`{from, to, at, told}`：从哪个版本升到哪个版本、什么时候。两样不一定在同一版改存法，各留各的，各有各的 14 天，一样换新不动另一样。`told` 是已经跟人说过留着它（下面第一次 `batolin start`）。`config.json` 也留一份。
+  - 原来的版本从库里的步数查程序里的一张表；几个版本步数相同的，写其中最新的那个，都装得回。
+  - 留不成的（空着的地方不到要写的 1.2 倍，或者出错）：什么都不迁移，进程不起来，`batolin start` 写明要腾出多少、或者带 `--no-copy` 明说不要。只有 `batolin start --no-copy` 管用：别的命令也会把本机进程拉起来，碰到留不成的照原因报错，请人执行 `batolin start`，会话里执行的更不能替人答应，带 `--no-copy` 回 `not_allowed`。不要这一份的，以前留着的那样也删掉：它是再上一个版本的，退回去会跳过一版。
+  - 只留最近一次的，新的写好才删旧的；14 天（初值）后由本机进程自己删掉，不等人执行命令，`uninstall --purge` 一起删。不进 `hub backup`。
+  - **人主动删过的，副本里也不留**：`hub user remove`，和管理员自己的 `line remove`，执行之后，留着的副本（连同 `after-upgrade/`）整份删掉，做之前写明：升级前的那份也会删，删了就退不回去了。副本在中枢那台电脑上，由中枢在执行之后删；命令在哪台电脑上执行都先问中枢（`hub.kept`，5.11），只对管理员写明，不认识这个操作的旧中枢没有副本，不写。别人删自己的 line 不动 `before-upgrade/` 里的那份：那里没有消息正文，退回时会把它减掉；`after-upgrade/hub/` 里有，照样删。到了保留期限的消息在副本里多留到副本删掉为止，指南写明这一点。
+  - 升级以后第一次 `batolin start` 写一行：留了一份、到几时、怎么退回；`doctor` 在留着的时候给 `info`。原来的版本没有 `hub restore` 的（0.5.0 以前）退不回：副本照留，这两处都不说能退，`go-back` 直说退不回那个版本。
+- **退回升级前的样子**：`batolin local go-back`，只有操作者能用，会话里执行回 `not_allowed`；要趁新版本的程序还在时执行。
+  - 这台电脑上没有留着的副本时：没有改过存法的，写明不用这条命令，直接装回旧版本；旧版本会整份拒收 `config.json` 的（例如写了 `hours`），写明先去掉哪一样、执行哪条命令；留过而过了 14 天的，写明退不回了。
+  - 有几样副本就换回几样。
+  - 先列出会没有的：从什么时候起的消息、席位、规则改动，中枢在这台上的，另列：之后请进来的人、批准和吊销过的设备、重设过口令的人，中继里还排着、没送到别的电脑的消息。问一次，默认不退；不在交互终端里要 `--yes`。
+  - 停下中枢和本机进程，把现在的挪到 `after-upgrade/`（留 14 天，后悔了还换得回：再执行一次 `batolin local go-back --undo`），再换上留着的那份。**换回的只有库**：设备密钥、`cloud.json`、规则文件不动，升级以后改过的留着；旧版本只认得第一个登记（4.15「几个登记」），加入过别的中枢的，问之前写明：那几个中枢上的 line 退回以后像没有联网一样，第一个登记已经退出的，这台就像没有加入过中枢；登记和密钥都留着，再升上来接着用；`config.json` 只在旧版本会整份拒收时才换回留着的那份，并写明。
+  - `local.db`：副本里还在排队、而现在的库里已经交出去、取走、去掉或者过期的，从副本里去掉，免得会话把做过的事再做一遍；交出去了而不知道进没进去的，标成 `unconfirmed`，不重送。现在的库打不开、对不了的，副本里排着的一律标成 `unconfirmed`，并写明。
+  - **中枢在别的电脑上、只有这台退回的**（最常见）：连得上，中枢接着发它还留着的；升级以后收到过的不会再来，待发出里已经发过的，中枢按编号认得，不会送两次。换回时另做两样：
+    - 中枢通知的那几张表（确认到第几条、编号、通知本身）照搬现在库里的：退回旧的数，中间几条永远不来，这台就一条也确认不了，这个人的通知在中枢上要等满 90 天才清掉。
+    - 升级以后才登记的席位名，停下之前先在中枢上注销，不然那边还记着是这台的、发给它的没有人收；连不上中枢的，写明是哪几个。
+    - 现在的库打不开、对不了的，照实写明这两样没有做。
+    - 联网的 line，换回以后**先从中枢拉到此刻的规则和名单，才收发别人的消息**：副本里的可能比现在松。
+  - **中枢不原样换回**：现在的 `hub/` 挪到 `after-upgrade/hub/`，由旧版本的 `hub restore <before-upgrade/hub 的路径>` 恢复（5.11「备份和恢复」，给目录的不问备份口令）：新证书，纪元号加一，设备过一会儿自己跟过来。
+    - **之后吊销过的设备、删掉的账号，要在中枢第一次起来之前就去掉**，不然它起来的那一刻，吊销过的又进得来。`go-back` 比对两份库，把 `--revoke <设备标识>`、`--removed-user <名字>` 填进它印出的那条命令；用标识，不用名字，名字会重。现在的库读不了、比不了的，不印恢复的命令，写明为什么：之后吊销、移除、收回过什么都不知道，恢复了就都又放开了。
+    - **升级以后收紧过的，换回去不能又松开**。`go-back` 比对两份库，先改副本，**只减不加**，再交给旧版本恢复：
+      - 现在不在某条 line 上的协作者，从副本的名单和规则里去掉；
+      - 现在的规则里已经没有的放开（`open`、`grants`），从副本的规则里去掉；规则整个改过、对不出来的，那条 line 的放开一律去掉，请人重新放开；
+      - 重设过口令的人，旧的那把确认密钥去掉：TA 要管理员再 `hub user reset` 才能确认。旧的多半正是因为泄露才重设，不能有一段时间又管用。
+      - 放开以外的收紧（`deny`、收窄的发布和订阅、用量上限）不减，只列出是哪几条 line：跨用户的消息仍要有放开才过得去。
+      - 每样都列给人看：去掉了谁、哪条 line。
+    - **升级以后换过证书或者移交过的**（现在的纪元号比副本里的大），设备都跟不过来，要逐台重新加入：先停下，单独写明，另外问一次；这时印出的命令才带 `--stale`。
+  - 最后写明接下来依次执行哪几条：装回 `about.json` 里的那个版本、`batolin start`，中枢在这台上的再加恢复那一条。装回之前不要再执行别的 `batolin` 命令：新版本会把它又升上去；为此留一个标记，新版本看到它不迁移、不起来，说明正在退回，`--undo` 去掉它。标记里另记换回那一刻这台设备在中枢的登记：`network_id`、纪元号、证书指纹（没有登记的记 `null`）。
+    - **有一样就算退回已经结束**：中枢的数据在（`hub.json`）；登记和记下的不同（恢复一定换证书、纪元号加一，之后去掉中枢也看得出来）；过了 14 天。本机进程、中枢起来时各看一次，结束了就删掉标记和 `hub-to-restore/`，照常起来。`--undo` 用同一个判断，结束了的回没有可以撤销的，什么都不停，不搬 `after-upgrade/`，免得之后吊销、移除过的又有效。
+    - 结束了而 `hub/` 不在的，分三种；要说的由 `batolin start` 说一次，会话里执行的不说：
+      - 同一个网络，纪元号比记下的大：恢复过。不说；`after-upgrade/` 照常到期删。
+      - 登记和记下的一样，只是过了 14 天：没恢复过。写明没有做完、数据在哪、恢复它的命令。
+      - 其余的都分不清（登记没有了、在别的网络、指纹变了而纪元号没有变大、记下的是 `null`）：写明数据在哪，之后恢复过中枢的不要用它；登记不在别的网络的，再写恢复它的命令。
+    - 后两种 `after-upgrade/hub/` 可能是唯一的一份，不到期删，留到那个中枢又在这台上了，或者人自己删掉为止；前面说的删 line、删账号照样删它。
+  - 停下以后比对不了的，写明没有退回、数据没有变、中枢和本机进程已经停了、怎么再起来。
+  - 末尾写明 `after-upgrade/` 在哪、不要了怎么删：里面有消息正文和中枢的私钥，而旧版本不会替人删。
 - **命令行自己的版本**：`--version` 是全局参数（和 `--json`、`--help` 一样，放在 `--` 之前的任何位置都行），输出命令行自己的版本，退出码 `0`；不连本机进程，也不拉起它。带 `--json` 时输出 `{version}`。升级之后，旧版本拉起的本机进程还在跑旧代码，`batolin local status` 和 `doctor` 里本机进程的版本因此可能和命令行的不同。
 - **`batolin ui`**：本机的网页界面，在浏览器里看 batolin 在做什么。它是又一个操作者客户端：一个单独的进程，经本机 socket 以操作者身份连本机进程（4.14），能做的不超过操作者用命令行能做的，本机进程不因它多出任何网络入口。只有操作者能用，会话里执行回 `not_allowed`。
   - **起停**：`batolin ui [--port <端口>] [--no-open]` 在前台运行，`Ctrl-C` 或关掉终端就结束，界面随之不可用。只听 `127.0.0.1`（不听 `localhost`、`::1`），端口不写时随机；`--port` 给的端口被占用时报错退出（退出码 `1`）。
@@ -1684,7 +1721,7 @@ flowchart LR
 | `collaborator.list` | O | 可选 `line` | `{line, view, owner, self, collaborators, stale}`：`line` 不写时是当前 line（4.13「当前 line」）。`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；`owner` 是所有者的稳定标识（同 `sync.pull`）；`self` 是这台设备的用户的稳定标识（`hello` 回复里的 `user`，5.10）；`collaborators` 是本机缓存的协作者名单 `[{user, name, prefix}]`（`sync.pull` 的 `collaborators`：所有者的设备是全部，协作者的设备只有他自己）；`stale` 为 `true` 表示这台设备现在连不上云端，名单可能已经过时。没有登记到云端回 `not_found`；这条 line 是本机的（没有参加，包括 `default`）回 `not_found`，`message` 说明它不是联网的 line、没有协作者；参加了但还没拉到过这条 line 的快照（刚参加、一直连不上）回 `offline`。名单里有协作者的显示名、稳定标识和前缀，只给操作者，会话里调用回 `not_allowed`：这是护栏（同 4.2 的认定）；协作者的设备上本来就只缓存他自己那一项，那是云端裁的，是边界（6.2） | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
 | `cloud.devices` | O | — | 经控制通道转发 `device.list`（5.10），结果原样转回。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
-| `cloud.control` | O | `operation`、`params` | 中枢对这个操作的回复，原样转回：本机进程经它的控制通道把 `{op: operation, params}` 转给中枢（参数不叫 `op`：`op`、`id` 是帧自己的字段，不能做请求参数，4.14）（5.11「控制通道里多出来的操作」），命令行不另开到中枢的连接（同 `cloud.propose`）。`operation` 只能是这份写死的清单里的一个：`join.list`、`join.reject`、`join.claim`、`proposal.list`、`proposal.show`、`proposal.challenge`、`proposal.confirm`、`proposal.reject`、`line.available`、`line.contents`、`user.list`、`invite.list`、`invite.decline`、`confirm_key.reset`、`confirm_key.first`、`admission.list`、`admission.cancel`；清单之外的回 `not_allowed`，本机进程不转发。这些操作只在局域网中枢上有：`cloud.json` 的 `mode` 是 `cloud`（公网部署）时一律回 `not_allowed`，`message` 说明只在局域网中枢上有。没有登记到中枢时回 `not_found`，连不上时回 `offline`。随机数和这条控制连接绑定（`proposal.challenge`），所以同一份提案的 `proposal.challenge` 和随后的 `proposal.confirm` 或 `proposal.reject` 要在同一条连接上：中途重连了，回 `bad_request`，命令行从 `proposal.challenge` 重来。本机进程不碰口令和确认私钥：签名在命令行一侧做（5.11「人在场」），经这里交给中枢的只有签好的 `signature` | 4.13、5.11 |
+| `cloud.control` | O | `operation`、`params` | 中枢对这个操作的回复，原样转回：本机进程经它的控制通道把 `{op: operation, params}` 转给中枢（参数不叫 `op`：`op`、`id` 是帧自己的字段，不能做请求参数，4.14）（5.11「控制通道里多出来的操作」），命令行不另开到中枢的连接（同 `cloud.propose`）。`operation` 只能是这份写死的清单里的一个：`join.list`、`join.reject`、`join.claim`、`proposal.list`、`proposal.show`、`proposal.challenge`、`proposal.confirm`、`proposal.reject`、`line.available`、`line.contents`、`user.list`、`hub.kept`、`invite.list`、`invite.decline`、`confirm_key.reset`、`confirm_key.first`、`admission.list`、`admission.cancel`；清单之外的回 `not_allowed`，本机进程不转发。这些操作只在局域网中枢上有：`cloud.json` 的 `mode` 是 `cloud`（公网部署）时一律回 `not_allowed`，`message` 说明只在局域网中枢上有。没有登记到中枢时回 `not_found`，连不上时回 `offline`。随机数和这条控制连接绑定（`proposal.challenge`），所以同一份提案的 `proposal.challenge` 和随后的 `proposal.confirm` 或 `proposal.reject` 要在同一条连接上：中途重连了，回 `bad_request`，命令行从 `proposal.challenge` 重来。本机进程不碰口令和确认私钥：签名在命令行一侧做（5.11「人在场」），经这里交给中枢的只有签好的 `signature` | 4.13、5.11 |
 | `hub.accept` | O | `proposal_id`、`listen`（`{address, port}`）；或 `check: true`，`proposal_id` 可省；或 `abandon: true`，`proposal_id` 可省，可选 `old_hub_gone: true` | `{address, fingerprint, epoch, pid}`；带 `check` 时 `{under_way}`；带 `abandon` 时 `{abandoned: {proposal_id, stage}}`，照 5.11「放弃接手」：删掉了在途的接手、它当时所处的阶段；不合条件回 `not_allowed`，`message` 说明为什么、下一步做什么；没有在途的接手（或者不是给的那份提案的）回 `not_found`；停在 `committing`、旧中枢连不上、又没带 `old_hub_gone` 时回 `offline`，由命令行说明后果、问人。本机进程执行 5.11「移交时交出状态」里目标设备那一侧的后半段：初始化新中枢的数据目录、经控制通道 `hub.transfer` 取状态、写进新中枢、`hub.transfer.commit`、核对 `hub.moved`，然后起新中枢进程。`listen.address` 必须是别的设备连得到的地址，不能只是回环；`port` 不能是 `0`：地址和端口要先写进 `hub.moved`，那时新中枢还没监听，系统没法替它挑；不合格回 `bad_request`。人的第二次确认（`hub.handover` 的目标一方）由命令行在发这个请求之前做（4.13），本机进程不碰口令和确认私钥。同一个数据目录同时只跑一个：已经有一个在跑时回 `not_allowed`，带它所处的阶段，什么都不动。`check: true` 只检查，至多清掉已经失效的旧记录（接手过、而那个中枢已经不在了的），命令行在确认之前先发它：这台机器上已经有中枢（`error` 另带 `old_hub`：`{network_id, epoch, relation}`，`relation` 是 `current`（就是这个网络现在的中枢）或 `other`（别的网络的），命令行据此照 5.11「移交中枢」说明；由这台移交出去、没到 `exp` 的不拒绝，照 5.11「移回来」）、有一个正在跑、有另一个提案的移交在途时回 `not_allowed`；有这个提案的移交在途（回复丢了之类）时 `under_way` 是 `{proposal_id, stage}`，命令行接着做、不再确认；否则是 `null`。从旧中枢收下的行只收移交本来就交出的那些（同一套筛选，例如 `meta` 只收管理员那一项、提案只收已经结束的），多了就拒绝，在提交之前；收的总量和用时都有上限（初值 256 MiB，和旧中枢冻结的 10 分钟一样），超了就关掉流、拒绝。新中枢在 `hub.moved` 核对过之前不起；核对过、但最后一步（新纪元写进新中枢的文件、管理员转移）还没做完时，`hub start` 也拒绝启动，提示用 `hub accept` 做完；这时已经有中枢在跑的，只有它跑在 `hub.moved` 的纪元上才沿用 | 4.13、5.11 |
 | `stream.close` | 任何 | `stream` | — | |
 
@@ -3167,6 +3204,7 @@ sequenceDiagram
 | `line.available` | — | `[{line, view, prefix}]`：调用方这台设备所属的用户是所有者或协作者的全部 line，`view` 是 `owner` 或 `collaborator`（同 `sync.pull`），`prefix` 是他在这条 line 上的名字前缀，只有协作者的才带；不论这台设备参加了没有。只读，只给他自己的：别人的 line 不列，也不说有。`btl start` 选要参加的 line 时用（4.13），`device lines add` 据 `prefix` 在确认之前说清哪些席位会登记、哪些因为名字不合、参加以后不再是席位（5.0「登记被拒」） |
 | `line.contents` | `line` | `{line, devices, collaborators, queued}`：删除之前给人看的（4.13，决定记录 0047），只读。`devices` 是参加着的、所有者自己的 `[{device_name, connected, seats, sources}]`，`collaborators` 是 `[{user, name, prefix, devices, seats, sources}]`，`devices` 是他参加着的设备有几台，不给设备名（6.2），`queued` 是中继里这条 line 还没送到的消息数，不给内容。只有所有者能问；不是所有者、没有这条 line，都回 `not_allowed` |
 | `user.list` | — | `[{name, admin, created, devices, pairing_until}]`：中枢上的账号，按名字排；`devices` 是没吊销的设备有几台，`pairing_until` 是还没用的配对码几时过期（Unix 毫秒），没有的为 `null`。只有管理员能问，别人回 `not_allowed` |
+| `hub.kept` | — | `{copy: {from, at} \| null}`：中枢那台电脑上有没有升级前留的一份（4.13，决定记录 0066）：从哪个版本升上来的（不知道的为 `null`）、什么时候留的。只读，只有管理员能问，别人回 `not_allowed`：退不退得回是管理员的事 |
 | `invite.list` | — | `{sent, received, opening}`：只列还有效的邀请；`opening` 是在等所有者认人的放开（「放开」）。`sent` 是调用方拥有的 line 上发出的：`[{line, user, prefix, created, expires}]`；`received` 是发给调用方的：`[{line, inviter, prefix, created, expires}]`。`user`、`inviter` 是稳定标识，时刻是 Unix 毫秒 |
 | `invite.decline` | `line` | `{}`：谢绝发给调用方的邀请（「邀请」）；没有有效的邀请回 `not_found` |
 | `confirm_key.reset` | `reset_key`、`confirm_jwk` | `{}`：交重设码，给调用方这台设备登记新的确认公钥（上面「忘了口令」）。`reset_key` 是码里 128 位随机的 base64url，`confirm_jwk` 是新确认公钥（JWK）。中枢先看这台设备此刻的确认公钥是不是就是交来的这一把，是就回 `{}`，什么都不变，也不再通知，不论码过没过期：那是答复丢了又来一次。不是这个账号的码回 `bad_credential`，`message` 说还能试几次；用过、过期、已作废的回 `not_allowed`，用过的说明是在哪台设备上；这把公钥登记过、已经不在用了的回 `taken`，码不算用掉；公钥不合格或者和设备公钥相同的回 `bad_request`；移交中回 `hub_moving` |

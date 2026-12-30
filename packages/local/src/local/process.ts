@@ -13,6 +13,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { dropOldCopies } from "../before-upgrade.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -43,6 +44,7 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, unsafeText, writeHookEntry } from "../hook-entry.ts";
+import { refuseGoingBack } from "../hub/lan/go-back.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
@@ -1358,6 +1360,7 @@ export class LocalProcess {
             messages,
             ...(extra.retention === undefined ? {} : { retention: extra.retention }),
             reserved: (messageId, seat) => delivery?.isReserved(messageId, seat) === true,
+            also: () => dropOldCopies(paths.home),
             log: (line) => log.write(line),
           });
     // Dedup records and the run log follow config.json's retention as it is now (4.15).
@@ -3176,6 +3179,13 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     return null;
   }
   const log = new LocalLog(paths.log);
+  try {
+    refuseGoingBack(paths.home);
+  } catch (err) {
+    releaseLock(paths);
+    log.write(`refusing to start: ${(err as Error).message}`);
+    throw err;
+  }
   let serving: boolean;
   try {
     // Throws for a socket that is not ours: that is a refusal to start, never a reason to

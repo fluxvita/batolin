@@ -100,6 +100,8 @@ export async function renewHub(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
   waitMs = RENEW_WAIT_MS,
+  /** Its data takes its new form with no copy kept (start --no-copy). */
+  noCopy = false,
 ): Promise<Renewed> {
   const dir = hubDir(home);
   const s = await hubStatus(dir);
@@ -111,7 +113,7 @@ export async function renewHub(
     if (!s.enabled || isDisabled(home) || s.handover !== null) return { state: "none" };
     // One left from before (5.11): doctor says so.
     if (hubStanding(home).state === "left") return { state: "none" };
-    return started(home, env, dir, null);
+    return started(home, env, dir, null, noCopy);
   }
   if (s.waiting) return WAITS;
   // Not known what it runs: neither restarted for nothing, nor a newer one put back.
@@ -128,7 +130,7 @@ export async function renewHub(
   const stopped = await stopHubProcess(dir, waitMs);
   if (stopped.state === "timeout" || stopped.state === "unsure")
     return { state: "not_stopped", version, pid: stopped.pid };
-  return started(home, env, dir, { version });
+  return started(home, env, dir, { version }, noCopy);
 }
 
 /** The hub started: "restarted" from `was`, or "started"; else why it is not, or not yet. */
@@ -137,10 +139,11 @@ async function started(
   env: NodeJS.ProcessEnv,
   dir: string,
   was: { version: string | null } | null,
+  noCopy: boolean,
 ): Promise<Renewed> {
   const up = (pid: number): Renewed =>
     was === null ? { state: "started", pid } : { state: "restarted", version: was.version, pid };
-  const r = await spawnHub(home, env);
+  const r = await spawnHub(home, env, undefined, noCopy);
   if (r.ok) return (await hubStatus(dir))?.waiting === true ? WAITS : up(r.pid);
   // Another may have started it meanwhile (a hook, along with the local process).
   const now = await hubStatus(dir);
