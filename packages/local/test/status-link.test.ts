@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
-  cutBytes,
   heldElsewhere,
   heldHere,
   type OwnedLines,
@@ -13,6 +12,7 @@ import {
   StatusReporter,
   seatsHeldHere,
 } from "../src/cloud/status-link.ts";
+import { cutBytes } from "../src/cut-bytes.ts";
 import type { SeatStatus, SourceStatus } from "../src/local/status.ts";
 
 // This device's seats on lines on the cloud reported to the cloud (5.10 status.report): only

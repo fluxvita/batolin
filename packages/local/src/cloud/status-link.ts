@@ -9,6 +9,7 @@
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { instanceHolder, isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { cutBytes } from "../cut-bytes.ts";
 import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
@@ -73,20 +74,6 @@ export function seatsHeldHere(
 }
 
 const keyOf = (line: string, seat: string) => `${line}\u0000${seat}`;
-
-/** `text` cut to at most `max` bytes of UTF-8, never inside a character. */
-export function cutBytes(text: string, max: number): string {
-  if (Buffer.byteLength(text) <= max) return text;
-  let out = "";
-  let bytes = 0;
-  for (const ch of text) {
-    const n = Buffer.byteLength(ch);
-    if (bytes + n > max) break;
-    bytes += n;
-    out += ch;
-  }
-  return out;
-}
 
 export interface StatusReporterOptions {
   lines: OwnedLines;
