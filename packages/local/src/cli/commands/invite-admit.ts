@@ -6,6 +6,7 @@
 // In a terminal and by operators only.
 
 import { RequestError } from "../../client.ts";
+import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { deskOf } from "../../protocol/admission.ts";
 import { admitCompare, admitsWhom } from "../admit-page.ts";
 import { drawn, pickOne } from "../asking.ts";
@@ -29,6 +30,12 @@ interface Asking {
   admission: { name: string; line: string };
 }
 
+/** What the administrator chose otherwise than the invitation has it. */
+interface Given {
+  name?: string;
+  open?: object;
+}
+
 export async function askingToJoin(control: LanDevice["control"]): Promise<Asking[]> {
   const listed = (await control("join.list")) as unknown;
   return (Array.isArray(listed) ? (listed as Asking[]) : []).filter(
@@ -39,13 +46,21 @@ export async function askingToJoin(control: LanDevice["control"]): Promise<Askin
 export const inviteAdmit: Command = {
   name: "invite admit",
   summary: "let in who asked to join with an invitation (LAN hub)",
-  usage: "batolin invite admit [<name>]",
+  usage: "batolin invite admit [<name>] [--as <new name>]",
+  options: { as: { type: "string" } },
   chinese: true,
-  async run(ctx, { positionals }) {
+  async run(ctx, { values, positionals }) {
     const language = await ctx.language("stderr");
     const say = admitWords(language);
     if (positionals.length > 1) throw new UsageError(say("one_name"));
     const name = positionals[0];
+    // Another account name, the one they were invited by being taken since: their names on the line
+    // begin as the invitation says all the same.
+    const as = values["as"];
+    if (as !== undefined && (typeof as !== "string" || !LAN_NAME.test(as))) {
+      throw new UsageError(say("bad_as"));
+    }
+    const given: Given = as === undefined ? {} : { name: as };
     const d = await lanDevice(ctx, "batolin invite admit", language);
     if (!inTerminal(ctx)) throw new UsageError(say("not_terminal"));
     const all = await askingToJoin(d.control);
@@ -67,19 +82,18 @@ export const inviteAdmit: Command = {
     }
     const chosen = at === null ? undefined : asking[at];
     if (chosen === undefined) return EXIT.ok;
-    return admitHere(ctx, d, await claim(d, chosen.index, undefined, language));
+    return admitHere(ctx, d, await claim(d, chosen.index, given, language));
   },
 };
 
 async function claim(
   d: LanDevice,
   index: number,
-  open: object | undefined,
+  given: Given,
   language: Language,
 ): Promise<string> {
   try {
-    const given = open === undefined ? { index } : { index, open };
-    return String((await d.control("join.claim", given))["proposal_id"]);
+    return String((await d.control("join.claim", { index, ...given }))["proposal_id"]);
   } catch (e) {
     if (!(e instanceof RequestError) || e.code !== "not_found") throw e;
     throw new RequestError({ code: "not_found", message: admitWords(language)("gone") });
@@ -113,7 +127,11 @@ export async function admitHere(ctx: CommandContext, d: LanDevice, first: string
       const client = await ctx.connect({ line });
       const chosen = await askedToOpen(ctx, client, line, whom.name, prefix, language);
       // Nothing chosen: as it was, looked at again.
-      if (chosen !== null) id = await claim(d, join, { ...chosen, to: deskOf(prefix) }, language);
+      if (chosen !== null) {
+        // With the name on this page: claimed without it, it would be the invitation's again.
+        const given = { name: whom.name, open: { ...chosen, to: deskOf(prefix) } };
+        id = await claim(d, join, given, language);
+      }
       continue;
     }
     const decided =

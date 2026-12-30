@@ -29,6 +29,9 @@ export type NoticeEvent =
   | "invite.declined"
   | "invite.expired"
   | "invite.opened"
+  | "admission.asked"
+  | "admission.crowded"
+  | "confirm_key.first"
   /** An account was removed (5.11 "删除账号"): to the administrator, and to owners of its lines. */
   | "user.removed"
   /** Of a person off a line (5.10): to its owner, that they left; to them, on all their devices. */
@@ -136,6 +139,8 @@ export interface DeviceToAskOf {
 export interface NoticePairing {
   account: string;
   check_code: string;
+  /** confirm_key.first: whether this person administers the hub, and may remove the account. */
+  admin?: true;
 }
 
 /** The line a line.removed notice is of, as it is kept. */
@@ -527,11 +532,11 @@ function more(event: unknown, json: unknown): Partial<Notice> {
   if (typeof json !== "string") return {};
   if (event === "line.removed" || event === "collaborator.removed")
     return { removed: JSON.parse(json) as NoticeRemoved };
-  if (event === "pair_code.used" || String(event).startsWith("reset_code."))
+  if (/^(?:pair_code\.used|confirm_key\.first)$|^reset_code\./.test(String(event)))
     return { pairing: JSON.parse(json) as NoticePairing };
   if (event === "seat_stopped_asking") return { unasked: JSON.parse(json) as NoticeUnasked };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
-  if (event === "collaborator.left" || String(event).startsWith("invite."))
+  if (event === "collaborator.left" || /^(?:invite|admission)\./.test(String(event)))
     return { invite: JSON.parse(json) as NoticeInvite };
   if (event === "join_seated" || event === "join_not_seated")
     return { seated: JSON.parse(json) as NoticeSeated };

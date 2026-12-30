@@ -19,6 +19,7 @@ import { ControlError } from "../control/errors.ts";
 import type { Proposals } from "../proposals/proposals.ts";
 import { readAcceptRecord } from "./accept-record.ts";
 import { lanAdmin } from "./accounts.ts";
+import { endAllAdmissions } from "./admissions.ts";
 import { makeCertificate, pemOf } from "./certificate.ts";
 import {
   CERT_FILE,
@@ -173,6 +174,7 @@ export class Rekey {
     // As a hand-over: what waits was made for the hub as it was (a join's codes name its
     // certificate).
     this.o.proposals.cancelPending("hub_moved", proposalId, now);
+    endAllAdmissions(this.o.db, now);
   }
 
   /** Confirmed, its transaction in and the reply on its way: carried out. */
