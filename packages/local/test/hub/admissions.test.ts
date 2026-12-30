@@ -168,7 +168,7 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
   // Fails if one is given for a hub on an address the other computer would refuse.
   it("a hub on a public address: refused, with why", async (t) => {
     const h = await hub(t);
-    const parts = { db: h.db, fingerprint: h.r.fingerprint, changed: () => {} };
+    const parts = { db: h.db, fingerprint: h.r.fingerprint, changed: () => {}, cancel: () => {} };
     const elsewhere = new Admissions({ ...parts, reachable: () => false });
     const by = { user: h.user("joseph"), device: h.r.members.admin.device.id } as never;
     assert.throws(

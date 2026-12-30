@@ -22,6 +22,10 @@ const HUB = [
     ...{ device: "desk", check_code: "7KQ2M-9XTRB" },
   },
   { action: "confirm_key.added", at, device: "desk", how: "reset_code" },
+  ...[true, undefined].map((admin) => ({
+    ...{ action: "confirm_key.first", at, account: "lan:bob", device: "desk", admin },
+    check_code: "7KQ2M-9XTRB",
+  })),
   { action: "device.added", at, device: "desk", reason: "join_key", restored: true },
   { action: "confirm_key.added", at, device: "desk", restored: true },
   { action: "device.added", at, device: "desk", reason: "newer" },
@@ -48,6 +52,12 @@ const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: 
 // A day that is never today, on which a time is said without its date (person-time.ts).
 const LONG_AGO = Date.UTC(2026, 0, 2, 10);
 const OPENED = [
+  ...[true, false].map((woken) => ({
+    ...{ action: "join_seated", at, line: "ops", seat: "bob-desk", session: "work", woken },
+  })),
+  ...["never", "other"].map((why) => ({
+    ...{ action: "join_not_seated", at, line: "ops", seat: "bob-desk", session: "work", why },
+  })),
   { action: "collaborator.left", at, account: "lan:bob", line: "ops" },
   { action: "collaborator.removed", at, account: "lan:carol", line: "ops" },
   { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
@@ -56,6 +66,8 @@ const OPENED = [
     users: ["Ann", "Bob"].map((name) => ({ user: `lan:${name.toLowerCase()}`, name })),
   },
   { ...ACCEPTED, action: "invite.opened" },
+  { ...ACCEPTED, action: "admission.asked" },
+  { ...ACCEPTED, action: "admission.crowded" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
   ...["waiting", "opened", "lapsed", "gone", null].flatMap((opening) => [
     { ...ACCEPTED, opens: "waiting", opening },

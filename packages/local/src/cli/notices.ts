@@ -18,6 +18,7 @@ import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 import { openedWords } from "./words/opened.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Said = Record<
   "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
@@ -68,6 +69,10 @@ function saysOf(
       return say("reset_used", { account: n.account, device, code: n.code });
     case "reset_code.spoilt":
       return say("reset_spoilt", { account: n.account, device, code: n.code, name });
+    case "confirm_key.first":
+      return say(n.notice["admin"] === true ? "first_key" : "first_key_owner", {
+        ...{ name, device, code: n.code },
+      });
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
@@ -115,6 +120,10 @@ function inviteSaid(
   switch (action) {
     case "invite.waiting":
       return say("invite_waiting", { account, line });
+    case "admission.asked":
+      return say("asks_to_join", { name: account.replace(/^lan:/, ""), line });
+    case "admission.crowded":
+      return say("too_many_ask", { name: account.replace(/^lan:/, "") });
     case "invite.opened":
       return say("invite_opened", { account, line });
     case "invite.accepted":
@@ -145,12 +154,12 @@ function inviteSaid(
 /** Something done on another person's account, or by them, not on this person's own. */
 const ofAnother = (n: Record<string, unknown>) =>
   ofOthers(n) ||
-  /^(?:pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
+  /^(?:pair_code\.used|confirm_key\.first|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
   (n["action"] === "line.removed" && plain(n["account"]) !== "");
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>
   (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
-  /^(?:invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
+  /^(?:admission\.(?:asked|crowded)|invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
     plain(n["action"]),
   );
 
@@ -232,6 +241,19 @@ export function noticeText(
       language,
     );
   }
+  if (action === "join_seated") {
+    return sharedWords(language)(n["woken"] === false ? "seated_not_woken" : "seated", {
+      ...{ session: inCurly(plain(n["session"]) || "?"), line: plain(n["line"]) },
+      seat: plain(n["seat"]),
+    });
+  }
+  if (action === "join_not_seated") {
+    const say = sharedWords(language);
+    const its = { line: plain(n["line"]), session: inCurly(plain(n["session"]) || "?") };
+    return n["why"] === "never"
+      ? say("not_seated_never", { ...its, seat: plain(n["seat"]) })
+      : say("not_seated", its);
+  }
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
   // The device it was confirmed on (a LAN hub's notices' by), when there was one.
@@ -273,7 +295,7 @@ export function noticesText(
     `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
   // This computer's own word, not the hub's.
   const ours = (n: Record<string, unknown>) =>
-    n["action"] === "hub.followed" || n["action"] === "seat_stopped_asking";
+    /^(?:hub\.followed|seat_stopped_asking|join_(?:not_)?seated)$/.test(plain(n["action"]));
   const own = notices.filter(ours).map(line).join("");
   const theirs = notices.filter((n) => !ours(n));
   if (theirs.length === 0) return own;

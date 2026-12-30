@@ -24,6 +24,7 @@ import { deviceKey } from "../device-key.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 import { isNetworkId } from "../hub/lan/network-id.ts";
 import { observeHub } from "../hub/lan/observe.ts";
+import type { RecordedStart } from "../local/process-start.ts";
 import {
   ADMISSION_MS,
   type AdmissionEnd,
@@ -69,12 +70,34 @@ export type AskState =
   /** Let in otherwise than agreed, and the person did not want that. */
   | "declined";
 
+export interface AskingProcess {
+  pid: number;
+  start: RecordedStart;
+}
+
+export type Desk =
+  /** Seated by batolin, `session` as its host calls it; `wakes`: it was woken to go on. */
+  | { how: "seated"; seat: string; session: string | null; wakes: boolean }
+  /** It runs commands without asking by now, which the person had not been told. */
+  | { how: "skips" }
+  | { how: "not" };
+
 export interface Ask {
   state: AskState;
   /** As it was agreed to. */
   invitation: Invitation;
   /** Whether the person lets the session that asked take the seat. */
   seat: boolean;
+  /** The session the page named (join-asks.ts's key); with `seat`, it alone is told so. */
+  session: string | null;
+  /** The host's process that session was in as it asked: the same one now has begun a turn. */
+  process?: AskingProcess;
+  /** With `seat`: the person was told that it runs commands without asking, and said they know. */
+  sure?: true;
+  /** Let in, its command waiting no longer: what became of its seat. Tried once and no more. */
+  desk?: Desk;
+  /** Let in, and that session goes on by itself: nobody has to tell it. */
+  carried?: true;
   /** When the person agreed, and until when it is waited for (Unix ms). */
   asked: number;
   until: number;
@@ -83,6 +106,8 @@ export interface Ask {
   before?: string;
   /** While waiting: the hub could not be reached at the last try, or another is at its address. */
   away?: true;
+  /** Of `away`: another certificate is at its address, by the last try. */
+  otherHub?: true;
   /** Of `refused`: why, when the hub said it in one of its fixed words, or this computer knows. */
   reason?: AskEnd;
   /** Of `differs`: what is not as agreed, and how it is now. */
@@ -92,8 +117,12 @@ export interface Ask {
   ended?: number;
 }
 
-/** `other_hub`: this computer has joined another hub meanwhile, and is on that one. */
-export type AskEnd = AdmissionEnd | "other_hub";
+/**
+ * What this computer itself found: it has joined another hub meanwhile, and is on that one; it has a
+ * line of the name it was let in to; the hub did not say, whole, what it was let in to.
+ */
+const OWN_ENDS = ["other_hub", "line_here", "unclear"] as const;
+export type AskEnd = AdmissionEnd | (typeof OWN_ENDS)[number];
 
 /** join-ask.json: an Ask, its invitation as text, and what asking the hub takes. */
 interface Kept extends Omit<Ask, "invitation"> {
@@ -143,6 +172,8 @@ const realHub = (now: () => number): HubSide => ({
 
 export interface AdmissionWaitOptions {
   home: string;
+  /** The lines there are on this computer. */
+  lines: () => string[];
   /** Something to see changed: the page and the commands look again. */
   changed?: () => void;
   log: (line: string) => void;
@@ -153,6 +184,10 @@ export interface AdmissionWaitOptions {
   };
   hub?: HubSide;
 }
+
+/** What the person said: `session` as in Ask. */
+type Agreed = Pick<Ask, "seat" | "session" | "process" | "sure"> & { deviceName: string };
+type End = Pick<Ask, "state" | "reason" | "now">;
 
 /** The wait after the hub could not be asked, at most. */
 const RETRY_MAX_MS = 10 * 60_000;
@@ -204,8 +239,13 @@ export class AdmissionWait {
     }
     const { version: _v, invite, deviceName: _n, device: _d, code: _c, ...rest } = k;
     const { networkId: _i, pin: _p, interval: _s, ...ask } = rest;
-    const away = this.pending(k) && this.away ? { away: true as const } : {};
-    return { ...ask, ...away, invitation: readInvite(invite) };
+    const away = this.pending(k) && this.away;
+    return {
+      ...ask,
+      ...(away ? { away: true } : {}),
+      ...(away && this.otherHub ? { otherHub: true } : {}),
+      invitation: readInvite(invite),
+    };
   }
 
   /**
@@ -213,16 +253,19 @@ export class AdmissionWait {
    * invitation again while it is waited for: as it is, the check code too. Throws LanJoinError when
    * the hub cannot be reached, is another one, or refuses; what was waited for before stays then.
    */
-  agree(invite: string, o: { seat: boolean; deviceName: string }): Promise<Ask> {
+  agree(invite: string, o: Agreed): Promise<Ask> {
     return this.inTurn(() => this.askHub(invite, o));
   }
 
-  private async askHub(invite: string, o: { seat: boolean; deviceName: string }): Promise<Ask> {
+  private async askHub(invite: string, o: Agreed): Promise<Ask> {
     const invitation = readInvite(invite);
     const say = joinWords("en");
     const had = this.kept;
     if (had !== null && this.pending(had) && readInvite(had.invite).id === invitation.id) {
-      if (had.seat !== o.seat) this.write({ ...had, seat: o.seat });
+      const { deviceName: _n, ...said } = o;
+      const { process: _p, sure: _s, ...rest } = had;
+      const now = { ...rest, ...said };
+      if (!isDeepStrictEqual(now, had)) this.write(now);
       return this.current() as Ask;
     }
     if (registrations(this.o.home).length > 0) {
@@ -267,6 +310,9 @@ export class AdmissionWait {
       state: "waiting",
       invite,
       seat: o.seat,
+      session: o.session,
+      ...(o.process === undefined ? {} : { process: o.process }),
+      ...(o.sure === undefined ? {} : { sure: o.sure }),
       asked,
       until,
       checkCode: got.checkCode,
@@ -293,7 +339,7 @@ export class AdmissionWait {
     if (this.token === null) {
       // After a restart: the token first, then as answered.
       await this.poll(yes);
-    } else if (yes) await this.join(k, this.token.epoch);
+    } else if (yes) await this.join(k, this.token.epoch, k.now ?? null);
     else await this.leave(k, { state: "declined" });
     return this.current();
   }
@@ -303,6 +349,17 @@ export class AdmissionWait {
     const mine = this.working.then(work, work);
     this.working = mine.catch(() => {});
     return mine;
+  }
+
+  /** The session that is to take the seat knows that it is let in. */
+  carried(): void {
+    const k = this.kept;
+    if (k?.state === "admitted" && k.carried !== true) this.write({ ...k, carried: true });
+  }
+
+  /** What became of the seat of the session that was chosen. */
+  seated(desk: Desk): void {
+    if (this.kept?.state === "admitted") this.write({ ...this.kept, desk });
   }
 
   /** A session has taken the seat, or nothing more is to be told of it. */
@@ -321,9 +378,11 @@ export class AdmissionWait {
     return deviceKey(dir);
   }
 
-  private reached(yes: boolean): void {
-    const changed = this.away === yes;
+  /** `other`: not reached, for another certificate is at the address. */
+  private reached(yes: boolean, other = false): void {
+    const changed = this.away === yes || this.otherHub !== other;
     this.away = !yes;
+    this.otherHub = other;
     if (changed) this.o.changed?.();
   }
 
@@ -342,7 +401,7 @@ export class AdmissionWait {
     }, ms);
   }
 
-  private end(k: Kept, how: Pick<Ask, "state" | "reason">): void {
+  private end(k: Kept, how: End): void {
     this.token = null;
     this.write({ ...k, ...how, ended: this.now() });
   }
@@ -378,11 +437,9 @@ export class AdmissionWait {
     if (reply.kind === "unreachable") {
       // Another certificate at the address is not the end: away from the office, the same address
       // may be somebody else's. The hub itself may be there again.
-      this.otherHub = reply.untrusted === true;
-      this.reached(false);
+      this.reached(false, reply.untrusted === true);
       return again(k.interval * 1000);
     }
-    this.otherHub = false;
     this.reached(true);
     if (reply.kind === "error") {
       if (reply.error === "slow_down") {
@@ -420,20 +477,25 @@ export class AdmissionWait {
     }
     if (said === false) return this.leave(k, { state: "declined" });
     const admitted = readAdmitted(body["admitted"], account);
-    const differs = different(invitation, admitted);
     if (this.dropped()) return this.off(k, this.token);
+    // Nothing the person could be shown, so nothing they could agree to.
+    if (admitted === null) return this.leave(k, { state: "refused", reason: "unclear" });
+    if (this.lineHere(admitted)) return this.leave(k, lineHere(admitted));
+    const differs = different(invitation, admitted);
     if (differs.length === 0 || (said === true && isDeepStrictEqual(admitted, k.now))) {
-      return this.join(k, epoch);
+      return this.join(k, epoch, admitted);
     }
     this.write({ ...k, state: "differs", differs, now: admitted });
     this.later(Math.max(0, k.until - LAST_MS - this.now()));
   }
 
   /** Let in, and as the person agreed: cloud.json, which the connection starts from. */
-  private join(k: Kept, epoch: number): void | Promise<void> {
+  private join(k: Kept, epoch: number, admitted: Admitted | null): void | Promise<void> {
     // Looked at right before it is written: while the hub was asked, the person may have joined
     // another one, whose registration this would take the place of.
     if (this.joined(k) === "other") return this.leave(k, ELSEWHERE);
+    // The same for a line: one of that name may have been made here before they said yes.
+    if (admitted !== null && this.lineHere(admitted)) return this.leave(k, lineHere(admitted));
     const dir = newRegistrationDir(this.o.home);
     // First: stopped between the two, it names this device and says nothing until it is registered.
     noteNoConfirmKey(dir, k.device);
@@ -451,7 +513,7 @@ export class AdmissionWait {
   }
 
   /** Off the hub again (device.withdraw): nothing of it is kept here. */
-  private async leave(k: Kept, how: Pick<Ask, "state" | "reason">): Promise<void> {
+  private async leave(k: Kept, how: End): Promise<void> {
     const held = this.token;
     this.turn++;
     this.timers.clearTimeout(this.timer);
@@ -476,6 +538,11 @@ export class AdmissionWait {
     if (w.kind !== "withdrawn") {
       this.o.log("this computer could not be taken off the hub it did not join: its owner can");
     }
+  }
+
+  /** Two lines cannot have the same name: the one on the hub would take this computer's place. */
+  private lineHere({ line }: Admitted): boolean {
+    return this.o.lines().includes(line);
   }
 
   /** The hub this computer is on: the one asked, another, or none. */
@@ -522,6 +589,7 @@ export class AdmissionWait {
 
 const EXPIRED = { state: "expired" } as const;
 const ELSEWHERE = { state: "refused", reason: "other_hub" } as const;
+const lineHere = (now: Admitted): End => ({ state: "refused", reason: "line_here", now });
 
 /** Taken away with the device it is of (device reset-key): the local process gives the request up. */
 export function forgetJoinAsk(home: string): void {
@@ -546,18 +614,29 @@ function readAdmitted(v: unknown, account: string): Admitted | null {
   return { name, line, prefix, open, devices };
 }
 
-/** What the hub says now, against what the person agreed to; all of it when it says nothing. */
-function different(i: Invitation, now: Admitted | null): Difference[] {
-  if (now === null) return [...DIFFERENCES];
+/** What the hub says now, against what the person agreed to. */
+function different(i: Invitation, now: Admitted): Difference[] {
   return DIFFERENCES.filter((k) =>
     k === "devices" ? now.devices !== 1 : !isDeepStrictEqual(now[k], i[k]),
   );
 }
 
+const isOwnEnd = (v: unknown) => (OWN_ENDS as readonly unknown[]).includes(v);
 const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
 const STATES: readonly AskState[] = [
   ...(["waiting", "differs", "admitted", "refused", "expired", "declined"] as const),
 ];
+
+const isProcess = (p: AskingProcess | null) =>
+  Number.isSafeInteger(p?.pid) &&
+  (typeof p?.start === "number" || typeof p?.start?.wall === "number");
+const isDesk = (d: Desk | null) =>
+  d?.how === "skips" ||
+  d?.how === "not" ||
+  (d?.how === "seated" &&
+    isName(d.seat) &&
+    (d.session === null || typeof d.session === "string") &&
+    typeof d.wakes === "boolean");
 
 /** join-ask.json as it is, or null: a session can change it too, so all that is used is looked at. */
 function readKept(text: string): Kept | null {
@@ -577,6 +656,11 @@ function readKept(text: string): Kept | null {
   const certificate = k.pin?.certificate;
   return STATES.includes(k.state) &&
     typeof k.seat === "boolean" &&
+    (k.carried === undefined || k.carried === true) &&
+    (k.sure === undefined || k.sure === true) &&
+    (k.process === undefined || isProcess(k.process)) &&
+    (k.desk === undefined || isDesk(k.desk)) &&
+    (k.session === null ? !k.seat : words(k.session)) &&
     [k.asked, k.until, k.interval].every(time) &&
     k.until <= waitsUntil(readInvite(k.invite), k.asked) &&
     k.interval <= MAX_INTERVAL_S &&
@@ -584,8 +668,9 @@ function readKept(text: string): Kept | null {
     // Read out by the person, or shown to them: nobody else's words.
     code(k.checkCode) &&
     (k.before === undefined || code(k.before)) &&
-    (k.reason === undefined || k.reason === ELSEWHERE.reason || isAdmissionEnd(k.reason)) &&
+    (k.reason === undefined || isOwnEnd(k.reason) || isAdmissionEnd(k.reason)) &&
     (k.differs === undefined ? k.state !== "differs" : differences(k.differs)) &&
+    (k.state !== "differs" || k.now != null) &&
     (k.now == null || readAdmitted(k.now, `lan:${k.now.name}`) !== null) &&
     isNetworkId(k.networkId) &&
     typeof certificate === "string" &&

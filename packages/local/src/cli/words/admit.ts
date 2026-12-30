@@ -10,7 +10,7 @@ export const en = {
     "{name} gets an account on your hub, and takes part in {line} with the computer {device}",
   opens: "Their {desk} and your {seats} can write to each other, and wake each other",
   opens_quiet:
-    "Their {desk} and your {seats} can write to each other. It wakes no session: it comes with its next turn",
+    "Their {desk} and your {seats} can write to each other without waking a session: messages come with its next turn",
   note: "What they write wakes the sessions of {seats}, which uses your usage. The sessions may do what it says: read files, run commands, whatever they can do on that computer",
   note_quiet:
     "The sessions of {seats} may do what they write: read files, run commands, whatever they can do on that computer",
@@ -30,6 +30,7 @@ export const en = {
   done: "{name} is in. Their {desk} and {seats} can write to each other as soon as it is there",
   failed:
     "{name} was not let in: {reason}. They are still waiting, with the same check code: run this again",
+  bad_as: '--as takes the name of an account: 1 to 32 of a-z, 0-9, ".", "_", "-"',
   one_name: "takes the name of whom you invited, or nothing",
   not_terminal:
     "not in a terminal: letting somebody in is comparing their check code, which a person does",
@@ -44,8 +45,8 @@ export const zh: Chinese<typeof en> = {
   account: ["6ec07934", "{name} 会在你的中枢上有一个账号，用电脑 {device} 参加 {line}"],
   opens: ["1ec90906", "TA 的 {desk} 和你的 {seats} 能互发消息，互相叫醒"],
   opens_quiet: [
-    "0950c31f",
-    "TA 的 {desk} 和你的 {seats} 能互发消息。不会叫醒会话：等会话下一轮时才送到",
+    "7b57e59f",
+    "TA 的 {desk} 和你的 {seats} 能互发消息，不叫醒会话：消息等会话下一轮时送到",
   ],
   note: [
     "4dac0cac",
@@ -77,6 +78,7 @@ export const zh: Chinese<typeof en> = {
   ],
   done: ["c3077380", "{name} 进来了。TA 的 {desk} 一上来就能和 {seats} 互发"],
   failed: ["f130dd36", "没有放行成：{reason}。{name} 还在等，核对码不变，再执行一次就行"],
+  bad_as: ["cad1f54f", '--as 后面写账号名：1 到 32 个字符，只用 a-z、0-9、"."、"_"、"-"'],
   one_name: ["cf6e31c5", "写你邀请的那个人的名字，或者什么都不写"],
   not_terminal: ["9da8802e", "不在终端里：放行要由人来比对核对码"],
   none: ["7de776fa", "没有人在用邀请申请加入"],
