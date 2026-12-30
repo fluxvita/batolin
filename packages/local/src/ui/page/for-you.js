@@ -1974,24 +1974,15 @@ export function createForYouController(deps) {
 
     const titleRow = doc.createElement("div");
     titleRow.className = "fy-title-row";
-    const titleLeft = doc.createElement("div");
-    titleLeft.className = "fy-title-left";
-    titleLeft.append(
-      te(doc, "strong", "For you", { className: "fy-title" }),
-      ...(counts.questions > 0
-        ? [te(doc, "span", `${counts.questions} waiting`, { className: "prio-tag is-p1" })]
-        : []),
-      ...(counts.unread > 0
-        ? [te(doc, "span", `${counts.unread} unread`, { className: "badge-muted" })]
-        : []),
-    );
+    const filterGroup = doc.createElement("div");
+    filterGroup.className = "fy-filter-seg";
+    filterGroup.setAttribute("role", "group");
+    filterGroup.setAttribute("aria-label", "Filter messages");
 
-    const headActs = doc.createElement("div");
-    headActs.className = "fy-head-acts";
     const filterAllBtn = doc.createElement("button");
     filterAllBtn.type = "button";
     filterAllBtn.id = "fy-filter-all-btn";
-    filterAllBtn.className = `btn-subtle sm${!waitingOnly ? " is-on" : ""}`;
+    filterAllBtn.className = `fy-seg-btn${!waitingOnly ? " is-on" : ""}`;
     filterAllBtn.setAttribute("aria-pressed", String(!waitingOnly));
     filterAllBtn.textContent = "All";
     filterAllBtn.addEventListener("click", () => {
@@ -2003,16 +1994,20 @@ export function createForYouController(deps) {
     const filterWaitingBtn = doc.createElement("button");
     filterWaitingBtn.type = "button";
     filterWaitingBtn.id = "fy-filter-waiting-btn";
-    filterWaitingBtn.className = `btn-subtle sm${waitingOnly ? " is-on" : ""}`;
+    filterWaitingBtn.className = `fy-seg-btn${waitingOnly ? " is-on" : ""}`;
     filterWaitingBtn.setAttribute("aria-pressed", String(waitingOnly));
-    filterWaitingBtn.textContent = "Waiting for you";
+    filterWaitingBtn.textContent =
+      counts.questions > 0 ? `Waiting (${counts.questions})` : "Waiting";
     filterWaitingBtn.addEventListener("click", () => {
       if (!waitingOnly) {
         waitingOnly = true;
         render({ force: true });
       }
     });
-    headActs.append(filterAllBtn, filterWaitingBtn);
+    filterGroup.append(filterAllBtn, filterWaitingBtn);
+
+    const headActs = doc.createElement("div");
+    headActs.className = "fy-head-acts";
 
     // "Mark read" marks ONLY unread items currently shown (never inside closed folds or filtered out).
     /** @type {string[]} */
@@ -2029,8 +2024,10 @@ export function createForYouController(deps) {
       const markAllBtn = doc.createElement("button");
       markAllBtn.type = "button";
       markAllBtn.id = "fy-mark-all-read-btn";
-      markAllBtn.className = "btn-subtle sm";
-      markAllBtn.textContent = "Mark read";
+      markAllBtn.className = "ic-btn sm";
+      markAllBtn.title = "Mark visible messages read";
+      markAllBtn.setAttribute("aria-label", "Mark read");
+      markAllBtn.append(iconEl(doc, "check", { size: 12 }));
       markAllBtn.addEventListener("click", () => {
         void markMessages(unreadShownIds, "read");
       });
@@ -2040,10 +2037,10 @@ export function createForYouController(deps) {
     const refreshBtn = doc.createElement("button");
     refreshBtn.type = "button";
     refreshBtn.id = "fy-refresh-btn";
-    refreshBtn.className = "btn-subtle sm";
-    refreshBtn.title = "Refresh For you and delivery status";
+    refreshBtn.className = "ic-btn sm";
+    refreshBtn.title = "Refresh messages";
     refreshBtn.setAttribute("aria-label", "Refresh For you");
-    refreshBtn.append(iconEl(doc, "refresh", { size: 10 }));
+    refreshBtn.append(iconEl(doc, "refresh", { size: 11 }));
     refreshBtn.addEventListener("click", async () => {
       refreshBtn.disabled = true;
       try {
@@ -2059,7 +2056,7 @@ export function createForYouController(deps) {
     newMsgBtn.id = "fy-new-msg-btn";
     newMsgBtn.className = "btn-subtle sm";
     newMsgBtn.setAttribute("aria-expanded", String(newMsgOpen));
-    newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", "New message"));
+    newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", "New"));
     newMsgBtn.addEventListener("click", () => {
       newMsgOpen = !newMsgOpen;
       if (newMsgOpen) {
@@ -2071,10 +2068,9 @@ export function createForYouController(deps) {
       render({ force: true });
     });
     headActs.append(newMsgBtn);
-    titleRow.append(titleLeft, headActs);
+    titleRow.append(filterGroup, headActs);
 
-    const disclaimer = textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer" });
-    headWrap.append(titleRow, disclaimer);
+    headWrap.append(titleRow);
     rootEl.append(headWrap);
 
     if (newMsgOpen) {
@@ -2275,12 +2271,9 @@ export function createForYouController(deps) {
           className: "fy-nd-target",
         });
         const ageStr = formatNotDeliveredAge(item.written, nowMs);
-        const ageChip = textElement(
-          doc,
-          "span",
-          ageStr !== "" ? `written ${ageStr} ago` : "written earlier",
-          { className: "fy-nd-age" },
-        );
+        const ageChip = textElement(doc, "span", ageStr !== "" ? `${ageStr} ago` : "earlier", {
+          className: "fy-nd-age",
+        });
         ageChip.title =
           item.at !== ""
             ? visible(`Written ${item.written} · given up ${item.at}`)
@@ -2320,6 +2313,7 @@ export function createForYouController(deps) {
               : "No messages from your sessions yet.",
           { className: "fy-empty hint" },
         ),
+        textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer is-foot" }),
       );
       return;
     }
@@ -2384,9 +2378,10 @@ export function createForYouController(deps) {
         leftMeta.append(te(doc, "span", "Progress", { className: "badge-muted" }));
       }
 
-      const timeEl = te(doc, "span", `${clock(item.ts)} · ${agoText(item.ts, nowMs)}`, {
+      const timeEl = te(doc, "span", agoText(item.ts, nowMs) || clock(item.ts), {
         className: "tr-card-age",
       });
+      timeEl.title = visible(clock(item.ts));
       meta.append(leftMeta, timeEl);
       card.append(meta);
 
@@ -2394,12 +2389,9 @@ export function createForYouController(deps) {
       // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
       if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
         card.append(
-          textElement(
-            doc,
-            "p",
-            `@${item.seat} also has an active prompt in its own session window — enter the session to answer that prompt.`,
-            { className: "fy-window-caveat" },
-          ),
+          textElement(doc, "p", `Also waiting in @${item.seat}'s own session window.`, {
+            className: "fy-window-caveat",
+          }),
         );
       }
 
@@ -2478,7 +2470,7 @@ export function createForYouController(deps) {
           render({ force: true });
         });
         acts.append(expBtn);
-      } else if (!item.read) {
+      } else if (!item.read && !item.isWaitingQuestion) {
         const readBtn = doc.createElement("button");
         readBtn.type = "button";
         readBtn.className = "btn-subtle sm";
@@ -2623,6 +2615,9 @@ export function createForYouController(deps) {
       moreWrap.append(moreBtn);
       rootEl.append(moreWrap);
     }
+    rootEl.append(
+      textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer is-foot" }),
+    );
     forgetUnwritten();
   }
 

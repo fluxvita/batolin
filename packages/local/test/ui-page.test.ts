@@ -57,6 +57,7 @@ import {
   collectMarqueeContainedKeys,
   initCanvasPanZoom,
   pruneStaleSelectedNodes,
+  transitionCanvasModePlane,
 } from "../src/ui/page/canvas-camera.js";
 import { isSeatOffline, SEAT_STATE_TEXT, seatStateLabel } from "../src/ui/page/canvas-shared.js";
 import {
@@ -198,6 +199,13 @@ import {
   validateLineDescriptionField,
 } from "../src/ui/page/line-describe.js";
 import {
+  computeLineRelation,
+  playPoolFlipAnimation,
+  playSpatialOrbFlight,
+  renderLineRail,
+  resetRailPeek,
+} from "../src/ui/page/line-rail.js";
+import {
   beginStatusFetch,
   createStatusLiveTracker,
   evictRemovedSeat,
@@ -328,6 +336,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -1166,7 +1175,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       toggle: (c: string, force?: boolean) => void;
     };
     parentNode: FakeEl | null;
-    style: Record<string, string>;
+    style: Record<string, string> & { setProperty: (k: string, v: string) => void };
     readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
@@ -1195,6 +1204,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     const byId = new Map<string, FakeEl>();
     const makeEl = (tag: string, id = ""): FakeEl => {
       const set = new Set<string>();
+      const styleObj = {} as Record<string, string> & {
+        setProperty: (k: string, v: string) => void;
+      };
+      Object.defineProperty(styleObj, "setProperty", {
+        enumerable: false,
+        configurable: true,
+        writable: true,
+        value(this: Record<string, string>, k: string, v: string) {
+          this[k] = v;
+        },
+      });
       const node: FakeEl = {
         tag,
         id,
@@ -1213,7 +1233,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
-        style: {},
+        style: styleObj,
         attrs: {},
         children: [],
         get childNodes() {
@@ -1810,7 +1830,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const passWithdraw = dom.doc.getElementById("prop-passphrase");
       const rejectBtn = dom
         .findAll(sheet, (n) => n.tag === "button")
-        .find((n) => n.textContent === "Reject proposal");
+        .find((n) => n.textContent === "Reject");
       assert.ok(passWithdraw !== null && rejectBtn !== undefined);
       passWithdraw.value = "withdraw-secret";
       await rejectBtn.dispatch("click");
@@ -5248,7 +5268,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("proposal-sheet");
       const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
       assert.equal(title(), "A new device asks to join");
-      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      assert.deepEqual(withName("proposal-sheet"), [said]);
       await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
       await flush();
       assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
@@ -14584,7 +14604,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(filterAll?.textContent, "All");
         assert.equal(filterAll?.attrs["aria-pressed"], "true");
-        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.ok(
+          filterWait?.textContent === "Waiting" || filterWait?.textContent?.startsWith("Waiting ("),
+          `expected compact Waiting filter label, got ${filterWait?.textContent}`,
+        );
         assert.equal(filterWait?.attrs["aria-pressed"], "false");
 
         // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
@@ -15174,17 +15197,9 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           dom.findAll(ndBox, (n) => n.className === "fy-nd-title")[0]?.textContent ?? "";
         assert.equal(titleText, "In the last 24 hours, 5 messages you wrote did not get there:");
 
+        // Default fold shows newest 3 rows; one click reveals all 5 rows
         const initialRows = dom.findAll(ndBox, (n) => n.className === "fy-nd-row");
-        assert.equal(initialRows.length, NOT_DELIVERED_SHOWN_DEFAULT);
-        assert.equal(
-          dom.findAll(
-            ndBox,
-            (n) =>
-              n.className === "fy-nd-row" && dom.findAll(n, (c) => c.tag === "button").length > 0,
-          ).length,
-          0,
-          "target rows must be read-only with zero dead drawer buttons",
-        );
+        assert.equal(initialRows.length, 3);
         assert.equal(openDrawerCalls, 0);
 
         const toggleBtn = dom.findAll(ndBox, (n) => n.id === "fy-nd-toggle-btn")[0];
@@ -15198,6 +15213,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(expandedBox !== undefined);
         const allRows = dom.findAll(expandedBox, (n) => n.className === "fy-nd-row");
         assert.equal(allRows.length, 5);
+        assert.equal(
+          dom.findAll(
+            expandedBox,
+            (n) =>
+              n.className === "fy-nd-row" && dom.findAll(n, (c) => c.tag === "button").length > 0,
+          ).length,
+          0,
+          "target rows must be read-only with zero dead drawer buttons",
+        );
         const allText = textInside(expandedBox);
         assert.ok(!allText.includes("taken out by queue.drop"), "queue.drop excluded");
         assert.ok(!allText.includes("already handed into session"), "handed excluded");
@@ -26083,6 +26107,326 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         const at400 = await openLink.dispatchWithOutcome("click");
         assert.equal(at400.defaultPrevented, false, "click at 400 ms opens the link");
         assert.equal(sheet.hidden, true, "confirmation dialog closes after armed click at 400 ms");
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("vertical line-tab rail, stacked pool deck local fold, and plane transitions", () => {
+    it("computes device/quota/hot-quota relations and splits >= 9 lines into pinned active/alert and scrollable overflow zones", async () => {
+      const resources = {
+        devices: [
+          {
+            id: "dev:mac-studio",
+            kind: "device" as const,
+            label: "mac-studio",
+            sub: "local",
+            local: true,
+            level: "ok" as const,
+            lines: [
+              { line: "alpha", seats: 2, working: 1, blocked: 0 },
+              { line: "beta", seats: 2, working: 1, blocked: 0 },
+              { line: "gamma", seats: 1, working: 0, blocked: 0 },
+            ],
+            totalSeats: 5,
+            contended: true,
+          },
+        ],
+        quotas: [
+          {
+            id: "q:work",
+            kind: "quota" as const,
+            label: "work",
+            sub: "100%",
+            host: "claude-code",
+            usedPct: 100,
+            level: "at" as const,
+            lines: [
+              { line: "alpha", seats: 2, working: 1, blocked: 0 },
+              { line: "beta", seats: 2, working: 1, blocked: 0 },
+            ],
+            totalSeats: 4,
+            contended: true,
+          },
+        ],
+      };
+
+      const relAB = computeLineRelation("alpha", "beta", resources);
+      assert.deepEqual(relAB.devices, ["mac-studio"]);
+      assert.deepEqual(relAB.quotas, ["work"]);
+      assert.deepEqual(relAB.hotQuotas, ["work"]);
+
+      const relAG = computeLineRelation("alpha", "gamma", resources);
+      assert.deepEqual(relAG.devices, ["mac-studio"]);
+      assert.deepEqual(relAG.quotas, []);
+      assert.deepEqual(relAG.hotQuotas, []);
+
+      const relUnrelated = computeLineRelation("alpha", "zeta", resources);
+      assert.deepEqual(relUnrelated.devices, []);
+      assert.deepEqual(relUnrelated.quotas, []);
+
+      const dom = installFakeDom(["line-rail", "line-rail-popover"]);
+      try {
+        const railEl = dom.el("line-rail");
+        const popEl = dom.el("line-rail-popover");
+        const hues = ["sky", "emerald", "violet", "gold", "coral", "slate"] as const;
+        const lines = Array.from({ length: 12 }, (_, idx) => ({
+          line: idx === 0 ? "alpha" : idx === 1 ? "beta" : `line-${idx}`,
+          ...(idx === 5
+            ? { displayName: "Very Long Production Pipeline Line Name That Must Fade" }
+            : {}),
+          hueKey: hues[idx % hues.length] ?? "sky",
+          seatCount: idx + 1,
+          workingCount: idx % 2,
+          failedCount: idx === 7 ? 1 : 0,
+          blockedCount: idx === 9 ? 1 : 0,
+          waitCount: 0,
+          team: false,
+        }));
+        let selected: string | null = null;
+        let backed = false;
+        renderLineRail({
+          doc: dom.doc as never,
+          railEl: railEl as never,
+          popoverEl: popEl as never,
+          currentLine: "alpha",
+          lines,
+          resources,
+          expandedAll: false,
+          animateBus: false,
+          onToggleExpandedAll: () => {},
+          onSelectLine: (ln) => {
+            selected = ln;
+          },
+          onBackToAllLines: () => {
+            backed = true;
+          },
+          onHoverLine: () => {},
+        });
+
+        assert.equal(railEl.hidden, false);
+        const pinnedZone = dom.findAll(railEl, (n) => n.className === "lr-pinned-zone")[0];
+        const scrollZone = dom.findAll(railEl, (n) => n.className.includes("lr-scroll-zone"))[0];
+        assert.ok(pinnedZone !== undefined, "expected pinned zone for >= 9 lines");
+        assert.ok(scrollZone !== undefined, "expected scrollable zone for >= 9 lines");
+
+        const pinnedLines = dom
+          .findAll(pinnedZone, (n) => n.className.includes("lr-item"))
+          .map((n) => n.dataset["railLine"]);
+        const scrollLines = dom
+          .findAll(scrollZone, (n) => n.className.includes("lr-item"))
+          .map((n) => n.dataset["railLine"]);
+        assert.deepEqual(
+          pinnedLines,
+          ["alpha", "line-7", "line-9"],
+          "current line and failed/blocked lines stay pinned in top zone",
+        );
+        assert.equal(scrollLines.length, 9);
+
+        // Clicking a sibling line selects it; clicking All-lines header exits to cosmos
+        const betaBtn = dom.findAll(railEl, (n) => n.dataset["railLine"] === "beta")[0];
+        assert.ok(betaBtn !== undefined);
+        await betaBtn.dispatch("click");
+        assert.equal(selected, "beta");
+
+        const allBtn = dom.findAll(railEl, (n) => n.className === "lr-all-btn")[0];
+        assert.ok(allBtn !== undefined);
+        await allBtn.dispatch("click");
+        assert.equal(backed, true);
+
+        // resetRailPeek cleanly drops peek hover state
+        railEl.classList.add("is-peek");
+        resetRailPeek(railEl as never);
+        assert.equal(railEl.classList.contains("is-peek"), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("falls back cleanly without WAAPI for spatial flight, pool flip, and plane mode transitions", () => {
+      const dom = installFakeDom([
+        "canvas-stage",
+        "territory-viewport",
+        "constellation-view",
+        "spatial-flight-layer",
+        "rail-scan-beam",
+        "territory-graph",
+      ]);
+      try {
+        const stopFlight = playSpatialOrbFlight({
+          doc: dom.doc as never,
+          flightLayerEl: dom.el("spatial-flight-layer") as never,
+          scanBeamEl: dom.el("rail-scan-beam") as never,
+          railEl: null,
+          constViewEl: dom.el("constellation-view") as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          toConstellation: false,
+          activeLine: "alpha",
+          fromOrbs: new Map(),
+          toOrbs: new Map(),
+        });
+        assert.equal(typeof stopFlight, "function");
+        stopFlight();
+
+        assert.doesNotThrow(() =>
+          playPoolFlipAnimation({
+            doc: dom.doc as never,
+            graphHost: dom.el("territory-graph") as never,
+            flightLayerEl: dom.el("spatial-flight-layer") as never,
+            before: { enclosures: new Map(), pools: new Map(), seats: new Map(), scale: 1 },
+            poolKey: "dev:worker",
+            isExpanding: true,
+          }),
+        );
+
+        const stopPlane = transitionCanvasModePlane({
+          stageEl: dom.el("canvas-stage") as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          constViewEl: dom.el("constellation-view") as never,
+          toConstellation: true,
+          animate: false,
+        });
+        assert.equal(dom.el("constellation-view").hidden, false);
+        assert.equal(dom.el("territory-viewport").hidden, true);
+        stopPlane();
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("renders local enclosure fold chip for 1 expanded pool and global Fold all only at 2+ active pools", async () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const makeSeat = (seat: string, state: string, device_name: string, host = "codex") => ({
+          seat,
+          user: "lan:alice",
+          instance: "1.1",
+          state,
+          device_name,
+          host,
+        });
+        const objects = new Map<string, Record<string, unknown>>([
+          ["lead", makeSeat("lead", "working", "mac-a", "claude-code")],
+          ["qa-1", makeSeat("qa-1", "working", "mac-b")],
+          ["qa-2", makeSeat("qa-2", "idle", "mac-b")],
+          ["qa-3", makeSeat("qa-3", "idle", "mac-b")],
+          ["qa-4", makeSeat("qa-4", "idle", "mac-b")],
+          ["qa-5", makeSeat("qa-5", "idle", "mac-b")],
+          ["w-1", makeSeat("w-1", "working", "linux-c")],
+          ["w-2", makeSeat("w-2", "idle", "linux-c")],
+          ["w-3", makeSeat("w-3", "idle", "linux-c")],
+          ["w-4", makeSeat("w-4", "idle", "linux-c")],
+          ["w-5", makeSeat("w-5", "idle", "linux-c")],
+        ]);
+        const wcDevices = new Map<string, string[]>([
+          ["mac-b", ["qa"]],
+          ["linux-c", ["w"]],
+        ]);
+        let collapsedAll = 0;
+        let toggledPool = "";
+
+        const renderWith = (exp: Set<string>) =>
+          renderTerritoryCanvas({
+            doc: dom.doc as never,
+            viewportEl: dom.el("territory-viewport") as never,
+            graphHost: dom.el("territory-graph") as never,
+            minimapEl: dom.el("canvas-minimap") as never,
+            tooltipEl: dom.el("canvas-tooltip") as never,
+            metaEl: dom.el("canvas-meta") as never,
+            accountRailEl: dom.el("account-rail") as never,
+            lineBadgesEl: dom.el("line-badges") as never,
+            clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+            resetPosBtn: dom.el("ctrl-reset-pos") as never,
+            objects,
+            line: "scale-fleet",
+            rules: { star: { hub: "lead" } },
+            messages: new Map(),
+            threads: new Map(),
+            seenPairs: new Set(),
+            localDevice: "mac-a",
+            me: "lan:alice",
+            localAccounts: [],
+            lens: "flow",
+            permActor: "__person__",
+            permDryTarget: "",
+            permDryVerdict: null,
+            showRules: false,
+            activeOnly: false,
+            selectedSeat: null,
+            selectedNodes: new Set(),
+            highlightedThread: null,
+            highlightAccount: null,
+            expandedPools: exp,
+            collabVisibility: new Map(),
+            nodeOffsets: new Map(),
+            wildcardDevices: wcDevices,
+            getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+            onPanToSvg: () => {},
+            onInteractionChange: () => {},
+            onOffsetsChanged: () => {},
+            onSelectSeat: () => {},
+            onClickOperator: () => {},
+            onSelectPermActor: () => {},
+            onInspectAirlock: () => {},
+            onToggleNodeSelect: () => {},
+            onPortConnect: () => {},
+            onTogglePool: (k) => {
+              toggledPool = k;
+            },
+            onCollapseAllPools: () => {
+              collapsedAll += 1;
+            },
+            onToggleCollabVis: () => {},
+            onHoverAccount: () => {},
+            onClickAccount: () => {},
+          });
+
+        // Collapsed state -> two stacked deck pools (166x54)
+        const collapsedLay = renderWith(new Set());
+        assert.equal(collapsedLay.pools.length, 2, "expected 2 collapsed wildcard pools");
+        assert.equal(collapsedLay.pools[0]?.w, 166);
+        assert.equal(collapsedLay.pools[0]?.h, 54);
+        const qaPoolKey = collapsedLay.pools.find((p) => p.prefix === "qa-*")?.key;
+        const wPoolKey = collapsedLay.pools.find((p) => p.prefix === "w-*")?.key;
+        assert.ok(qaPoolKey && wPoolKey);
+
+        // 1 expanded pool -> local enclosure fold chip renders, global Fold all stays hidden
+        const expanded = new Set<string>([qaPoolKey]);
+        renderWith(expanded);
+        const localFoldBtns = dom.findAll(dom.el("territory-graph"), (n) =>
+          (n.getAttribute("class") ?? n.className).includes("t-encl-fold-btn"),
+        );
+        assert.equal(localFoldBtns.length, 1, "expected 1 local enclosure fold button");
+        assert.equal(
+          dom.findAll(dom.el("canvas-meta"), (n) => n.className.includes("pool-collapse-pill"))
+            .length,
+          0,
+          "global Fold all stays hidden when only 1 pool is expanded",
+        );
+        await localFoldBtns[0]?.dispatch("click");
+        assert.equal(toggledPool, qaPoolKey);
+
+        // 2 expanded pools -> global Fold all (2) appears alongside local fold chips
+        expanded.add(wPoolKey);
+        renderWith(expanded);
+        const globalFold = dom.findAll(dom.el("canvas-meta"), (n) =>
+          n.className.includes("pool-collapse-pill"),
+        );
+        assert.equal(globalFold.length, 1);
+        assert.equal(globalFold[0]?.textContent, "Fold all (2)");
+        await globalFold[0]?.dispatch("click");
+        assert.equal(collapsedAll, 1);
       } finally {
         dom.restore();
       }

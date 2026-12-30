@@ -114,6 +114,32 @@ export function formatNoticeTime(unixSec) {
 }
 
 /**
+ * Formats a Unix-second notice timestamp as a compact human-friendly time (`12:36` today,
+ * `MM-DD 12:36` same year, or `YYYY-MM-DD 12:36` older).
+ * @param {number | null} unixSec
+ * @returns {string}
+ */
+export function formatNoticeFriendlyTime(unixSec) {
+  if (unixSec === null || !Number.isFinite(unixSec)) return "";
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const now = new Date();
+  const hm = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return hm;
+  }
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${hm}`;
+  }
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${hm}`;
+}
+
+/**
  * Chooses deployment-aware heading text from `local.status.cloud`.
  * @param {unknown} cloud
  * @returns {string}
@@ -141,6 +167,7 @@ function t(tag, text, o) {
  *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<{ ok: boolean, result?: unknown, error?: { code?: string, message?: string } }>,
  *   topEl: () => HTMLElement | null,
  *   opsEl: () => HTMLElement | null,
+ *   pillEl?: () => HTMLButtonElement | null,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  * }} deps
  */
@@ -160,6 +187,8 @@ export function createHubNoticesController(deps) {
 
   /** Whether the top banner's waiting list is expanded (collapsed to a compact 1-row bar by default). */
   let listOpen = false;
+  /** Whether the user explicitly closed the floating banner (reopenable via `#hub-notices-pill`). */
+  let bannerHidden = false;
   /** Account-safety notice IDs currently opened for reading. @type {Set<string>} */
   const openedIds = new Set();
   /** Notice IDs currently being dismissed. @type {Set<string>} */
@@ -420,12 +449,17 @@ export function createHubNoticesController(deps) {
     }
     supported = true;
     const revChanged = lastRev !== summary.rev;
+    const prevWaiting = waitingCount;
     lastRev = summary.rev;
     waitingCount = summary.waiting;
+    if (revChanged && summary.waiting > prevWaiting) {
+      bannerHidden = false;
+    }
     if (summary.waiting === 0) {
       waitingItems = [];
       waitingNext = null;
       listOpen = false;
+      bannerHidden = false;
       openedIds.clear();
       if (revChanged && historyOpen) void loadHistory({ append: false });
       render();
@@ -444,7 +478,8 @@ export function createHubNoticesController(deps) {
     li.dataset["noticeId"] = item.id;
     li.dataset["ownAccount"] = item.ofOwnAccount ? "1" : "0";
     const isBusy = dismissingIds.has(item.id);
-    const whenStr = formatNoticeTime(item.at);
+    const fullTimeStr = formatNoticeTime(item.at);
+    const shortTimeStr = formatNoticeFriendlyTime(item.at);
 
     if (item.ofOwnAccount) {
       const expanded = openedIds.has(item.id);
@@ -455,22 +490,19 @@ export function createHubNoticesController(deps) {
       const meta = document.createElement("div");
       meta.className = "hn-item-meta";
       meta.append(t("span", "Account security", { className: "hn-tag is-account" }));
-      if (whenStr !== "") meta.append(t("span", whenStr, { className: "hn-time mono" }));
-      if (!expanded) {
-        meta.append(
-          t("span", "Open to read the full notice before putting it away.", {
-            className: "hn-preview",
-          }),
-        );
+      if (shortTimeStr !== "") {
+        const tm = t("span", shortTimeStr, { className: "hn-time mono" });
+        tm.title = fullTimeStr;
+        meta.append(tm);
       }
 
       const acts = document.createElement("div");
       acts.className = "hn-item-acts";
       const openBtn = document.createElement("button");
       openBtn.type = "button";
-      openBtn.className = "btn-subtle sm hn-open-btn";
+      openBtn.className = "hn-action-pill hn-open-btn";
       openBtn.setAttribute("aria-expanded", String(expanded));
-      openBtn.textContent = expanded ? "Hide" : "Open to read";
+      openBtn.textContent = expanded ? "Fold" : "Read";
       openBtn.addEventListener("click", () => {
         if (openedIds.has(item.id)) openedIds.delete(item.id);
         else openedIds.add(item.id);
@@ -479,13 +511,18 @@ export function createHubNoticesController(deps) {
 
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = `${expanded ? "btn-gold" : "btn-subtle"} sm hn-dismiss-btn`;
+      dismissBtn.className = `hn-action-pill hn-dismiss-btn${expanded ? " is-primary" : ""}`;
       dismissBtn.disabled = !expanded || isBusy;
+      dismissBtn.hidden = !expanded;
       dismissBtn.title = expanded
-        ? "Put this notice away"
-        : "Open and read the full notice before putting it away";
-      dismissBtn.textContent = isBusy ? "Putting away…" : "Put away";
-      dismissBtn.addEventListener("click", () => {
+        ? "Acknowledge and dismiss this notice"
+        : "Read the full security notice first";
+      dismissBtn.append(
+        iconEl(document, "check", { size: 11 }),
+        t("span", isBusy ? "…" : "Got it"),
+      );
+      dismissBtn.addEventListener("click", (ev) => {
+        ev?.stopPropagation?.();
         void dismissNotice(item);
       });
 
@@ -493,7 +530,19 @@ export function createHubNoticesController(deps) {
       head.append(meta, acts);
       li.append(head);
 
-      if (expanded) {
+      if (!expanded) {
+        li.append(
+          t("p", "Click to review this account change before dismissing.", {
+            className: "hn-preview",
+          }),
+        );
+        li.addEventListener("click", (ev) => {
+          const tgt = ev.target instanceof Element ? ev.target : null;
+          if (tgt !== null && tgt.closest("button") !== null) return;
+          openedIds.add(item.id);
+          render();
+        });
+      } else {
         const body = document.createElement("div");
         body.className = "hn-detail-body";
         body.append(t("p", item.text, { className: "hn-text" }));
@@ -513,20 +562,25 @@ export function createHubNoticesController(deps) {
 
     li.className = "hn-item";
     const row = document.createElement("div");
-    row.className = "hn-item-head";
+    row.className = "hn-item-row";
     const copy = document.createElement("div");
     copy.className = "hn-item-copy";
-    if (whenStr !== "") copy.append(t("span", whenStr, { className: "hn-time mono" }));
     copy.append(t("p", item.text, { className: "hn-text" }));
+    if (shortTimeStr !== "") {
+      const tm = t("span", shortTimeStr, { className: "hn-time mono" });
+      tm.title = fullTimeStr;
+      copy.append(tm);
+    }
 
     const acts = document.createElement("div");
     acts.className = "hn-item-acts";
     const dismissBtn = document.createElement("button");
     dismissBtn.type = "button";
-    dismissBtn.className = "btn-subtle sm hn-dismiss-btn";
+    dismissBtn.className = "hn-action-pill hn-dismiss-btn";
     dismissBtn.disabled = isBusy;
-    dismissBtn.title = "Put this notice away";
-    dismissBtn.textContent = isBusy ? "Putting away…" : "Put away";
+    dismissBtn.title = "Dismiss this notice";
+    dismissBtn.setAttribute("aria-label", "Dismiss this notice");
+    dismissBtn.append(iconEl(document, "check", { size: 11 }), t("span", isBusy ? "…" : "Got it"));
     dismissBtn.addEventListener("click", () => {
       void dismissNotice(item);
     });
@@ -605,76 +659,179 @@ export function createHubNoticesController(deps) {
     return wrap;
   }
 
+  function collapseTopList() {
+    if (!listOpen) return;
+    listOpen = false;
+    historyOpen = false;
+    render();
+  }
+
+  function syncHeaderPill() {
+    const pill = deps.pillEl?.() ?? null;
+    if (pill === null) return;
+    const showPill = supported && waitingCount > 0 && bannerHidden;
+    pill.hidden = !showPill;
+    pill.setAttribute("aria-expanded", String(!bannerHidden && listOpen));
+    if (!showPill) return;
+    const hasAccountSafety = waitingItems.some((n) => n.ofOwnAccount);
+    pill.classList.toggle("is-warn", hasAccountSafety);
+    pill.title = `${hubNoticesHeading(deps.page.localRawStatus?.["cloud"])} (${waitingCount} waiting · click to open)`;
+    pill.replaceChildren(
+      iconEl(document, hasAccountSafety ? "shield" : "bell", { size: 12 }),
+      t("span", String(waitingCount)),
+    );
+    if (pill.dataset["hnBound"] !== "1") {
+      pill.dataset["hnBound"] = "1";
+      pill.addEventListener("click", (ev) => {
+        ev?.stopPropagation?.();
+        bannerHidden = false;
+        listOpen = true;
+        render();
+      });
+    }
+  }
+
   function renderTopBanner() {
+    syncHeaderPill();
     const box = deps.topEl();
     if (box === null) return;
-    if (!supported || (waitingItems.length === 0 && waitingCount === 0)) {
+    if (!supported || (waitingItems.length === 0 && waitingCount === 0) || bannerHidden) {
       box.hidden = true;
       box.replaceChildren();
       return;
     }
     box.hidden = false;
     const hasAccountSafety = waitingItems.some((n) => n.ofOwnAccount);
-    const card = document.createElement("div");
-    card.className = `top-note hn-card${hasAccountSafety ? " is-warn" : ""}`;
+    const heading = hubNoticesHeading(deps.page.localRawStatus?.["cloud"]);
+    const firstItem = waitingItems[0] ?? null;
+    const singleNormal =
+      waitingCount === 1 &&
+      waitingItems.length === 1 &&
+      firstItem !== null &&
+      !firstItem.ofOwnAccount;
 
+    const card = document.createElement("div");
+    card.className = `hn-toast${listOpen ? " is-open" : " is-pill"}${hasAccountSafety ? " is-warn" : ""}`;
+
+    const orb = document.createElement("span");
+    orb.className = `hn-orb${hasAccountSafety ? " is-warn" : ""}`;
+    orb.append(
+      iconEl(document, hasAccountSafety ? "shield" : "bell", { size: 13, className: "hn-ic" }),
+    );
+
+    if (!listOpen) {
+      // Compact floating Dynamic-Island / macOS toast pill
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "hn-pill-main hn-list-toggle";
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.title = heading;
+
+      const labelText = hasAccountSafety
+        ? waitingCount > 1
+          ? `Account security & ${waitingCount - 1} more`
+          : "Account security notice"
+        : firstItem !== null
+          ? firstItem.text
+          : heading;
+
+      trigger.append(orb, t("span", labelText, { className: "hn-pill-text" }));
+      if (waitingCount > 1) {
+        trigger.append(t("span", String(waitingCount), { className: "hn-count mono" }));
+      } else if (firstItem !== null && !hasAccountSafety) {
+        const tm = formatNoticeFriendlyTime(firstItem.at);
+        if (tm !== "") trigger.append(t("span", tm, { className: "hn-pill-time mono" }));
+      }
+      trigger.append(iconEl(document, "chevron-down", { size: 12, className: "hn-chev" }));
+      trigger.addEventListener("click", () => {
+        listOpen = true;
+        render();
+      });
+      card.append(trigger);
+
+      if (singleNormal && firstItem !== null) {
+        const isBusy = dismissingIds.has(firstItem.id);
+        const quickDismiss = document.createElement("button");
+        quickDismiss.type = "button";
+        quickDismiss.className = "hn-pill-check";
+        quickDismiss.disabled = isBusy;
+        quickDismiss.title = "Dismiss this notice";
+        quickDismiss.setAttribute("aria-label", "Dismiss this notice");
+        quickDismiss.append(iconEl(document, "check", { size: 12 }));
+        quickDismiss.addEventListener("click", (ev) => {
+          ev?.stopPropagation?.();
+          void dismissNotice(firstItem);
+        });
+        card.append(quickDismiss);
+      }
+
+      const hideBtn = document.createElement("button");
+      hideBtn.type = "button";
+      hideBtn.className = "hn-pill-close";
+      hideBtn.title = "Close banner (reopen from top-right shield)";
+      hideBtn.setAttribute("aria-label", "Close notices banner");
+      hideBtn.append(iconEl(document, "close", { size: 11 }));
+      hideBtn.addEventListener("click", (ev) => {
+        ev?.stopPropagation?.();
+        bannerHidden = true;
+        listOpen = false;
+        historyOpen = false;
+        render();
+      });
+      card.append(hideBtn);
+
+      box.replaceChildren(card);
+      return;
+    }
+
+    // Expanded sleek floating macOS notification popover card (zero nested boxes)
     const head = document.createElement("div");
     head.className = "hn-head";
     const titleWrap = document.createElement("div");
     titleWrap.className = "hn-title-wrap";
-    titleWrap.append(
-      iconEl(document, hasAccountSafety ? "shield" : "bell", { size: 14, className: "hn-ic" }),
-      t("strong", hubNoticesHeading(deps.page.localRawStatus?.["cloud"]), {
-        className: "hn-title",
-      }),
-      t("span", `${waitingCount} waiting`, { className: "hn-count mono" }),
-    );
+    titleWrap.append(orb, t("strong", heading, { className: "hn-title" }));
+    if (waitingCount > 1) {
+      titleWrap.append(t("span", String(waitingCount), { className: "hn-count mono" }));
+    }
+
     const headActs = document.createElement("div");
     headActs.className = "hn-head-acts";
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = `${listOpen ? "btn-subtle" : hasAccountSafety ? "btn-gold" : "btn-subtle"} sm hn-list-toggle`;
-    toggleBtn.setAttribute("aria-expanded", String(listOpen));
-    toggleBtn.textContent = listOpen ? "Hide" : "Show";
+    toggleBtn.className = "hn-collapse-btn hn-list-toggle";
+    toggleBtn.setAttribute("aria-expanded", "true");
+    toggleBtn.setAttribute("aria-label", "Close notices");
+    toggleBtn.title = "Close (reopen from top-right shield)";
+    toggleBtn.append(iconEl(document, "close", { size: 13 }));
     toggleBtn.addEventListener("click", () => {
-      listOpen = !listOpen;
-      if (!listOpen) historyOpen = false;
+      bannerHidden = true;
+      listOpen = false;
+      historyOpen = false;
       render();
     });
     headActs.append(toggleBtn);
-    if (listOpen) {
-      const histBtn = document.createElement("button");
-      histBtn.type = "button";
-      histBtn.className = "btn-subtle sm hn-hist-toggle";
-      histBtn.setAttribute("aria-expanded", String(historyOpen));
-      histBtn.textContent = historyOpen ? "Hide past 90 days" : "Past 90 days";
-      histBtn.addEventListener("click", toggleHistory);
-      headActs.append(histBtn);
-    }
     head.append(titleWrap, headActs);
     card.append(head);
 
-    if (listOpen) {
-      if (waitingLoading && waitingItems.length === 0) {
-        card.append(t("p", "Loading notices…", { className: "hn-empty" }));
-      } else if (waitingItems.length > 0) {
-        const ul = document.createElement("ul");
-        ul.className = "hn-list";
-        for (const item of waitingItems) ul.append(buildWaitingRow(item));
-        card.append(ul);
-        if (waitingNext !== null) {
-          const moreBtn = document.createElement("button");
-          moreBtn.type = "button";
-          moreBtn.className = "btn-subtle sm hn-more-btn";
-          moreBtn.disabled = waitingInFlight;
-          moreBtn.textContent = waitingInFlight ? "Loading…" : "Load more notices";
-          moreBtn.addEventListener("click", () => void loadMoreWaiting());
-          card.append(moreBtn);
-        }
+    if (waitingLoading && waitingItems.length === 0) {
+      card.append(t("p", "Loading notices…", { className: "hn-empty" }));
+    } else if (waitingItems.length > 0) {
+      const ul = document.createElement("ul");
+      ul.className = "hn-list";
+      for (const item of waitingItems) ul.append(buildWaitingRow(item));
+      card.append(ul);
+      if (waitingNext !== null) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "hn-action-pill hn-more-btn";
+        moreBtn.disabled = waitingInFlight;
+        moreBtn.textContent = waitingInFlight ? "Loading…" : "Load more";
+        moreBtn.addEventListener("click", () => void loadMoreWaiting());
+        card.append(moreBtn);
       }
-      if (historyOpen) {
-        card.append(buildHistoryBlock());
-      }
+    }
+    if (historyOpen) {
+      card.append(buildHistoryBlock());
     }
     box.replaceChildren(card);
   }
@@ -734,6 +891,7 @@ export function createHubNoticesController(deps) {
       waitingNext,
       waitingItems,
       listOpen,
+      bannerHidden,
       opened: [...openedIds].sort(),
       dismissing: [...dismissingIds].sort(),
       historyOpen,
@@ -754,6 +912,8 @@ export function createHubNoticesController(deps) {
     refreshWaiting,
     toggleHistory,
     loadHistory,
+    collapseTopList,
+    isTopListOpen: () => listOpen,
     render,
     isSupported: () => supported,
     waitingCount: () => waitingCount,

@@ -26,6 +26,7 @@ const SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -76,6 +77,7 @@ const SHELL = `<!doctype html>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
+<button type="button" id="hub-notices-pill" class="needs-btn is-hub-notice-pill" title="Hub notices" aria-expanded="false" hidden></button>
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" aria-expanded="false" hidden></button>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
@@ -163,6 +165,12 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 </div>
+
+<!-- Full-Height Borderless Left Line-Relation Rail -->
+<aside id="line-rail" class="line-rail" aria-label="Line relationships and quick switch" hidden></aside>
+<div id="line-rail-popover" class="line-rail-popover" role="tooltip" hidden></div>
+<div id="rail-scan-beam" class="rail-scan-beam" aria-hidden="true"></div>
+<div id="spatial-flight-layer" class="spatial-flight-layer" aria-hidden="true" hidden></div>
 
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom" hidden>

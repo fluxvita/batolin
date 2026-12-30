@@ -23,6 +23,127 @@ function t(tag, text, o) {
 }
 
 /**
+ * Maps internal proposal kind codes (`device.approve`, `hub.handover`, etc.) to calm human labels.
+ * @param {string} kind
+ */
+export function humanProposalKind(kind) {
+  switch (kind) {
+    case "device.approve":
+    case "device.join":
+      return "Approve device";
+    case "device.revoke":
+      return "Revoke device";
+    case "line.rules":
+      return "Line rules";
+    case "line.create":
+      return "Create line";
+    case "line.remove":
+      return "Remove line";
+    case "hub.handover":
+      return "Hub handover";
+    case "invite.create":
+      return "Send invite";
+    case "invite.accept":
+      return "Accept invite";
+    case "invite.revoke":
+      return "Revoke invite";
+    case "collaborator.remove":
+      return "Remove collaborator";
+    case "user.add":
+    case "user.remove":
+    case "user.reset":
+      return "Account access";
+    default:
+      return "Proposal";
+  }
+}
+
+/**
+ * Formats an ISO / epoch timestamp into a concise local clock string + relative cue.
+ * @param {string | number | null | undefined} raw
+ */
+function formatLocalWhen(raw) {
+  const ms = parseTimestampMs(raw, "ms");
+  if (ms === null) return "";
+  const d = new Date(ms);
+  const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const diffMin = Math.round((Date.now() - ms) / 60_000);
+  if (diffMin >= 0 && diffMin < 1) return `${clock} · just now`;
+  if (diffMin >= 1 && diffMin < 60) return `${clock} · ${diffMin}m ago`;
+  return clock;
+}
+
+/**
+ * Formats expiry time with remaining minutes when soon.
+ * @param {number | null} expiresAtMs
+ */
+function formatExpiryFriendly(expiresAtMs) {
+  const clock = formatExpiryShort(expiresAtMs);
+  if (!clock || expiresAtMs === null) return "";
+  const remMin = Math.ceil((expiresAtMs - Date.now()) / 60_000);
+  if (remMin <= 0) return `Expired (${clock})`;
+  if (remMin <= 60) return `Expires ${clock} · ${remMin}m left`;
+  return `Expires ${clock}`;
+}
+
+/**
+ * Splits CLI-formatted `proposal.show` lines into structured check code, self-reported device
+ * name, readable summary lines, and raw technical/crypto lines (folded into Technical details).
+ * Every raw line remains verbatim inside `rawLines` so zero signed information is hidden.
+ * @param {readonly string[]} lines
+ */
+function parseProposalPageLines(lines) {
+  /** @type {{ code: string, note: string } | null} */
+  let checkCode = null;
+  /** @type {string | null} */
+  let claimedName = null;
+  /** @type {string[]} */
+  const summaryLines = [];
+  /** @type {string[]} */
+  const techLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = String(lines[i] ?? "");
+    const trimmed = raw.trim();
+    if (trimmed === "") continue;
+
+    const codeMatch =
+      /^(?:check code|verification[_ ]code)\s*:\s*([A-Z0-9]{4,6}-[A-Z0-9]{4,6})(?:\s*\(([^)]+)\))?/i.exec(
+        trimmed,
+      );
+    if (codeMatch !== null) {
+      checkCode = {
+        code: (codeMatch[1] ?? "").toUpperCase(),
+        note: (codeMatch[2] ?? "").trim(),
+      };
+      techLines.push(raw);
+      continue;
+    }
+
+    if (/^the name it gives itself\s*:?$/i.test(trimmed)) {
+      const next = String(lines[i + 1] ?? "").trim();
+      if (next.startsWith("|")) {
+        claimedName = next.replace(/^\|\s*/, "").trim();
+        i += 1;
+        continue;
+      }
+    }
+
+    if (
+      /^(?:its key|its confirm key|key|confirm key|fingerprint)\s*:/i.test(trimmed) ||
+      /^Id\s+[A-Za-z0-9_-]{8,}(?:\s+\([^)]+\))?$/i.test(trimmed)
+    ) {
+      techLines.push(raw);
+      continue;
+    }
+
+    summaryLines.push(trimmed);
+  }
+
+  return { checkCode, claimedName, summaryLines, techLines };
+}
+
+/**
  * @typedef {{
  *   proposal_id: string,
  *   kind: string,
@@ -235,10 +356,8 @@ export function createInboxSheetController(deps) {
     host.replaceChildren();
     const addrs = /** @type {HubAddressCandidate[]} */ (pState?.hubAddresses ?? []);
     if (addrs.length > 0) {
-      host.className = "prop-lines";
-      host.append(
-        t("span", "Hub listen addresses (hub.addresses)", { className: "drawer-subhead" }),
-      );
+      host.className = "prop-summary";
+      host.append(t("span", "Hub listen address", { className: "drawer-subhead" }));
       const listenSelect = document.createElement("select");
       listenSelect.id = "prop-hub-listen";
       listenSelect.className = "prop-pass";
@@ -261,13 +380,13 @@ export function createInboxSheetController(deps) {
       host.append(
         t(
           "p",
-          "No usable local LAN listen addresses were returned by hub.addresses. Check your network interfaces or hub listen configuration, or accept the handover from a terminal with batolin hub accept.",
+          "No usable local LAN listen addresses were found. Check your network interfaces, or accept the handover from a terminal with batolin hub accept.",
           { className: "hint" },
         ),
       );
     } else {
       host.className = "";
-      host.append(t("p", "Loading local listen addresses (hub.addresses)…", { className: "hint" }));
+      host.append(t("p", "Loading local listen addresses…", { className: "hint" }));
     }
   }
 
@@ -510,19 +629,27 @@ export function createInboxSheetController(deps) {
     head.className = "prop-head";
     const headInfo = document.createElement("div");
     const detail = /** @type {ProposalDetail | null} */ (pState?.detail ?? null);
-    headInfo.append(
+    const scopeRow = document.createElement("div");
+    scopeRow.className = "prop-scope-row";
+    scopeRow.append(
+      t("span", "Account & LAN", { className: "prop-scope-pill" }),
       t(
-        "p",
+        "span",
         pState !== null
-          ? `Proposal · ${detail?.kind ?? pState.proposal_id}`
-          : `Join request · #${j?.index ?? 0}`,
-        { className: "eyebrow" },
+          ? humanProposalKind(detail?.kind ?? "")
+          : j?.rejoin
+            ? "LAN broadcast · Rejoin"
+            : "LAN broadcast",
+        { className: "prop-scope-kind" },
       ),
+    );
+    headInfo.append(
+      scopeRow,
       t(
         "h2",
         pState !== null
           ? (detail?.page.title ??
-              (pState.loading ? "Loading proposal…" : "Unable to load proposal"))
+              (pState.loading ? "Loading approval request…" : "Unable to load approval request"))
           : j?.rejoin
             ? "A device asks to join again"
             : "A new device asks to join",
@@ -544,9 +671,7 @@ export function createInboxSheetController(deps) {
         sheet.append(notice);
       }
       if (pState.loading) {
-        sheet.append(
-          t("p", "Fetching proposal details and hash via proposal.show…", { className: "hint" }),
-        );
+        sheet.append(t("p", "Loading approval details from the hub…", { className: "hint" }));
         if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
         return;
       }
@@ -571,16 +696,37 @@ export function createInboxSheetController(deps) {
         return;
       }
 
-      if (pState.fromJoin || detail.kind === "device.join") {
+      const parsedLines = parseProposalPageLines(detail.page.lines);
+
+      if (parsedLines.checkCode !== null) {
+        const codeCard = document.createElement("div");
+        codeCard.className = "prop-code-card";
+        codeCard.append(
+          t("span", "Check code · compare with the new device screen", {
+            className: "prop-code-eyebrow",
+          }),
+          t("div", parsedLines.checkCode.code, { className: "prop-verify-code" }),
+          t(
+            "p",
+            parsedLines.checkCode.note
+              ? `${parsedLines.checkCode.note.charAt(0).toUpperCase()}${parsedLines.checkCode.note.slice(1)}.`
+              : "Only continue if this code matches the device right in front of you.",
+            { className: "prop-code-note" },
+          ),
+        );
+        sheet.append(codeCard);
+      } else if (
+        pState.fromJoin ||
+        detail.kind === "device.join" ||
+        detail.kind === "device.approve"
+      ) {
         const verifyNotice = document.createElement("div");
-        verifyNotice.className = "prop-verify";
+        verifyNotice.className = "prop-lan-note";
         verifyNotice.append(
+          iconEl(document, "shield", { size: 14 }),
           t(
             "span",
-            "Match the verification code below character-for-character with the new device before signing.",
-            {
-              className: "hint",
-            },
+            "Verify the code shown on the new device screen character-for-character before signing.",
           ),
         );
         sheet.append(verifyNotice);
@@ -592,11 +738,8 @@ export function createInboxSheetController(deps) {
         const wHead = document.createElement("div");
         wHead.className = "prop-widens-head";
         wHead.append(
-          iconEl(document, "alert", { size: 12 }),
-          t(
-            "span",
-            `Changes that may widen access (${detail.page.widens.length}) — review carefully`,
-          ),
+          iconEl(document, "alert", { size: 13 }),
+          t("span", `Access changes to review (${detail.page.widens.length})`),
         );
         const ul = document.createElement("ul");
         for (const line of detail.page.widens) ul.append(t("li", line));
@@ -607,25 +750,42 @@ export function createInboxSheetController(deps) {
       if (detail.page.lines.length > 0) {
         const lBox = document.createElement("div");
         lBox.className = "prop-lines";
-        lBox.append(t("span", "Proposal details", { className: "drawer-subhead" }));
+        lBox.append(t("span", "Signed proposal statement", { className: "drawer-subhead" }));
         const ul = document.createElement("ul");
         for (const line of detail.page.lines) ul.append(t("li", line));
         lBox.append(ul);
         sheet.append(lBox);
       }
 
-      const hashRow = document.createElement("div");
-      hashRow.className = "prop-hash";
-      hashRow.title = visible(detail.content_sha256);
-      const expLabel = formatExpiryShort(detail.expires_at_ms);
-      hashRow.append(
-        iconEl(document, "lock", { size: 11 }),
-        t(
-          "span",
-          `content_sha256: ${detail.content_sha256.slice(0, 18)}…${expLabel ? ` · exp ${expLabel}` : ""}`,
-        ),
+      const techDet = document.createElement("details");
+      techDet.className = "prop-tech";
+      const techSum = document.createElement("summary");
+      techSum.className = "prop-tech-sum";
+      const sumLeft = document.createElement("span");
+      sumLeft.className = "prop-tech-left";
+      sumLeft.append(iconEl(document, "lock", { size: 11 }), t("span", "Technical details"));
+      const expFriendly = formatExpiryFriendly(detail.expires_at_ms);
+      techSum.append(sumLeft);
+      if (expFriendly !== "") {
+        techSum.append(t("span", expFriendly, { className: "prop-tech-exp" }));
+      }
+      techDet.append(techSum);
+
+      const techBody = document.createElement("div");
+      techBody.className = "prop-tech-body";
+      const techKv = document.createElement("dl");
+      techKv.className = "prop-kv is-tech";
+      techKv.append(
+        t("dt", "Kind"),
+        t("dd", detail.kind, { className: "mono" }),
+        t("dt", "Proposal ID"),
+        t("dd", detail.proposal_id, { className: "mono" }),
+        t("dt", "Signed SHA-256"),
+        t("dd", detail.content_sha256, { className: "mono" }),
       );
-      sheet.append(hashRow);
+      techBody.append(techKv);
+      techDet.append(techBody);
+      sheet.append(techDet);
 
       const errP = t("p", "", { className: "prop-err" });
       errP.hidden = true;
@@ -689,7 +849,7 @@ export function createInboxSheetController(deps) {
         form.append(
           t(
             "p",
-            "This device cannot confirm this proposal right now (may_confirm: false). You can only reject or withdraw it.",
+            "Waiting on another device to confirm. From this computer you can only withdraw it.",
             { className: "hint" },
           ),
         );
@@ -700,15 +860,20 @@ export function createInboxSheetController(deps) {
       pass.type = "password";
       pass.autocomplete = "off";
       pass.className = "prop-pass";
-      pass.placeholder = "Enter local passphrase (used once, cleared immediately)";
-      form.append(pass);
+      pass.placeholder = "Enter your local passphrase";
+      form.append(
+        pass,
+        t("p", "Used once to sign locally, then cleared immediately.", {
+          className: "prop-pass-hint",
+        }),
+      );
 
       const foot = document.createElement("div");
       foot.className = "prop-foot";
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.textContent = detail.may_confirm ? "Reject proposal" : "Withdraw proposal";
+      rejectBtn.textContent = detail.may_confirm ? "Reject" : "Withdraw";
       /** @type {HTMLButtonElement | null} */
       let confirmBtn = null;
       if (detail.may_confirm && !isHandoverUnknown) {
@@ -721,9 +886,9 @@ export function createInboxSheetController(deps) {
           t(
             "span",
             isHandoverAccept
-              ? "Confirm & accept hub (hub.accept)"
+              ? "Confirm & accept hub"
               : isHandoverFirstConfirm
-                ? "Confirm handover (proposal.confirm)"
+                ? "Confirm handover"
                 : "Confirm & sign",
           ),
         );
@@ -867,24 +1032,36 @@ export function createInboxSheetController(deps) {
 
     if (j !== null) {
       const infoNote = document.createElement("div");
-      infoNote.className = "prop-verify";
-      infoNote.append(
+      infoNote.className = "prop-lan-note";
+      const noteCopy = document.createElement("div");
+      noteCopy.className = "prop-lan-note-copy";
+      noteCopy.append(
+        t("strong", "Sent to everyone on this LAN."),
         t(
           "span",
-          "Click Claim & view code to call join.claim and open proposal.show with the verification code from the hub.",
-          { className: "hint" },
+          " Only claim if you just started joining your own computer. If it belongs to a teammate, close this window — claiming locks it to your account, and rejecting cancels their request.",
         ),
       );
-      const lBox = document.createElement("div");
-      lBox.className = "prop-lines";
-      const ul = document.createElement("ul");
-      ul.append(
-        t("li", `device_name: ${quoted(j.device_name)}`),
-        t("li", `address: ${j.address || "LAN"}`),
-        t("li", `type: ${j.rejoin ? "rejoin" : "new device"}`),
-        ...(j.created ? [t("li", `created: ${j.created}`)] : []),
+      infoNote.append(iconEl(document, "info", { size: 14 }), noteCopy);
+
+      const kvBox = document.createElement("div");
+      kvBox.className = "prop-summary";
+      const kv = document.createElement("dl");
+      kv.className = "prop-kv";
+      kv.append(
+        t("dt", "Device name"),
+        t("dd", quoted(j.device_name), { className: "mono" }),
+        t("dt", "LAN address"),
+        t("dd", j.address || "LAN", { className: "mono" }),
+        t("dt", "Request"),
+        t("dd", j.rejoin ? "Rejoin existing device" : "New device"),
       );
-      lBox.append(ul);
+      if (j.created) {
+        const whenDd = t("dd", formatLocalWhen(j.created) || j.created);
+        whenDd.title = visible(j.created);
+        kv.append(t("dt", "Requested"), whenDd);
+      }
+      kvBox.append(kv);
 
       const errP = t("p", "", { className: "prop-err" });
       errP.hidden = true;
@@ -894,12 +1071,23 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
+      rejectBtn.title = "Cancels this request for everyone on the LAN";
       rejectBtn.textContent = "Reject join";
+
+      const rightActs = document.createElement("div");
+      rightActs.className = "prop-foot-right";
+      const ignoreBtn = document.createElement("button");
+      ignoreBtn.type = "button";
+      ignoreBtn.className = "btn-subtle sm";
+      ignoreBtn.textContent = "Not mine";
+      ignoreBtn.addEventListener("click", closeProposalSheet);
+
       const claimBtn = document.createElement("button");
       claimBtn.type = "button";
       claimBtn.className = "btn-gold sm";
       claimBtn.dataset["joinClaim"] = "1";
-      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim & view code"));
+      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim as my device"));
+      rightActs.append(ignoreBtn, claimBtn);
 
       rejectBtn.addEventListener("click", async () => {
         rejectBtn.disabled = true;
@@ -949,8 +1137,8 @@ export function createInboxSheetController(deps) {
         }
       });
 
-      foot.append(rejectBtn, claimBtn);
-      sheet.append(infoNote, lBox, errP, foot);
+      foot.append(rejectBtn, rightActs);
+      sheet.append(infoNote, kvBox, errP, foot);
       if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
     }
   }

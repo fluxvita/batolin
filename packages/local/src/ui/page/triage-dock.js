@@ -91,6 +91,8 @@ function closeTriageStackAnimated(dockEl, keepPill, hideDockAfter) {
  *   notDeliveredCount?: number,
  *   forYouElement?: HTMLElement | null,
  *   focusForYou?: boolean,
+ *   activeTab?: "all" | "for_you" | "attention" | "account",
+ *   onSelectTab?: (tab: "all" | "for_you" | "attention" | "account") => void,
  *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
@@ -213,8 +215,14 @@ export function renderTriageDock(ctx) {
   }
 
   const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
+  const attnCount = items.length + other.length;
+  /** @type {"all" | "for_you" | "attention" | "account"} */
+  let resolvedTab = ctx.activeTab ?? (ctx.focusForYou === true ? "for_you" : "all");
+  if (resolvedTab === "for_you" && !fySupported) resolvedTab = "all";
+  if (resolvedTab === "account" && govCount === 0) resolvedTab = "all";
   const showDock = !ctx.suppressDock && (totalAll > 0 || (fySupported && ctx.triageOpen));
   if (!showDock) {
+    dockEl.classList?.toggle("is-open", false);
     if (!ctx.suppressDock && fySupported && !ctx.triageOpen && !dockEl.hidden) {
       const pillEl = [...dockEl.children].find((c) => c.classList?.contains("triage-pill"));
       if (closeTriageStackAnimated(dockEl, /** @type {HTMLElement | undefined} */ (pillEl), true)) {
@@ -236,6 +244,7 @@ export function renderTriageDock(ctx) {
   }
 
   dockEl.hidden = false;
+  dockEl.classList?.toggle("is-open", ctx.triageOpen);
   if (ctx.triageOpen) cancelTriageClose(dockEl);
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
@@ -257,7 +266,7 @@ export function renderTriageDock(ctx) {
     })
     .join(
       ",",
-    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${ndCount}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${ndCount}:${forYouFirst ? "first" : "last"}|tab:${resolvedTab}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
@@ -385,27 +394,78 @@ export function renderTriageDock(ctx) {
     head.className = "tr-stack-head";
     stack.insertBefore(head, stack.children[0] ?? null);
   }
+  const tabsWrap = doc.createElement("div");
+  tabsWrap.className = "tr-tabs";
+  tabsWrap.setAttribute("role", "tablist");
+  /** @type {{ id: "all" | "for_you" | "attention" | "account", label: string, count: number, warn?: boolean }[]} */
+  const tabDefs = [
+    {
+      id: "all",
+      label: "All",
+      count: totalAll,
+      warn: hasBad || fyQuestions > 0,
+    },
+  ];
+  if (fySupported) {
+    tabDefs.push({
+      id: "for_you",
+      label: "For you",
+      count: fyQuestions > 0 ? fyQuestions : fyUnread,
+      warn: fyQuestions > 0,
+    });
+  }
+  tabDefs.push({
+    id: "attention",
+    label: "Attention",
+    count: attnCount,
+    warn: hasBad,
+  });
+  if (govCount > 0) {
+    tabDefs.push({
+      id: "account",
+      label: "Account",
+      count: govCount,
+      warn: proposals.some((p) => p.kind === "hub.handover"),
+    });
+  }
+  for (const td of tabDefs) {
+    const tBtn = doc.createElement("button");
+    tBtn.type = "button";
+    tBtn.className = `tr-tab${resolvedTab === td.id ? " is-on" : ""}`;
+    tBtn.setAttribute("role", "tab");
+    tBtn.setAttribute("aria-selected", String(resolvedTab === td.id));
+    tBtn.dataset["triageTab"] = td.id;
+    tBtn.append(te(doc, "span", td.label));
+    if (td.count > 0) {
+      tBtn.append(
+        te(doc, "span", String(td.count), {
+          className: `tr-tab-cnt${td.warn ? " is-warn" : ""}`,
+        }),
+      );
+    }
+    tBtn.addEventListener("click", () => {
+      if (ctx.onSelectTab) {
+        ctx.onSelectTab(td.id);
+      } else {
+        dockEl.removeAttribute("data-sig");
+        renderTriageDock({ ...ctx, activeTab: td.id });
+      }
+    });
+    tabsWrap.append(tBtn);
+  }
   const closeBtn = doc.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
-  closeBtn.title = "Collapse (T)";
+  closeBtn.title = "Close (Esc)";
+  closeBtn.setAttribute("aria-label", "Close inbox");
   closeBtn.append(iconEl(doc, "close", { size: 12 }));
   closeBtn.addEventListener("click", ctx.onToggleOpen);
-  head.replaceChildren(
-    te(
-      doc,
-      "span",
-      items.length > 0
-        ? `Needs you (${items.length})`
-        : other.length > 0
-          ? `Line clear · other lines (${other.length})`
-          : "Inbox",
-    ),
-    closeBtn,
-  );
+  head.replaceChildren(tabsWrap, closeBtn);
 
   /** @type {HTMLElement[]} */
-  const restNodes = [];
+  const attnNodes = [];
+  /** @type {HTMLElement[]} */
+  const govNodes = [];
 
   const activeIdx =
     items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
@@ -512,11 +572,6 @@ export function renderTriageDock(ctx) {
     } else if (item.kind === "question" || item.kind === "person_msg") {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
-      row.append(
-        te(doc, "span", "Write to a seat from its details.", {
-          className: "hint",
-        }),
-      );
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
       if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
@@ -530,7 +585,7 @@ export function renderTriageDock(ctx) {
       const viewBtn = doc.createElement("button");
       viewBtn.type = "button";
       viewBtn.className = "btn-subtle sm";
-      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Details"));
+      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Open"));
       viewBtn.addEventListener("click", () => {
         if (seatName) ctx.onInspectSeat(seatName);
       });
@@ -555,7 +610,7 @@ export function renderTriageDock(ctx) {
         viewTx.className = "btn-subtle sm";
         viewTx.append(
           iconEl(doc, caps.supportsTranscript ? "transcript" : "layers", { size: 11 }),
-          te(doc, "span", caps.supportsTranscript ? "Transcript" : "Details"),
+          te(doc, "span", caps.supportsTranscript ? "Open" : "Details"),
         );
         viewTx.addEventListener("click", () => {
           if (seatName) ctx.onInspectSeat(seatName);
@@ -573,16 +628,44 @@ export function renderTriageDock(ctx) {
       row.append(acts);
       card.append(row);
     }
-    restNodes.push(card);
+    attnNodes.push(card);
   });
 
-  // 0034 / #383 Decision Inbox: LAN Hub Governance Proposals & Device Join Requests
+  // 0034 / #383 Decision Inbox: Global Account & LAN Governance (not scoped to a single Line)
   if (govCount > 0) {
+    /** @param {string} kind */
+    const govKindLabel = (kind) => {
+      switch (kind) {
+        case "device.approve":
+        case "device.join":
+          return "Approve device";
+        case "device.revoke":
+          return "Revoke device";
+        case "line.rules":
+          return "Line rules";
+        case "line.create":
+          return "Create line";
+        case "line.remove":
+          return "Remove line";
+        case "hub.handover":
+          return "Hub handover";
+        case "invite.create":
+          return "Send invite";
+        case "invite.accept":
+          return "Accept invite";
+        default:
+          return "Account approval";
+      }
+    };
     const gSec = doc.createElement("div");
     gSec.className = "tr-gov-sec";
-    gSec.append(
-      te(doc, "div", `Proposals & device joins (${govCount})`, { className: "tr-stack-head" }),
+    const gHead = doc.createElement("div");
+    gHead.className = "tr-stack-head tr-gov-head";
+    gHead.append(
+      te(doc, "span", `Account & LAN (${govCount})`),
+      te(doc, "span", "Global", { className: "tr-gov-scope" }),
     );
+    gSec.append(gHead);
     for (const p of proposals) {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -595,7 +678,7 @@ export function renderTriageDock(ctx) {
       top.className = "tr-gov-top";
       top.append(
         iconEl(doc, "key", { size: 11 }),
-        te(doc, "span", p.kind),
+        te(doc, "span", govKindLabel(p.kind)),
         ...(!p.may_confirm ? [te(doc, "span", "Withdraw only", { className: "badge-muted" })] : []),
       );
       main.append(
@@ -606,7 +689,7 @@ export function renderTriageDock(ctx) {
           "span",
           (() => {
             const exp = formatExpiryShort(p.expires_at_ms);
-            return `${p.may_confirm ? "Open confirmation page (proposal.show)" : "Withdraw only · click for details"}${exp ? ` · exp ${exp}` : ""}`;
+            return `${p.may_confirm ? "Review & sign" : "Waiting on another device"}${exp ? ` · expires ${exp}` : ""}`;
           })(),
           { className: "tr-gov-sub" },
         ),
@@ -629,26 +712,33 @@ export function renderTriageDock(ctx) {
       top.className = "tr-gov-top";
       top.append(
         iconEl(doc, "shield", { size: 11 }),
-        te(doc, "span", j.rejoin ? "Device rejoin request" : "New device join request"),
+        te(doc, "span", j.rejoin ? "LAN broadcast · Rejoin" : "LAN broadcast · New device"),
       );
       main.append(
         top,
         te(doc, "span", quoted(j.device_name), { className: "tr-gov-title" }),
         ...(j.address ? [te(doc, "span", j.address, { className: "tr-gov-sub" })] : []),
-        te(doc, "span", `Request #${j.index} · claim to view code`, { className: "tr-gov-sub" }),
+        te(doc, "span", "Only claim if this is your computer", { className: "tr-gov-sub" }),
       );
-      btn.append(main, te(doc, "span", "Claim", { className: "btn-subtle sm" }));
+      btn.append(main, te(doc, "span", "Inspect", { className: "btn-subtle sm" }));
       btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
       gSec.append(btn);
     }
-    restNodes.push(gSec);
+    govNodes.push(gSec);
   }
 
   if (other.length > 0) {
     const sec = doc.createElement("div");
     sec.className = "tr-other-sec";
-    sec.append(te(doc, "div", `Other lines (${other.length})`, { className: "tr-stack-head" }));
-    for (const o of other.slice(0, 5)) {
+    sec.append(
+      te(
+        doc,
+        "div",
+        items.length > 0 ? `Other lines (${other.length})` : `Across lines (${other.length})`,
+        { className: "tr-sec-lbl" },
+      ),
+    );
+    for (const o of other.slice(0, 15)) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "tr-other-row";
@@ -656,16 +746,35 @@ export function renderTriageDock(ctx) {
       left.className = "tr-card-top";
       left.append(
         te(doc, "span", o.line, { className: "tl-line-pill" }),
-        te(doc, "span", `@${o.seat} · ${clip(o.detail, 26)}`, { className: "tr-card-msg" }),
+        te(doc, "span", `@${o.seat} · ${clip(o.detail, 30)}`, { className: "tr-card-msg" }),
       );
       btn.append(left, iconEl(doc, "external-arrow", { size: 12 }));
       btn.addEventListener("click", () => ctx.onJumpOtherLine(o.line, o.seat));
       sec.append(btn);
     }
-    restNodes.push(sec);
+    attnNodes.push(sec);
   }
 
-  // Update sibling cards around `ctx.forYouElement` in place so `forYouElement` (and any focused
+  const showAll = resolvedTab === "all";
+  const attnPane = doc.createElement("div");
+  attnPane.className = "tr-pane tr-pane-attn";
+  attnPane.hidden = showAll ? attnNodes.length === 0 : resolvedTab !== "attention";
+  if (attnNodes.length > 0) {
+    attnPane.append(...attnNodes);
+  } else {
+    attnPane.append(
+      te(doc, "p", "All seats look clear right now.", { className: "tr-empty hint" }),
+    );
+  }
+
+  const govPane = doc.createElement("div");
+  govPane.className = "tr-pane tr-pane-gov";
+  govPane.hidden = !(showAll || resolvedTab === "account");
+  if (govNodes.length > 0) {
+    govPane.append(...govNodes);
+  }
+
+  // Update sibling panes around `ctx.forYouElement` in place so `forYouElement` (and any focused
   // reply textarea inside it) is never detached or reparented when counts or board items change.
   const fyEl =
     fySupported && ctx.forYouElement !== null && ctx.forYouElement !== undefined
@@ -676,20 +785,21 @@ export function renderTriageDock(ctx) {
       ch.remove();
     }
   }
+  const fyVisible = fyEl !== null && (showAll || resolvedTab === "for_you");
+  const placeFyFirst = fyEl !== null && (resolvedTab === "for_you" || forYouFirst);
   if (fyEl !== null) {
-    fyEl.classList.toggle("is-first", forYouFirst);
+    fyEl.classList.toggle("is-first", placeFyFirst);
+    fyEl.hidden = !fyVisible;
     if (fyEl.parentNode !== stack) {
       stack.append(fyEl);
     }
-    if (forYouFirst) {
-      stack.append(...restNodes);
-    } else {
-      for (const n of restNodes) {
-        stack.insertBefore(n, fyEl);
-      }
-    }
+  }
+  if (placeFyFirst) {
+    if (govNodes.length > 0) stack.append(govPane);
+    stack.append(attnPane);
   } else {
-    stack.append(...restNodes);
+    if (govNodes.length > 0) stack.insertBefore(govPane, fyEl);
+    stack.insertBefore(attnPane, fyEl);
   }
 
   if (

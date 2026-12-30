@@ -17,6 +17,7 @@ import {
   stateClass,
 } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
+import { humanProposalKind } from "./inbox-sheet.js";
 import {
   drawImageThumb,
   hideOverlaySurface,
@@ -103,12 +104,12 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
 export function joinBlocker(j, priority) {
   return {
     key: `join|${j.index}`,
-    line: "LAN Hub",
+    line: "LAN broadcast",
     seat: `join #${j.index}`,
     seatTitle: quoted(j.device_name),
     kind: "join",
     priority,
-    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    detail: j.rejoin ? "Rejoin · only claim if yours" : "New device · only claim if yours",
     bad: false,
     join: j,
   };
@@ -418,11 +419,12 @@ export function createOverlayController(deps) {
       );
       blockers.push({
         key,
-        line: p.kind,
-        seat: "Proposal",
+        line: "Account & LAN",
+        seat: humanProposalKind(p.kind),
+        seatTitle: humanProposalKind(p.kind),
         kind: "proposal",
         priority,
-        detail: `${p.may_confirm ? "" : "[withdraw only] "}${p.title}`,
+        detail: p.may_confirm ? p.title : `${p.title} · waiting on another device`,
         bad: p.kind === "hub.handover",
         proposal: p,
       });

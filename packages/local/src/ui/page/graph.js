@@ -2083,7 +2083,7 @@ export const T_SEAT_H = 54;
 export const T_HUB_W = 212;
 export const T_HUB_H = 62;
 export const T_POOL_W = 166;
-export const T_POOL_H = 58;
+export const T_POOL_H = 54;
 export const T_SRC_W = 108;
 export const T_SRC_H = 30;
 const T_GAP = 12;
@@ -2097,7 +2097,8 @@ const T_PAD = 24;
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, prefix: string,
  *   device: string, seats: StateObject[], working: number, idle: number, stopped: number }} TPool
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, name: string, local: boolean,
- *   asleep: boolean, user: string, isForeign: boolean, seats: TNode[], pools: TPool[] }} TEnclosure
+ *   asleep: boolean, user: string, isForeign: boolean, seats: TNode[], pools: TPool[],
+ *   expandedPools: { key: string, prefix: string, count: number }[] }} TEnclosure
  * @typedef {{ x: number, y: number, w: number, h: number, user: string, isForeign: boolean,
  *   visibility: "blackbox" | "transparent", seatCount: number }} TZone
  * @typedef {{ id: string, x: number, y: number, w: number, h: number, fromUser: string,
@@ -2153,6 +2154,8 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
 
   /** @type {{ key: string, prefix: string, seats: StateObject[], working: number, idle: number, stopped: number }[]} */
   const pools = [];
+  /** @type {{ key: string, prefix: string, count: number }[]} */
+  const expandedGroups = [];
   for (const [prefix, list] of byPrefix) {
     const key = `${deviceKey}|${prefix}`;
     if (list.length >= 4 && !expandedPools.has(key)) {
@@ -2166,6 +2169,9 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
       }
       pools.push({ key, prefix, seats: list, working, idle, stopped });
     } else {
+      if (list.length >= 4 && expandedPools.has(key)) {
+        expandedGroups.push({ key, prefix, count: list.length });
+      }
       for (const s of list) standalone.push(s);
     }
   }
@@ -2180,7 +2186,8 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   };
   standalone.sort((a, b) => prio(a) - prio(b) || byName(a, b));
   pools.sort((a, b) => a.prefix.localeCompare(b.prefix));
-  return { standalone, pools };
+  expandedGroups.sort((a, b) => a.prefix.localeCompare(b.prefix));
+  return { standalone, pools, expandedGroups };
 }
 
 /**
@@ -2292,7 +2299,11 @@ export function territoryLayout(opts) {
    * @param {number} maxCols
    */
   const measureEnclosure = (devSeats, devKey, maxCols) => {
-    const { standalone, pools: pList } = foldDeviceSeats(devSeats, devKey, expanded);
+    const {
+      standalone,
+      pools: pList,
+      expandedGroups,
+    } = foldDeviceSeats(devSeats, devKey, expanded);
     const total = Math.max(1, standalone.length + pList.length);
     const cols = Math.min(maxCols, total);
     const rows = Math.ceil(total / cols);
@@ -2300,7 +2311,7 @@ export function territoryLayout(opts) {
       pList.length > 0 && standalone.length === 0 ? T_POOL_H : Math.max(T_SEAT_H, T_POOL_H);
     const w = T_ENC_PAD * 2 + cols * T_SEAT_W + (cols - 1) * T_GAP;
     const h = T_ENC_HEAD + T_ENC_PAD + rows * itemH + (rows - 1) * T_GAP + T_ENC_PAD;
-    return { standalone, pList, cols, rows, itemH, w, h };
+    return { standalone, pList, expandedGroups, cols, rows, itemH, w, h };
   };
 
   /**
@@ -2409,6 +2420,7 @@ export function territoryLayout(opts) {
       isForeign: dev.isForeign,
       seats: encNodes,
       pools: encPools,
+      expandedPools: m.expandedGroups,
     };
     enclosures.push(enc);
     return enc;
@@ -3173,88 +3185,88 @@ export const MORANDI_HUE_KEYS = /** @type {const} */ ([
 /** Luminous, airy single-theme frosted-glass palettes for soft-body cosmos pebbles. */
 export const MORANDI_HUES = {
   sky: {
-    fillA: "#e4f4fb",
-    fillMid: "#bce2f2",
-    fillB: "#89c0e3",
-    bloom: "#9ce6de",
-    depth: "#6a9ed1",
-    mist: "#f4fbff",
-    pod: "rgba(32, 102, 148, 0.12)",
-    podStroke: "rgba(32, 102, 148, 0.24)",
-    orbit: "#4893be",
-    hi: "#1e6fa8",
-    dragStroke: "rgba(30, 111, 168, 0.52)",
-    hubAccent: "#237bb3",
+    fillA: "#f0f9ff",
+    fillMid: "#dbeafe",
+    fillB: "#bfdbfe",
+    bloom: "#bae6fd",
+    depth: "#93c5fd",
+    mist: "#f8fcff",
+    pod: "rgba(2, 132, 199, 0.11)",
+    podStroke: "rgba(2, 132, 199, 0.22)",
+    orbit: "#0284c7",
+    hi: "#0369a1",
+    dragStroke: "rgba(2, 132, 199, 0.48)",
+    hubAccent: "#0284c7",
   },
   emerald: {
-    fillA: "#e8f8ee",
-    fillMid: "#bce7cf",
-    fillB: "#84cbb0",
-    bloom: "#d0eb9f",
-    depth: "#5eb09c",
-    mist: "#f4fcf7",
-    pod: "rgba(26, 114, 82, 0.12)",
-    podStroke: "rgba(26, 114, 82, 0.24)",
-    orbit: "#3f9c7c",
-    hi: "#177e5d",
-    dragStroke: "rgba(23, 126, 93, 0.52)",
-    hubAccent: "#1f8c69",
+    fillA: "#ecfdf5",
+    fillMid: "#d1fae5",
+    fillB: "#a7f3d0",
+    bloom: "#bbf7d0",
+    depth: "#6ee7b7",
+    mist: "#f4fef9",
+    pod: "rgba(5, 150, 105, 0.11)",
+    podStroke: "rgba(5, 150, 105, 0.22)",
+    orbit: "#059669",
+    hi: "#047857",
+    dragStroke: "rgba(5, 150, 105, 0.48)",
+    hubAccent: "#059669",
   },
   violet: {
-    fillA: "#efeafc",
-    fillMid: "#d4c5f5",
-    fillB: "#b19ce8",
-    bloom: "#f5b8de",
-    depth: "#8c7bd6",
-    mist: "#f9f6ff",
-    pod: "rgba(88, 66, 156, 0.12)",
-    podStroke: "rgba(88, 66, 156, 0.24)",
-    orbit: "#7e68c4",
-    hi: "#5b42b0",
-    dragStroke: "rgba(91, 66, 176, 0.52)",
-    hubAccent: "#694fc2",
+    fillA: "#f5f3ff",
+    fillMid: "#ede9fe",
+    fillB: "#ddd6fe",
+    bloom: "#e9d5ff",
+    depth: "#c4b5fd",
+    mist: "#faf8ff",
+    pod: "rgba(124, 58, 237, 0.11)",
+    podStroke: "rgba(124, 58, 237, 0.22)",
+    orbit: "#7c3aed",
+    hi: "#6d28d9",
+    dragStroke: "rgba(124, 58, 237, 0.48)",
+    hubAccent: "#7c3aed",
   },
   gold: {
-    fillA: "#fff6df",
-    fillMid: "#fae0a8",
-    fillB: "#f0be7a",
-    bloom: "#ffe68a",
-    depth: "#e39b66",
-    mist: "#fffcf0",
-    pod: "rgba(164, 104, 24, 0.13)",
-    podStroke: "rgba(164, 104, 24, 0.26)",
-    orbit: "#c68934",
-    hi: "#a86414",
-    dragStroke: "rgba(168, 100, 20, 0.52)",
-    hubAccent: "#b8711c",
+    fillA: "#fffbeb",
+    fillMid: "#fef3c7",
+    fillB: "#fde68a",
+    bloom: "#fef08a",
+    depth: "#fcd34d",
+    mist: "#fffdf4",
+    pod: "rgba(217, 119, 6, 0.12)",
+    podStroke: "rgba(217, 119, 6, 0.24)",
+    orbit: "#d97706",
+    hi: "#b45309",
+    dragStroke: "rgba(217, 119, 6, 0.48)",
+    hubAccent: "#d97706",
   },
   coral: {
-    fillA: "#ffefe8",
-    fillMid: "#fbd0bc",
-    fillB: "#f0a28f",
-    bloom: "#ffd59e",
-    depth: "#de7c70",
-    mist: "#fff7f2",
-    pod: "rgba(170, 74, 56, 0.12)",
-    podStroke: "rgba(170, 74, 56, 0.24)",
-    orbit: "#cc705e",
-    hi: "#b54938",
-    dragStroke: "rgba(181, 73, 56, 0.52)",
-    hubAccent: "#c25544",
+    fillA: "#fff7ed",
+    fillMid: "#ffedd5",
+    fillB: "#fed7aa",
+    bloom: "#fde68a",
+    depth: "#fdba74",
+    mist: "#fffaf5",
+    pod: "rgba(234, 88, 12, 0.11)",
+    podStroke: "rgba(234, 88, 12, 0.22)",
+    orbit: "#ea580c",
+    hi: "#c2410c",
+    dragStroke: "rgba(234, 88, 12, 0.48)",
+    hubAccent: "#ea580c",
   },
   slate: {
-    fillA: "#ecf2f9",
-    fillMid: "#cedceb",
-    fillB: "#a6bfd9",
-    bloom: "#bfe3ea",
-    depth: "#7f9ec2",
-    mist: "#f7fafd",
-    pod: "rgba(62, 88, 120, 0.12)",
-    podStroke: "rgba(62, 88, 120, 0.24)",
-    orbit: "#5e7fa3",
-    hi: "#3c5d82",
-    dragStroke: "rgba(60, 93, 130, 0.50)",
-    hubAccent: "#496c94",
+    fillA: "#f8fafc",
+    fillMid: "#e2e8f0",
+    fillB: "#cbd5e1",
+    bloom: "#dbeafe",
+    depth: "#94a3b8",
+    mist: "#fcfdff",
+    pod: "rgba(71, 85, 105, 0.11)",
+    podStroke: "rgba(71, 85, 105, 0.22)",
+    orbit: "#475569",
+    hi: "#334155",
+    dragStroke: "rgba(71, 85, 105, 0.48)",
+    hubAccent: "#475569",
   },
 };
 
