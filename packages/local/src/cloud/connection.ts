@@ -41,6 +41,7 @@ import { hubSchema } from "../hub/lan/hub-schema.ts";
 export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 import type { CloudAddress } from "./address.ts";
+import type { LastFailure } from "./local-network.ts";
 import { dpopProof } from "./proofs.ts";
 import type { AccessToken, RenewResult } from "./token-client.ts";
 import type { Closed, DialOptions, DialResult, Handlers } from "./websocket.ts";
@@ -152,6 +153,8 @@ interface Link {
   renewTimer: unknown;
   pingTimer: unknown;
   gone: boolean;
+  /** When its renewal, or then its handshake, was begun. */
+  stepAt: number;
 }
 
 export class CloudConnection {
@@ -191,6 +194,20 @@ export class CloudConnection {
   private helloReply: Record<string, unknown> | null = null;
   /** What the last try ended with (finish's code); null once connected, or without a code. */
   private refusedWith: string | null = null;
+  /** Why the last try failed; null once connected, and before any. */
+  private failure: LastFailure | null = null;
+
+  lastFailure(): LastFailure | null {
+    return this.failure;
+  }
+
+  private failed(link: Link, code: string | undefined): void {
+    this.failure = {
+      code: code ?? null,
+      after_ms: Math.max(0, this.now() - link.stepAt),
+      at: new Date(this.now()).toISOString(),
+    };
+  }
 
   /**
    * Whether the pinned LAN hub is there and waits for a person's answer (0052, `hub_waiting`): it
@@ -383,6 +400,7 @@ export class CloudConnection {
       renewTimer: null,
       pingTimer: null,
       gone: false,
+      stepAt: this.now(),
     };
     this.link = link;
     this.setState("connecting");
@@ -397,6 +415,7 @@ export class CloudConnection {
   private async make(link: Link): Promise<void> {
     if (this.token === null || this.token.expiresAt - this.now() < RENEW_AHEAD_MS) {
       this.token = null;
+      link.stepAt = this.now();
       const renewed = await this.o.renew();
       if (link.gone) return;
       if (!renewed.ok) {
@@ -412,6 +431,7 @@ export class CloudConnection {
       ping: () => this.pinged(link),
       close: (closed) => this.closed(link, closed),
     };
+    link.stepAt = this.now();
     const dialled = await this.o.dial({
       url: this.o.address.deviceSocket,
       headers: {
@@ -471,6 +491,7 @@ export class CloudConnection {
     this.timers.clearTimeout(link.helloTimer);
     link.helloDone = true;
     this.refusedWith = null;
+    this.failure = null;
     this.helloReply = reply;
     this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
@@ -481,6 +502,7 @@ export class CloudConnection {
   private refusedRenewal(link: Link, reply: Exclude<RenewResult, { ok: true }>["reply"]): void {
     const why = reply.kind === "error" ? (reply.batolinError ?? reply.error) : reply.reason;
     this.log(`cloud: renewal failed: ${why}`);
+    this.failed(link, reply.kind === "error" ? undefined : reply.code);
     const code = reply.kind === "error" ? reply.batolinError : null;
     const retryAfterMs =
       reply.kind === "error" && reply.retryAfterS !== null ? reply.retryAfterS * 1000 : 0;
@@ -490,9 +512,12 @@ export class CloudConnection {
   private refusedHandshake(link: Link, r: Exclude<DialResult, { ok: true }>): void {
     if (r.kind === "failed") {
       this.log(`cloud: cannot connect: ${r.reason}`);
+      this.failed(link, r.code);
       this.finish(link, null, 0);
       return;
     }
+    // It answered: what an earlier try met is over.
+    this.failed(link, undefined);
     let code: string | null = null;
     try {
       const body = JSON.parse(r.body) as Record<string, unknown>;

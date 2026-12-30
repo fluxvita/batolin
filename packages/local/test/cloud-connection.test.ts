@@ -442,6 +442,27 @@ describe("refusals", () => {
   });
 });
 
+// Fails if why the last try failed is not the last one's: not of the handshake, or an earlier
+// one's kept though the hub answered since, or once connected (local.status `last_failure`).
+it("why the last try failed: of that one, and none once connected", async () => {
+  const r = rig();
+  const code = () => r.conn.lastFailure()?.code;
+  r.dials.push({ ok: false, kind: "failed", reason: "no route", code: "EHOSTUNREACH" });
+  r.dials.push(refused(503, {}));
+  r.conn.start();
+  await flush();
+  assert.equal(code(), "EHOSTUNREACH");
+  r.c.advance(1_500);
+  await flush();
+  assert.equal(r.dialled.length, 2);
+  assert.equal(code(), null, "it answered");
+  r.c.advance(5_000);
+  await r.up();
+  assert.equal(r.conn.state, "connected");
+  assert.equal(r.conn.lastFailure(), null);
+  r.conn.stop();
+});
+
 describe("reconnectLater", () => {
   // Fails if something failing on the connection (a relay item, sync.ready) makes it again at
   // once (connectNow) rather than after the given wait at the least; or a stopped connection is

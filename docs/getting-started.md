@@ -422,7 +422,7 @@ Look at the hub's computer: if batolin start waits there, it asks about this dev
 Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
-The approval has to come within 5 minutes; after that, run `device join` again.
+The approval has to come within 5 minutes; after that, run `device join` again. On a Mac that cannot reach the hub at all, although its computer is on: see the end of 8.12.
 
 ### 8.3 Approve it (on box)
 
@@ -722,6 +722,26 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 | The hub was restored from a backup | info | See what has to be done again (8.13). |
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
+
+**On a Mac, the hub's computer is on, and this one cannot reach it.** From macOS 15 on, a program needs the system's leave to reach other computers on the local network, and batolin has the leave of the app it was started from. Started from an app without it, batolin works on this computer only: it often shows after an update, when `btl start` was run somewhere else than before. To tell, in the system's own Terminal, which needs no leave:
+
+```sh
+nc -vz 192.168.1.20 7443
+```
+
+If that succeeds and batolin does not get through:
+
+1. In System Settings, under Privacy & Security, Local Network, turn on every app you run sessions in: your terminal app (Ghostty, for example), an editor, the desktop app. While batolin is not running, any `batolin` command starts it, one that a session runs too, and it then goes by the app that session is in.
+2. Start batolin again, in one of those apps. What runs already keeps what it began with, so the switch alone changes nothing:
+
+   ```sh
+   btl local stop
+   btl start
+   ```
+
+An app is in that list only once it has tried to reach the local network. If yours is not there, run the same two commands in the system's own Terminal. That holds until batolin is started from elsewhere, after the computer was restarted at the latest. Whether it holds once Terminal is closed has not been tried.
+
+The hub's computer needs none of this to be reached by others. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
 
 ### 8.13 Back the hub up, and bring it back
 
