@@ -57,6 +57,7 @@ import { hubRemove } from "./commands/hub-remove.ts";
 import { hubRestore } from "./commands/hub-restore.ts";
 import { hubSuperseded } from "./commands/hub-superseded.ts";
 import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
+import { inviteAdmit } from "./commands/invite-admit.ts";
 import { inviteCancel, inviteNew } from "./commands/invite-new.ts";
 import {
   inviteAccept,
@@ -216,6 +217,7 @@ export const COMMANDS: readonly Command[] = [
   inviteRevoke,
   inviteLs,
   inviteAccept,
+  inviteAdmit,
   inviteDecline,
   inviteOpen,
   collaboratorLs,

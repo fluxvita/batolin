@@ -27,6 +27,7 @@ import { ControlError } from "../control/errors.ts";
 import type { DeviceConnection, LanStreamPort } from "../device/server.ts";
 import { canonicalize } from "../proposals/jcs.ts";
 import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals.ts";
+import { endAllAdmissions } from "./admissions.ts";
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { namedDevice } from "./device-param.ts";
@@ -351,6 +352,7 @@ export class Handover {
       throw new ControlError("not_allowed", "the administrator's confirmation is not recorded");
     }
     this.o.proposals.cancelPending("hub_moved", proposalId, now);
+    endAllAdmissions(this.o.db, now);
     this.log(`hand-over ${proposalId} to ${params.device}: moving`);
   }
 

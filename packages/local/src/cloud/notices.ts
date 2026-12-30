@@ -28,6 +28,7 @@ import type {
 import type { RunEvent, Store } from "../local/store/store.ts";
 import type { CloudLink, HubFollowed } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
+import type { AcceptedInvite, OpeningNow } from "./waiting-invites.ts";
 
 /** The latest `at` a Date can show (seconds). */
 const MAX_AT_S = 8.64e12;
@@ -51,16 +52,23 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.declined",
   "invite.expired",
   "invite.opened",
+  "admission.asked",
+  "admission.crowded",
+  "confirm_key.first",
   "user.removed",
   "collaborator.left",
   "collaborator.removed",
 ];
 
-/** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
+/**
+ * To a LAN hub's administrator, of a code they gave: whose, and on which device (0053); and of the
+ * first confirm key of somebody let in with an invitation, to the owners of their lines too (0063).
+ */
 export const CODE_EVENTS: readonly string[] = [
   "pair_code.used",
   "reset_code.used",
   "reset_code.spoilt",
+  "confirm_key.first",
 ];
 
 /**
@@ -258,6 +266,16 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (!isStableUser(account)) return `${event} ${seq}: account is not a user`;
     return { seq, event, at, device_name: null, method: null, invite: { line, account } };
   }
+  // Of who asked with an invitation (0063): whom it is for, who has no account yet.
+  if (event === "admission.asked" || event === "admission.crowded") {
+    const { line, name } = f;
+    const account = `lan:${String(name)}`;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (typeof name !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: name is not an account's`;
+    }
+    return { seq, event, at, device_name: null, method: null, invite: { line, account } };
+  }
   if (event.startsWith("invite.")) {
     const { line, account } = f;
     if (!isName(line)) return `${event} ${seq}: line is not a line name`;
@@ -291,7 +309,8 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
       return `${event} ${seq}: check_code is not one`;
     }
-    const pairing = { account, check_code };
+    const admin = event === "confirm_key.first" && f["admin"] === true;
+    const pairing = { account, check_code, ...(admin ? { admin: true as const } : {}) };
     return { seq, event: event as NoticeEvent, at, device_name: device, method: null, pairing };
   }
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
@@ -578,12 +597,14 @@ export interface HelloNotice {
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** seat_stopped_asking (NoticeUnasked), with `line`. */
+  seat?: string;
+  users?: { user: string; name: string }[];
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
   /** join_not_seated: `never`, it runs commands without asking by now, or `other`. */
   why?: string;
-  /** join_seated, join_not_seated (NoticeSeated). */
-  seat?: string;
+  /** join_seated, join_not_seated (NoticeSeated), with `line` and `seat`. */
   session?: string | null;
   woken?: boolean;
   /** invite.accepted (NoticeInvite). */
@@ -591,10 +612,15 @@ export interface HelloNotice {
   match?: OpenedName[];
   devices?: DeviceToAskOf[];
   until?: number;
+  /** invite.accepted that waited for the owner: how it is now (waiting-invites.ts OpeningNow). */
+  opening?: OpeningNow;
 }
 
+/** How it is now with what the invitation of a notice opens. */
+export type OpeningOf = (invite: AcceptedInvite) => OpeningNow;
+
 /** A notice kept, as an operator is given it (4.14 `cloud_notices`, notice.list). */
-export function givenNotice(n: Notice): HelloNotice {
+export function givenNotice(n: Notice, opening: OpeningOf): HelloNotice {
   return {
     action: n.event,
     at: n.at,
@@ -608,10 +634,12 @@ export function givenNotice(n: Notice): HelloNotice {
           line: n.removed.line,
           ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
         }),
+    ...n.unasked,
     ...n.account,
     ...n.pairing,
     ...n.invite,
     ...n.seated,
+    ...(n.invite?.opens === "waiting" ? { opening: opening(n.invite) } : {}),
     ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
   };
 }
@@ -634,6 +662,7 @@ export const followedNotice = (f: HubFollowed, origin: string | null): HelloNoti
 export function helloNotices(
   notices: CloudNotices,
   deviceId: string | null,
+  opening: OpeningOf = () => null,
 ): { fields: { cloud_notices: HelloNotice[] }; written(ok: boolean): void } | null {
   if (deviceId === null) return null;
   const unshown = notices.unshown(deviceId);
@@ -641,7 +670,7 @@ export function helloNotices(
   return {
     fields: {
       cloud_notices: unshown.map((n) => ({
-        ...givenNotice(n),
+        ...givenNotice(n, opening),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

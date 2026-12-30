@@ -39,6 +39,7 @@ import {
 import {
   formatSeatHeading,
   hostCapabilities,
+  isForeignSeat,
   isSeat,
   isSeatOnThisComputer,
   seatBackground,
@@ -123,6 +124,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  resolveSeatUser,
   STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -386,7 +388,10 @@ function computeThreadStatesStamp(states) {
   let out = String(states.size);
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
-    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}`;
+    const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
+    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
+    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
   return out;
 }
@@ -396,6 +401,7 @@ function computeThreadStatesStamp(states) {
  * `"For you"` question state changed since the last draw (#742).
  * @param {{
  *   line: string | null,
+ *   me?: string,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -407,6 +413,7 @@ function computeThreadStatesStamp(states) {
  * @param {typeof buildThreads} [buildFn]
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
+  const me = typeof targetPage.me === "string" ? targetPage.me : "";
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -433,11 +440,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fyStampFor(activeLine),
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -452,11 +461,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fallbackFyStamp ?? "",
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -471,11 +482,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(snap.objects),
       closedStamp,
       fyStampFor(snap.line),
+      me,
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -507,8 +520,8 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
  */
 export async function backfillLineState(ctx, line) {
   const snap = ensureLineSnapshot(ctx.page.allLines, line);
-  const knownSnapBefore = new Set(snap.objects.keys());
-  const knownActiveBefore = line === ctx.page.line ? new Set(ctx.page.status.objects.keys()) : null;
+  const knownSnapBefore = new Map(snap.objects);
+  const knownActiveBefore = line === ctx.page.line ? new Map(ctx.page.status.objects) : null;
 
   const stTask = ctx.ask("status.get", {}, line).then((stRes) => {
     if (stRes?.ok && Array.isArray(stRes.result)) {
@@ -1355,7 +1368,7 @@ function startBrowserApp() {
         page.localDevice,
         page.priorityOverrides,
         liveAccounts,
-        { skipPersonMessages: page.forYouSupported },
+        { skipPersonMessages: page.forYouSupported, me: page.me },
       ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
       for (const it of items) {
         out.push({
@@ -1727,7 +1740,7 @@ function startBrowserApp() {
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
     const snap = ensureLineSnap(line);
-    const knownBefore = new Set(snap.objects.keys());
+    const knownBefore = new Map(snap.objects);
     const stTask = ask("status.get", {}, line).then((stRes) => {
       if (stRes.ok && Array.isArray(stRes.result)) {
         reconcileStatusObjects(snap.objects, stRes.result, knownBefore);
@@ -2824,7 +2837,7 @@ function startBrowserApp() {
       page.localDevice,
       page.priorityOverrides,
       liveQuotaAccounts,
-      { skipPersonMessages: page.forYouSupported },
+      { skipPersonMessages: page.forYouSupported, me: page.me },
     ).filter((it) => !hiddenAlerts.has(it.key));
     const workingCount = [...page.status.objects.values()].filter(
       (o) => isSeat(o) && stateClass(o["state"]) === "working",
@@ -2972,6 +2985,7 @@ function startBrowserApp() {
       objects: page.status.objects,
       threads: page.threads,
       localDevice: page.localDevice,
+      me: page.me,
       localAccounts: liveQuotaAccounts,
       adapters: liveAdapters,
       archivedAlerts: hiddenAlerts,
@@ -3054,6 +3068,14 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
+      const activeRuleOpts = {
+        localDevice: page.localDevice,
+        ...(activeLineRole === "owner" || activeLineRole === "collaborator"
+          ? { role: activeLineRole }
+          : {}),
+      };
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -3065,9 +3087,7 @@ function startBrowserApp() {
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
           const users = new Set(
-            seats
-              .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
-              .filter((u) => u !== ""),
+            seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
@@ -3083,6 +3103,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
+              if (isForeignSeat(o, page.me)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3097,6 +3118,7 @@ function startBrowserApp() {
           stageEl: el("cosmos-stage"),
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
+          me: page.me,
           islands,
           resources,
           offsets: page.cosmosOffsets,
@@ -3149,6 +3171,7 @@ function startBrowserApp() {
           localDevice: page.localDevice,
           me: page.me,
           localAccounts: liveQuotaAccounts,
+          lineRole: activeLineRole,
           lens: page.canvasLens,
           permActor: page.permActor,
           permActorMembers: page.permActorMembers,
@@ -3191,6 +3214,7 @@ function startBrowserApp() {
                 actor,
                 dryTarget,
                 "turn",
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             } else {
@@ -3250,6 +3274,8 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          localDevice: page.localDevice,
+          lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,
           dryTier: page.permDryTier,
@@ -3262,6 +3288,7 @@ function startBrowserApp() {
               page.permActor,
               tgt,
               page.permDryTier,
+              activeRuleOpts,
             );
             page.permDryVerdict = v.verdict;
             draw();
@@ -3276,6 +3303,7 @@ function startBrowserApp() {
                 page.permActor,
                 page.permDryTarget,
                 tier,
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             }

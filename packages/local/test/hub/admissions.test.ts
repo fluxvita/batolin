@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
-import { describe, it, type TestContext } from "node:test";
+import { createHash } from "node:crypto";
+import { describe, it } from "node:test";
 import { Admissions } from "../../src/hub/lan/admissions.ts";
 import { keepName } from "../../src/hub/lan/removal.ts";
 import {
@@ -11,83 +11,13 @@ import {
   readInvite,
   writeInvite,
 } from "../../src/protocol/admission.ts";
+import { DESK, fill, hub, idOf, type Row } from "./admission-rig.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { code, result } from "./lan-rig.ts";
-import { type Hub, hub as people } from "./people.ts";
 
 // Joining with one text on the hub (5.11 "一段话加入", decision 0063): the invitations, the joins
 // that come with one, their places, and who may see and clear them. Letting one in is not here.
-
-const DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
-const DESK = { match: ["main-desk"], to: "bob-desk", wake: true };
-
-type Row = Record<string, unknown>;
-
-/** joseph's line team, with a seat of theirs for talking with others. */
-async function hub(t: TestContext) {
-  let ahead = 0;
-  const now = () => Date.now() + ahead;
-  const h = await people(t, { now });
-  const ch = h.admin.ch;
-  result(await ch.ask("name.register", { line: "team", kind: "seat", name: "main-desk" }));
-  const create = (over: object = {}) =>
-    ch.ask("admission.create", { name: "bob", line: "team", ...over });
-  const list = async () => result(await ch.ask("admission.list")) as unknown as Row[];
-  const joins = async (by = ch) => result(await by.ask("join.list")) as unknown as Row[];
-  /** A computer asks with the invitation: committed, not revealed yet. */
-  const commit = async (invite: string, over: Record<string, string> = {}, own?: FakeDevice) => {
-    const device = own ?? (await FakeDevice.create(now));
-    const nD = randomBytes(32);
-    const form = {
-      ...{ device_jwk: JSON.stringify(device.jwk), device_name: "laptop", invite },
-      commit: createHash("sha256").update(nD).digest().toString("base64url"),
-      ...over,
-    };
-    const got = await h.r.post("/lan/join/commit", form, device);
-    return { device, nD: nD.toString("base64url"), ...got };
-  };
-  const reveal = (c: Awaited<ReturnType<typeof commit>>) =>
-    h.r.post("/lan/join/reveal", { join_id: c.json["join_id"] as string, n_d: c.nD }, c.device);
-  /** Asked: committed and revealed. `from`: as if it had come from there. */
-  const asked = async (invite: string, from: string, own?: FakeDevice) => {
-    const c = await commit(invite, {}, own);
-    assert.equal(c.status, 200, JSON.stringify(c.json));
-    const v = await reveal(c);
-    assert.equal(v.status, 200, JSON.stringify(v.json));
-    h.db
-      .prepare("UPDATE lan_joins SET source = ? WHERE join_id = ?")
-      .run(...[from, c.json["join_id"] as string]);
-    return { ...c, revealed: v.json, deviceCode: v.json["device_code"] as string };
-  };
-  const poll = async (a: { device: FakeDevice; deviceCode: string }) => {
-    const form = { grant_type: DEVICE_CODE, client_id: "batolin", device_code: a.deviceCode };
-    const { json } = await h.r.post("/oauth/token", form, a.device);
-    return { error: json["error"], why: json["batolin_error"] };
-  };
-  const later = (ms: number) => {
-    ahead += ms;
-  };
-  return { ...h, ch, create, list, joins, commit, reveal, asked, poll, later, now };
-}
-type H = Awaited<ReturnType<typeof hub>>;
-
-const idOf = async (h: H, over: object = {}) => result(await h.create(over))["id"] as string;
-/** `n` joins waiting with `invite`, written as the hub would, each from an address of its own. */
-function fill(h: Hub, invite: string, n: number): void {
-  for (let i = 0; i < n; i++) {
-    h.db
-      .prepare(
-        `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
-           commit_hash, n_h, created, expires, admission)
-         VALUES (?, ?, '', '', 'x', ?, 'c', 'n', ?, ?, ?)`,
-      )
-      .run(
-        ...[randomBytes(16).toString("base64url"), randomBytes(32).toString("base64url")],
-        ...[`198.51.100.${i}`, Date.now(), Date.now() + 60_000, invite],
-      );
-  }
-}
 
 describe("an invitation of joining with one text (5.11, 0063)", () => {
   // Fails if what the hub answers does not make an invitation the other side reads, the default is
@@ -238,7 +168,7 @@ describe("an invitation of joining with one text (5.11, 0063)", () => {
   // Fails if one is given for a hub on an address the other computer would refuse.
   it("a hub on a public address: refused, with why", async (t) => {
     const h = await hub(t);
-    const parts = { db: h.db, fingerprint: h.r.fingerprint, changed: () => {} };
+    const parts = { db: h.db, fingerprint: h.r.fingerprint, changed: () => {}, cancel: () => {} };
     const elsewhere = new Admissions({ ...parts, reachable: () => false });
     const by = { user: h.user("joseph"), device: h.r.members.admin.device.id } as never;
     assert.throws(
@@ -329,9 +259,9 @@ describe("asking with an invitation (5.11, 0063)", () => {
     assert.deepEqual(await h.joins(maria), []);
     const index = (await h.joins())[0]?.["index"];
     assert.equal(code(await maria.ask("join.reject", { index })), "not_found");
+    assert.equal(code(await maria.ask("join.claim", { index })), "not_found");
+    const { user_code } = a.revealed;
     for (const by of [maria, h.ch]) {
-      assert.equal(code(await by.ask("join.claim", { index })), "not_found");
-      const { user_code } = a.revealed;
       assert.equal(code(await by.ask("join.claim", { user_code })), "not_found");
     }
     assert.equal((await h.poll(a)).error, "authorization_pending");

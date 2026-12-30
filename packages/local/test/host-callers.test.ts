@@ -40,7 +40,7 @@ import {
 } from "../src/local/proctree.ts";
 import { runPs } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { identity, inProcessWithStore, Sandbox, testDeclaration } from "./helpers.ts";
+import { identity, inProcessWithStore, Sandbox, STAND_IN_PID, testDeclaration } from "./helpers.ts";
 
 const EUID = process.geteuid?.() ?? 0;
 const T = "Wed Dec 23 10:00:00 2026";
@@ -809,16 +809,19 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
   // Fails if a process that ended keeps its place, so that once 64 have been known no new one is
   // taken; if more than 64 are known; or if leaving one out is not said, or said at each report.
   it("at most 64 known, those that ended first out of the way", async (t) => {
-    const ids = Array.from({ length: 64 }, (_, i) => 1000 + i);
+    // No process's: one that was this test's own, or above it, would be left out for that.
+    const P = STAND_IN_PID;
+    const ids = Array.from({ length: 64 }, (_, i) => P + i);
+    const [more, command] = [P + 1000, 5000];
     let alive = ids;
     const logs: string[] = [];
     const s = await serve(
       t,
       () =>
         [
-          ...[...alive, 2000].flatMap((p) => [
+          ...[...alive, more].flatMap((p) => [
             row(p, 1, "node", OTHER),
-            row(p + 5000, p, "node", `${NODE} ${CLI} status`),
+            row(p + command, p, "node", `${NODE} ${CLI} status`),
           ]),
         ].join("\n"),
       {},
@@ -828,14 +831,14 @@ describe("the processes an adapter reports (4.14 session_processes)", () => {
     const tell = (pids: number[]) =>
       a.request("adapter.sessions", report(pids.map((pid) => ({ pid }))));
     await tell(ids);
-    for (let i = 0; i < 3; i++) await tell([2000]);
-    assert.equal((await s.hello({ pid: 7000 })).what, "operator", "full: not taken");
+    for (let i = 0; i < 3; i++) await tell([more]);
+    assert.equal((await s.hello({ pid: more + command })).what, "operator", "full: not taken");
     const full = () => logs.filter((l) => l.includes("1 more left out")).length;
     assert.equal(full(), 1, "said once");
     alive = ids.slice(1);
-    await tell([2000]);
-    assert.equal((await s.hello({ pid: 7000 })).what, "unclaimed", "one ended: taken");
-    assert.equal((await s.hello({ pid: 6063 })).what, "unclaimed", "the others stay");
+    await tell([more]);
+    assert.equal((await s.hello({ pid: more + command })).what, "unclaimed", "one ended: taken");
+    assert.equal((await s.hello({ pid: P + 63 + command })).what, "unclaimed", "the others stay");
   });
 
   // Fails if one of two reports sent together is lost.
