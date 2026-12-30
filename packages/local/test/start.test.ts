@@ -1422,7 +1422,10 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
     const commands = TEST_COMMANDS.map((c) => (c.name === "start" ? startCommand(deps) : c));
     await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
-    assert.match(seen.join(""), /a dsh that is open may still run batolin's older plugin: restart/);
+    assert.match(
+      seen.join(""),
+      /the plugin is up to date \(\S+\), but a dsh that is open may still run the older one: restart it/,
+    );
     // The same, from a version whose plugin is this one (#1072): updated, and no word of restarting.
     version(PLUGIN_SINCE);
     seen.length = 0;
@@ -1441,7 +1444,7 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const open = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
     assert.match(
       open,
-      /dsh \(profile web\) still runs batolin's plugin 0\.1\.0: restart it to load \S+\n/,
+      /the plugin is up to date \(\S+\), but dsh \(profile web\), which is open, still runs the older 0\.1\.0: restart it\n/,
     );
     const doctor = (await cli(["doctor", "--json"], s.env)).stdout;
     const checks = JSON.parse(doctor).checks as { code: string; level: string }[];
