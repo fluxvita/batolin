@@ -5,6 +5,8 @@ batolin: !! 2026-12-26 10:00: lan:bob 用你给的配对码加入了，电脑是
 batolin: !! 2026-12-26 10:00: 你给 lan:bob 的重设码用掉了，电脑是 “desk”，核对码 7KQ2M-9XTRB。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销
 batolin: !! 2026-12-26 10:00: 你给 lan:bob 的重设码作废了：有人输错了五次，最后一次在电脑 “desk” 上，核对码 7KQ2M-9XTRB。问一下对方，是不是本人输的。不是的话，“desk” 在别人手里：让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销。要新的重设码：batolin hub user reset bob
 batolin: !! 2026-12-26 10:00: 你的电脑 “desk” 有了一把新的确认密钥（用你账号的重设码）
+batolin: !! 2026-12-26 10:00: bob 第一次设了 batolin 口令，在电脑 “desk” 上（核对码 7KQ2M-9XTRB）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，去掉这个账号：batolin hub user remove bob
+batolin: !! 2026-12-26 10:00: bob 第一次设了 batolin 口令，在电脑 “desk” 上（核对码 7KQ2M-9XTRB）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，马上告诉中枢的管理员
 batolin: !! 2026-12-26 10:00: 电脑 “desk” 登记到了你的账号（在它上面从备份恢复中枢时登记的）
 batolin: !! 2026-12-26 10:00: 你的电脑 “desk” 有了一把新的确认密钥（在它上面从备份恢复中枢时登记的）
 batolin: !! 2026-12-26 10:00: 电脑 “desk” 登记到了你的账号
@@ -21,6 +23,10 @@ batolin: !! 2026-12-26 10:00: 账号 lan:bob 从这个中枢上删掉了（在�
 batolin: !! 2026-12-26 10:00: 通知 newer.kind
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
 
+batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。不想让它收，就跟它说：执行 batolin leave
+batolin: !! 2026-12-26 10:00: 会话 “work” 现在替你收「ops」上的消息，席位名是 bob-desk。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave
+batolin: !! 2026-12-26 10:00: 你已经进了「ops」。会话 “work” 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join ops:bob-desk
+batolin: !! 2026-12-26 10:00: 你已经进了「ops」，但会话 “work” 还没有接着做。回到那里说一声「放行了」
 batolin: !! 2026-12-26 10:00: dev 现在不问你就执行，而它放开给了 Ann、Bob：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line ops，再到规则文件里改
 batolin: !! 中枢的通知：
 batolin: !! 2026-12-26 10:00: lan:bob 邀请你参加 line ops：接受用 batolin invite accept ops，谢绝用 batolin invite decline ops
@@ -31,10 +37,24 @@ batolin: !! 2026-12-26 10:00: lan:bob 退出了你的 line “ops”
 batolin: !! 2026-12-26 10:00: lan:carol 把你从 line “ops” 上移除了
 batolin: !! 2026-12-26 10:00: 中枢的管理员删掉了账号 lan:carol：它不再参加这些 line：ops、team
 batolin: !! 2026-12-26 10:00: lan:bob 确认了你的电脑：对方在 line ops 上的一些席位和你的，现在可以互相发消息了
+batolin: !! 2026-12-26 10:00: bob 申请加入 ops。对一下核对码，再放行：batolin invite admit bob
+batolin: !! 2026-12-26 10:00: 用 bob 这份邀请来申请的太多了，后来的进不来。看一看：batolin invite admit bob
 batolin: !! 2026-12-26 10:00: lan:bob 接受了你的邀请，参加了 line ops：你的席位 api、qa-* 和对方的现在可以互相发消息了
 batolin: !! 2026-12-26 10:00: lan:bob 接受了邀请，参加了 line ops。先确认那台电脑是谁的：batolin invite open ops --to bob。在那之前，一条消息都过不去
 batolin: !! 2026-12-26 10:00: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）。先问对方这台是不是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去
 batolin: !! 2026-12-26 10:00: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）、"desk"（核对码 7KQ2M-9XTRB）。先问对方这几台是不是都是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去；过了 2026-01-02 10:00 就不放开了
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops。你的席位已经对 TA 放开，不用再做什么
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops，电脑是 "mini"。你的席位已经对 TA 放开，不用再做什么
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops，电脑是 "mini"、"desk"。你的席位已经对 TA 放开，不用再做什么
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops，但等你核对的时间过了，这次选的席位没有都放开。要放开，改这条 line 的规则：batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops，但等你核对的时间过了，这次选的席位没有都放开。要放开，改这条 line 的规则：batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob 参加了 line ops，但等你核对的时间过了，这次选的席位没有都放开。要放开，改这条 line 的规则：batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob 接受过 line ops 的邀请，现在已经不在这条 line 上了
+batolin: !! 2026-12-26 10:00: lan:bob 接受过 line ops 的邀请，现在已经不在这条 line 上了
+batolin: !! 2026-12-26 10:00: lan:bob 接受过 line ops 的邀请，现在已经不在这条 line 上了
+batolin: !! 2026-12-26 10:00: 要是还没有在你别的电脑上做过：lan:bob 接受了邀请，参加了 line ops。先确认那台电脑是谁的：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26 10:00: 要是还没有在你别的电脑上做过：lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）。先问对方这台是不是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26 10:00: 要是还没有在你别的电脑上做过：lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）、"desk"（核对码 7KQ2M-9XTRB）。先问对方这几台是不是都是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去；过了 2026-01-02 10:00 就不放开了
 
 batolin: !! 云端的通知，关于你的账号：
 batolin: !! 2026-12-26 10:00: 有一把通行密钥登记到了你的账号

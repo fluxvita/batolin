@@ -85,6 +85,17 @@ export interface UiInboxOptions {
   probe: (address: string, port: number) => Promise<string | null>;
 }
 
+/** Nobody is let in from the page: it has no place yet where their check code is compared. */
+const inTerminal = () =>
+  new RequestError({
+    code: "not_allowed",
+    message:
+      "somebody is let in in a terminal, where their check code is compared: batolin invite admit",
+  });
+
+const isAdmission = (v: unknown): v is { name: unknown; line: unknown } =>
+  typeof v === "object" && v !== null;
+
 export class UiInbox {
   private readonly o: UiInboxOptions;
 
@@ -105,7 +116,7 @@ export class UiInbox {
       case "joins.list":
         return this.joins();
       case "join.claim":
-        return this.o.control("join.claim", { index: indexOf(params) });
+        return this.claim(indexOf(params));
       case "join.reject":
         return this.o.control("join.reject", { index: indexOf(params) });
       case "hub.addresses":
@@ -290,7 +301,21 @@ export class UiInbox {
       address: shown(j["address"]),
       created: j["created"],
       rejoin: j["rejoin"] === true,
+      // Somebody else's, who asked with an invitation: let in in a terminal (claim, below).
+      ...(isAdmission(j["admission"])
+        ? { admission: { name: shown(j["admission"].name), line: shown(j["admission"].line) } }
+        : {}),
     }));
+  }
+
+  /** join.claim of a computer of one's own; never of somebody's who asked with an invitation. */
+  private async claim(index: number): Promise<unknown> {
+    const listed = await this.o.control("join.list");
+    const its = (Array.isArray(listed) ? listed : []).find(
+      (j: Record<string, unknown>) => j["index"] === index,
+    ) as Record<string, unknown> | undefined;
+    if (its !== undefined && its["admission"] !== undefined) throw inTerminal();
+    return this.o.control("join.claim", { index });
   }
 
   /**
@@ -355,6 +380,10 @@ export class UiInbox {
         message:
           "an account is added or reset in a terminal, where its code is shown: batolin confirm",
       });
+    }
+    // Letting somebody in is comparing the check code they read out: the page does not ask it yet.
+    if (kind === "confirm" && content["kind"] === "user.admit") {
+      throw inTerminal();
     }
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);

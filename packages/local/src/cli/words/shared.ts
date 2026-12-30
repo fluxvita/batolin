@@ -214,6 +214,14 @@ export const en = {
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device looks for the hub it knows first, and goes to the other one after {time} at the soonest. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
   other_hub_left:
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device went back from it, and does not follow it by itself. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
+  seated:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. To stop that, tell it: run batolin leave',
+  seated_not_woken:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. Go back to it and tell it that you are in: it goes on only then. To stop that, tell it: run batolin leave',
+  not_seated_never:
+    'You are on "{line}". The session {session} now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{seat}',
+  not_seated:
+    'You are on "{line}", but the session {session} has not gone on yet. Go back to it and tell it that you are in',
   hub_followed:
     "this device went over to another hub of your network, made with your hub's key: certificate {code}, at {origin} (before: {before}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until {time}",
 
@@ -501,6 +509,22 @@ export const zh: Chinese<typeof en> = {
   other_hub_left: [
     "10ceaa5a",
     "{hub} 上的局域网中枢不在线。{origin} 上有另一个中枢，是用它的钥匙做的，证书 {code}：这台电脑从它那里退回来过，不会自己跟过去。如果在那台电脑上 batolin hub status 显示的核对码一样，在这里执行 batolin device connect，现在就跟过去",
+  ],
+  seated: [
+    "d9ac8a61",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  seated_not_woken: [
+    "60765659",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  not_seated_never: [
+    "b195543e",
+    "你已经进了「{line}」。会话 {session} 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{seat}",
+  ],
+  not_seated: [
+    "234c0a6a",
+    "你已经进了「{line}」，但会话 {session} 还没有接着做。回到那里说一声「放行了」",
   ],
   hub_followed: [
     "62927bba",

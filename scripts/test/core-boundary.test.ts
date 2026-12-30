@@ -23,6 +23,9 @@ const SHARED = [
   // What a seat's name and description may be (0057), judged alike by the hub and the computers it
   // joins: text to yes or no, no state; description.ts loads nothing.
   "protocol/description.ts",
+  // The invitation of joining with one text and its check code (0063), judged alike by the hub and
+  // the computer that joins: values to values, no state; admission.ts loads hub files besides.
+  "protocol/admission.ts",
   "sqlite.ts",
   "files.ts",
   "home.ts",
@@ -37,6 +40,10 @@ const SHARED = [
   // names.ts loads seen.ts only.
   "names.ts",
   "seen.ts",
+  // The copy kept before an upgrade (4.13, decision 0066). Not without state: it reads and writes
+  // before-upgrade/ and after-upgrade/ in the data directory. Shared because the local process and
+  // the hub each keep their part there under one about.json, which has one way of being written.
+  "before-upgrade.ts",
 ];
 
 function files(dir: string): string[] {

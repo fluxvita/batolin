@@ -56,6 +56,7 @@ import { emitsBroken, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
+import { type InviteDeps, joinInvited } from "./device-join-invite.ts";
 import { whoseLines } from "./device-lines.ts";
 import { type Asked, accountName, askAboutInvites } from "./invites.ts";
 
@@ -69,7 +70,7 @@ const STATUS_POLL_MS = 500;
 const GIVE_UP = ["revoked", "not_admitted", "reregister_required", "replaced"] as const;
 
 /** What the command uses that tests replace. */
-export interface JoinDeps {
+export interface JoinDeps extends Pick<InviteDeps, "pick" | "sure"> {
   fetch?: typeof fetch;
   now?: () => number;
   sleep?: JoinOptions["sleep"];
@@ -94,8 +95,11 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       "       batolin device join --lan [<address>[:<port>]] [--account lan:<name>] [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]\n" +
       "       batolin device join --lan [<address>[:<port>]] --pair <code|-> [--name <name>] " +
-      "[--passphrase-file <path>] [--timeout <seconds>]",
+      "[--passphrase-file <path>] [--timeout <seconds>]\n" +
+      "       batolin device join --invite <invitation> [--show]",
     options: {
+      invite: { type: "string" },
+      show: { type: "boolean" },
       name: { type: "string" },
       "join-key": { type: "string" },
       timeout: { type: "string" },
@@ -107,6 +111,12 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
+      if (typeof values["invite"] === "string" || values["show"] === true) {
+        // The one form a session runs too: it takes no passphrase and confirms nothing (5.11).
+        const { invite, show = false, ...others } = values;
+        const alone = positionals.length === 0 && Object.keys(others).length === 0;
+        return joinInvited(ctx, String(invite ?? ""), alone, show === true, deps);
+      }
       const emit = await emitsBroken(ctx);
       // What is asked and refused goes to the terminal by standard error, the result by the other.
       const w = await wordsOf(ctx);

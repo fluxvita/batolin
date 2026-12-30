@@ -20,8 +20,11 @@ export async function pickOne(
   q: Question,
   choices: readonly Choice[],
   language: Language,
+  /** Where it stands at first. */
+  cursor = 0,
 ): Promise<number | null> {
-  const at = await new Steps(terminalOf(ctx), ctx.env, language).one(q, choices, { alone: true });
+  const o = { alone: true, cursor };
+  const at = await new Steps(terminalOf(ctx), ctx.env, language).one(q, choices, o);
   return typeof at === "number" ? at : null;
 }
 
