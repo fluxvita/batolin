@@ -2,8 +2,14 @@
 // socket. The hub and the browser are stand-ins. Each test says what makes it fail.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { JoinPartsOptions } from "../src/local/join-parts.ts";
+import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
+import type { Written } from "../src/local/connections.ts";
+import type { AskReply } from "../src/local/join-asks.ts";
+import { JoinParts, type JoinPartsOptions } from "../src/local/join-parts.ts";
 import { ADMISSION_MS, writeInvite } from "../src/protocol/admission.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
@@ -12,11 +18,11 @@ assertNotRoot();
 
 // The same text each time it is made.
 const EXPIRES = Date.now() + ADMISSION_MS / 2;
-const invite = (line = "apps") =>
+const invite = (line = "apps", fingerprint = Buffer.alloc(32, 3).toString("base64url")) =>
   writeInvite({
     id: Buffer.alloc(16, 1).toString("base64url"),
     origin: "https://192.168.1.5:7443",
-    fingerprint: Buffer.alloc(32, 3).toString("base64url"),
+    fingerprint,
     ...{ from: "lin", name: "mick", line, prefix: "mick-" },
     open: { match: ["lin-desk"], to: "mick-desk", wake: true },
     expires: EXPIRES,
@@ -46,6 +52,49 @@ async function rig(t: TestContext) {
 }
 
 describe("an invitation in the local process", () => {
+  // Fails if a session is taken to know that it can go on, by an answer that never got to it: then
+  // neither it nor batolin takes the seat (#1219).
+  it("let in: told only once the answer is written out", async (t) => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bat-parts-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const der = Buffer.from("a certificate");
+    const fingerprint = certificateFingerprint(der);
+    const text = invite("apps", fingerprint);
+    const kept = {
+      ...{ version: 1, invite: text, state: "admitted", seat: true, session: "claude-code s1" },
+      ...{ asked: Date.now(), until: EXPIRES, ended: Date.now(), interval: 5 },
+      ...{ checkCode: "7KQ2M-X4T9P", deviceName: "laptop", device: "d", code: "c" },
+      networkId: Buffer.alloc(16, 2).toString("base64url"),
+      pin: { fingerprint, certificate: der.toString("base64url") },
+    };
+    writeFileSync(join(home, "join-ask.json"), JSON.stringify(kept), { mode: 0o600 });
+    const parts = new JoinParts({
+      ...{ home, lines: () => ["default"], takesPart: () => true, skips: () => false },
+      sessionOf: () => ({ host: "claude-code", sessionId: "s1", hostPid: null, hostStart: null }),
+      openSessions: async () => [],
+      desk: {
+        place: () => "here",
+        seat: () => assert.fail("it asked a moment ago"),
+        tellSession: () => false,
+        tellPerson: () => {},
+      },
+      log: () => {},
+    } as unknown as JoinPartsOptions);
+    t.after(() => parts.stop());
+    parts.start();
+    const ask = new Map(parts.handlers()).get("join.ask") as (ctx: unknown) => Promise<Written>;
+    const ctx = { request: { frame: { invite: text } }, caller: { kind: "session" } };
+    const answered = async (ok: boolean) => {
+      const w = await ask(ctx);
+      const { state, place } = w.result as AskReply;
+      assert.deepEqual([state, place], ["admitted", "here"]);
+      w.written(ok);
+      return parts.wait.current()?.carried === true;
+    };
+    assert.equal(await answered(false), false);
+    assert.equal(await answered(true), true);
+  });
+
   // Fails if a session can answer, or look at what the person is shown (the check code is there);
   // or a page opens for the person, who is in a terminal.
   it("a session and a seat ask; the person alone answers", async (t) => {

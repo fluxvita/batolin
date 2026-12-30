@@ -116,6 +116,7 @@ import {
   type SubsPort,
 } from "./hubs.ts";
 import { inviteNewHandlers } from "./invite-new.ts";
+import { linePlace } from "./join-desk.ts";
 import { JoinParts, type JoinPartsOptions } from "./join-parts.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -919,9 +920,14 @@ export class LocalProcess {
               return waits || asks(seat.line, seat.seat).asks === "never";
             },
             desk: {
-              // As given on the hub: the rules come with it.
-              ready: (line) =>
-                store.cloudLines.isJoined(line) && this.rules?.rules(line).rules != null,
+              place: (line) =>
+                linePlace({
+                  joined: store.cloudLines.isJoined(line),
+                  rules: this.rules?.rules(line).rules != null,
+                  registered: theRegistration(paths.home).cloud.kind !== "absent",
+                  unlisted: extra.cloudSync?.isOff?.(line) === true,
+                  state: this.cloud?.status().state ?? null,
+                }),
               seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
               tellSession: (line, seat) => messages?.admittedNotice(line, seat) ?? false,
               tellPerson: (seated) => {
@@ -2755,6 +2761,8 @@ export interface CloudSyncPort {
   agree?(line: string): boolean;
   /** Whether what is kept of `line` is as the hub has it now; absent in some tests. */
   isCurrent?(line: string): boolean;
+  /** Whether the hub does not have this device on `line`, by its word on this connection. */
+  isOff?(line: string): boolean;
 }
 
 /** Something that happened, for whoever listens. */

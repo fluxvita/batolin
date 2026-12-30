@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { AdmissionWait, type HubSide, JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
+import {
+  AdmissionWait,
+  type Ask,
+  type HubSide,
+  JOIN_ASK_FILE,
+} from "../src/cloud/admission-wait.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { OAuthReply } from "../src/cloud/token-client.ts";
 import { noConfirmKeyYet } from "../src/confirm-key-none.ts";
@@ -108,8 +113,10 @@ function rig(t: TestContext) {
       return { kind: "withdrawn" };
     },
   };
+  const lapsed: [Ask, boolean][] = [];
   const make = () =>
     new AdmissionWait({
+      lapsed: (ask) => lapsed.push([ask, existsSync(join(home, JOIN_ASK_FILE))]),
       ...{ home, hub, lines: () => lines, now: () => now, log: (l) => logs.push(l) },
       on: { platform: "darwin", release: "25.6.0" },
       timers: {
@@ -129,7 +136,7 @@ function rig(t: TestContext) {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   return {
-    ...{ home, key, lines, posts, withdrawn, logs, settle },
+    ...{ home, key, lines, posts, withdrawn, logs, lapsed, settle },
     get wait() {
       return wait;
     },
@@ -303,9 +310,16 @@ describe("waiting", () => {
     assert.equal(r.asks(), 2);
     // Kept for the session to see; not for ever.
     assert.equal(r.wait.current()?.state, "admitted");
+    assert.equal(r.lapsed.length, 0);
     await r.pass(ADMISSION_MS);
     assert.equal(r.wait.current(), null);
+    assert.equal(r.wait.current(), null);
     assert.equal(existsSync(join(r.home, JOIN_ASK_FILE)), false);
+    assert.deepEqual(
+      r.lapsed.map(([a, there]) => [a.state, a.invitation.line, there]),
+      [["admitted", "apps", true]],
+      "said once, before the file goes (#1219)",
+    );
   });
 
   // Fails if a stop between cloud.json and saying so leaves it waiting, or asking again.
