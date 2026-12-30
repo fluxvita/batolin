@@ -43,6 +43,8 @@ export interface About {
   to: string;
   /** RFC 3339. */
   at: string;
+  /** Its person was told that it is there (batolin start). */
+  told?: true;
 }
 
 /** No room for the copy: what `batolin start` says in its own words, with how much is missing. */
@@ -78,6 +80,15 @@ export function missingRoom(said: string): number | null {
   return n === null ? null : Number(n[1]);
 }
 
+/** Whether what a process that did not start wrote is that no copy could be made, for whatever cause. */
+export const copyFailed = (said: string): boolean =>
+  said.includes(NO_COPY) || missingRoom(said) !== null;
+const NO_COPY = "could not be copied before the upgrade: ";
+
+/** Until when a copy made `at` is kept: RFC 3339. */
+export const keptUntil = (at: string): string =>
+  new Date(Date.parse(at) + COPY_KEPT_MS).toISOString();
+
 /** Which copies there are, by part. */
 export function aboutCopies(
   home: string,
@@ -91,7 +102,10 @@ export function aboutCopies(
   for (const part of ["local", "hub"] as const) {
     const its = (v.value as Record<string, unknown>)[part] as Partial<About> | undefined;
     if (typeof its?.at === "string" && typeof its.to === "string")
-      out[part] = { from: typeof its.from === "string" ? its.from : null, to: its.to, at: its.at };
+      out[part] = {
+        ...{ from: typeof its.from === "string" ? its.from : null, to: its.to, at: its.at },
+        ...(its.told === true ? { told: true } : {}),
+      };
   }
   return out;
 }
@@ -136,9 +150,7 @@ export async function keepBeforeSteps(
     return true;
   } catch (err) {
     if (err instanceof StoreError) throw err;
-    throw new StoreError(
-      `nothing was changed: the data could not be copied before the upgrade: ${(err as Error).message}`,
-    );
+    throw new StoreError(`nothing was changed: the data ${NO_COPY}${(err as Error).message}`);
   } finally {
     db.close();
   }
@@ -245,10 +257,16 @@ export function dropOldCopies(home: string, now: number = Date.now()): void {
   }
 }
 
-/** Takes out all of them: what somebody deleted is in them still (4.13). */
-export function dropCopies(home: string): void {
-  for (const dir of [BEFORE_UPGRADE, AFTER_UPGRADE])
-    if (checkOwnDir(join(home, dir))) rmSync(join(home, dir), { recursive: true });
+/** Takes out all of them: what somebody deleted is in them still (4.13). Whether there were any. */
+export function dropCopies(home: string): boolean {
+  const there = [BEFORE_UPGRADE, AFTER_UPGRADE].filter((dir) => checkOwnDir(join(home, dir)));
+  for (const dir of there) rmSync(join(home, dir), { recursive: true });
+  return there.length > 0;
+}
+
+/** Takes out `part` of the copy: an upgrade without one leaves nothing to go back to. */
+export function dropCopy(home: string, part: Part): void {
+  if (aboutCopies(home)[part] !== undefined) dropParts(home, BEFORE_UPGRADE, [part]);
 }
 
 function dropParts(home: string, dir: string, parts: readonly Part[]): void {

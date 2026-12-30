@@ -23,6 +23,7 @@ import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
 import { isSamePlugin } from "../../adapters/dsh/plugin-files.ts";
+import { copyFailed } from "../../before-upgrade.ts";
 import { type Check, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
@@ -69,6 +70,7 @@ import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
+import { copyKeptOnce, noCopyMade } from "../kept-copy.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps, tilde } from "../look.ts";
@@ -677,6 +679,10 @@ function hubRenewed(
       warn(x("hub_not_stopped", { pid, was: was(x) }));
       return false;
     case "not_started":
+      if (copyFailed(r.reason)) {
+        warn(noCopyMade(r.reason, language));
+        return false;
+      }
       warn(x("hub_not_started", { version, why: r.reason }));
       return false;
     case "not_answering":
@@ -733,7 +739,7 @@ export function startCommand(deps: StartDeps = {}): Command {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
-      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--allow-batolin] [--line <line>]\n" +
+      "batolin start [--yes] [--account <config directory>]... [--exe <host>=<path>|<host>=auto]... [--dsh <path>] [--dsh-profile <name>]... [--dsh-seat-profile] [--allow-batolin] [--line <line>] [--no-copy]\n" +
       "       batolin start --several",
     options: {
       yes: { type: "boolean" },
@@ -744,6 +750,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       "allow-batolin": { type: "boolean" },
       "dsh-seat-profile": { type: "boolean" },
       several: { type: "boolean" },
+      "no-copy": { type: "boolean" },
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
@@ -782,8 +789,17 @@ export function startCommand(deps: StartDeps = {}): Command {
         });
       }
       const allowGiven = values["allow-batolin"] === true;
+      const noCopy = values["no-copy"] === true;
       const sessionChecks = () => {
         if (allowGiven) throw refuseAllow("batolin start");
+        // With no way back: nobody's to decide but the person's (4.13).
+        if (noCopy) {
+          throw new RequestError({
+            code: "not_allowed",
+            message:
+              "--no-copy is for a person: they run batolin start --no-copy in their own terminal",
+          });
+        }
         // Starting a hub, joining, approving and confirming are a person's (4.13).
         if (several) {
           throw new RequestError({
@@ -909,8 +925,13 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // This computer's hub too, whether or not the local process was replaced now: an update of
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
-      const hub = session ? null : await during(x("after_hub"), () => renewHub(home, ctx.env));
+      const hub = session
+        ? null
+        : await during(x("after_hub"), () => renewHub(home, ctx.env, undefined, noCopy));
       if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
+      // After an upgrade, once (0066).
+      const kept = session ? null : copyKeptOnce(home, out);
+      if (kept !== null) say(kept);
       // This computer back on it before the check below: not said to be offline for that.
       if (hub?.state === "restarted" || hub?.state === "started") {
         await during(x("to_hub"), () => backOnHub(ctx, client));

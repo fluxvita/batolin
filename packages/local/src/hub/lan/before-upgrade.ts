@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   copyDatabase,
   copyDir,
+  dropCopy,
   type KeepOptions,
   numberOf,
   recordCopy,
@@ -59,11 +60,16 @@ const PARTS = ["core", "lan", "relay"] as const;
  */
 export async function keepHubBefore(
   dir: string,
-  o: Omit<KeepOptions, "part"> & { steps?: HubSchema },
+  /** `without`: its person does without a copy; what is there is of a version before that. */
+  o: Omit<KeepOptions, "part"> & { steps?: HubSchema; without?: boolean },
 ): Promise<boolean> {
   const [has, wants] = [stepsTaken(dir), o.steps ?? hubSchema()];
   // One of a later batolin is left to be refused as it is opened.
   if (has === null || !PARTS.some((p) => has[p] < wants[p])) return false;
+  if (o.without === true) {
+    dropCopy(o.home, "hub");
+    return false;
+  }
   const into = copyDir(o.home);
   const temp = join(into, `${NAME}.${process.pid}.new`);
   try {

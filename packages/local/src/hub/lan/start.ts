@@ -39,6 +39,7 @@ import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { readAcceptRecord } from "./accept-record.ts";
+import { lanUser } from "./account-rows.ts";
 import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { Admissions } from "./admissions.ts";
@@ -71,6 +72,7 @@ import {
   sweepInvites,
 } from "./invites.ts";
 import { Joining } from "./joining.ts";
+import { KeptCopy } from "./kept-copy.ts";
 import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LineContentsOps } from "./line-contents.ts";
 import { LinesAvailable } from "./lines-available.ts";
@@ -153,9 +155,11 @@ export interface LanHubOptions {
   onRekeyed?: () => void;
   /**
    * The data directory in which the hub is kept as it was, before its storage takes a new form (4.13);
-   * not given: it is not kept (batolin start --no-copy, a hub in a test).
+   * not given: it is not kept (a hub in a test).
    */
   keepIn?: string;
+  /** Not kept, its person does without (batolin start --no-copy). */
+  noCopy?: boolean;
   /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
   peerAddress?: (req: IncomingMessage) => string;
   /**
@@ -325,7 +329,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // Before this version changes the form of its storage (4.13, decision 0066): what it was.
     if (options.keepIn !== undefined) {
       const kept = await keepHubBefore(checked.path, {
-        ...{ home: options.keepIn, to: VERSION },
+        ...{ home: options.keepIn, to: VERSION, without: options.noCopy === true },
         ...now,
       });
       if (kept) log("kept the hub from before this upgrade in before-upgrade/hub/");
@@ -442,6 +446,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // Whether this computer is one of those: its local process is connected over 127.0.0.1. While it is
     // not, that cannot be told (a guardrail).
     const hubIsOn = (ids: readonly string[]) => ids.some((d) => devices?.fromLoopback(d) === true);
+    const kept = new KeptCopy({ db, home: options.keepIn ?? null, log });
+    controlPlane.onLineRemoved(() => kept.drop("a line"));
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,
@@ -473,7 +479,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         // user.remove (5.11 "删除账号", removal.ts).
         checkUserRemove: (by, params) => checkUserRemove(db, by, params, hubIsOn),
         toRemove: (params) => toRemove(db, params, hubIsOn),
-        forgetUser: (r, by, at) => forgetUser(db, r, by, at),
+        forgetUser: (r, by, at) => {
+          // Once it is committed: what is kept from before the upgrade has all of it still (4.13).
+          setImmediate(() => {
+            if (lanUser(db, r.stable.slice("lan:".length)) === null) kept.drop("an account");
+          });
+          return forgetUser(db, r, by, at);
+        },
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),
@@ -635,6 +647,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           connected: (device) => deviceServer.connectionOf(device) !== null,
           queued: (line) => relay.queuedOn(line),
         }),
+        kept,
         {
           ops: new Set(["line.leave"]),
           handle: (c, _op, p) => {

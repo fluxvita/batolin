@@ -304,7 +304,7 @@ describe("line remove: a line on the hub", () => {
   it("its owner: the hub first, then here, with the proposal", async (t) => {
     const r = await run(t, { values: { yes: true } }, OWNER);
     assert.deepEqual(r.ops, [
-      ...["line.remove check", "line.contents", "cloud.devices", "line.remove check"],
+      ...["line.remove check", "line.contents", "cloud.devices", "hub.kept", "line.remove check"],
       ...["cloud.propose", "cloud.proposal", "line.remove"],
     ]);
     assert.deepEqual(r.sent[r.ops.indexOf("cloud.propose")], {

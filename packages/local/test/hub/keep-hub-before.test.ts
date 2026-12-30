@@ -13,10 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { aboutCopies, NoRoomError } from "../../src/before-upgrade.ts";
+import { aboutCopies, copyFailed, NoRoomError } from "../../src/before-upgrade.ts";
+import { copyKept, copyKeptOnce, noCopyMade } from "../../src/cli/kept-copy.ts";
+import type { DeviceConnection } from "../../src/hub/device/server.ts";
+import { lanUser } from "../../src/hub/lan/account-rows.ts";
 import { LAN_CHAIN } from "../../src/hub/lan/accounts.ts";
 import { keepHubBefore, stepsTaken } from "../../src/hub/lan/before-upgrade.ts";
 import { readHub } from "../../src/hub/lan/hub-data.ts";
+import { KeptCopy } from "../../src/hub/lan/kept-copy.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { LATEST, released, withoutTag } from "../e2e/release.ts";
 import { removeTree } from "../helpers.ts";
@@ -91,6 +95,54 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
         .filter((f) => before.includes(f)),
       before,
     );
+  });
+
+  // Fails if --no-copy keeps one all the same, or leaves one from an upgrade before that: going back
+  // to it would skip a version.
+  it("without: none kept, and none left from before", async (t) => {
+    const h = older(t);
+    await h.keep();
+    const hub = await startLanHub(h.dir, { log: () => {}, keepIn: h.home, noCopy: true });
+    await hub.close();
+    assert.equal(stepsTaken(h.dir)?.lan, LAN_CHAIN.steps.length);
+    assert.equal(existsSync(join(h.home, "before-upgrade")), false);
+  });
+
+  // Fails if its person is told at every start, or not at all; or anybody but the administrator
+  // is told that there is one.
+  it("told once, and to nobody else", async (t) => {
+    const h = older(t);
+    assert.equal(copyKeptOnce(h.home, "en"), null);
+    await h.keep({ now: () => Date.UTC(2026, 11, 30, 12) });
+    assert.match(String(copyKeptOnce(h.home, "en")), /kept until 2027-01-13 .*go back to 0\.6\.1:/);
+    assert.equal(copyKeptOnce(h.home, "en"), null);
+    assert.match(String(copyKept(h.home, "zh")), /^升级前的数据留了一份/);
+    const db = new DatabaseSync(join(h.dir, "control.db"));
+    t.after(() => db.close());
+    const kept = new KeptCopy({ db, home: h.home, log: () => {} });
+    const by = (user: string | null) => kept.handle({ user } as unknown as DeviceConnection);
+    assert.equal(by(lanUser(db, "joseph")).copy?.from, "0.6.1");
+    assert.throws(() => by("somebody"), /only the administrator/);
+    kept.drop("a line");
+    assert.equal(by(lanUser(db, "joseph")).copy, null);
+    assert.equal(existsSync(join(h.home, "before-upgrade")), false);
+  });
+
+  // Fails if a hub that did not start for want of a copy is said to be stopped for another cause.
+  it("no copy could be made: how much is missing, or why", async (t) => {
+    const h = older(t);
+    const said = async (o: object) => {
+      const { message } = await h.keep(o).then(
+        () => assert.fail("kept"),
+        (e: Error) => e,
+      );
+      assert.ok(copyFailed(message), message);
+      return noCopyMade(message, "en");
+    };
+    assert.match(await said({ free: () => -5_000_000 }), /[5-9] MB more is needed .*--no-copy/);
+    writeFileSync(join(h.dir, "cert.pem"), "not a certificate");
+    assert.match(await said({}), /that did not work \(nothing was changed: .*--no-copy/);
+    assert.equal(copyFailed("another reason"), false);
   });
 
   // Fails if one kept again leaves two, what one cut short left stays, or the other part's goes.

@@ -13,6 +13,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { dropOldCopies } from "../before-upgrade.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -1297,6 +1298,7 @@ export class LocalProcess {
             messages,
             ...(extra.retention === undefined ? {} : { retention: extra.retention }),
             reserved: (messageId, seat) => delivery?.isReserved(messageId, seat) === true,
+            also: () => dropOldCopies(paths.home),
             log: (line) => log.write(line),
           });
     // Dedup records and the run log follow config.json's retention as it is now (4.15).

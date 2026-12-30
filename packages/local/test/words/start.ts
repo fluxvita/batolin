@@ -12,6 +12,7 @@ export const words: Words = {
     /^--several asks in a terminal, /,
     /^\$\{SEVERAL\} is for an operator: /,
     /^batolin start needs --yes when /,
+    /^--no-copy is for a person: /,
     /^batolin was disabled on purpose /,
     /^this computer's hub is a person's: /,
     /^default line: \$\{line\} \(its rules file is written with its first seat\)$/,

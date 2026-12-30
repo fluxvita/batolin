@@ -8,7 +8,7 @@ export const en = {
   one_or_other: "--undo goes alone",
   goes: "This goes back to how it was before the upgrade from {from}. What came after {time} is gone: changes of rules, accounts, seats' names on the hub",
   hub_messages:
-    "Messages that have not reached other computers yet are gone. The other computers connect by themselves after a while",
+    "Messages that have not reached other computers yet are gone, and those waiting on this computer from or to seats registered since the upgrade may be gone too. The other computers connect by themselves after a while",
   again:
     "People let in since then have to be invited again, with a pairing code: {people}. Run batolin hub user add <name> --line <line>. In their own terminal they run, in turn: batolin device reset-key --force, batolin device join --lan <address> --pair -, batolin device lines add <line>",
   computers: "Computers that came since then have to join again: {devices}",
@@ -32,7 +32,7 @@ export const en = {
     "the hub could not be stopped (pid {pid}): nothing changed. batolin hub stop, then run this again",
   local_stays:
     "the local process could not be stopped (pid {pid}): nothing changed. batolin local stop, then run this again",
-  done: "Your data is as it was. Now run these in turn, and no other batolin command in between:",
+  done: "The hub's data is as it was before the upgrade. Now run these in turn, and no other batolin command in between:",
   change_mind: "If you change your mind: batolin local go-back --undo, until {date}",
   aside:
     "The data from after the upgrade is in {dir}, with the hub's key in it. {from} does not delete it for you: once you no longer need it, delete that directory yourself",
@@ -45,6 +45,14 @@ export const en = {
     "Going back to {from} is under way. Go on with the commands below, or: batolin local go-back --undo",
   undone: "Not going back: the hub is as it was. batolin start starts it",
   nothing_to_undo: "there is no going back under way: nothing to undo",
+
+  kept: "Your data from before the upgrade is kept until {date}. To go back to {from}: do not uninstall yet, and run batolin local go-back",
+  no_room:
+    "this computer's hub is stopped now, not upgraded, and its data has not changed: a copy of it is kept first, and {size} MB more is needed for that. Make room and run batolin start again. To do without the copy, add --no-copy: then there is no way back",
+  copy_failed:
+    "this computer's hub is stopped now, not upgraded, and its data has not changed: a copy of it is kept first, and that did not work ({why}). Run batolin start again. To do without the copy, add --no-copy: then there is no way back",
+  goes_too:
+    "The copy of your data from before the upgrade is deleted as well: after that there is no going back to {from}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -54,7 +62,10 @@ export const zh: Chinese<typeof en> = {
     "08948526",
     "退回 {from} 升级前的样子。{time} 以后的都没有了：改过的规则、账号、席位在中枢上的名字",
   ],
-  hub_messages: ["5b578f69", "还没送到别的电脑的消息没有了。别的电脑过一会儿会自己连上"],
+  hub_messages: [
+    "f5729c58",
+    "还没送到别的电脑的消息没有了；升级以后才登记的席位收发的、这台电脑上还没取走的，也可能没有了。别的电脑过一会儿会自己连上",
+  ],
   again: [
     "a437b326",
     "之后请进来的人要用配对码重新请：{people}。执行 batolin hub user add <name> --line <line>。TA 们在自己的终端里依次执行 batolin device reset-key --force、batolin device join --lan <address> --pair -、batolin device lines add <line>",
@@ -89,7 +100,7 @@ export const zh: Chinese<typeof en> = {
     "97b7f9f0",
     "本机进程停不下来（pid {pid}）：什么都没改。先执行 batolin local stop，再执行一次这条命令",
   ],
-  done: ["12cfeb52", "数据已经换回去了。接着依次执行，中间不要执行别的 batolin 命令："],
+  done: ["6c9cb971", "中枢的数据已经换回去了。接着依次执行，中间不要执行别的 batolin 命令："],
   change_mind: ["3182902c", "后悔了：batolin local go-back --undo，{date} 之前都行"],
   aside: [
     "be9c3e2d",
@@ -107,6 +118,20 @@ export const zh: Chinese<typeof en> = {
   ],
   undone: ["8b69a8a4", "不退了：中枢还是原来那样。batolin start 把它启动起来"],
   nothing_to_undo: ["81eb7b80", "没有正在进行的退回：没有可以撤销的"],
+
+  kept: [
+    "58fe0855",
+    "升级前的数据留了一份，到 {date}。想退回 {from}：先不要卸载，执行 batolin local go-back",
+  ],
+  no_room: [
+    "86ae92d8",
+    "这台电脑的中枢现在停着，没有升级，数据也没有变：升级前要先留一份，还差 {size} MB 的地方。腾出地方，再执行一次 batolin start。不要这一份，加 --no-copy，那样就退不回去了",
+  ],
+  copy_failed: [
+    "7c094627",
+    "这台电脑的中枢现在停着，没有升级，数据也没有变：升级前要先留一份，没有留成（{why}）。再执行一次 batolin start。不要这一份，加 --no-copy，那样就退不回去了",
+  ],
+  goes_too: ["57c5ca97", "升级前留的那份数据也会整份删掉，之后就退不回 {from} 了"],
 };
 
 export const goingBackWords = (language: Language) => speaker(en, zh, language);

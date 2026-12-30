@@ -118,8 +118,10 @@ export async function spawnHub(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
   waitMs = 10_000,
+  /** batolin start --no-copy: its storage takes its new form with no copy kept (4.13). */
+  noCopy = false,
 ): Promise<{ ok: true; pid: number } | { ok: false; reason: string; pid?: number }> {
-  const child = spawn(process.execPath, [HUB_MAIN], {
+  const child = spawn(process.execPath, [HUB_MAIN, ...(noCopy ? ["--no-copy"] : [])], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
     env: withoutSessionVariables({ ...env, [HOME_ENV]: home }),

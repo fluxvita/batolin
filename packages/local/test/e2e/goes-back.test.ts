@@ -63,13 +63,15 @@ async function before(t: TestContext, names: string[]) {
     (await box.json<{ version?: string | null }>(["hub", "status"])).version;
   return {
     ...{ all, box, others, port, version },
-    upgrade: () =>
+    upgrade: (more: string[] = []) =>
       all.step("this version's start on box", async () => {
         box.runs(null);
         box.also("./next-on-one-lan.ts", network);
-        await box.ok(["start", "--yes"], { ms: 90_000 });
+        const r = await box.ok(["start", "--yes", ...more], { ms: 90_000 });
+        const keeps = !more.includes("--no-copy");
+        assert.equal(/kept until .*batolin local go-back/.test(r.all), keeps, r.all);
         assert.equal(await version(), NEXT);
-        assert.ok(existsSync(join(box.home, "before-upgrade", "hub", "control.db")), "a copy kept");
+        assert.equal(existsSync(join(box.home, "before-upgrade", "hub", "control.db")), keeps);
         for (const d of [box, ...others]) await connected(all, d);
       }),
     /** The commands go-back gave, run as they are, the first (npm's) by the release put in place. */
@@ -129,7 +131,7 @@ describe("back to the release before, which restores the hub itself", {
 }, () => {
   // Fails if the release before cannot start on the data, or restore the hub it is given; if laptop
   // does not come back by itself; or if anybody put out since the upgrade is in again: spare, a
-  // computer revoked; bob, his account removed; alice, let in to dev then, by the rules no more, or
+  // computer revoked; bob, off the line; alice, let in to dev then, by the rules no more, or
   // with the passphrase she had then. And if what was not closed is: alice's own place on the line.
   it("used since: whoever was put out stays out, the others come by themselves", {
     timeout: 400_000,
@@ -172,9 +174,7 @@ describe("back to the release before, which restores the hub itself", {
         r["open"] = [];
       });
       await box.ok(["device", "revoke", "spare"], { answers: CONFIRMED });
-      // Not connected: here every computer is on the hub's own, and one that is there counts as it.
-      await bobs.ok(["local", "stop"]);
-      await box.ok(["hub", "user", "remove", "bob"], { answers: MINE });
+      await box.ok(["collaborator", "rm", "team", "lan:bob"], { answers: MINE });
       const { stdout } = await box.ok(["hub", "user", "reset", "alice"], { answers: MINE });
       const code = /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
       await alices.ok(["device", "confirm-key", "reset", "--code", "-"], {
@@ -184,16 +184,19 @@ describe("back to the release before, which restores the hub itself", {
         ],
       });
       await box.ok(["hub", "user", "add", "carol"], { answers: MINE });
-      await box.ok(["send", "dev", "-", "--line", "team"], {
-        ...qa,
-        input: "written since, on box",
-      });
+      const late = await seat(box, "late");
+      const on = async (to: string, by: typeof qa, input: string) => {
+        await box.ok(["send", to, "-", "--line", "team"], { ...by, input });
+      };
+      await on("dev", qa, "written since, on box");
+      await on("dev", late, "from a seat of since");
+      await on("late", qa, "to a seat of since");
     });
 
     const { said, going } = await goBack(box);
     assert.equal(going.from, LATEST.slice(1));
     assert.match(said, /computers you revoked: "?spare"?/);
-    assert.match(said, /accounts you removed: bob/);
+    assert.match(said, /people taken off a line: bob \(team\)/);
     assert.match(said, /have to be invited again[^\n]*: carol/);
     assert.match(said, /on team, what was open then[^\n]* is closed/);
     assert.match(said, /passphrase reset since then[^\n]*: alice/);
@@ -210,12 +213,14 @@ describe("back to the release before, which restores the hub itself", {
       const there = await box.json<Listed[]>(["device", "list"]);
       assert.equal(there.find((d) => d.name === "spare")?.revoked, true);
       const people = await box.json<{ name: string }[]>(["hub", "user", "ls"]);
-      assert.deepEqual(people.map((p) => p.name).sort(), ["alice", "joseph"]);
-      await bobs.ok(["line", "ls"]);
-      for (const d of [spare, bobs]) {
-        await d.cli(["device", "connect"]);
-        assert.notEqual((await cloud(d)).state, "connected", d.name);
-      }
+      assert.deepEqual(people.map((p) => p.name).sort(), ["alice", "bob", "joseph"]);
+      await spare.cli(["device", "connect"]);
+      assert.notEqual((await cloud(spare)).state, "connected");
+      await connected(all, bobs, 120_000);
+      const on = await box.ok(["collaborator", "ls", "team", "--json"]);
+      assert.ok(on.stdout.includes("alice") && !on.stdout.includes("bob"), on.stdout);
+      const his = await bobs.cli(["device", "lines", "add", "team"]);
+      assert.match(his.stderr, /neither owns nor collaborates on the line team/);
       const { stdout } = await box.ok(["rules", "show", "team"]);
       assert.doesNotMatch(stdout, /lan:alice/);
       // The key she set since is not one the hub of then knows; the one before, put back, is not taken.
@@ -242,6 +247,11 @@ describe("back to the release before, which restores the hub itself", {
       });
       assert.doesNotMatch(has, /closed since/);
       assert.ok(has.includes("written since, on box"), "this computer's own data stays");
+      // Of seats registered since, that release drops what waits or not, by which comes first: this
+      // computer with their names, or the hub's rules. The person is told that it may (hub_messages).
+      t.diagnostic(`from a seat registered since: ${has.includes("from a seat of since")}`);
+      const its = await box.ok(["queue", "late", "--line", "team", "--json"]);
+      t.diagnostic(`to a seat registered since: ${its.stdout.includes("to a seat of since")}`);
       await box.ok(["line", "init", "more"]);
       await box.ok(["line", "share", "more"], { answers: CONFIRMED });
     });
@@ -288,4 +298,38 @@ describe("back to the release before, which restores the hub itself", {
     await all.wait("its seat there", async () => ((await seats(box)).has("ops") ? true : null));
     all.done();
   });
+
+  // Fails if what a person removed for good stays in the copy, or they are not told before that the
+  // way back goes with it; if --no-copy keeps one; or, with none, going back changes anything.
+  for (const [what, gone] of [
+    ["an account removed", ["hub", "user", "remove", "carol"]],
+    ["a line removed", ["line", "remove", "docs"]],
+    ["--no-copy", null],
+  ] as const) {
+    it(`${what}: no copy, no way back`, { timeout: 240_000 }, async (t) => {
+      const b = await before(t, []);
+      const { all, box } = b;
+      await box.ok(["hub", "user", "add", "carol"], { answers: MINE });
+      await box.ok(["line", "init", "docs"]);
+      await box.ok(["line", "share", "docs"], { answers: CONFIRMED });
+      const copy = join(box.home, "before-upgrade");
+      if (gone === null) {
+        await b.upgrade(["--no-copy"]);
+      } else {
+        await b.upgrade();
+        const yes = { when: /Remove it\?[^◇]*$/, type: "y" };
+        const r = await box.ok([...gone], { answers: gone[0] === "line" ? [yes, ...MINE] : MINE });
+        const told = r.all.indexOf("there is no going back to 0.6.1");
+        const asked = r.all.search(/Remove it\?|passphrase on this computer, to confirm/);
+        assert.ok(told >= 0 && told < asked, r.all);
+        await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
+      }
+      assert.equal(existsSync(copy), false);
+      const no = await box.cli(["local", "go-back", "--yes"]);
+      assert.notEqual(no.code, 0);
+      assert.match(no.stderr, /There is no data from before an upgrade/);
+      assert.equal(await b.version(), NEXT);
+      all.done();
+    });
+  }
 });
