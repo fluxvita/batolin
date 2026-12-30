@@ -13,6 +13,7 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 
 /** The top-level fields of local.status pushed when they change (4.14 local.follow). */
 export const FOLLOWED_FIELDS = [
+  "user",
   "cloud",
   "adapters",
   "builtin_adapters",

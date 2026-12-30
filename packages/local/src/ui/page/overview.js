@@ -47,6 +47,7 @@ import {
   formatSeatHeading,
   seatBackground,
   seatDisplayInfo,
+  shortUserHandle,
   stateClass,
   territoryLayout,
 } from "./graph.js";
@@ -65,7 +66,9 @@ import {
   descendants,
   evaluatePermissions,
   formatWildcardTagTitle,
+  isOwnSeat,
   openGates,
+  resolveSeatUser,
   rootOf,
 } from "./threads.js";
 
@@ -97,14 +100,14 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  */
 const TOOLTIP_STATE = new WeakMap();
 
-/** @type {Record<"passive" | "turn" | "now", number>} */
-const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
+/** @type {Record<"hold" | "passive" | "turn" | "now", number>} */
+const DELIVER_RANK = { hold: 0, passive: 1, turn: 2, now: 3 };
 
 /**
  * @typedef {{
  *   target: string,
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   canManage: boolean,
  *   boundary: "same_user" | "cross_user",
  *   ruleSource: string,
@@ -122,7 +125,7 @@ const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
  * counts (e.g. `"2 of 5 seats may"`) instead of plain `"Allowed"`.
  * @param {{
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   allowedCount?: number,
  *   total?: number,
  * } | null} rel
@@ -151,8 +154,7 @@ function formatPermRelationSummary(rel) {
  * @param {string} me
  * @param {readonly string[]} actorSeats
  * @param {string} toName
- * @param {{
- *   localDevice?: string | null,
+ * @param {import("./threads.js").RuleContextOptions & {
  *   matrices?: Map<string, ReturnType<typeof evaluatePermissions>>,
  * }} [opts]
  * @returns {GroupPermissionRelation | null}
@@ -161,13 +163,16 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   const actors = [...new Set(actorSeats)].filter((s) => s !== toName);
   if (actors.length === 0) return null;
 
-  const matrices = opts.matrices;
+  const { matrices, ...ruleCtx } = opts;
   /** @type {import("./threads.js").PermissionRelation[]} */
   const rels = [];
   for (const src of actors) {
     let m = matrices?.get(src);
     if (m === undefined) {
-      m = evaluatePermissions(rules, objects, me, src, { localDevice: opts.localDevice ?? null });
+      m = evaluatePermissions(rules, objects, me, src, {
+        ...ruleCtx,
+        localDevice: ruleCtx.localDevice ?? null,
+      });
       matrices?.set(src, m);
     }
     const r = m.outgoing.get(toName);
@@ -178,7 +183,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   let allowedCount = 0;
   let deniedCount = 0;
   let isolatedCount = 0;
-  /** @type {"passive" | "turn" | "now" | null} */
+  /** @type {"hold" | "passive" | "turn" | "now" | null} */
   let minDeliver = null;
   let allCanManage = true;
   /** @type {"same_user" | "cross_user"} */
@@ -283,6 +288,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
  *   line?: string | null,
+ *   lineRole?: "owner" | "collaborator" | "unknown",
  *   rules: Record<string, unknown> | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -341,10 +347,15 @@ export function renderTerritoryCanvas(ctx) {
     ctx;
   const isPerm = ctx.lens === "perm";
 
-  const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
+  const rawVpW = Number.isFinite(viewportEl.clientWidth) ? viewportEl.clientWidth : 960;
+  const vpW = Math.max(820, Math.round(rawVpW - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
-  const gates = openGates(ctx.rules, allObjs, ctx.me);
+  const ruleOpts = {
+    localDevice: ctx.localDevice,
+    ...(ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {}),
+  };
+  const gates = openGates(ctx.rules, allObjs, ctx.me, ruleOpts);
   const flowEdges = activeFlowEdges(
     ctx.messages.values(),
     ctx.threads,
@@ -354,7 +365,13 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
     { sent: ctx.sent ?? [] },
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
+  const acctPools = accountQuotaPools(
+    allObjs,
+    ctx.me,
+    ctx.localAccounts,
+    undefined,
+    ctx.localDevice,
+  );
 
   /**
    * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
@@ -436,7 +453,15 @@ export function renderTerritoryCanvas(ctx) {
       )
       .join(";");
     const curPools =
-      c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
+      c === ctx
+        ? acctPools
+        : accountQuotaPools(
+            [...c.objects.values()],
+            c.me,
+            c.localAccounts,
+            undefined,
+            c.localDevice,
+          );
     const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
     const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
     return [
@@ -502,8 +527,12 @@ export function renderTerritoryCanvas(ctx) {
 
     const ownDevCount = new Set(
       seats
-        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+        .filter((s) => isOwnSeat(s, ctx.me, ctx.localDevice))
+        .map((s) =>
+          typeof s["device_name"] === "string" && s["device_name"] !== ""
+            ? s["device_name"]
+            : ctx.localDevice,
+        ),
     ).size;
     if (ownDevCount > 1) {
       const dc = doc.createElement("span");
@@ -513,7 +542,12 @@ export function renderTerritoryCanvas(ctx) {
       lineBadgesEl.append(dc);
     }
     if (curLay.team) {
-      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
+      const uCount = new Set(
+        seats.map((s) => {
+          const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
+          return u.startsWith("\0") ? "\0unknown" : u;
+        }),
+      ).size;
       const uc = doc.createElement("span");
       uc.className = "lb-chip";
       uc.title = `${uCount} collaborators (isolated + open gates)`;
@@ -684,9 +718,7 @@ export function renderTerritoryCanvas(ctx) {
   const isSinglePermActor = ctx.permActor === "__person__" || ctx.objects.has(ctx.permActor);
   const permMatrix =
     isPerm && isSinglePermActor
-      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
-          localDevice: ctx.localDevice,
-        })
+      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, ruleOpts)
       : null;
 
   ctx.clearFocusBtn.hidden =
@@ -804,6 +836,8 @@ export function renderTerritoryCanvas(ctx) {
     const srcGroupRefs = new Map();
     /** @type {{ el: SVGElement | null, x: number, y: number }} */
     const opGroupRef = { el: null, x: lay.operator.x, y: lay.operator.y };
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const fopGroupRefs = new Map();
     /** @type {SVGElement | null} */
     let srcHeadEl = null;
     /**
@@ -888,6 +922,12 @@ export function renderTerritoryCanvas(ctx) {
           nextLay.operator.x - opGroupRef.x,
           nextLay.operator.y - opGroupRef.y,
         );
+      }
+      for (const fop of nextLay.foreignOperators ?? []) {
+        const ref = fopGroupRefs.get(fop.user);
+        if (ref !== undefined) {
+          setTranslate(ref.el, fop.x - ref.x, fop.y - ref.y);
+        }
       }
       for (const enc of nextLay.enclosures) {
         const ref = enclGroupRefs.get(enc.key);
@@ -1005,6 +1045,19 @@ export function renderTerritoryCanvas(ctx) {
           minY = Math.min(minY, p.y);
           maxX = Math.max(maxX, p.x + p.w);
           maxY = Math.max(maxY, p.y + p.h);
+        }
+        if (sel.has("op:you")) {
+          minX = Math.min(minX, nextLay.operator.x);
+          minY = Math.min(minY, nextLay.operator.y);
+          maxX = Math.max(maxX, nextLay.operator.x + nextLay.operator.w);
+          maxY = Math.max(maxY, nextLay.operator.y + nextLay.operator.h);
+        }
+        for (const fop of nextLay.foreignOperators ?? []) {
+          if (!sel.has(`fop:${fop.user}`)) continue;
+          minX = Math.min(minX, fop.x);
+          minY = Math.min(minY, fop.y);
+          maxX = Math.max(maxX, fop.x + fop.w);
+          maxY = Math.max(maxY, fop.y + fop.h);
         }
         if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
           const pad = 10;
@@ -1379,58 +1432,60 @@ export function renderTerritoryCanvas(ctx) {
     mkArrow("arr-bad", "#ef4444");
     svg.append(defs);
 
-    // 1. Cross-User Territories
-    for (const z of lay.zones) {
-      const g = svgEl(doc, "g", { class: "t-zone" });
-      g.append(
-        svgEl(doc, "rect", {
-          x: z.x,
-          y: z.y,
-          width: z.w,
-          height: z.h,
-          rx: 12,
-          class: z.isForeign
-            ? `t-zone-foreign${z.visibility === "transparent" ? " is-transparent" : ""}`
-            : "t-zone-own",
-        }),
-      );
-      appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
-      const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
-      lbl.textContent = visible(z.isForeign ? `@${z.user}` : `${z.user} · local`);
-      g.append(lbl);
+    // 1. Cross-User Territories (only draw legacy outer boxes when frameless medallions are absent)
+    if ((lay.foreignOperators?.length ?? 0) === 0) {
+      for (const z of lay.zones) {
+        const g = svgEl(doc, "g", { class: "t-zone" });
+        g.append(
+          svgEl(doc, "rect", {
+            x: z.x,
+            y: z.y,
+            width: z.w,
+            height: z.h,
+            rx: 12,
+            class: z.isForeign
+              ? `t-zone-foreign${z.visibility === "transparent" ? " is-transparent" : ""}`
+              : "t-zone-own",
+          }),
+        );
+        appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
+        const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
+        lbl.textContent = visible(z.isForeign ? `@${z.user}` : `${z.user} · local`);
+        g.append(lbl);
 
-      if (z.isForeign) {
-        const isTrans = z.visibility === "transparent";
-        const btnW = isTrans ? 82 : 84;
-        const bx = z.x + z.w - btnW - 10;
-        const by = z.y + 7;
-        const btn = svgEl(doc, "g", {
-          class: `t-vis-btn${isTrans ? " is-on" : ""}`,
-          "data-vis-user": z.user,
-        });
-        btn.append(svgEl(doc, "rect", { x: bx, y: by, width: btnW, height: 21, rx: 5 }));
-        appendSvgIcon(doc, btn, isTrans ? "eye" : "eye-off", bx + 6, by + 4.5, 12);
-        const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
-        bt.textContent = isTrans ? "transparent" : "§6.2 private";
-        btn.append(bt);
-        const visTipHead = isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`;
-        const visTipSub = isTrans
-          ? "Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view."
-          : "Private by default: hides remote device names and private accounts, showing only open seat state.";
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          hideTip();
-          live().onToggleCollabVis(z.user);
-        });
-        btn.addEventListener("mouseenter", (e) => showTip(e, visTipHead, visTipSub));
-        btn.addEventListener("mousemove", (e) => showTip(e, visTipHead, visTipSub));
-        btn.addEventListener("mouseleave", hideTip);
-        g.append(btn);
+        if (z.isForeign) {
+          const isTrans = z.visibility === "transparent";
+          const btnW = isTrans ? 82 : 84;
+          const bx = z.x + z.w - btnW - 10;
+          const by = z.y + 7;
+          const btn = svgEl(doc, "g", {
+            class: `t-vis-btn${isTrans ? " is-on" : ""}`,
+            "data-vis-user": z.user,
+          });
+          btn.append(svgEl(doc, "rect", { x: bx, y: by, width: btnW, height: 21, rx: 5 }));
+          appendSvgIcon(doc, btn, isTrans ? "eye" : "eye-off", bx + 6, by + 4.5, 12);
+          const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
+          bt.textContent = isTrans ? "transparent" : "§6.2 private";
+          btn.append(bt);
+          const visTipHead = isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`;
+          const visTipSub = isTrans
+            ? "Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view."
+            : "Private by default: hides remote device names and private accounts, showing only open seat state.";
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            hideTip();
+            live().onToggleCollabVis(z.user);
+          });
+          btn.addEventListener("mouseenter", (e) => showTip(e, visTipHead, visTipSub));
+          btn.addEventListener("mousemove", (e) => showTip(e, visTipHead, visTipSub));
+          btn.addEventListener("mouseleave", hideTip);
+          g.append(btn);
+        }
+        svg.append(g);
       }
-      svg.append(g);
     }
 
-    // 2. Spatial Cross-User Dividers (2-person vertical split, 3-person Y-split, or N-sector radial rays)
+    // 2. Spatial Cross-User Dividers (2-person vertical split or 3+ person radial rays)
     if (Array.isArray(lay.dividerRays) && lay.dividerRays.length > 0) {
       const dg = svgEl(doc, "g", { class: "t-trust-axis is-y-split" });
       for (const ray of lay.dividerRays) {
@@ -1457,30 +1512,60 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(dg);
     }
 
-    // 2b. Foreign Collaborator Person Medallions (symmetrical pair to `YOU` across spatial territories)
+    // 2b. Foreign Collaborator Person Medallions (draggable, paired with `YOU` across spatial territories)
     for (const fop of lay.foreignOperators ?? []) {
+      const fopKey = `fop:${fop.user}`;
+      const isUnknown = fop.user === "unknown";
+      const isMulti = ctx.selectedNodes.has(fopKey);
       const fog = svgEl(doc, "g", {
-        class: "t-foreign-operator",
+        class: `t-foreign-operator${isUnknown ? " is-unknown" : ""}${isMulti ? " is-multi-selected" : ""}`,
         "data-foreign-operator": fop.user,
+        "data-drag-key": fopKey,
       });
       fog.append(
         svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r + 5, class: "t-fop-halo" }),
         svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r - 1, class: "t-fop-core" }),
       );
-      appendSvgIcon(doc, fog, "person", fop.cx - 7, fop.cy - 12, 14, "t-fop-ic");
+      appendSvgIcon(
+        doc,
+        fog,
+        isUnknown ? "question" : "person",
+        fop.cx - 7,
+        fop.cy - 12,
+        14,
+        "t-fop-ic",
+      );
       const ft = svgEl(doc, "text", {
         x: fop.cx,
         y: fop.cy + 13,
         "text-anchor": "middle",
         class: "t-fop-label",
       });
-      ft.textContent = visible(clip(fop.label.toUpperCase(), 7));
+      ft.textContent = visible(isUnknown ? "UNKNOWN" : clip(fop.label.toUpperCase(), 7));
       fog.append(ft);
-      const fTipHead = `${fop.label} (${fop.user})`;
-      const fTipSub = "Collaborator territory · §6.2 cross-user boundary";
-      fog.addEventListener("mouseenter", (e) => showTip(e, fTipHead, fTipSub));
-      fog.addEventListener("mousemove", (e) => showTip(e, fTipHead, fTipSub));
+      bindDraggable(fog, {
+        offsetKey: fopKey,
+        multiSelectable: true,
+        leadBox: fop,
+        onClick: (upEv) => {
+          hideTip();
+          if (upEv.shiftKey) live().onToggleNodeSelect(fopKey);
+        },
+      });
+      const fTipHead = isUnknown ? "Owner unknown" : `${fop.label} (${fop.user})`;
+      const fTipSub = isUnknown
+        ? "Off-computer seat with unknown owner · treated as another person's · drag to move"
+        : "Collaborator territory · §6.2 cross-user boundary · drag to move";
+      fog.addEventListener("mouseenter", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, fTipHead, fTipSub);
+      });
+      fog.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, fTipHead, fTipSub);
+      });
       fog.addEventListener("mouseleave", hideTip);
+      fopGroupRefs.set(fop.user, { el: fog, x: fop.x, y: fop.y });
       svg.append(fog);
     }
 
@@ -1764,7 +1849,7 @@ export function renderTerritoryCanvas(ctx) {
       if (editActorSeats.length === 0) return null;
       if (groupRelCache.has(toName)) return groupRelCache.get(toName) ?? null;
       const rel = summarizeGroupPermission(ctx.rules, ctx.objects, ctx.me, editActorSeats, toName, {
-        localDevice: ctx.localDevice,
+        ...ruleOpts,
         matrices: groupPermMatrices,
       });
       groupRelCache.set(toName, rel);
@@ -2001,8 +2086,9 @@ export function renderTerritoryCanvas(ctx) {
         const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
         gt.textContent = gate.maxDeliver === "passive" ? "passive gate" : `${gate.maxDeliver} gate`;
         gg.append(gt);
+        const seatWord = gate.seats.length === 1 ? "seat" : "seats";
         const gateTipHead = `Cross-user gate · max ${gate.maxDeliver}`;
-        const gateTipSub = `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`;
+        const gateTipSub = `${gate.fromUser} → ${gate.toUser} (${gate.seats.length} ${seatWord}) · click for permission lens`;
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
@@ -2338,6 +2424,7 @@ export function renderTerritoryCanvas(ctx) {
           .join(" "),
         "data-seat": n.name,
         "data-drag-key": n.name,
+        ...(lay.team ? { "data-seat-owner": n.user } : {}),
         ...(rb !== null ? { "data-reply-blocked": rb.reason } : {}),
       });
 
@@ -2470,7 +2557,7 @@ export function renderTerritoryCanvas(ctx) {
           } else if (code === 0x2026 || code === 0x201c || code === 0x201d) {
             px += fontPx * (hasWide ? 1.0 : 0.58);
           } else if (mono) {
-            px += fontPx * 0.62;
+            px += fontPx * 0.6;
           } else if ("MWmw@%#&GOQDUHN".includes(ch)) {
             px += fontPx * 0.84;
           } else if ("ABCEFJKLPRSTVXYZ".includes(ch)) {
@@ -2871,6 +2958,20 @@ export function renderTerritoryCanvas(ctx) {
           : 64
         : 48;
       const barW = Math.max(24, n.x + n.w - rightReserve - barX);
+      // Spec §4.13 / #1134: on multi-person lines, state every seat's owner by name (not color
+      // alone), explicitly labeling `user: null` off-computer seats as `owner unknown`.
+      const isUnknownOwner = n.user === "unknown";
+      const ownerCardName = isUnknownOwner
+        ? "owner unknown"
+        : !n.isForeign && (n.user === "you" || n.user === "")
+          ? "you"
+          : shortUserHandle(n.user);
+      const ownerTooltipTag = isUnknownOwner
+        ? "owner unknown"
+        : n.isForeign
+          ? `owner: ${n.user}`
+          : `owner: ${n.user} (you)`;
+
       if (health !== null) {
         ng.append(
           svgEl(doc, "rect", {
@@ -2908,26 +3009,40 @@ export function renderTerritoryCanvas(ctx) {
           class: `t-node-sub t-node-ctx is-${health.tier}`,
         });
         const tool = signals?.activity?.last_tool;
-        const pctLabel = `${health.pct}%`;
-        const availToolChars = Math.floor((barW - pctLabel.length * 6.2 - 10) / 6.2);
-        sub.textContent = visible(
-          tool && availToolChars >= 4 ? `${clip(tool, availToolChars)} ${pctLabel}` : pctLabel,
+        const pctOnly = `${health.pct}%`;
+        const ownerPct = `${ownerCardName} · ${pctOnly}`;
+        const rawHealthSub = lay.team
+          ? measureCardTextPx(ownerPct, 10, true) <= barW
+            ? ownerPct
+            : ownerCardName
+          : pctOnly;
+        const availToolChars = Math.floor(
+          (barW - measureCardTextPx(rawHealthSub, 10, true) - 10) / 6,
         );
+        const fullHealthSub =
+          !lay.team && tool && availToolChars >= 4
+            ? `${clip(tool, availToolChars)} ${pctOnly}`
+            : rawHealthSub;
+        sub.textContent = visible(fitCardTextPx(fullHealthSub, 10, barW, { mono: true }));
         ng.append(sub);
       } else {
         const subRightReserve = hasReplyPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
             ? 46
-            : 14;
+            : 10;
         const maxSubPx = Math.max(28, n.x + n.w - subRightReserve - barX);
-        const rawSub = n.isBlackbox
-          ? `${seatStateLabel(n.obj, st)} · §6.2 private`
-          : rb !== null && !hasReplyPill
+        const baseSub =
+          rb !== null && !hasReplyPill
             ? rb.passesByItself
               ? "Pending"
               : "No reply"
             : seatStateLabel(n.obj, st);
+        const chosenOwner =
+          isUnknownOwner && measureCardTextPx(`${baseSub} · owner unknown`, 10, true) > maxSubPx
+            ? "unknown"
+            : ownerCardName;
+        const rawSub = lay.team ? `${baseSub} · ${chosenOwner}` : baseSub;
         const sub = svgEl(doc, "text", {
           x: barX,
           y: barY,
@@ -3165,12 +3280,17 @@ export function renderTerritoryCanvas(ctx) {
         const aboutSnippet =
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
+        const ownerPrefix = lay.team ? `${ownerTooltipTag} · ` : "";
         if (rb !== null) {
           nodeTipHead = `${headLabel} · ${rb.badge}`;
-          nodeTipSub = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          nodeTipSub = waitTxt
+            ? `${ownerPrefix}${waitTxt} — ${rb.fullText}`
+            : `${ownerPrefix}${rb.fullText}`;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
-          nodeTipSub = waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
+          nodeTipSub = waitTxt
+            ? `${ownerPrefix}${waitTxt}`
+            : `${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
         }
       }
 
@@ -3217,6 +3337,19 @@ export function renderTerritoryCanvas(ctx) {
         minY = Math.min(minY, p.y);
         maxX = Math.max(maxX, p.x + p.w);
         maxY = Math.max(maxY, p.y + p.h);
+      }
+      if (ctx.selectedNodes.has("op:you")) {
+        minX = Math.min(minX, lay.operator.x);
+        minY = Math.min(minY, lay.operator.y);
+        maxX = Math.max(maxX, lay.operator.x + lay.operator.w);
+        maxY = Math.max(maxY, lay.operator.y + lay.operator.h);
+      }
+      for (const fop of lay.foreignOperators ?? []) {
+        if (!ctx.selectedNodes.has(`fop:${fop.user}`)) continue;
+        minX = Math.min(minX, fop.x);
+        minY = Math.min(minY, fop.y);
+        maxX = Math.max(maxX, fop.x + fop.w);
+        maxY = Math.max(maxY, fop.y + fop.h);
       }
       if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
         const pad = 10;

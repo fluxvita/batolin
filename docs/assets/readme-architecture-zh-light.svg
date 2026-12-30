@@ -172,7 +172,7 @@
     <circle cx="64" cy="358" r="3.2" fill="#2e845f"/>
     <text x="76" y="362" class="sans sec-title">局域网其他电脑</text>
     <text x="298" y="361" text-anchor="end" class="mono sec-num">03</text>
-    <text x="64" y="385" class="mono sec-sub">笔记本 ↔ 桌下主机同线协作</text>
+    <text x="64" y="385" class="mono sec-sub">笔记本 ↔ 台式机同线协作</text>
     <text x="64" y="407" class="sans sec-muted">休眠时暂存中枢，唤醒后补到</text>
   </g>
   
@@ -188,7 +188,7 @@
     <text x="372" y="261" class="mono row-num" fill="#5d7791">02</text>
     <text x="398" y="262" class="sans sec-title">席位队列与轮次边界</text>
     <text x="398" y="284" class="mono sec-sub">忙时等轮末（默认 ≤2 分钟）· --notify</text>
-    <text x="398" y="304" class="sans sec-muted">跨暂停、重启与休眠不丢件，记录送达回执</text>
+    <text x="398" y="304" class="sans sec-muted">暂停、重启与休眠期间都留着，记录送达回执</text>
   </g>
   <g>
     <line x1="372" y1="332" x2="748" y2="332" stroke="rgba(22, 26, 43, 0.085)" stroke-width="1"/>

@@ -25,6 +25,7 @@ import {
   formatSeatAddressFirst,
   formatSeatHeading,
   hostCapabilities,
+  isForeignSeat,
   isSeat,
   seatDisplayInfo,
 } from "./graph.js";
@@ -496,9 +497,16 @@ export function describeForYouSeatCaveats(input) {
  * @param {string | null} activeLine
  * @param {Map<string, Record<string, unknown>>} activeObjects
  * @param {string} me
+ * @param {string | null} [localDevice]
  * @returns {{ key: string, line: string, seat: string, state: string }[]}
  */
-export function collectOwnedSeatsAcrossLines(allLines, activeLine, activeObjects, me) {
+export function collectOwnedSeatsAcrossLines(
+  allLines,
+  activeLine,
+  activeObjects,
+  me,
+  localDevice = null,
+) {
   /** @type {Map<string, { key: string, line: string, seat: string, state: string }>} */
   const found = new Map();
   /**
@@ -509,8 +517,7 @@ export function collectOwnedSeatsAcrossLines(allLines, activeLine, activeObjects
     if (!ln || !(objs instanceof Map)) return;
     for (const [name, o] of objs.entries()) {
       if (!isSeat(o)) continue;
-      const owner = typeof o["user"] === "string" ? o["user"] : "";
-      if (owner !== "" && owner !== me) continue;
+      if (isForeignSeat(o, me, localDevice)) continue;
       const key = `${ln}\0${name}`;
       found.set(key, {
         key,
@@ -1955,6 +1962,7 @@ export function createForYouController(deps) {
           page.line,
           page.status?.objects instanceof Map ? page.status.objects : new Map(),
           page.me,
+          page.localDevice ?? null,
         )
       : [];
     const sig = computeRenderSignature(nowMs, groups, owned);

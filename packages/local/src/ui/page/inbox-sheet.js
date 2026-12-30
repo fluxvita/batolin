@@ -11,7 +11,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
-import { hostCapabilities } from "./graph.js";
+import { hostCapabilities, isForeignSeat } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoted, textElement, visible } from "./text.js";
@@ -401,7 +401,9 @@ export function createInboxSheetController(deps) {
     head.append(headInfo, closeBtn);
     sheet.append(head);
 
-    if (d.detail) {
+    const titleNorm = visible(d.title || "Seat question").trim();
+    const detailNorm = visible(d.detail || "").trim();
+    if (detailNorm !== "" && detailNorm !== titleNorm) {
       const box = document.createElement("div");
       box.className = "prop-lines";
       box.append(t("p", d.detail, { multiline: true }));
@@ -424,7 +426,32 @@ export function createInboxSheetController(deps) {
       sheet.append(lBox);
     }
 
-    sheet.append(t("p", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+    const seatObj =
+      d.line === page.line
+        ? page.status?.objects?.get?.(d.seat)
+        : page.allLines?.get?.(d.line)?.objects?.get?.(d.seat);
+    const foreignSeat = isForeignSeat(seatObj, page.me ?? "", page.localDevice ?? null);
+    const seatDevice =
+      typeof seatObj?.["device_name"] === "string" && seatObj["device_name"].trim() !== ""
+        ? seatObj["device_name"].trim()
+        : null;
+    const localDevice =
+      typeof page.localDevice === "string" && page.localDevice.trim() !== ""
+        ? page.localDevice.trim()
+        : "";
+    const isRemoteOwnDevice =
+      !foreignSeat &&
+      seatDevice !== null &&
+      (localDevice !== "" ? seatDevice !== localDevice : "remote_reason" in (seatObj ?? {}));
+    const isHostPrompt = d.question.hostOnly === true || d.question.kind === "permission";
+    const hintText = foreignSeat
+      ? "This seat belongs to another user. You can only answer prompts on your own seats."
+      : isRemoteOwnDevice
+        ? `Answer this prompt in the host session window on your computer ${quoted(seatDevice)}.`
+        : isHostPrompt
+          ? "Answer this prompt directly in the host session window."
+          : WRITE_FROM_DETAILS_MESSAGE;
+    sheet.append(t("p", hintText, { className: "hint" }));
 
     const foot = document.createElement("div");
     foot.className = "prop-foot";
@@ -447,14 +474,10 @@ export function createInboxSheetController(deps) {
       deps.openSeatDrawer(seat, { line });
     });
     foot.append(snoozeBtn, inspBtn);
-    const seatObj =
-      d.line === page.line
-        ? page.status?.objects?.get?.(d.seat)
-        : page.allLines?.get?.(d.line)?.objects?.get?.(d.seat);
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    if (seatObj === undefined || hostCapabilities(seatObj, adapters).canAttach) {
+    if (!foreignSeat && (seatObj === undefined || hostCapabilities(seatObj, adapters).canAttach)) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";

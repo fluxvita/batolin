@@ -13,10 +13,11 @@ import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
 import { hubFollowedText } from "./doctor-lan.ts";
 import type { Language } from "./language.ts";
-import { acceptedWaits, namesOpened } from "./opened.ts";
+import { acceptedWaits, namesOpened, openingOver } from "./opened.ts";
 import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
+import { openedWords } from "./words/opened.ts";
 
 type Said = Record<
   "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
@@ -80,6 +81,13 @@ function saysOf(
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
     case "hub.superseded":
       return say("hub_superseded", { code: n.reason, origin: n.at, time: n.since });
+    case "seat_stopped_asking": {
+      const { seat, users } = n.notice;
+      const names = (Array.isArray(users) ? users : []).map((u) => plain(u?.name));
+      return say("stopped_asking", {
+        ...{ seat: plain(seat), line: n.typed, user: inARow(names, language) },
+      });
+    }
     case "collaborator.left":
       return say("left_yours", { account: n.account, line });
     case "collaborator.removed":
@@ -113,7 +121,13 @@ function inviteSaid(
       if (notice["opens"] === "waiting") {
         const devices = Array.isArray(notice["devices"]) ? notice["devices"] : [];
         const until = notice["until"] as number | undefined;
-        return acceptedWaits(line, account, devices, until, language);
+        const now = notice["opening"];
+        if (now === "opened" || now === "lapsed" || now === "gone") {
+          return openingOver(now, { line, user: account, devices }, language);
+        }
+        const waits = acceptedWaits(line, account, devices, until, language);
+        // Not known, or not said by an earlier batolin: it may be done, on another computer (#1120).
+        return now === "waiting" ? waits : `${openedWords(language)("if_not_done")}${waits}`;
       }
       if (notice["opens"] === "now") {
         const names = namesOpened(notice["match"], language);
@@ -257,9 +271,11 @@ export function noticesText(
 ): string {
   const line = (n: Record<string, unknown>) =>
     `batolin: !! ${when(n["at"])}: ${noticeText(n, upstream, language)}\n`;
-  const followed = (n: Record<string, unknown>) => n["action"] === "hub.followed";
-  const own = notices.filter(followed).map(line).join("");
-  const theirs = notices.filter((n) => !followed(n));
+  // This computer's own word, not the hub's.
+  const ours = (n: Record<string, unknown>) =>
+    n["action"] === "hub.followed" || n["action"] === "seat_stopped_asking";
+  const own = notices.filter(ours).map(line).join("");
+  const theirs = notices.filter((n) => !ours(n));
   if (theirs.length === 0) return own;
   const say = noticeWords(language);
   const lines = theirs.map(line).join("");

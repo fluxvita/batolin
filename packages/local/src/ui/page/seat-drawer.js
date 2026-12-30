@@ -80,6 +80,7 @@ import {
   groupTranscriptTurns,
   hostCapabilities,
   isAskQuestionTool,
+  isForeignSeat,
   isSeat,
   normalizeTranscript,
   parseAskQuestionPayload,
@@ -105,7 +106,15 @@ import {
 import { ANOTHER_COMPUTER, isElsewhereUnnamed, isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
-import { quoted, renderPlainText, textElement, visible } from "./text.js";
+import {
+  hasUnseenChar,
+  quoted,
+  renderMarkdown,
+  renderPlainText,
+  stripMarkdownPlain,
+  textElement,
+  visible,
+} from "./text.js";
 import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -204,6 +213,14 @@ export function createSeatDrawerController(deps) {
   let txBroken = null;
   /** Since when (ms); kept while it is not, whatever the reason has become. */
   let txBrokenAt = 0;
+  /** Whether the page should request `line_breaks: true` on `seat.transcript.follow` (4.13/4.14). */
+  let txWantLineBreaks = true;
+  /** Whether the active transcript stream confirmed `{ line_breaks: true }` in its `following` result. */
+  let txLineBreaksActive = false;
+  /** Whether the current `seat.transcript.follow` stream has delivered `synced`. */
+  let txStreamSynced = false;
+  /** Consecutive `lost` events received before `synced` while requesting `line_breaks: true`. */
+  let txLostBeforeSynced = 0;
   /** Since when the page has no connection (null: it has one). */
   /** @type {number | null} */
   let lostAt = null;
@@ -247,6 +264,8 @@ export function createSeatDrawerController(deps) {
    * @type {Map<string, string>}
    */
   const lastAskFilledBySeat = new Map();
+  /** @type {Set<string>} */
+  const expandedReplyKeys = new Set();
   /** @type {Map<string, Set<string>>} */
   const extraRecipientsBySeat = new Map();
   /** @type {Map<string, Map<number, Set<string>>>} */
@@ -344,6 +363,50 @@ export function createSeatDrawerController(deps) {
   const sentCheckState = new Map();
   /** @type {Map<string, string>} */
   const lastSentRowSig = new Map();
+  const DISMISSED_SENT_STORAGE_KEY = "batolin.dismissedSentReceipts";
+  const DISMISSED_SENT_MAX = 200;
+  /** @type {Set<string>} */
+  const dismissedSentReceipts = new Set();
+  try {
+    const raw = globalThis.sessionStorage?.getItem?.(DISMISSED_SENT_STORAGE_KEY);
+    if (typeof raw === "string" && raw !== "") {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const k of parsed) {
+          if (typeof k === "string" && k !== "") dismissedSentReceipts.add(k);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+
+  /** @param {string | null} line @param {string} seat @param {string} id */
+  function sentReceiptDismissKey(line, seat, id) {
+    return `${line ?? ""}\0${seat}\0${id}`;
+  }
+
+  /** @param {string | null} line @param {string} seat @param {string} id */
+  function dismissSentReceipt(line, seat, id) {
+    if (id === "") return;
+    const dKey = sentReceiptDismissKey(line, seat, id);
+    dismissedSentReceipts.delete(dKey);
+    dismissedSentReceipts.add(dKey);
+    while (dismissedSentReceipts.size > DISMISSED_SENT_MAX) {
+      const oldest = dismissedSentReceipts.values().next().value;
+      if (oldest === undefined) break;
+      dismissedSentReceipts.delete(oldest);
+    }
+    try {
+      globalThis.sessionStorage?.setItem?.(
+        DISMISSED_SENT_STORAGE_KEY,
+        JSON.stringify([...dismissedSentReceipts]),
+      );
+    } catch {
+      // Ignore restricted storage environments.
+    }
+    syncComposer();
+  }
   const SENT_POLL_MIN_MS = deps.sentPollMs ?? 1500;
   const SENT_POLL_MAX_MS = deps.sentPollMaxMs ?? 30_000;
   let sentPollDelayMs = SENT_POLL_MIN_MS;
@@ -801,8 +864,7 @@ export function createSeatDrawerController(deps) {
     if (targetSeat === seat) return;
     const targetObj = drawerObject(line, targetSeat);
     if (!isSeat(targetObj)) return;
-    const targetOwner = typeof targetObj?.["user"] === "string" ? targetObj["user"] : "";
-    if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) return;
+    if (isForeignSeat(targetObj, page.me, page.localDevice)) return;
     const set = extraRecipientsBySeat.get(key) ?? new Set();
     if (set.has(targetSeat)) {
       set.delete(targetSeat);
@@ -1267,7 +1329,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1316,7 +1378,12 @@ export function createSeatDrawerController(deps) {
     const stagedParts = partsBySeat.get(key) ?? [];
     const pendingSecrets = pendingSecretsBySeat.get(key) ?? [];
     const cannotSet = cannotAnswerSetForLine(line);
-    const otherOwnSeats = countOtherOwnSeats(objectsForLine(line), seat, page.me ?? "");
+    const otherOwnSeats = countOtherOwnSeats(
+      objectsForLine(line),
+      seat,
+      page.me ?? "",
+      page.localDevice ?? null,
+    );
 
     attachBtn.hidden = disabled;
     attachBtn.disabled = disabled || sendingHere;
@@ -1455,14 +1522,17 @@ export function createSeatDrawerController(deps) {
 
     if (sentListEl !== null) {
       const { items, repliesById } = collectSentAndReplies(line, seat);
-      if (items.length === 0) {
+      const visibleItems = items.filter(
+        (item) => !dismissedSentReceipts.has(sentReceiptDismissKey(line, item.seat, item.id)),
+      );
+      if (visibleItems.length === 0) {
         sentListEl.hidden = true;
         sentListEl.replaceChildren();
       } else {
         sentListEl.hidden = false;
         let scrollTarget = /** @type {HTMLElement | null} */ (null);
         let scrollLast = false;
-        const rows = items.map((item, idx) => {
+        const rows = visibleItems.map((item, idx) => {
           const rej = page.rejectedMessages?.get(item.id) ?? null;
           const sentStatus = sentCheckState.get(item.id) ?? null;
           const handed = page.handedMessages?.get(item.id) ?? null;
@@ -1526,10 +1596,24 @@ export function createSeatDrawerController(deps) {
                               : "Queued";
           const head = document.createElement("div");
           head.className = "drawer-sent-head";
-          head.append(t("span", clipped, { className: "drawer-sent-body" }));
+          const headCopy = document.createElement("div");
+          headCopy.className = "drawer-sent-head-copy";
+          headCopy.append(t("span", clipped, { className: "drawer-sent-body" }));
           if (metaText !== "") {
-            head.append(t("span", metaText, { className: "drawer-sent-meta" }));
+            headCopy.append(t("span", metaText, { className: "drawer-sent-meta" }));
           }
+          const dismissBtn = document.createElement("button");
+          dismissBtn.type = "button";
+          dismissBtn.className = "drawer-sent-dismiss";
+          dismissBtn.setAttribute("aria-label", "Dismiss receipt");
+          dismissBtn.title = "Hide from this bar (message stays in history)";
+          dismissBtn.setAttribute("data-dismiss-sent-id", item.id);
+          dismissBtn.append(iconEl(document, "close", { size: 11 }));
+          dismissBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            dismissSentReceipt(line, item.seat, item.id);
+          });
+          head.append(headCopy, dismissBtn);
           li.append(head);
           const lineMsgMap = messagesForLine(line);
           const extrasEl = renderMessageExtras(document, item, {
@@ -1584,7 +1668,7 @@ export function createSeatDrawerController(deps) {
           if (lastSentRowSig.get(sigKey) !== nextSig) {
             lastSentRowSig.set(sigKey, nextSig);
             scrollTarget = li;
-            scrollLast = idx === items.length - 1;
+            scrollLast = idx === visibleItems.length - 1;
           }
           return li;
         });
@@ -1757,7 +1841,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = owner !== "" && owner !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -1872,7 +1956,7 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
         const targetOwner = typeof targetObj["user"] === "string" ? targetObj["user"] : "";
-        if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) {
+        if (isForeignSeat(targetObj, page.me, page.localDevice)) {
           const msg = formatForeignSeatNote(targetOwner);
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
@@ -2466,10 +2550,16 @@ export function createSeatDrawerController(deps) {
     expandedFallbackKeys.clear();
     collapsedLiveEntries.clear();
     renderedFoldSteps.clear();
+    expandedReplyKeys.clear();
+    askSelectionsBySeg.clear();
     lastRenderWasLive = false;
     transcriptReplaySynced = false;
     txRenderGen += 1;
     txAgain = null;
+    txWantLineBreaks = true;
+    txLineBreaksActive = false;
+    txStreamSynced = false;
+    txLostBeforeSynced = 0;
     txRetryMs = TX_RETRY_MIN_MS;
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
@@ -2570,12 +2660,18 @@ export function createSeatDrawerController(deps) {
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
     txAgain = [];
+    txLineBreaksActive = false;
+    txStreamSynced = false;
     page.transcriptSeat = seat;
     page.transcriptId = page.nextId++;
     deps.sendWs({
       follow: "seat.transcript.follow",
       id: page.transcriptId,
-      params: { seat, tail: TX_KEPT },
+      params: {
+        seat,
+        tail: TX_KEPT,
+        ...(txWantLineBreaks ? { line_breaks: true } : {}),
+      },
       line,
     });
   }
@@ -2619,6 +2715,31 @@ export function createSeatDrawerController(deps) {
     flushTranscriptRender();
   }
 
+  /** Records a `lost` before `synced` while requesting `line_breaks`: retry once, then drop `line_breaks`. */
+  function noteLostBeforeSynced() {
+    if (!txWantLineBreaks || txStreamSynced) return;
+    if (txLostBeforeSynced >= 1) {
+      txWantLineBreaks = false;
+      txLineBreaksActive = false;
+    } else {
+      txLostBeforeSynced += 1;
+    }
+  }
+
+  /** The followed conversation stream was accepted (`following` frame from server.ts). */
+  /** @param {{ result?: unknown }} m */
+  function transcriptFollowing(m) {
+    const res =
+      m?.result !== null && typeof m?.result === "object"
+        ? /** @type {Record<string, unknown>} */ (m.result)
+        : null;
+    const nextActive = res?.["line_breaks"] === true;
+    if (txLineBreaksActive !== nextActive) {
+      txLineBreaksActive = nextActive;
+      if (page.transcriptEntries.length > 0) renderSeatTranscript();
+    }
+  }
+
   /** The followed conversation's stream ended (server.ts `ended`). */
   /** @param {{ error?: unknown, reason?: unknown }} m */
   function transcriptEnded(m) {
@@ -2627,6 +2748,20 @@ export function createSeatDrawerController(deps) {
       m.error !== null && typeof m.error === "object"
         ? /** @type {{ code: string, message?: string, reason?: string }} */ (m.error)
         : null;
+    if (error?.code === "bad_request" && txWantLineBreaks && !txStreamSynced) {
+      // Older local process rejected `line_breaks`: drop it and reopen immediately in plain-text mode.
+      txWantLineBreaks = false;
+      txLineBreaksActive = false;
+      txLostBeforeSynced = 0;
+      const curSeat = page.queueSeat;
+      const curLine = drawerLine();
+      if (txBroken !== null) {
+        resumeSeatTranscript();
+      } else if (curSeat !== null && curLine !== null && curLine !== "") {
+        followSeatTranscript(curSeat, curLine, { preserveLineBreaksChoice: true });
+      }
+      return;
+    }
     if (
       error !== null &&
       (txBroken === null || error.code === "not_local" || error.code === "not_available")
@@ -2653,6 +2788,7 @@ export function createSeatDrawerController(deps) {
     if (txPendingRender) flushTranscriptRender();
     else cancelTranscriptRender();
     const code = error?.code ?? String(m.reason ?? "");
+    if (code === "lost") noteLostBeforeSynced();
     transcriptBroke(
       code === "no_instance"
         ? TX_BROKEN.noSession
@@ -2673,6 +2809,8 @@ export function createSeatDrawerController(deps) {
       if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
       if (txAgain === null) scheduleTranscriptEntryRender();
     } else if (ev["event"] === "synced") {
+      txStreamSynced = true;
+      txLostBeforeSynced = 0;
       const again = txAgain;
       if (again !== null) {
         txAgain = null;
@@ -2683,7 +2821,9 @@ export function createSeatDrawerController(deps) {
       sayTranscriptBroken(null);
       flushTranscriptRender({ forceScrollBottom: again === null, replaySynced: true });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
-      // Entries were dropped on the way: read again.
+      // Entries were dropped on the way: reopen once with `line_breaks`, then without if `lost`
+      // happens again before `synced` (spec §4.13).
+      noteLostBeforeSynced();
       if (txPendingRender) flushTranscriptRender();
       else cancelTranscriptRender();
       deps.sendWs({ unfollow: page.transcriptId });
@@ -2723,12 +2863,25 @@ export function createSeatDrawerController(deps) {
     return page.replyBlockedCauses.get(`${line ?? ""}\0${seat}`) ?? null;
   }
 
-  /** @param {string} seat @param {string | null} [line] */
-  function followSeatTranscript(seat, line = drawerLine()) {
+  /**
+   * @param {string} seat
+   * @param {string | null} [line]
+   * @param {{ preserveLineBreaksChoice?: boolean }} [opts]
+   */
+  function followSeatTranscript(seat, line = drawerLine(), opts = {}) {
+    const keepChoice = opts.preserveLineBreaksChoice === true;
+    const prevWant = txWantLineBreaks;
+    const prevLost = txLostBeforeSynced;
     stopSeatTranscript();
+    if (keepChoice) {
+      txWantLineBreaks = prevWant;
+      txLostBeforeSynced = prevLost;
+    }
     if (!page.connected || line === null || line === "") return;
     const o = drawerObject(line, seat);
     if (!seatSupportsTranscript(o)) return;
+    txLineBreaksActive = false;
+    txStreamSynced = false;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -2736,7 +2889,11 @@ export function createSeatDrawerController(deps) {
     deps.sendWs({
       follow: "seat.transcript.follow",
       id: page.transcriptId,
-      params: { seat, tail: 80 },
+      params: {
+        seat,
+        tail: 80,
+        ...(txWantLineBreaks ? { line_breaks: true } : {}),
+      },
       line,
     });
   }
@@ -2970,11 +3127,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3325,10 +3478,10 @@ export function createSeatDrawerController(deps) {
   function renderSeatTranscript(renderOpts = {}) {
     const seat = page.queueSeat;
     const list = el("drawer-tx-list");
-    const railEl = document.getElementById("drawer-tx-rail");
     const notice = el("drawer-tx-notice");
     const badge = el("drawer-tx-badge");
     const scopeEl = el("drawer-tx-scope");
+    const railEl = document.getElementById("drawer-tx-rail");
     if (seat === null) return;
 
     const clearJumpRail = () => {
@@ -3337,11 +3490,12 @@ export function createSeatDrawerController(deps) {
 
     const line = drawerLine();
     const o = drawerObject(line, seat);
+    const seatDisplayTitle = seatTitle(o, seat, page.localDevice);
     const isRemote =
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -3460,7 +3614,7 @@ export function createSeatDrawerController(deps) {
     const waitingFor = typeof o?.["waiting_for"] === "string" ? o["waiting_for"].trim() : "";
     const firstEntry = rawEntries[0] ?? null;
     const lastEntry = rawEntries[rawEntries.length - 1] ?? null;
-    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}`;
+    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${txLineBreaksActive ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}|${lastEntry?.truncated ? 1 : 0}`;
     const sameEndpoints = firstEntry === lastFirstEntry && lastEntry === lastTailEntry;
     if (renderOpts.replaySynced === true) {
       transcriptReplaySynced = true;
@@ -3801,8 +3955,9 @@ export function createSeatDrawerController(deps) {
      * @param {import("./graph.js").TranscriptItem} entry
      * @param {string} [overrideKind]
      * @param {string} [extraCls]
+     * @param {{ isLatestTurn?: boolean }} [entryOpts]
      */
-    const buildEntryNode = (entry, overrideKind, extraCls = "") => {
+    const buildEntryNode = (entry, overrideKind, extraCls = "", entryOpts = {}) => {
       const k = overrideKind ?? entry.kind;
       const isUser = k === "user";
       const isBatolin = k === "batolin";
@@ -3862,7 +4017,11 @@ export function createSeatDrawerController(deps) {
         });
         head.append(qBtn);
       }
-      if (isAgent && (extraCls.includes("is-final") || extraCls.includes("is-promoted"))) {
+      if (
+        isAgent &&
+        (extraCls.includes("is-final") || extraCls.includes("is-promoted")) &&
+        !hasUnseenChar(entry.text, { multiline: true })
+      ) {
         const cpBtn = document.createElement("button");
         cpBtn.type = "button";
         cpBtn.className = "tx-copy-btn";
@@ -3871,14 +4030,77 @@ export function createSeatDrawerController(deps) {
         cpBtn.append(iconEl(document, "copy", { size: 11 }));
         cpBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          deps.copyText(entry.text, cpBtn);
+          deps.copyText(visible(entry.text, { multiline: true }), cpBtn);
         });
         head.append(cpBtn);
       }
-      if (entry.kind === "assistant") {
-        row.append(head, renderPlainText(document, entry.text, { className: "tx-body" }));
+      const isTruncated = entry.truncated === true;
+      if (entry.kind === "assistant" && !extraCls.includes("is-nested") && txLineBreaksActive) {
+        const isLatestTurn = entryOpts.isLatestTurn === true;
+        const replyKey = `${line ?? ""}|${seat}|${entry.at}|${entry.text.length}|${entry.text.slice(0, 48)}`;
+        row.append(
+          head,
+          renderMarkdown(document, entry.text, {
+            className: "tx-body",
+            collapsible: true,
+            expanded: expandedReplyKeys.has(replyKey),
+            compactClamp: !isLatestTurn,
+            truncated: isTruncated,
+            collapseLines: isLatestTurn ? 24 : 10,
+            collapseChars: isLatestTurn ? 1800 : 520,
+            onToggleExpand: (nextExpanded) => {
+              if (nextExpanded) expandedReplyKeys.add(replyKey);
+              else expandedReplyKeys.delete(replyKey);
+              if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
+                list.dispatchEvent(new Event("scroll"));
+              }
+            },
+            onCopy: (txt, btn) => deps.copyText(txt, btn),
+            ...(!isForeign
+              ? {
+                  resolveExternalLink: (url) => parseSafeLinkUrl(url),
+                  onExternalLink: (url, label) => {
+                    const safe = parseSafeLinkUrl(url);
+                    if (safe === null) return;
+                    openLinkConfirm(
+                      { url: safe.url, host: safe.host, label },
+                      { seat, line: line ?? "", title: seatDisplayTitle },
+                    );
+                  },
+                }
+              : {}),
+          }),
+        );
+      } else if (entry.kind === "assistant") {
+        const isLatestTurn = entryOpts.isLatestTurn === true;
+        const replyKey = `${line ?? ""}|${seat}|${entry.at}|${entry.text.length}|${entry.text.slice(0, 48)}`;
+        row.append(
+          head,
+          renderPlainText(document, entry.text, {
+            className: "tx-body",
+            collapsible: !extraCls.includes("is-nested"),
+            expanded: expandedReplyKeys.has(replyKey),
+            truncated: isTruncated,
+            collapseLines: isLatestTurn ? 24 : 10,
+            collapseChars: isLatestTurn ? 1800 : 520,
+            onToggleExpand: (nextExpanded) => {
+              if (nextExpanded) expandedReplyKeys.add(replyKey);
+              else expandedReplyKeys.delete(replyKey);
+              if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
+                list.dispatchEvent(new Event("scroll"));
+              }
+            },
+          }),
+        );
       } else {
         row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
+        if (isTruncated) {
+          row.append(
+            t("p", "The rest of this entry was cut off before it reached the page.", {
+              className: "md-truncated-note",
+            }),
+          );
+        }
       }
       return row;
     };
@@ -3979,6 +4201,7 @@ export function createSeatDrawerController(deps) {
     if (filter === "chat") {
       for (let ti = 0; ti < turns.length; ti++) {
         const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const isLatestTurn = ti === turns.length - 1;
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
         turnLi.setAttribute("data-turn-id", turn.id);
@@ -3998,15 +4221,15 @@ export function createSeatDrawerController(deps) {
             turnLi.append(buildEntryNode(seg.entry, "unknown"));
             hasItems = true;
           } else if (seg.type === "promoted") {
-            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted"));
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-promoted", { isLatestTurn }));
             hasItems = true;
           } else {
-            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final"));
+            turnLi.append(buildEntryNode(seg.entry, "assistant", "is-final", { isLatestTurn }));
             hasItems = true;
           }
         }
         if (
-          ti === turns.length - 1 &&
+          isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
           turn.askQuestions.every((a) => a.status !== "pending") &&
@@ -4020,7 +4243,7 @@ export function createSeatDrawerController(deps) {
           railAnchors.push({
             key: turn.id,
             el: turnLi,
-            preview: visible(
+            preview: (txLineBreaksActive ? stripMarkdownPlain : visible)(
               turn.prompt?.text ||
                 turn.finalReply?.text ||
                 turn.promotedReply?.text ||
@@ -4057,6 +4280,7 @@ export function createSeatDrawerController(deps) {
     } else {
       for (let ti = 0; ti < turns.length; ti++) {
         const turn = /** @type {import("./graph.js").TranscriptTurn} */ (turns[ti]);
+        const isLatestTurn = ti === turns.length - 1;
         const askByEntry = new Map(turn.askQuestions.map((a) => [a.entry, a]));
         const turnLi = document.createElement("li");
         turnLi.className = "tx-turn";
@@ -4074,9 +4298,9 @@ export function createSeatDrawerController(deps) {
           if (askSeg !== undefined) {
             turnLi.append(buildAskQuestionCard(askSeg));
           } else if (entry === turn.finalReply) {
-            turnLi.append(buildEntryNode(entry, "assistant", "is-final"));
+            turnLi.append(buildEntryNode(entry, "assistant", "is-final", { isLatestTurn }));
           } else if (entry === turn.promotedReply) {
-            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted"));
+            turnLi.append(buildEntryNode(entry, "assistant", "is-promoted", { isLatestTurn }));
           } else if (entry.kind === "unknown") {
             turnLi.append(buildEntryNode(entry, "unknown"));
           } else if (entry.kind === "assistant") {
@@ -4087,7 +4311,7 @@ export function createSeatDrawerController(deps) {
           hasItems = true;
         }
         if (
-          ti === turns.length - 1 &&
+          isLatestTurn &&
           !turn.active &&
           turn.finalReply === null &&
           turn.askQuestions.every((a) => a.status !== "pending") &&
@@ -4101,7 +4325,7 @@ export function createSeatDrawerController(deps) {
           railAnchors.push({
             key: turn.id,
             el: turnLi,
-            preview: visible(
+            preview: (txLineBreaksActive ? stripMarkdownPlain : visible)(
               turn.prompt?.text || turn.finalReply?.text || turn.promotedReply?.text || "",
             ),
             time: formatTranscriptTime(
@@ -4215,7 +4439,28 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
+    const hasUserField = o !== undefined && "user" in o;
+    const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
+    const hideDescribeForOwner =
+      (explicitOwner !== null && page.me !== "" && explicitOwner !== page.me) ||
+      (o?.["user"] === null && isForeign);
+    const lineObjs = objectsForLine(line);
+    const lineHasForeignSeats =
+      isForeign ||
+      [...lineObjs.values()].some(
+        (cand) => isSeat(cand) && isForeignSeat(cand, page.me, page.localDevice),
+      );
+    const ownerPillText =
+      gone || !lineHasForeignSeats || (!hasUserField && !isForeign)
+        ? null
+        : explicitOwner !== null
+          ? isForeign
+            ? `Owner: ${explicitOwner}`
+            : `Owner: ${explicitOwner} (you)`
+          : isForeign
+            ? "Owner: unknown"
+            : `Owner: ${page.me && page.me !== "you" ? `${page.me} (you)` : "you"}`;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4369,7 +4614,7 @@ export function createSeatDrawerController(deps) {
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || isForeign || o === undefined) {
+      if (gone || hideDescribeForOwner || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
@@ -4699,9 +4944,25 @@ export function createSeatDrawerController(deps) {
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
-    if (health !== null || sandboxInfo !== null || rb !== null || refLinks.length > 0) {
+    if (
+      ownerPillText !== null ||
+      health !== null ||
+      sandboxInfo !== null ||
+      rb !== null ||
+      refLinks.length > 0
+    ) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (ownerPillText !== null) {
+        const ownerChip = document.createElement("div");
+        ownerChip.className = `ctx-health-pill${isForeign ? " is-warm" : ""}`;
+        ownerChip.setAttribute(
+          "data-seat-owner",
+          explicitOwner ?? (isForeign ? "unknown" : page.me),
+        );
+        ownerChip.append(iconEl(document, "person", { size: 10 }), t("span", ownerPillText));
+        healthSec.append(ownerChip);
+      }
       if (sandboxInfo !== null) {
         const sbChip = document.createElement("div");
         const sbTone =
@@ -4839,12 +5100,14 @@ export function createSeatDrawerController(deps) {
     stopSeatTranscript,
     connected,
     disconnected,
+    transcriptFollowing,
     transcriptEnded,
     transcriptEvent,
     enterSeatAction,
     lifecycleSeatAction,
     loadQueue,
     syncComposer,
+    dismissSentReceipt,
     syncComposerRules,
     getSeatDraft,
     setSeatDraft,

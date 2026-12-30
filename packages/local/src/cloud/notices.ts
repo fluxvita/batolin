@@ -28,6 +28,7 @@ import type {
 import type { RunEvent, Store } from "../local/store/store.ts";
 import type { CloudLink, HubFollowed } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
+import type { AcceptedInvite, OpeningNow } from "./waiting-invites.ts";
 
 /** The latest `at` a Date can show (seconds). */
 const MAX_AT_S = 8.64e12;
@@ -578,6 +579,9 @@ export interface HelloNotice {
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** seat_stopped_asking (NoticeUnasked), with `line`. */
+  seat?: string;
+  users?: { user: string; name: string }[];
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
   /** invite.accepted (NoticeInvite). */
@@ -585,10 +589,15 @@ export interface HelloNotice {
   match?: OpenedName[];
   devices?: DeviceToAskOf[];
   until?: number;
+  /** invite.accepted that waited for the owner: how it is now (waiting-invites.ts OpeningNow). */
+  opening?: OpeningNow;
 }
 
+/** How it is now with what the invitation of a notice opens. */
+export type OpeningOf = (invite: AcceptedInvite) => OpeningNow;
+
 /** A notice kept, as an operator is given it (4.14 `cloud_notices`, notice.list). */
-export function givenNotice(n: Notice): HelloNotice {
+export function givenNotice(n: Notice, opening: OpeningOf): HelloNotice {
   return {
     action: n.event,
     at: n.at,
@@ -602,9 +611,11 @@ export function givenNotice(n: Notice): HelloNotice {
           line: n.removed.line,
           ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
         }),
+    ...n.unasked,
     ...n.account,
     ...n.pairing,
     ...n.invite,
+    ...(n.invite?.opens === "waiting" ? { opening: opening(n.invite) } : {}),
     ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
   };
 }
@@ -627,6 +638,7 @@ export const followedNotice = (f: HubFollowed, origin: string | null): HelloNoti
 export function helloNotices(
   notices: CloudNotices,
   deviceId: string | null,
+  opening: OpeningOf = () => null,
 ): { fields: { cloud_notices: HelloNotice[] }; written(ok: boolean): void } | null {
   if (deviceId === null) return null;
   const unshown = notices.unshown(deviceId);
@@ -634,7 +646,7 @@ export function helloNotices(
   return {
     fields: {
       cloud_notices: unshown.map((n) => ({
-        ...givenNotice(n),
+        ...givenNotice(n, opening),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

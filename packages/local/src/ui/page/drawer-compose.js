@@ -12,7 +12,13 @@
 //     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
 // Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
-import { formatSeatAddressFirst, isSeat, seatDisplayInfo, stateClass } from "./graph.js";
+import {
+  formatSeatAddressFirst,
+  isForeignSeat,
+  isSeat,
+  seatDisplayInfo,
+  stateClass,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
 import { quoted, renderPlainText, textElement, visible } from "./text.js";
 
@@ -793,8 +799,7 @@ export function buildDrawerReferenceItems(opts) {
     const ownSeats = [...opts.objects.values()]
       .filter((o) => {
         if (!isSeat(o)) return false;
-        const owner = typeof o["user"] === "string" ? o["user"] : "";
-        if (owner !== "" && opts.me !== "" && owner !== opts.me) return false;
+        if (isForeignSeat(o, opts.me, opts.localDevice ?? null)) return false;
         const name = typeof o["seat"] === "string" ? o["seat"] : "";
         return name !== "" && name !== opts.currentSeat;
       })
@@ -834,21 +839,19 @@ export function buildDrawerReferenceItems(opts) {
   }
 
   // `@<query>` in prose (`pickerOnly === false`): name completion ONLY (never adds a recipient!).
+  const localDev = opts.localDevice ?? null;
   const lineSeats = [...opts.objects.values()]
     .filter((o) => isSeat(o) && typeof o["seat"] === "string" && o["seat"] !== "")
     .sort((a, b) => {
-      const aOwn =
-        typeof a["user"] !== "string" || a["user"] === "" || a["user"] === opts.me ? 0 : 1;
-      const bOwn =
-        typeof b["user"] !== "string" || b["user"] === "" || b["user"] === opts.me ? 0 : 1;
+      const aOwn = isForeignSeat(a, opts.me, localDev) ? 1 : 0;
+      const bOwn = isForeignSeat(b, opts.me, localDev) ? 1 : 0;
       return aOwn - bOwn || String(a["seat"]).localeCompare(String(b["seat"]));
     });
 
-  const localDev = opts.localDevice ?? null;
   for (const s of lineSeats) {
     const name = String(s["seat"]);
     const owner = typeof s["user"] === "string" ? s["user"] : "";
-    const isForeign = owner !== "" && opts.me !== "" && owner !== opts.me;
+    const isForeign = isForeignSeat(s, opts.me, localDev);
     const info = !isForeign ? seatDisplayInfo(s, name, localDev) : null;
     const searchTitle = info ? (info.title ?? info.sessionName) : null;
     if (q !== "" && !name.toLowerCase().includes(q) && !searchTitle?.toLowerCase().includes(q)) {
@@ -856,6 +859,7 @@ export function buildDrawerReferenceItems(opts) {
     }
     const addrLabel = !isForeign ? formatSeatAddressFirst(s, name, localDev) : `@${name}`;
     const st = stateClass(s["state"]);
+    const foreignOwnerTag = owner !== "" ? `@${owner}` : "owner unknown";
     items.push({
       key: `mention:${name}`,
       action: "mention",
@@ -863,7 +867,7 @@ export function buildDrawerReferenceItems(opts) {
       insertText: `@${name}`,
       label: addrLabel,
       sub: isForeign
-        ? `Mention @${name} in text (@${owner} · does not add recipient)`
+        ? `Mention @${name} in text (${foreignOwnerTag} · does not add recipient)`
         : `${st} · mention in text`,
     });
     if (items.length >= 10) break;
@@ -876,15 +880,15 @@ export function buildDrawerReferenceItems(opts) {
  * @param {ReadonlyMap<string, Record<string, unknown>>} objects
  * @param {string} currentSeat
  * @param {string} me
+ * @param {string | null} [localDevice]
  */
-export function countOtherOwnSeats(objects, currentSeat, me) {
+export function countOtherOwnSeats(objects, currentSeat, me, localDevice = null) {
   let count = 0;
   for (const o of objects.values()) {
     if (!isSeat(o)) continue;
     const name = typeof o["seat"] === "string" ? o["seat"] : "";
     if (name === "" || name === currentSeat) continue;
-    const owner = typeof o["user"] === "string" ? o["user"] : "";
-    if (owner !== "" && me !== "" && owner !== me) continue;
+    if (isForeignSeat(o, me, localDevice)) continue;
     count += 1;
   }
   return count;

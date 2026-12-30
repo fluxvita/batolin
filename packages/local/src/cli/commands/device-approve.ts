@@ -268,7 +268,9 @@ async function joinsWaiting(
   control: (op: string) => Promise<Record<string, unknown>>,
 ): Promise<Join[]> {
   const listed = (await control("join.list")) as unknown as Record<string, unknown>[];
-  return (Array.isArray(listed) ? listed : []).map((r) => ({
+  // One with an invitation is somebody else's, let in another way (batolin invite admit).
+  const own = (Array.isArray(listed) ? listed : []).filter((r) => r["admission"] === undefined);
+  return own.map((r) => ({
     index: r["index"] as number,
     device_name: String(r["device_name"]),
     address: String(r["address"]),

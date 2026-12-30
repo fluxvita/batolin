@@ -126,6 +126,8 @@ export function hubParts(o: HubPartsOptions) {
         return null;
       }
     },
+    // What a notice says of a line may be known only now (4.14 `opening`).
+    pulled: () => localChanges.touch(),
     // A new hello: seats that failed are tried again.
     afterPull: async () => {
       // Lines joined before a crash between joining and adopting, or by an older version,
