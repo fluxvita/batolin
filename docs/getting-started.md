@@ -765,7 +765,7 @@ It names the devices not back yet: turn them on soon, as each goes by the old ke
 
 ## 9. Another person on your LAN hub
 
-**Who:** you, in your own terminal, on the computer named; the other person on theirs. A session cannot do any of this for either of you.
+**Who:** you, in your own terminal, on the computer named; the other person on theirs. A session can ask for an invitation of the short way, and ask to join with one; whatever is agreed to or confirmed, a person does.
 
 Somebody on the same network, with computers and accounts of their own, can work with you on a line of yours. Here you are `alice`, the administrator of the hub on `box`, and they are `bob`, whose computer is `desk`. A computer is on one hub at a time: one that is on another hub leaves that first.
 
@@ -776,6 +776,32 @@ What they get, and do not get:
 - Each of you pays for your own sessions.
 - It goes both ways: what the seats you open write to them, their sessions may do too (9.1).
 - **Whoever has the hub's computer can read what goes through it**: the messages on its lines, the names of seats and computers, the state of the seats and the questions they ask their own person, and the names and usage of the agent accounts that the joined computers report. **Somebody who means to can also change it**: the rules of those lines, and what is sent into the sessions on them. Beyond what is said above, batolin does not show you this, and it has no command for changing it that way, but on your own computer nothing except trust keeps you from it. Tell the other person so before they join.
+
+### The short way: one text, one click
+
+For a colleague who is new on your hub, when the two of you can speak in person or by phone, from 0.7.0 on. The line has to be on the hub already (8.4).
+
+1. **You ask for the text** (on box, or let a session of yours on that line do it):
+
+   ```sh
+   btl invite new bob --line team
+   ```
+
+   Send what it prints to bob, by any chat: there is no secret in it. It works for 24 hours.
+2. **They hand it to their Claude Code.** It installs batolin, connects it and asks to join; a page opens in their browser. It says whose hub the text claims to be, which batolin cannot check: they ask you first whether it is from you. It says what you can see and do, and which session will get the messages. They click once. The page then shows a check code.
+3. **You let them in**:
+
+   ```sh
+   btl invite admit bob
+   ```
+
+   Have bob read you the check code on their page, in person or by phone, and compare; do not read yours out first. Your passphrase confirms it. Not the same, or not asked yet? Leave it at the choice it stands on, and nothing happens.
+
+Then their session takes the seat `bob-desk` and goes on by itself. It and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` shows what is open, `btl invite cancel bob` takes it back.
+
+They have set no passphrase. One is asked for when it is first needed, for a second computer of theirs or another line: `btl device passphrase`, in their own terminal. To leave, `btl line leave team` needs none.
+
+The way below, with a pairing code, is for everything else: you cannot speak to each other at the time, their computer was on this hub before, or it has a line of the same name.
 
 ### 9.1 Add them and invite them (on box)
 
