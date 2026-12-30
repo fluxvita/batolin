@@ -266,8 +266,10 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to,
+           cloud)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT o.origin
+           FROM cloud_lines l JOIN cloud_owners o ON o.hub = l.hub WHERE l.line = ?2), ''))`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
