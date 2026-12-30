@@ -7,9 +7,9 @@ import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { deviceJoinCommand } from "../src/cli/commands/device-join.ts";
-import { HERE_WAIT_MS, INVITE_WAIT_MS } from "../src/cli/commands/device-join-invite.ts";
+import { INVITE_WAIT_MS } from "../src/cli/commands/device-join-invite.ts";
 import { type Client, RequestError } from "../src/client.ts";
-import type { JoinView } from "../src/local/join-asks.ts";
+import { type JoinView, LINE_WAIT_MS } from "../src/local/join-asks.ts";
 import { ADMISSION_MS, writeInvite } from "../src/protocol/admission.ts";
 import { assertNotRoot } from "./helpers.ts";
 
@@ -118,14 +118,14 @@ describe("device join --invite in a session", () => {
       reply({ state: "admitted", seat: true, place: "coming" }),
     );
     assert.equal(long.code, EXIT.timeout);
-    assert.equal(long.now, HERE_WAIT_MS);
+    assert.equal(long.now, LINE_WAIT_MS);
     assert.match(long.out, /^Let in to apps as mick.*Do not run batolin join now.*gives this/);
     assert.doesNotMatch(long.out, /Not let in/);
     const off = await run("unclaimed", () =>
       reply({ state: "admitted", seat: true, place: "off" }),
     );
     assert.deepEqual([off.code, off.asked.length], [EXIT.error, 1]);
-    assert.match(off.out, /off that hub again\. Do not take a seat/);
+    assert.match(off.out, /not on that line any more\. Do not take a seat/);
   });
 
   // Fails if it waits on for a page that nobody can see, or gives up on one somebody is reading.

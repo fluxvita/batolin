@@ -12,6 +12,7 @@ import {
   JoinAsks,
   type JoinAsksOptions,
   type JoinView,
+  LINE_WAIT_MS,
   PAGE_AGAIN_MS,
   PAGE_CLOSED_MS,
   PAGE_IDLE_MS,
@@ -509,6 +510,32 @@ describe("the page", () => {
     }
     assert.deepEqual([...new Set(asked)], ["infra"]);
     assert.equal((await r.asks.ask(text(), { ...SESSION, key: "claude s2" })).place, undefined);
+  });
+
+  // Fails if the page goes on saying that the session is being told, while the hub is out of reach;
+  // or says so of one that has just been let in, or that is all done (#1219).
+  it("let in, and the line does not come: the person is told that too", async (t) => {
+    let place: LinePlace = "coming";
+    const r = rig(t, { place: () => place });
+    const away = () => {
+      const { ask, carries } = r.asks.look(text());
+      return [ask?.away === true, carries];
+    };
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    r.set({ state: "admitted", ended: T0 });
+    r.pass(LINE_WAIT_MS - 1);
+    assert.deepEqual(away(), [false, false]);
+    r.pass(1);
+    await r.asks.ask(text(), SESSION);
+    assert.deepEqual(away(), [true, false], "though its command asks");
+    for (const p of ["here", "off"] as const) {
+      place = p;
+      assert.equal(away()[0], false, p);
+    }
+    place = "coming";
+    r.set({ desk: { how: "not" } });
+    assert.equal(away()[0], false);
   });
 
   // Fails if any session that runs the same command is told that it may take the seat.

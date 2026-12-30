@@ -135,6 +135,8 @@ export const PAGE_CLOSED_MS = 90_000;
 export const PAGE_AGAIN_MS = 60_000;
 /** The command of a session that waits asks every few seconds: this long without, it does not wait. */
 export const ASKED_LATELY_MS = 10_000;
+/** Let in, how long the line may take to come before the session and the person are told (initial value). */
+export const LINE_WAIT_MS = 2 * 60_000;
 /** How long the person has to come to the page before the session is told to use a terminal. */
 export const PAGE_WAIT_MS = 60_000;
 
@@ -393,7 +395,15 @@ export class JoinAsks {
       ...{ sure: undefined, desk: undefined },
     };
     const { process: _p, sure: _s, ...rest } = kept;
-    const goes = carried === true || (named !== null && this.askedLately(named));
+    // Let in a while ago, and nothing has come from the hub since.
+    const away =
+      ask?.state === "admitted" &&
+      ask.seat &&
+      carried !== true &&
+      ask.desk === undefined &&
+      this.now() - (ask.ended ?? this.now()) >= LINE_WAIT_MS &&
+      this.o.place(ask.now?.line ?? line) === "coming";
+    const goes = carried === true || (!away && named !== null && this.askedLately(named));
     const view = {
       ...{ invite, from, name, line, prefix, seats: open.match, wake: open.wake },
       session:
@@ -403,7 +413,7 @@ export class JoinAsks {
       ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
-      ask: ask === null ? null : (rest as JoinView["ask"]),
+      ask: ask === null ? null : ({ ...rest, ...(away && { away }) } as JoinView["ask"]),
       carries: ask?.seat === true && (goes || (kept.desk?.how === "seated" && kept.desk.wakes)),
     };
     return { ...view, shown: digest(view, session?.key ?? null) };

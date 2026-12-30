@@ -12,8 +12,8 @@ import type { NoticeSeated } from "./store/cloud-notices.ts";
 
 /**
  * How a line stands on a computer that was let in to it: `here`, a seat can be taken; `coming`, the
- * hub has not been got through to yet, or the line's rules are not here; `off`, it is off that hub
- * again.
+ * hub has not been got through to yet, or the line's rules are not here; `off`, it is not on that
+ * hub, or not on that line, any more.
  */
 export type LinePlace = "here" | "coming" | "off";
 
@@ -80,6 +80,21 @@ export class JoinDesk {
     this.later(0);
   }
 
+  /** What became of `ask` is kept no longer: the seat that never came of it is told of once. */
+  async lapsed(ask: Ask): Promise<void> {
+    if (ask.state !== "admitted" || !ask.seat || ask.session === null) return;
+    if (ask.carried === true || ask.desk !== undefined) return;
+    const { line, prefix } = ask.now ?? ask.invitation;
+    const at = ask.session.indexOf(" ");
+    const session = await this.o
+      .nameOf(ask.session.slice(0, at), ask.session.slice(at + 1))
+      .catch(() => null);
+    this.o.log(
+      "the session that was chosen was not given its seat: the line did not come in a day",
+    );
+    this.o.tellPerson({ line, seat: `${prefix}desk`, session, why: "other" });
+  }
+
   close(): void {
     this.stopped = true;
     this.timers.clearTimeout(this.timer);
@@ -133,7 +148,7 @@ export class JoinDesk {
       this.o.tellPerson({ line, seat, session, why: never ? "never" : "other" });
       return false;
     };
-    if (place === "off") return not(true, "this computer is off the hub again");
+    if (place === "off") return not(true, "this computer is not on the line any more");
     // They were not told of that when they agreed, perhaps a day ago.
     if (ask.sure !== true && this.o.skips(host, sessionId)) {
       return not(true, "it runs commands without asking now", true);

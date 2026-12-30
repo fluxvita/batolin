@@ -200,6 +200,24 @@ describe("the seat of the session that was chosen", () => {
     assert.deepEqual([off.did, off.ask().desk], [[notSeated("other")], { how: "not" }]);
   });
 
+  // Fails if it is forgotten in silence that the session never got its seat; or the person is told so
+  // of one that has it, knows, or was told of already (#1219).
+  it("not come of it for as long as it is kept: told once", async () => {
+    const r = rig({ place: () => "coming" });
+    await r.desk.lapsed(r.ask());
+    assert.deepEqual(r.did, [notSeated("other")]);
+    const others: Partial<Ask>[] = [
+      { seat: false },
+      { session: null },
+      { state: "refused" },
+      { carried: true },
+      { desk: { how: "not" } },
+      { desk: { how: "seated", seat: "mick-desk", session: null, wakes: true } },
+    ];
+    for (const o of others) await r.desk.lapsed({ ...r.ask(), ...o });
+    assert.equal(r.did.length, 1);
+  });
+
   // Fails if a refusal that stands is tried again, one that may pass is not, or the session is told
   // that it has a seat it has not.
   it("refused: for good, or for now", async () => {

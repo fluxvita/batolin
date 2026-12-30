@@ -48,6 +48,9 @@ export class JoinParts {
     this.wait = new AdmissionWait({
       ...{ home: o.home, lines: o.lines, log: o.log },
       changed: () => this.desk.look(),
+      lapsed: (ask) => {
+        this.desk.lapsed(ask).catch((err: unknown) => o.log((err as Error).message));
+      },
       ...(o.hub === undefined ? {} : { hub: o.hub }),
     });
     this.asks = new JoinAsks({

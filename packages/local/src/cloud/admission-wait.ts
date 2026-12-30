@@ -177,6 +177,8 @@ export interface AdmissionWaitOptions {
   lines: () => string[];
   /** Something to see changed: the page and the commands look again. */
   changed?: () => void;
+  /** What became of this one is not kept any longer. */
+  lapsed?: (ask: Ask) => void;
   log: (line: string) => void;
   now?: () => number;
   timers?: {
@@ -238,8 +240,13 @@ export class AdmissionWait {
     if (k === null) return null;
     if (k.ended !== undefined && this.now() - k.ended >= ADMISSION_MS) {
       this.write(null);
+      this.o.lapsed?.(this.shown(k));
       return null;
     }
+    return this.shown(k);
+  }
+
+  private shown(k: Kept): Ask {
     const { version: _v, invite, deviceName: _n, device: _d, code: _c, ...rest } = k;
     const { networkId: _i, pin: _p, interval: _s, ...ask } = rest;
     const away = this.pending(k) && this.away;

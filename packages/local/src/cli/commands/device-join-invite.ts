@@ -10,6 +10,7 @@ import {
   type AskReply,
   JOIN_FAILURES,
   type JoinView,
+  LINE_WAIT_MS,
   PAGE_WAIT_MS,
 } from "../../local/join-asks.ts";
 import { InviteError, readInvite } from "../../protocol/admission.ts";
@@ -24,8 +25,6 @@ import type { Language } from "../words/catalogue.ts";
 /** How long a session's command waits for the owner at most: then its user is told. */
 export const INVITE_WAIT_MS = 15 * 60_000;
 const LOOK_MS = 2000;
-/** Let in, how long the command waits for this computer to be on the hub (initial value). */
-export const HERE_WAIT_MS = 2 * 60_000;
 
 export interface InviteDeps {
   now?: () => number;
@@ -88,7 +87,7 @@ async function forSession(
     const r = await ask();
     if (r.state === "admitted" && r.place === "coming") {
       since ??= now();
-      if (now() - since < HERE_WAIT_MS) {
+      if (now() - since < LINE_WAIT_MS) {
         await sleep(LOOK_MS, ctx.signal);
         continue;
       }
@@ -134,7 +133,7 @@ function ended(r: AskReply, invite: string, nobody: boolean): string {
         return `Let in to ${r.line} as ${r.name}, but the line has not come from the hub to this computer yet. Do not run batolin join now. Batolin goes on trying by itself: once the line is here, it gives this session its seat and tells it so. Tell your user, and stop here.`;
       }
       if (r.place === "off") {
-        return `Let in to ${r.line} as ${r.name}, but this computer is off that hub again. Do not take a seat. Tell your user.`;
+        return `Let in to ${r.line} as ${r.name}, but this computer is not on that line any more. Do not take a seat. Tell your user.`;
       }
       return r.seat === true
         ? `Let in to ${r.line} as ${r.name}. Your user lets this session get the messages: take the seat with batolin join.`

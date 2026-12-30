@@ -927,6 +927,7 @@ export class LocalProcess {
                 const here = store.cloudLines.isJoined(line);
                 if (here && this.rules?.rules(line).rules != null) return "here";
                 if (theRegistration(paths.home).cloud.kind === "absent") return "off";
+                if (extra.cloudSync?.isOff?.(line) === true) return "off";
                 return OFF_THE_HUB.has(this.cloud?.status().state ?? "none") ? "off" : "coming";
               },
               seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
@@ -2762,6 +2763,8 @@ export interface CloudSyncPort {
   agree?(line: string): boolean;
   /** Whether what is kept of `line` is as the hub has it now; absent in some tests. */
   isCurrent?(line: string): boolean;
+  /** Whether the hub does not have this device on `line`, by its word on this connection. */
+  isOff?(line: string): boolean;
 }
 
 /** Something that happened, for whoever listens. */
