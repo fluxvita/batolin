@@ -27,6 +27,7 @@ import {
   NoWayBack,
   prepareGoBack,
   putBack,
+  putBackHooks,
   refuseGoingBack,
   undoGoBack,
 } from "../../src/hub/lan/go-back.ts";
@@ -213,6 +214,39 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
       assert.equal(existsSync(h.aside), false);
     });
   }
+
+  // Fails if a batolin that starts just then, and sees a hub there still, takes out the mark for
+  // good, or what the version before is to restore; or if that is made again with what was closed
+  // since open in it.
+  it("another process looks in between: marked, and there to be restored, all the same", async (t) => {
+    const h = await upgraded(t);
+    const lines = (dir: string, sql?: string) => {
+      const db = new DatabaseSync(join(dir, "control.db"));
+      try {
+        if (sql !== undefined) db.prepare(sql).run(lanUser(db, "joseph") as string);
+        return db.prepare("SELECT name FROM lines").all().length;
+      } finally {
+        db.close();
+      }
+    };
+    const added =
+      "INSERT INTO lines (name, owner, version, rules_version, created) VALUES ('docs', ?, 1, 'v', 'x')";
+    assert.equal(lines(h.copy, added), 1);
+    const { path } = prepareGoBack(h.home).restore;
+    const { beforeMove } = putBackHooks;
+    t.after(() => {
+      putBackHooks.beforeMove = beforeMove;
+    });
+    putBackHooks.beforeMove = () => {
+      clearOver(h.home);
+      assert.equal(existsSync(path), false, "what is looked at here");
+    };
+    putBack(h.home, ["one"]);
+    assert.deepEqual(goingBack(h.home)?.commands, ["one"]);
+    assert.equal(lines(path), 0, "without what was removed since");
+    assert.deepEqual(readdirSync(path).sort(), readdirSync(h.copy).sort());
+    assert.equal(undoGoBack(h.home), true);
+  });
 
   // Fails if one that is over is only passed over, and counts again once the hub is gone.
   it("a hub that starts again takes the mark out", async (t) => {

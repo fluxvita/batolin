@@ -52,13 +52,12 @@ export class NoWayBack extends Error {
 
 /**
  * What going back comes to, with the hub made ready beside the copy (made anew each time: nothing
- * else is changed). The hub may be running: it is only read. Throws NoWayBack.
+ * else is changed). The hub may be running: it is only read. `now`: where it is. Throws NoWayBack.
  */
-export function prepareGoBack(home: string): Plan {
+export function prepareGoBack(home: string, now: string = hubDir(home)): Plan {
   const about = aboutCopies(home).hub;
   const kept = join(home, BEFORE_UPGRADE, "hub");
   if (about === undefined || !existsSync(kept)) throw new NoWayBack("no_copy", "no copy is kept");
-  const now = hubDir(home);
   if (!existsSync(join(now, "control.db"))) throw new NoWayBack("no_hub", "there is no hub here");
   if (!restores(about.from)) throw new NoWayBack("too_old", `${about.from} restores no hub`);
   const path = join(home, BEFORE_UPGRADE, RESTORABLE);
@@ -163,6 +162,9 @@ function hubKnown(home: string): Known | null {
     : null;
 }
 
+/** Replaced by tests: what another process does just then. */
+export const putBackHooks = { beforeMove: () => {} };
+
 /**
  * The hub there is now put aside, its processes stopped (the caller's). `commands`: what is to be
  * run next. From here on this version does not start, until it is undone or a hub is there again.
@@ -183,9 +185,14 @@ export function putBack(home: string, commands: string[], at: Date = new Date())
   );
   // The mark first: cut short after it, what is there is told, and --undo makes it as it was.
   mark();
+  putBackHooks.beforeMove();
   renameSync(hubDir(home), to);
-  // Once more: whatever looked in between saw a hub there, and took it for over (clearOver).
+  // Whatever looked in between saw a hub there, took it for over, and took both out (clearOver).
   mark();
+  const [kept, ready] = ["hub", RESTORABLE].map((d) => join(home, BEFORE_UPGRADE, d));
+  if (readdirSync(kept as string).some((f) => !existsSync(join(ready as string, f)))) {
+    prepareGoBack(home, to);
+  }
   syncDirectory(home);
   return to;
 }
