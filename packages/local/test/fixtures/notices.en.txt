@@ -35,6 +35,18 @@ batolin: !! 2026-12-26 10:00: lan:bob accepted your invitation to ops: your seat
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops: confirm whose computer it is: batolin invite open ops --to bob. Until then, no message passes
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB): ask them whether it is theirs, then: batolin invite open ops --to bob. Until then, no message passes
 batolin: !! 2026-12-26 10:00: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB), "desk" (check code 7KQ2M-9XTRB): ask them whether they are theirs, then: batolin invite open ops --to bob. Until then, no message passes; after 2026-01-02 10:00 it is not opened
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops. Your seats are open to them already: there is nothing left to do
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, on the computer "mini". Your seats are open to them already: there is nothing left to do
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, on the computers "mini", "desk". Your seats are open to them already: there is nothing left to do
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, but the time for your check is over, and the seats you chose are not all open to them. To open them, change the rules of the line: batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, but the time for your check is over, and the seats you chose are not all open to them. To open them, change the rules of the line: batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob takes part in the line ops, but the time for your check is over, and the seats you chose are not all open to them. To open them, change the rules of the line: batolin rules pull ops
+batolin: !! 2026-12-26 10:00: lan:bob had accepted your invitation to the line ops, and is not on it any more
+batolin: !! 2026-12-26 10:00: lan:bob had accepted your invitation to the line ops, and is not on it any more
+batolin: !! 2026-12-26 10:00: lan:bob had accepted your invitation to the line ops, and is not on it any more
+batolin: !! 2026-12-26 10:00: If you have not done this on another computer of yours: lan:bob accepted ops: confirm whose computer it is: batolin invite open ops --to bob. Until then, no message passes
+batolin: !! 2026-12-26 10:00: If you have not done this on another computer of yours: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB): ask them whether it is theirs, then: batolin invite open ops --to bob. Until then, no message passes
+batolin: !! 2026-12-26 10:00: If you have not done this on another computer of yours: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB), "desk" (check code 7KQ2M-9XTRB): ask them whether they are theirs, then: batolin invite open ops --to bob. Until then, no message passes; after 2026-01-02 10:00 it is not opened
 
 batolin: !! notices from the cloud about your account:
 batolin: !! 2026-12-26 10:00: a passkey was registered on your account

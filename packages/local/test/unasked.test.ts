@@ -124,7 +124,7 @@ it("beside the hub's notices, and none of theirs", (t) => {
 it("the sentence, as this computer's own word", (t) => {
   const r = rig(t);
   r.is("dev", "never", [ANN, { ...BOB, name: "B\u001b[31mob" }]);
-  const given = r.store.cloudNotices.all("d1").map((n) => ({ ...givenNotice(n) }));
+  const given = r.store.cloudNotices.all("d1").map((n) => ({ ...givenNotice(n, () => null) }));
   assert.equal(
     noticesText(given, "the hub", "en"),
     "batolin: !! 2026-12-29 08:00: dev now runs commands without asking, and it is open to Ann, B?[31mob: " +
