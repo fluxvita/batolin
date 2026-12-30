@@ -177,7 +177,7 @@ describe("a hub made again from its backup, every part a process of its own", {
         });
         assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
         assert.equal(
-          r.all.match(/Invitations sent before and not used yet have ended/g)?.length,
+          r.all.match(/Invitations sent before and not used yet end with this/g)?.length,
           2,
         );
         assert.match(

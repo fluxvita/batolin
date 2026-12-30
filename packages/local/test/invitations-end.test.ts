@@ -60,6 +60,6 @@ describe("the invitations that end with a hub's certificate", () => {
     assert.ok(!String(en).includes("\u001b"));
     assert.match(String(endingSaid(two.slice(0, 1), "zh")), /要重新发：bob（team）$/);
     // From a backup's file: it cannot be known whose, and it is said all the same.
-    assert.match(String(endingSaid(null, "en")), /^Invitations sent before and not used yet have/);
+    assert.match(String(endingSaid(null, "en")), /^Invitations sent before and not used yet end with this:/);
   });
 });
