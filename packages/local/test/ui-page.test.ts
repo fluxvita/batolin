@@ -32,6 +32,8 @@ import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
 import {
+  applyLiveBoardGone,
+  applyLiveBoardStatus,
   backfillLineState,
   buildPaletteEntries,
   bumpLineMessagesRev,
@@ -196,8 +198,11 @@ import {
   validateLineDescriptionField,
 } from "../src/ui/page/line-describe.js";
 import {
+  beginStatusFetch,
+  createStatusLiveTracker,
   evictRemovedSeat,
   latestOnly,
+  markSeatLiveTouched,
   reconcileStatusObjects,
   seatRow,
 } from "../src/ui/page/model.js";
@@ -1183,6 +1188,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     querySelectorAll: (sel: string) => FakeEl[];
     getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
     dispatch: (ev: string) => Promise<void>;
+    dispatchWithOutcome: (ev: string) => Promise<{ defaultPrevented: boolean }>;
   };
 
   function installFakeDom(ids: string[]) {
@@ -1355,6 +1361,18 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           for (const fn of node.listeners[ev] ?? []) {
             await fn({ preventDefault: () => {}, stopPropagation: () => {} });
           }
+        },
+        dispatchWithOutcome: async (ev) => {
+          let defaultPrevented = false;
+          for (const fn of node.listeners[ev] ?? []) {
+            await fn({
+              preventDefault: () => {
+                defaultPrevented = true;
+              },
+              stopPropagation: () => {},
+            });
+          }
+          return { defaultPrevented };
         },
       };
       return node;
@@ -20519,22 +20537,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
 
       // Live stream (`board.follow`) adds `live-during-status` and updates an existing seat while `status.get` is in flight.
-      snap.objects.set("live-during-status", {
+      applyLiveBoardStatus(pageState, "my-fleet", {
         seat: "live-during-status",
         state: "working",
         instance: { pid: 22 },
       });
-      activeObjects.set("live-during-status", {
-        seat: "live-during-status",
-        state: "working",
-        instance: { pid: 22 },
-      });
-      snap.objects.set("live-updated", {
-        seat: "live-updated",
-        state: "unknown",
-        instance: "inst-live",
-      });
-      activeObjects.set("live-updated", {
+      applyLiveBoardStatus(pageState, "my-fleet", {
         seat: "live-updated",
         state: "unknown",
         instance: "inst-live",
@@ -20578,12 +20586,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
 
       // Another live-stream seat arrives while `log.query` is still pending.
-      snap.objects.set("live-during-log", {
-        seat: "live-during-log",
-        state: "idle",
-        instance: { pid: 33 },
-      });
-      activeObjects.set("live-during-log", {
+      applyLiveBoardStatus(pageState, "my-fleet", {
         seat: "live-during-log",
         state: "idle",
         instance: { pid: 33 },
@@ -25881,6 +25884,205 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           shouldHideUiTooltipOnScroll(dom.doc.body as never, zoomBtn as never, dom.doc as never),
           true,
         );
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("live-touch status.get reconciliation & external link arming window (#1207)", () => {
+    it("handles two status.get answers in flight (newer state, removed seat, gone between requests) and gone during a single status.get without resurrecting seats", async () => {
+      // Row 1: Two status.get calls in flight (first asked answers first); later answer has a newer state.
+      {
+        const tracker = createStatusLiveTracker();
+        const objects = new Map<string, Record<string, unknown>>([
+          ["alpha", { seat: "alpha", state: "idle" }],
+        ]);
+        const req1 = beginStatusFetch(tracker);
+        const req2 = beginStatusFetch(tracker);
+
+        reconcileStatusObjects(objects, [{ seat: "alpha", state: "working" }], req1);
+        assert.equal(objects.get("alpha")?.["state"], "working");
+
+        reconcileStatusObjects(objects, [{ seat: "alpha", state: "blocked" }], req2);
+        assert.equal(
+          objects.get("alpha")?.["state"],
+          "blocked",
+          "later status.get answer updates seat instead of mistaking req1 for a live event",
+        );
+      }
+
+      // Row 2: Two status.get calls in flight (first asked answers first); later answer no longer has the seat.
+      {
+        const tracker = createStatusLiveTracker();
+        const objects = new Map<string, Record<string, unknown>>([
+          ["alpha", { seat: "alpha", state: "idle" }],
+        ]);
+        const req1 = beginStatusFetch(tracker);
+        const req2 = beginStatusFetch(tracker);
+
+        reconcileStatusObjects(objects, [{ seat: "alpha", state: "working" }], req1);
+        assert.equal(objects.has("alpha"), true);
+
+        reconcileStatusObjects(objects, [], req2);
+        assert.equal(
+          objects.has("alpha"),
+          false,
+          "later status.get answer removes seat absent from it",
+        );
+      }
+
+      // Row 3: Two status.get calls in flight with a live `gone` received between the two requests.
+      {
+        const tracker = createStatusLiveTracker();
+        const objects = new Map<string, Record<string, unknown>>([
+          ["alpha", { seat: "alpha", state: "working" }],
+        ]);
+        const req1 = beginStatusFetch(tracker);
+
+        // Live `gone` arrives before req2 is asked
+        objects.delete("alpha");
+        markSeatLiveTouched(tracker, "alpha");
+
+        const req2 = beginStatusFetch(tracker);
+
+        reconcileStatusObjects(objects, [{ seat: "alpha", state: "working" }], req1);
+        assert.equal(objects.has("alpha"), false, "req1 predating gone does not put alpha back");
+
+        reconcileStatusObjects(objects, [], req2);
+        assert.equal(objects.has("alpha"), false, "alpha stays removed after req2 answers");
+      }
+
+      // Row 4 (pre-#1205 bug): Single status.get in flight, a live `gone` arrives, and the earlier answer arrives after.
+      {
+        const allLines = new Map<string, LineSnapshot>();
+        const snap = ensureLineSnapshot(allLines, "my-fleet");
+        snap.objects.set("alpha", { seat: "alpha", state: "working", instance: "1" });
+        const activeObjects = new Map<string, Record<string, unknown>>([
+          ["alpha", { seat: "alpha", state: "working", instance: "1" }],
+        ]);
+        const pageState = {
+          line: "my-fleet" as string | null,
+          backfillDone: false,
+          messages: snap.messages,
+          status: { objects: activeObjects },
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          allLines,
+          activeThreadCacheKey: "",
+        };
+
+        let resolveFirst!: (val: unknown) => void;
+        let resolveSecond!: (val: unknown) => void;
+        let callNum = 0;
+        const makeCtx = () => ({
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "status.get") {
+              callNum += 1;
+              return callNum === 1
+                ? new Promise((r) => {
+                    resolveFirst = r;
+                  })
+                : new Promise((r) => {
+                    resolveSecond = r;
+                  });
+            }
+            return { ok: true, result: { events: [], next: null } };
+          }) as never,
+          ingestLogRecord: () => {},
+          draw: () => {},
+        });
+
+        const backfill1 = backfillLineState(makeCtx(), "my-fleet");
+        // Live `gone` arrives while the first `status.get` is in flight
+        applyLiveBoardGone(pageState, "my-fleet", "alpha");
+        assert.equal(snap.objects.has("alpha"), false);
+        assert.equal(activeObjects.has("alpha"), false);
+
+        // Second `status.get` starts while the first is still in flight
+        const backfill2 = backfillLineState(makeCtx(), "my-fleet");
+
+        // First (stale) `status.get` answers still listing `alpha` -> must NOT resurrect `alpha`
+        resolveFirst({
+          ok: true,
+          result: [{ seat: "alpha", state: "working", instance: "1" }],
+        });
+        await backfill1;
+        assert.equal(snap.objects.has("alpha"), false);
+        assert.equal(activeObjects.has("alpha"), false);
+
+        // Second `status.get` answers without `alpha` (and with `beta`)
+        resolveSecond({
+          ok: true,
+          result: [{ seat: "beta", state: "idle", instance: "2" }],
+        });
+        await backfill2;
+        assert.equal(snap.objects.has("alpha"), false);
+        assert.equal(activeObjects.has("alpha"), false);
+        assert.equal(snap.objects.get("beta")?.["state"], "idle");
+        assert.equal(activeObjects.get("beta")?.["state"], "idle");
+      }
+    });
+
+    it("arms external link Open in new tab after 400 ms (blocked at 399 ms, allowed at 400 ms)", async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const dom = installFakeDom(["link-confirm-sheet", "link-confirm-backdrop"]);
+      try {
+        const sheet = dom.el("link-confirm-sheet");
+        const backdrop = dom.el("link-confirm-backdrop");
+        sheet.hidden = true;
+        backdrop.hidden = true;
+
+        const drawerCtrl = createSeatDrawerController({
+          page: {
+            line: "my-fleet",
+            status: { objects: new Map() },
+            allLines: new Map(),
+            threads: new Map(),
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            cannotAnswerByLine: new Map(),
+          } as never,
+          el: (id: string) => dom.el(id) as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawerCtrl.openLinkConfirm(
+          {
+            url: "https://docs.example.com/guide",
+            host: "docs.example.com",
+            label: "docs.example.com/guide",
+          },
+          { seat: "api", line: "my-fleet", title: null },
+        );
+        assert.equal(sheet.hidden, false);
+        const openLink = dom.findAll(sheet, (n) => n.getAttribute("data-link-open") === "1")[0];
+        assert.ok(openLink !== undefined, "expected [data-link-open='1'] anchor");
+        assert.equal(openLink.getAttribute("aria-disabled"), "true");
+
+        // At 399 ms: still inside LINK_CONFIRM_ARM_MS (400 ms) -> click is prevented and dialog stays open
+        t.mock.timers.tick(399);
+        assert.equal(openLink.getAttribute("aria-disabled"), "true");
+        const at399 = await openLink.dispatchWithOutcome("click");
+        assert.equal(at399.defaultPrevented, true, "click at 399 ms must not open the link");
+        assert.equal(sheet.hidden, false, "confirmation dialog stays open at 399 ms");
+
+        // At 400 ms: armed -> aria-disabled cleared, click opens the link and closes the dialog
+        t.mock.timers.tick(1);
+        assert.equal(openLink.getAttribute("aria-disabled"), null);
+        const at400 = await openLink.dispatchWithOutcome("click");
+        assert.equal(at400.defaultPrevented, false, "click at 400 ms opens the link");
+        assert.equal(sheet.hidden, true, "confirmation dialog closes after armed click at 400 ms");
       } finally {
         dom.restore();
       }

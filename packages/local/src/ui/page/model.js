@@ -102,23 +102,75 @@ export function statusView() {
 }
 
 /**
+ * Per-line monotonic watermark of live seat events (`status`, `gone`, and confirmed `seat.remove`
+ * evictions). `status.get` snapshot replies never advance `seq` or `touched`, so concurrent
+ * `status.get` answers never mistake an earlier snapshot reply for a live event (#1207).
+ *
+ * @typedef {{
+ *   seq: number,
+ *   touched: Map<string, number>,
+ *   fetchSeq: number,
+ *   appliedFetchSeq: number,
+ * }} StatusLiveTracker
+ */
+export function createStatusLiveTracker() {
+  return {
+    seq: 0,
+    /** @type {Map<string, number>} */
+    touched: new Map(),
+    fetchSeq: 0,
+    appliedFetchSeq: 0,
+  };
+}
+
+/**
+ * Marks `seat` as mutated by a live event (`status`, `gone`, or confirmed `seat.remove`).
+ * @param {StatusLiveTracker | null | undefined} tracker
+ * @param {string} seat
+ * @returns {number}
+ */
+export function markSeatLiveTouched(tracker, seat) {
+  if (!tracker || seat === "") return 0;
+  const next = ++tracker.seq;
+  tracker.touched.set(seat, next);
+  return next;
+}
+
+/**
+ * Captures the live-event watermark and monotonic fetch order right before `status.get` is asked.
+ * @param {StatusLiveTracker | null | undefined} tracker
+ * @returns {{ startSeq: number, fetchId: number, tracker: StatusLiveTracker | null }}
+ */
+export function beginStatusFetch(tracker) {
+  if (!tracker) return { startSeq: 0, fetchId: 0, tracker: null };
+  return {
+    startSeq: tracker.seq,
+    fetchId: ++tracker.fetchSeq,
+    tracker,
+  };
+}
+
+/**
  * Applies one status.follow event: `state` sets an object by name, `gone` removes one. After
  * `lost` the stream sends every current value again, then `synced`, without `gone`: a name not
  * sent again by then is gone, so the names there at `lost` are unconfirmed until sent again,
  * and those still unconfirmed at `synced` are removed. Returns whether anything changed.
  * @param {ReturnType<typeof statusView>} view
  * @param {Record<string, unknown>} event
+ * @param {StatusLiveTracker | null} [tracker]
  */
-export function applyStatus(view, event) {
+export function applyStatus(view, event, tracker = null) {
   if (event["event"] === "state") {
     const status = /** @type {Record<string, unknown> | undefined} */ (event["status"]);
     if (status === undefined || typeof status["seat"] !== "string") return false;
     view.objects.set(status["seat"], status);
     view.unconfirmed?.delete(status["seat"]);
+    markSeatLiveTouched(tracker, status["seat"]);
     return true;
   }
   if (event["event"] === "gone" && typeof event["seat"] === "string") {
     view.unconfirmed?.delete(event["seat"]);
+    markSeatLiveTouched(tracker, event["seat"]);
     return view.objects.delete(event["seat"]);
   }
   if (event["event"] === "lost") {
@@ -127,7 +179,12 @@ export function applyStatus(view, event) {
   }
   if (event["event"] === "synced" && view.unconfirmed !== null) {
     let changed = false;
-    for (const name of view.unconfirmed) changed = view.objects.delete(name) || changed;
+    for (const name of view.unconfirmed) {
+      if (view.objects.delete(name)) {
+        markSeatLiveTouched(tracker, name);
+        changed = true;
+      }
+    }
     view.unconfirmed = null;
     return changed;
   }
@@ -135,20 +192,35 @@ export function applyStatus(view, event) {
 }
 
 /**
- * Reconciles `objects` in place with an authoritative `status.get` array: updates or inserts
- * every seat present in `list`, deletes only names that were already in `knownBefore` when
- * `status.get` was asked (or all current names when `knownBefore` is omitted), and when
- * `knownBefore` is a `Map` snapshot taken before `status.get`, preserves any seat whose object
- * reference changed on the live stream while `status.get` was in flight (#729, #1182).
+ * Reconciles `objects` in place with an authoritative `status.get` array:
+ * - When `guard` is a `beginStatusFetch(tracker)` ticket, skips overwriting or resurrecting any
+ *   seat whose live-event watermark in `tracker.touched` advanced past `ticket.startSeq` (covering
+ *   both live `status` updates and live `gone` removals while `status.get` was in flight), while
+ *   updating or removing seats untouched by live events even across multiple concurrent
+ *   `status.get` calls (#729, #1182, #1207). Out-of-order stale snapshot replies (`fetchId` older
+ *   than an already-applied fetch) are ignored.
+ * - When `guard` is a `Set` (`knownBefore`) or omitted, deletes absent names from `knownBefore`
+ *   (or all current names).
  * @param {Map<string, Record<string, unknown>>} objects
  * @param {readonly unknown[]} list
- * @param {ReadonlySet<string> | ReadonlyMap<string, Record<string, unknown>>} [knownBefore]
+ * @param {ReadonlySet<string> | { startSeq: number, fetchId?: number, tracker: StatusLiveTracker | null }} [guard]
  */
-export function reconcileStatusObjects(objects, list, knownBefore) {
-  const beforeMap = knownBefore instanceof Map ? knownBefore : null;
+export function reconcileStatusObjects(objects, list, guard) {
+  const ticket =
+    guard !== null && typeof guard === "object" && !(guard instanceof Set) && "startSeq" in guard
+      ? guard
+      : null;
+  const tracker = ticket?.tracker ?? null;
+  const startSeq = ticket?.startSeq ?? 0;
+  const fetchId = typeof ticket?.fetchId === "number" ? ticket.fetchId : 0;
+
+  if (tracker !== null && fetchId > 0) {
+    if (fetchId < tracker.appliedFetchSeq) return;
+    tracker.appliedFetchSeq = fetchId;
+  }
+
   /** @param {string} name */
-  const touchedLive = (name) =>
-    beforeMap !== null && objects.has(name) && objects.get(name) !== beforeMap.get(name);
+  const touchedLive = (name) => tracker !== null && (tracker.touched.get(name) ?? 0) > startSeq;
 
   /** @type {Set<string>} */
   const seen = new Set();
@@ -164,8 +236,7 @@ export function reconcileStatusObjects(objects, list, knownBefore) {
       }
     }
   }
-  const candidates =
-    beforeMap !== null ? [...beforeMap.keys()] : (knownBefore ?? new Set(objects.keys()));
+  const candidates = guard instanceof Set ? [...guard] : [...objects.keys()];
   for (const name of candidates) {
     if (!seen.has(name) && !touchedLive(name)) objects.delete(name);
   }
@@ -179,7 +250,7 @@ export function reconcileStatusObjects(objects, list, knownBefore) {
  * @param {{
  *   line?: string | null,
  *   status?: { objects?: Map<string, Record<string, unknown>> },
- *   allLines?: Map<string, { objects?: Map<string, Record<string, unknown>> }>,
+ *   allLines?: Map<string, { objects?: Map<string, unknown>, live?: StatusLiveTracker }>,
  *   selectedNodes?: Set<string>,
  * }} page
  * @param {string} line
@@ -190,7 +261,11 @@ export function evictRemovedSeat(page, line, seat, stays = false) {
   if (stays) return false;
   let removed = false;
   if (page.allLines instanceof Map) {
-    removed = (page.allLines.get(line)?.objects?.delete(seat) ?? false) || removed;
+    const snap = page.allLines.get(line);
+    if (snap !== undefined) {
+      markSeatLiveTouched(snap.live, seat);
+      removed = (snap.objects?.delete(seat) ?? false) || removed;
+    }
   }
   if (page.line === line && page.status?.objects instanceof Map) {
     removed = page.status.objects.delete(seat) || removed;
