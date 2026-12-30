@@ -602,6 +602,11 @@ export interface HelloNotice {
   users?: { user: string; name: string }[];
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
+  /** join_not_seated: `never`, it runs commands without asking by now, or `other`. */
+  why?: string;
+  /** join_seated, join_not_seated (NoticeSeated), with `line` and `seat`. */
+  session?: string | null;
+  woken?: boolean;
   /** invite.accepted (NoticeInvite). */
   opens?: string;
   match?: OpenedName[];
@@ -633,6 +638,7 @@ export function givenNotice(n: Notice, opening: OpeningOf): HelloNotice {
     ...n.account,
     ...n.pairing,
     ...n.invite,
+    ...n.seated,
     ...(n.invite?.opens === "waiting" ? { opening: opening(n.invite) } : {}),
     ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
   };

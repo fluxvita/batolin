@@ -37,6 +37,9 @@ export type NoticeEvent =
   /** Of a person off a line (5.10): to its owner, that they left; to them, on all their devices. */
   | "collaborator.left"
   | "collaborator.removed"
+  /** This device's own word: the session the person chose has its seat, or has not (5.11). */
+  | "join_seated"
+  | "join_not_seated"
   /** This computer's own, of no hub: an open seat runs commands without asking now (0065). */
   | "seat_stopped_asking";
 
@@ -78,6 +81,8 @@ export interface Notice {
   invite?: NoticeInvite;
   /** user.removed: which. */
   account?: NoticeAccount;
+  /** join_seated, join_not_seated: which session, by the name its host gives it, and its seat. */
+  seated?: NoticeSeated;
   /** hub.superseded: the other hub (5.11). */
   other?: NoticeOther;
 }
@@ -90,6 +95,16 @@ export interface NoticeOther {
   address: string;
   /** Since when it runs (Unix seconds). */
   since: number;
+}
+
+export interface NoticeSeated {
+  line: string;
+  seat: string;
+  session: string | null;
+  /** join_seated: whether being told of it wakes the session; if not, the person tells it. */
+  woken?: boolean;
+  /** join_not_seated: it is known to run commands without asking by now, or anything else. */
+  why?: "never" | "other";
 }
 
 /** An account removed; `lines`: the receiver's own it took part in, null to the administrator. */
@@ -251,7 +266,7 @@ export class CloudNotices {
   }
 
   /** Keeps one of this computer's own: below zero, where no hub numbers any. */
-  keepOwn(deviceId: string, n: Pick<Notice, "event" | "at" | "unasked">): void {
+  keepOwn(deviceId: string, n: Pick<Notice, "event" | "at" | "unasked" | "seated">): void {
     const { low } = this.db
       .prepare(
         "SELECT min(seq, 0) AS low FROM (SELECT min(seq) AS seq FROM cloud_notices WHERE device_id = ?)",
@@ -484,7 +499,15 @@ export class CloudNotices {
 
 function detailOf(n: Notice): string | null {
   const detail =
-    n.unasked ?? n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
+    n.unasked ??
+    n.key ??
+    n.approval ??
+    n.removed ??
+    n.pairing ??
+    n.invite ??
+    n.account ??
+    n.other ??
+    n.seated;
   if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
@@ -515,6 +538,8 @@ function more(event: unknown, json: unknown): Partial<Notice> {
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
   if (event === "collaborator.left" || /^(?:invite|admission)\./.test(String(event)))
     return { invite: JSON.parse(json) as NoticeInvite };
+  if (event === "join_seated" || event === "join_not_seated")
+    return { seated: JSON.parse(json) as NoticeSeated };
   if (event === "hub.superseded") return { other: JSON.parse(json) as NoticeOther };
   const { restored, ...detail } = JSON.parse(json) as { restored?: true; device_id?: string };
   return {

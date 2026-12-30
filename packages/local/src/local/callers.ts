@@ -7,6 +7,7 @@ import {
 } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { runsHeadless, HOST as WINDOW_HOST } from "../adapters/antigravity/declaration.ts";
+import type { AskingProcess } from "../cloud/admission-wait.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { NameLocks } from "../cloud/names.ts";
 import { quoted } from "../names.ts";
@@ -2113,7 +2114,57 @@ export class Callers {
     if (caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", "only an operator can rebind a seat");
     }
-    const p = ctx.request.frame;
+    return this.rebind(caller.line, ctx.request.frame);
+  }
+
+  /**
+   * The session that the person chose as they joined a hub (5.11) takes `seat`, its process as it
+   * was then: the same one ran a command of batolin's, so it has begun a turn; opened again, that is
+   * not known (#1154). Nobody is displaced. Not for a request: the local process's own.
+   */
+  async seatChosen(
+    line: string,
+    seat: string,
+    {
+      host,
+      sessionId,
+      process,
+    }: { host: string; sessionId: string; process: AskingProcess | null },
+  ): Promise<{ already: boolean; name: string | null }> {
+    const identities = this.requireIdentities();
+    const its = () => {
+      const i = identities.seat(line, seat)?.instance ?? null;
+      return i !== null && i.ended === null && i.host === host && i.sessionId === sessionId
+        ? i
+        : null;
+    };
+    const done = (already: boolean) => ({
+      already,
+      name: this.o.sessionName?.(line, seat) ?? null,
+    });
+    if (its() !== null) return done(true);
+    const table = await this.o.snapshots.fresh();
+    const pid = this.o.hostSessions.bySessionId(host, sessionId)?.pid ?? null;
+    const same =
+      process !== null &&
+      pid === process.pid &&
+      sameStart(table?.get(pid)?.start ?? null, process.start);
+    try {
+      await this.rebind(line, {
+        ...{ seat, session_id: sessionId, create: true, limited: true, expect_instance: null },
+      });
+    } catch (err) {
+      // It took the seat itself meanwhile.
+      if (its() !== null) return done(true);
+      throw err;
+    }
+    const instance = its();
+    if (instance === null) throw new ProtocolError("not_found", `session ${sessionId} is gone`);
+    if (same) this.o.begun?.(instance.seq);
+    return done(false);
+  }
+
+  private async rebind(line: string, p: Record<string, unknown>): Promise<unknown> {
     const name = p["seat"];
     if (!isName(name)) throw new ProtocolError("bad_request", "seat must be a seat name");
     const sessionId = p["session_id"];
@@ -2121,7 +2172,6 @@ export class Callers {
     if ((sessionId === undefined) === (pid === undefined)) {
       throw new ProtocolError("bad_request", "give either session_id or pid");
     }
-    const line = caller.line;
     const identities = this.requireIdentities();
     const { expect_instance: expected, limited = false } = p;
     if (expected !== undefined && expected !== null && typeof expected !== "string") {
