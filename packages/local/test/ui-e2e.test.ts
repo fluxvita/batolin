@@ -8383,4 +8383,338 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("prompts once when a seat first needs you with desktop notifications off, remembers dismissal, and shows denied state in Notifications popover (#1199)", async () => {
+    const installBoardAndNotifShim = async (
+      cdp: CdpSession,
+      initialPerm: "default" | "denied",
+      nextResult: "granted" | "denied" | "default",
+    ) => {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const RealWS = window.WebSocket;
+          const RealFetch = window.fetch.bind(window);
+          window.__wsInFlight = new Set();
+          window.__fetchInFlight = 0;
+          window.fetch = (...args) => {
+            window.__fetchInFlight += 1;
+            return RealFetch(...args).finally(() => {
+              window.__fetchInFlight = Math.max(0, window.__fetchInFlight - 1);
+            });
+          };
+          window.WebSocket = class extends RealWS {
+            constructor(...args) {
+              super(...args);
+              this.addEventListener("message", (ev) => {
+                try {
+                  const d = JSON.parse(ev.data);
+                  if (d && d.id !== undefined && (d.ok !== undefined || d.type === "following")) {
+                    window.__wsInFlight.delete(d.id);
+                  }
+                } catch {}
+              });
+            }
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+                if (m.id !== undefined && (m.op !== undefined || m.follow === "board.follow")) {
+                  window.__wsInFlight.add(m.id);
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+          let perm = ${JSON.stringify(initialPerm)};
+          window.__notifReqCalls = 0;
+          window.__notifNextResult = ${JSON.stringify(nextResult)};
+          class FakeNotification {
+            static get permission() {
+              return perm;
+            }
+            static requestPermission() {
+              window.__notifReqCalls += 1;
+              perm = window.__notifNextResult;
+              return Promise.resolve(perm);
+            }
+            constructor(title, opts) {
+              this.title = title;
+              this.opts = opts;
+            }
+            close() {}
+          }
+          Object.defineProperty(window, "Notification", {
+            value: FakeNotification,
+            configurable: true,
+            writable: true,
+          });
+        })();`,
+      });
+    };
+
+    const waitLineSettled = async (cdp: CdpSession) => {
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"api\"]') !== null && window.__wsInFlight.size === 0 && window.__fetchInFlight === 0",
+      );
+      await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      await cdp.waitFor("window.__wsInFlight.size === 0 && window.__fetchInFlight === 0");
+      await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    };
+
+    const pushBlockedSeat = (seat: string, waitingFor: string) => `(() => {
+      window.__pushBoard({
+        type: "status",
+        line: "team-line",
+        status: {
+          seat: ${JSON.stringify(seat)},
+          user: "alice",
+          state: "blocked",
+          waiting_for: ${JSON.stringify(waitingFor)},
+          host: "codex",
+          instance: "2.1",
+          device_name: "alice-desktop",
+          remote_reason: null,
+          signals: {
+            question: {
+              kind: "permission",
+              text: ${JSON.stringify(waitingFor)},
+              since: "2026-12-30T02:00:00Z",
+            },
+          },
+        },
+      });
+    })()`;
+
+    // 1. First need -> hint appears -> clicking Turn on notifications requests permission & turns prefs on
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "granted");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "hint stays hidden before something newly needs the person",
+        );
+
+        await cdp.eval(pushBlockedSeat("api", "Approve deploy command"));
+        await cdp.waitFor('!document.getElementById("desktop-notify-hint").hidden');
+        await cdp.screenshot("pr1199-hint-visible");
+
+        // Verify placement below header and zero horizontal overflow at desktop and narrow widths
+        for (const width of [1280, 420]) {
+          await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width,
+            height: 860,
+            deviceScaleFactor: 2,
+            mobile: false,
+          });
+          await cdp.waitFor(`window.innerWidth === ${width}`);
+          const layoutBad = await cdp.eval<string[]>(`(() => {
+            const issues = [];
+            if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+              issues.push("horizontal overflow " + document.documentElement.scrollWidth + " > " + window.innerWidth);
+            }
+            const headBottom = Math.max(
+              ...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom),
+            );
+            const hint = document.getElementById("desktop-notify-hint").getBoundingClientRect();
+            if (hint.top < headBottom - 1) issues.push("hint overlaps header: " + hint.top + " < " + headBottom);
+            if (hint.left < -1 || hint.right > window.innerWidth + 1) issues.push("hint outside viewport");
+            return issues;
+          })()`);
+          assert.deepEqual(layoutBad, [], `hint layout issues at ${width}px`);
+        }
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: 1280,
+          height: 860,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+
+        await cdp.click("#desktop-notify-hint .dnh-enable-btn");
+        await cdp.waitFor('document.getElementById("desktop-notify-hint").hidden');
+        assert.equal(await cdp.eval<number>("window.__notifReqCalls"), 1);
+
+        // Open Notifications popover: both desktop toggles are now checked & enabled
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.screenshot("pr1199-popover-granted");
+        const grantedBoxes = await cdp.eval<{
+          desktopChecked: boolean;
+          forYouChecked: boolean;
+          hasDeniedNote: boolean;
+        }>(`({
+          desktopChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.checked),
+          forYouChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="forYouDesktop"]')?.checked),
+          hasDeniedNote: document.querySelector('#notify-popover [data-perm-state="denied"]') !== null,
+        })`);
+        assert.deepEqual(grantedBoxes, {
+          desktopChecked: true,
+          forYouChecked: true,
+          hasDeniedNote: false,
+        });
+
+        // Another fresh alert does not re-show the hint
+        await cdp.eval(pushBlockedSeat("worker", "Confirm rollback"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+        );
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 2. Dismiss persists across further alerts and tab reload
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "granted");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+
+        await cdp.eval(pushBlockedSeat("api", "Need review"));
+        await cdp.waitFor('!document.getElementById("desktop-notify-hint").hidden');
+        await cdp.click("#desktop-notify-hint .dnh-dismiss-btn");
+        await cdp.waitFor('document.getElementById("desktop-notify-hint").hidden');
+
+        await cdp.eval(pushBlockedSeat("worker", "Second blocker"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "dismissed hint must not reappear on subsequent alerts",
+        );
+
+        await cdp.send("Page.reload", {});
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        await cdp.eval(pushBlockedSeat("api", "Post-reload blocker"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "dismissed hint must stay dismissed across reloads in this tab",
+        );
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 3. Browser refused permission: no one-time hint, and Notifications popover clearly shows blocked state
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "denied", "denied");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        await cdp.eval(pushBlockedSeat("api", "Blocked while permission denied"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "hint must not show when browser already refused notifications",
+        );
+
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.screenshot("pr1199-popover-denied");
+        const deniedAudit = await cdp.eval<{
+          noteText: string;
+          desktopDisabled: boolean;
+          desktopChecked: boolean;
+          forYouDisabled: boolean;
+          forYouChecked: boolean;
+          overflow: boolean;
+        }>(`(() => {
+          const d = document.querySelector('#notify-popover input[data-notify-pref="desktop"]');
+          const fy = document.querySelector('#notify-popover input[data-notify-pref="forYouDesktop"]');
+          const note = document.querySelector('#notify-popover [data-perm-state="denied"]');
+          return {
+            noteText: note?.textContent ?? "",
+            desktopDisabled: Boolean(d?.disabled),
+            desktopChecked: Boolean(d?.checked),
+            forYouDisabled: Boolean(fy?.disabled),
+            forYouChecked: Boolean(fy?.checked),
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          };
+        })()`);
+        assert.match(deniedAudit.noteText, /blocked notifications/i);
+        assert.match(deniedAudit.noteText, /site settings/i);
+        assert.equal(deniedAudit.desktopDisabled, true);
+        assert.equal(deniedAudit.desktopChecked, false);
+        assert.equal(deniedAudit.forYouDisabled, true);
+        assert.equal(deniedAudit.forYouChecked, false);
+        assert.equal(deniedAudit.overflow, false);
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 4. Live denial when ticking desktop checkbox in #notify-popover immediately reflects blocked state
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "denied");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.click('#notify-popover input[data-notify-pref="desktop"]');
+        await cdp.waitFor(
+          "document.querySelector('#notify-popover [data-perm-state=\"denied\"]') !== null",
+        );
+        const liveDenied = await cdp.eval<{
+          calls: number;
+          desktopDisabled: boolean;
+          desktopChecked: boolean;
+        }>(`({
+          calls: window.__notifReqCalls,
+          desktopDisabled: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.disabled),
+          desktopChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.checked),
+        })`);
+        assert.deepEqual(liveDenied, {
+          calls: 1,
+          desktopDisabled: true,
+          desktopChecked: false,
+        });
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+  });
 });

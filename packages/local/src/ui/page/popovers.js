@@ -11,7 +11,13 @@ import {
   setSeatAvatarOverride,
 } from "./avatars.js";
 import { iconEl } from "./icons.js";
-import { activeSnoozeEntries, formatHistoryTime, snoozeKey } from "./notify.js";
+import {
+  activeSnoozeEntries,
+  formatHistoryTime,
+  getDesktopNotificationPermission,
+  requestDesktopNotificationPermission,
+  snoozeKey,
+} from "./notify.js";
 import { textElement, visible } from "./text.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
@@ -82,6 +88,7 @@ export function computeUiTooltipPosition(anchorRect, tipRect, viewport) {
  *   el: (id: string) => HTMLElement,
  *   isOverlaySurface: boolean,
  *   saveNotifyPrefs: (patch: Record<string, unknown>) => void,
+ *   onDesktopNotifyChange?: () => void,
  *   playNotificationChime: (urgent: boolean) => void,
  *   showLiveNudge: (cfg: any) => void,
  *   showReceipt: (msg: string, isError?: boolean) => void,
@@ -98,6 +105,7 @@ export function createPopoversController(deps) {
   let activeMenuTrigger = null;
   /** @type {{ seat: string, trigger: Element } | null} */
   let avatarPopState = null;
+  let requestingDesktopPerm = false;
 
   function isPorcelainMenuOpen() {
     const menu = document.getElementById("ui-menu");
@@ -692,46 +700,118 @@ export function createPopoversController(deps) {
     hideUiTooltip();
     pop.hidden = false;
     const prefs = page.notifyPrefs;
+    const perm = getDesktopNotificationPermission();
+    const desktopDenied = perm === "denied";
+    const desktopUnsupported = perm === "unsupported";
+    const desktopUnavailable = desktopDenied || desktopUnsupported;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
     head.append(t("strong", "Notifications"));
 
-    const mkToggle = (
-      /** @type {string} */ label,
-      /** @type {boolean} */ checked,
-      /** @type {(v: boolean) => void} */ onChange,
-    ) => {
+    /**
+     * @param {string} label
+     * @param {boolean} checked
+     * @param {(v: boolean) => void} onChange
+     * @param {{ disabled?: boolean, dataKey?: string }} [opts]
+     */
+    const mkToggle = (label, checked, onChange, opts = {}) => {
       const row = document.createElement("label");
-      row.className = "np-row";
+      row.className = opts.disabled ? "np-row is-disabled" : "np-row";
       const chk = document.createElement("input");
       chk.type = "checkbox";
       chk.checked = checked;
+      chk.disabled = Boolean(opts.disabled);
+      if (opts.dataKey) chk.dataset["notifyPref"] = opts.dataKey;
       chk.addEventListener("change", () => onChange(chk.checked));
       row.append(chk, t("span", label));
       return row;
     };
 
+    /**
+     * @param {"desktop" | "forYouDesktop"} prefKey
+     * @param {boolean} nextChecked
+     */
+    const handleDesktopToggle = (prefKey, nextChecked) => {
+      if (!nextChecked) {
+        deps.saveNotifyPrefs({ [prefKey]: false });
+        deps.onDesktopNotifyChange?.();
+        if (page.notifyPopoverOpen) renderNotifyPopover();
+        return;
+      }
+      const current = getDesktopNotificationPermission();
+      if (current === "granted") {
+        deps.saveNotifyPrefs({ [prefKey]: true });
+        deps.onDesktopNotifyChange?.();
+        if (page.notifyPopoverOpen) renderNotifyPopover();
+        return;
+      }
+      if (current === "denied" || current === "unsupported") {
+        deps.saveNotifyPrefs({ desktop: false, forYouDesktop: false });
+        deps.onDesktopNotifyChange?.();
+        if (page.notifyPopoverOpen) renderNotifyPopover();
+        return;
+      }
+      if (requestingDesktopPerm) return;
+      requestingDesktopPerm = true;
+      if (page.notifyPopoverOpen) renderNotifyPopover();
+      void requestDesktopNotificationPermission().then((res) => {
+        requestingDesktopPerm = false;
+        if (res === "granted") {
+          deps.saveNotifyPrefs({ [prefKey]: true });
+        } else if (res === "denied") {
+          deps.saveNotifyPrefs({ desktop: false, forYouDesktop: false });
+        } else {
+          deps.saveNotifyPrefs({ [prefKey]: false });
+        }
+        deps.onDesktopNotifyChange?.();
+        if (page.notifyPopoverOpen) renderNotifyPopover();
+      });
+    };
+
     const body = document.createElement("div");
     body.className = "np-body";
     body.append(
-      mkToggle("Sound chime (Web Audio)", prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v })),
-      mkToggle("Desktop notifications (background only)", prefs.desktop, (v) => {
-        if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
-          void Notification.requestPermission();
-        }
-        deps.saveNotifyPrefs({ desktop: v });
+      mkToggle("Sound chime (Web Audio)", prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v }), {
+        dataKey: "sound",
       }),
       mkToggle(
-        "Notify me when a session asks me something (without its text)",
-        Boolean(prefs.forYouDesktop),
-        (v) => {
-          if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
-            void Notification.requestPermission();
-          }
-          deps.saveNotifyPrefs({ forYouDesktop: v });
-        },
+        "Desktop notifications (background only)",
+        !desktopUnavailable && perm === "granted" && Boolean(prefs.desktop),
+        (v) => handleDesktopToggle("desktop", v),
+        { disabled: desktopUnavailable || requestingDesktopPerm, dataKey: "desktop" },
       ),
-      mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
+      mkToggle(
+        "Notify me when a session asks me something (without its text)",
+        !desktopUnavailable && perm === "granted" && Boolean(prefs.forYouDesktop),
+        (v) => handleDesktopToggle("forYouDesktop", v),
+        { disabled: desktopUnavailable || requestingDesktopPerm, dataKey: "forYouDesktop" },
+      ),
+    );
+    if (desktopDenied) {
+      const permNote = document.createElement("div");
+      permNote.className = "np-perm-note is-denied";
+      permNote.setAttribute("role", "status");
+      permNote.dataset["permState"] = "denied";
+      permNote.append(
+        iconEl(document, "alert", { size: 13, className: "np-perm-ic" }),
+        t(
+          "span",
+          "Browser blocked notifications for this site. Allow notifications in your browser's site settings to turn these on.",
+        ),
+      );
+      body.append(permNote);
+    } else if (desktopUnsupported) {
+      const permNote = document.createElement("div");
+      permNote.className = "np-perm-note is-unsupported";
+      permNote.setAttribute("role", "status");
+      permNote.dataset["permState"] = "unsupported";
+      permNote.append(t("span", "Desktop notifications are not supported in this browser."));
+      body.append(permNote);
+    }
+    body.append(
+      mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v }), {
+        dataKey: "sla",
+      }),
     );
     const testRow = document.createElement("div");
     testRow.className = "np-tests";

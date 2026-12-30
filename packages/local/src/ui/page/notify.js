@@ -222,6 +222,127 @@ export function formatHistoryTime(ts) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+/** @typedef {"granted" | "default" | "denied" | "unsupported"} DesktopNotificationPermission */
+
+/**
+ * Reads the browser's current Notification permission safely.
+ * @returns {DesktopNotificationPermission}
+ */
+export function getDesktopNotificationPermission() {
+  if (typeof Notification === "undefined") return "unsupported";
+  const perm = Notification.permission;
+  if (perm === "granted" || perm === "denied" || perm === "default") return perm;
+  return "unsupported";
+}
+
+/**
+ * Requests browser desktop notification permission when supported and still undecided (`"default"`).
+ * @returns {Promise<DesktopNotificationPermission>}
+ */
+export async function requestDesktopNotificationPermission() {
+  const current = getDesktopNotificationPermission();
+  if (current !== "default") return current;
+  if (typeof Notification === "undefined" || typeof Notification.requestPermission !== "function") {
+    return "unsupported";
+  }
+  try {
+    const res = await Promise.resolve(Notification.requestPermission());
+    if (res === "granted" || res === "denied" || res === "default") return res;
+    return getDesktopNotificationPermission();
+  } catch {
+    return getDesktopNotificationPermission();
+  }
+}
+
+/**
+ * Returns `true` when the page should show its one-time prompt explaining that desktop
+ * notifications are off: only outside overlay mode, while neither desktop preference is enabled,
+ * before dismissal, and when the browser supports Notification and has not refused permission.
+ * @param {{
+ *   isOverlay: boolean,
+ *   desktopEnabled: boolean,
+ *   forYouDesktopEnabled: boolean,
+ *   dismissed: boolean,
+ *   permission?: DesktopNotificationPermission,
+ * }} opts
+ * @returns {boolean}
+ */
+export function shouldShowDesktopNotifyHint(opts) {
+  if (opts.isOverlay || opts.dismissed) return false;
+  if (opts.desktopEnabled || opts.forYouDesktopEnabled) return false;
+  const perm = opts.permission ?? getDesktopNotificationPermission();
+  return perm === "default" || perm === "granted";
+}
+
+/** @type {WeakMap<HTMLElement, { onEnable: () => void, onDismiss: () => void }>} */
+const desktopNotifyHintHandlers = new WeakMap();
+
+/**
+ * Renders or hides the one-time in-page prompt (`#desktop-notify-hint`) telling the person that
+ * desktop notifications are off when something first needs their attention.
+ * @param {{
+ *   el: HTMLElement | null,
+ *   visible: boolean,
+ *   requesting?: boolean,
+ *   onEnable: () => void,
+ *   onDismiss: () => void,
+ * }} opts
+ */
+export function renderDesktopNotifyHintBar(opts) {
+  const box = opts.el;
+  if (box === null) return;
+  if (!opts.visible) {
+    box.hidden = true;
+    delete box.dataset["dnhState"];
+    box.replaceChildren();
+    return;
+  }
+  desktopNotifyHintHandlers.set(box, {
+    onEnable: opts.onEnable,
+    onDismiss: opts.onDismiss,
+  });
+  const requesting = Boolean(opts.requesting);
+  const nextState = requesting ? "requesting" : "ready";
+  if (!box.hidden && box.dataset["dnhState"] === nextState && box.children.length > 0) {
+    return;
+  }
+  box.dataset["dnhState"] = nextState;
+
+  const main = document.createElement("div");
+  main.className = "dnh-main";
+  main.append(
+    iconEl(document, "bell", { size: 14, className: "dnh-ic" }),
+    t("span", "Desktop notifications are off. Turn them on so you hear when a seat needs you.", {
+      className: "dnh-text",
+    }),
+  );
+
+  const acts = document.createElement("div");
+  acts.className = "dnh-acts";
+
+  const enableBtn = document.createElement("button");
+  enableBtn.type = "button";
+  enableBtn.className = "btn-ink sm dnh-enable-btn";
+  enableBtn.disabled = requesting;
+  enableBtn.textContent = requesting ? "Waiting for browser…" : "Turn on notifications";
+  enableBtn.addEventListener("click", () => {
+    desktopNotifyHintHandlers.get(box)?.onEnable();
+  });
+
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "btn-subtle sm dnh-dismiss-btn";
+  dismissBtn.disabled = requesting;
+  dismissBtn.textContent = "Dismiss";
+  dismissBtn.addEventListener("click", () => {
+    desktopNotifyHintHandlers.get(box)?.onDismiss();
+  });
+
+  acts.append(enableBtn, dismissBtn);
+  box.replaceChildren(main, acts);
+  box.hidden = false;
+}
+
 /**
  * Fires an optional desktop Notification while the page is open for a new waiting question in
  * `"For you"` (decision 0055 §5, spec §4.13: off by default, questions only, no message body text).

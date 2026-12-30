@@ -92,6 +92,7 @@ const SHELL = `<!doctype html>
 <div id="history-popover" class="history-popover" role="dialog" aria-label="Session activity" hidden></div>
 <div id="notify-popover" class="notify-popover" role="dialog" aria-label="Notification settings" hidden></div>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
+<div id="desktop-notify-hint" class="desktop-notify-hint" role="region" aria-label="Desktop notifications" hidden></div>
 
 <main>
 <div class="top-notes">
