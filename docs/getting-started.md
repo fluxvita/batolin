@@ -808,7 +808,7 @@ For a colleague who is new on your hub, when the two of you can speak in person 
    ```
 
    Send what it prints to bob, by any chat: there is no secret in it. It works for 24 hours.
-2. **They hand it to their Claude Code.** It installs batolin, connects it and asks to join; a page opens in their browser. It says whose hub the text claims to be, which batolin cannot check: they ask you first whether it is from you. It says what you can see and do, and which session will get the messages. They click once. The page then shows a check code.
+2. **They hand it to their Claude Code.** It installs batolin, connects it and asks to join; a page opens in their browser. It says whose hub the text claims to be, which batolin cannot check: they ask you first whether it is from you. It says what you can see and do, and which session will get the messages. They click once there, and the page shows a check code. If their Claude Code asks before each command, they also say yes to batolin's commands, one by one.
 3. **You let them in**:
 
    ```sh
@@ -817,7 +817,7 @@ For a colleague who is new on your hub, when the two of you can speak in person 
 
    Have bob read you the check code on their page, in person or by phone, and compare; do not read yours out first. Your passphrase confirms it. Not the same, or not asked yet? Leave it at the choice it stands on, and nothing happens.
 
-Then their session takes the seat `bob-desk` and goes on by itself. It and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` lists those not used yet, `btl invite cancel bob` takes one back.
+Then their session takes the seat `bob-desk` and goes on: by itself if it may run batolin's commands without asking, otherwise once they have said yes to the next one. To allow those commands beforehand, bob runs `batolin account allow-batolin` in their own terminal; it lists the accounts it changes and asks, and holds for all of batolin's commands in every session of those, and for nothing else (section 3). The seat and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` lists those not used yet, `btl invite cancel bob` takes one back.
 
 They have set no passphrase. One is asked for when it is first needed, for a second computer of theirs or another line: `btl device passphrase`, in their own terminal. To leave, `btl line leave team` needs none.
 

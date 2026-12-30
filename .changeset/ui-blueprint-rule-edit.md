@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Replace the board permission sidebar with a read-only light-blueprint communication rules view toggled from a single toolbar button, allowing you to click any seat, device group, or pool to inspect who it can reach and see how to update the line's rules file.
+The board shows who may write to whom in a view of its own, from one button in the toolbar. It takes the place of the permission sidebar and changes nothing: click a seat, a device group or a pool to see whom it can reach, and how to change the line's rules file.
