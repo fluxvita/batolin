@@ -7979,8 +7979,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       expires: Date.now() + 3600_000,
     });
     let ask: Ask | null = null;
+    let clock = Date.now();
     let url = "";
     const o: ConstructorParameters<typeof JoinAsks>[0] = {
+      now: () => clock,
       wait: {
         current: () => ask,
         agree: async (text, { seat, session }) => {
@@ -7988,7 +7990,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const until = invitation.expires;
           const code = { checkCode: "EV2F6-9YDAX" };
           const mine: Ask = {
-            ...{ state: "waiting", invitation, seat, session, asked: Date.now(), until, ...code },
+            ...{ state: "waiting", invitation, seat, session, asked: clock, until, ...code },
           };
           ask = mine;
           return mine;
@@ -8084,9 +8086,29 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(await cdp.eval("document.querySelectorAll('.join-steps li').length"), 4);
       assert.equal(await cdp.eval("document.title"), "等 lin 放行");
       await cdp.screenshot("join-2-waiting");
-      // Let in while the page is open: it says so by itself.
-      ask = { ...(ask as unknown as Ask), state: "admitted" };
-      await cdp.waitFor('document.querySelector(".join-code") === null');
+      // Let in while the session is no longer waiting: shows `one-more` (not done yet).
+      clock += 15_000;
+      ask = {
+        ...(ask as unknown as Ask),
+        state: "admitted",
+        desk: { how: "seated", seat: "mick-desk", session: "work", wakes: false },
+      };
+      await cdp.waitFor('document.querySelector("main")?.dataset.stage === "one-more"');
+      assert.equal(await cdp.eval("document.querySelector('.join-steps.is-complete')"), null);
+      assert.equal(await cdp.eval("document.querySelector('.join-emblem.is-check')"), null);
+      assert.equal(
+        await cdp.eval("document.querySelector('.join-steps.is-one-more') !== null"),
+        true,
+      );
+      assert.equal(
+        await cdp.eval("document.querySelector('.join-emblem.is-one-more') !== null"),
+        true,
+      );
+      assert.equal(await cdp.eval("document.querySelector('.join-one-more-card') !== null"), true);
+      await cdp.screenshot("join-3-one-more");
+      // Once the session carries on, the page settles into the completed admitted state.
+      ask = { ...(ask as unknown as Ask), carried: true };
+      await cdp.waitFor('document.querySelector("main")?.dataset.stage === "admitted"');
       assert.equal(
         await cdp.eval("document.querySelector('.join-steps.is-complete') !== null"),
         true,
@@ -8095,7 +8117,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await cdp.eval("document.querySelector('.join-emblem.is-check') !== null"),
         true,
       );
-      await cdp.screenshot("join-3-admitted");
+      await cdp.screenshot("join-4-admitted");
       assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
     } finally {
       await closePage(cdp, targetId);
