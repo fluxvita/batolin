@@ -47,6 +47,7 @@ export const en = {
   launcher: "launcher: {text}",
   not_found:
     "batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)",
+  open_unasked: "open to others, and runs commands without asking",
   unconfirmed: "{n} unconfirmed",
   not_delivered: "{n} not delivered",
   hour_near: "{left} of {max} wake-ups left this hour",
@@ -107,6 +108,7 @@ export const zh: Chinese<typeof en> = {
     "c6facfe2",
     "batolin 找不到它的会话，消息先等着：它的账号可能没有接入（看 batolin doctor）",
   ],
+  open_unasked: ["20e4e27d", "放开给了别人，而且不问你就执行"],
   unconfirmed: ["c600ea50", "{n} 条没有回执"],
   not_delivered: ["8dac1923", "{n} 条没有送到"],
   hour_near: ["92082eec", "这一小时还能叫醒 {left} 次（上限 {max} 次）"],

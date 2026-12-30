@@ -578,6 +578,9 @@ export interface HelloNotice {
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** seat_stopped_asking (NoticeUnasked), with `line`. */
+  seat?: string;
+  users?: { user: string; name: string }[];
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
   /** invite.accepted (NoticeInvite). */
@@ -602,6 +605,7 @@ export function givenNotice(n: Notice): HelloNotice {
           line: n.removed.line,
           ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
         }),
+    ...n.unasked,
     ...n.account,
     ...n.pairing,
     ...n.invite,

@@ -1115,6 +1115,26 @@ export function openedFor(rules: Rules, from: PartyName, to: PartyName): Deliver
   return best;
 }
 
+/**
+ * Whom the seat `to` is open to: each other user that has an entry of `open` to it, once, with the
+ * most intrusive `deliver` of theirs. By the entries alone: also where that user has no name yet
+ * that an entry's `from` matches, for they may take one.
+ */
+export function openedTo(
+  rules: Rules,
+  to: PartyName,
+): { user: string | null; deliver: DeliveryMode }[] {
+  const by = new Map<string | null, DeliveryMode>();
+  for (const o of rules.open) {
+    if (o.to.user !== to.user || o.from.user === to.user) continue;
+    if (!nameMatches(o.to.match, to.name)) continue;
+    const had = by.get(o.from.user);
+    if (had === undefined || MODES.indexOf(o.deliver) < MODES.indexOf(had))
+      by.set(o.from.user, o.deliver);
+  }
+  return [...by].map(([user, deliver]) => ({ user, deliver }));
+}
+
 // ---- decisions ----
 
 function entriesFor(rules: Rules, seat: string): SeatRule[] {
