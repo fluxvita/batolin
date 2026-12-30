@@ -562,7 +562,9 @@ describe("a hub made again from its backup, every part a process of its own", {
       const now = await later.cli(["device", "connect"]);
       assert.notEqual(now.code, 0);
       assert.match(now.all, said);
-      const again = await later.cli(["device", "join", "--lan", `${LAN}:${port}`]);
+      const again = await later.cli([
+        ...["device", "join", "--lan", `${LAN}:${port}`, "--account", "lan:joseph"],
+      ]);
       assert.notEqual(again.code, 0);
       assert.match(again.all, said, "at once, not after a minute of waiting");
       // The way out that was named, and in again.
