@@ -25,6 +25,7 @@ batolin: !! 2026-12-26 10:00: The session “work” now gets the messages on "o
 batolin: !! 2026-12-26 10:00: The session “work” now gets the messages on "ops" for you, as the seat bob-desk. Go back to it and tell it that you are in: it goes on only then. To stop that, tell it: run batolin leave
 batolin: !! 2026-12-26 10:00: You are on "ops". The session “work” now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join ops:bob-desk
 batolin: !! 2026-12-26 10:00: You are on "ops", but the session “work” has not gone on yet. Go back to it and tell it that you are in
+batolin: !! 2026-12-26 10:00: dev now runs commands without asking, and it is open to Ann, Bob: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line ops shows which rule opens it, and the rules file is where to change it
 batolin: !! notices from the hub:
 batolin: !! 2026-12-26 10:00: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
 batolin: !! 2026-12-26 10:00: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.

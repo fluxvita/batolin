@@ -36,7 +36,16 @@ export type NoticeEvent =
   | "collaborator.removed"
   /** This device's own word: the session the person chose has its seat, or has not (5.11). */
   | "join_seated"
-  | "join_not_seated";
+  | "join_not_seated"
+  /** This computer's own, of no hub: an open seat runs commands without asking now (0065). */
+  | "seat_stopped_asking";
+
+/** seat_stopped_asking: which seat, and everybody it is open to. */
+export interface NoticeUnasked {
+  line: string;
+  seat: string;
+  users: { user: string; name: string }[];
+}
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -51,6 +60,7 @@ export interface Notice {
    * user.reset: the device it was confirmed on (`by`), or null.
    */
   method: string | null;
+  unasked?: NoticeUnasked;
   /** confirm_key.added: which key, when the hub said (an older one does not). */
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
@@ -208,7 +218,7 @@ export class CloudNotices {
       ),
       unshown: db.prepare(
         `SELECT * FROM cloud_notices WHERE device_id = ? AND shown_at IS NULL AND received_at >= ?
-         ORDER BY seq`,
+         ORDER BY received_at, seq`,
       ),
       // Newest first; not the placeholders.
       all: db.prepare(
@@ -250,6 +260,16 @@ export class CloudNotices {
     return statement;
   }
 
+  /** Keeps one of this computer's own: below zero, where no hub numbers any. */
+  keepOwn(deviceId: string, n: Pick<Notice, "event" | "at" | "unasked" | "seated">): void {
+    const { low } = this.db
+      .prepare(
+        "SELECT min(seq, 0) AS low FROM (SELECT min(seq) AS seq FROM cloud_notices WHERE device_id = ?)",
+      )
+      .get(deviceId) as { low: number | null };
+    this.keep(deviceId, { ...n, seq: (low ?? 0) - 1, device_name: null, method: null });
+  }
+
   /** Keeps a notice for `deviceId`; false if it was kept already (the same seq). */
   keep(deviceId: string, n: Notice): boolean {
     const r = this.st("insert").run(
@@ -266,17 +286,6 @@ export class CloudNotices {
     if (Number(r.changes) === 0) return false;
     this.onChange();
     return true;
-  }
-
-  /** Keeps a notice of this device's own: below the hub's numbers, as those of a numbering before. */
-  keepOwn(deviceId: string, n: Pick<Notice, "event" | "at" | "seated">): void {
-    const r = this.db
-      .prepare("SELECT MIN(seq) AS low FROM cloud_notices WHERE device_id = ? AND seq < 0")
-      .get(deviceId) as { low: number | null };
-    this.keep(deviceId, {
-      ...{ seq: (r.low ?? 0) - 1, device_name: null, method: null },
-      ...n,
-    });
   }
 
   /** What the hub called the numbering of its notices last (renumbered); null when never said. */
@@ -485,7 +494,15 @@ export class CloudNotices {
 
 function detailOf(n: Notice): string | null {
   const detail =
-    n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other ?? n.seated;
+    n.unasked ??
+    n.key ??
+    n.approval ??
+    n.removed ??
+    n.pairing ??
+    n.invite ??
+    n.account ??
+    n.other ??
+    n.seated;
   if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
@@ -512,6 +529,7 @@ function more(event: unknown, json: unknown): Partial<Notice> {
     return { removed: JSON.parse(json) as NoticeRemoved };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
+  if (event === "seat_stopped_asking") return { unasked: JSON.parse(json) as NoticeUnasked };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
   if (event === "collaborator.left" || String(event).startsWith("invite."))
     return { invite: JSON.parse(json) as NoticeInvite };

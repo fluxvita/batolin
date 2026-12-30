@@ -578,12 +578,14 @@ export interface HelloNotice {
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** seat_stopped_asking (NoticeUnasked), with `line`. */
+  seat?: string;
+  users?: { user: string; name: string }[];
   /** user.removed (NoticeAccount). */
   lines?: string[] | null;
   /** join_not_seated: `never`, it runs commands without asking by now, or `other`. */
   why?: string;
-  /** join_seated, join_not_seated (NoticeSeated). */
-  seat?: string;
+  /** join_seated, join_not_seated (NoticeSeated), with `line` and `seat`. */
   session?: string | null;
   woken?: boolean;
   /** invite.accepted (NoticeInvite). */
@@ -608,6 +610,7 @@ export function givenNotice(n: Notice): HelloNotice {
           line: n.removed.line,
           ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
         }),
+    ...n.unasked,
     ...n.account,
     ...n.pairing,
     ...n.invite,
