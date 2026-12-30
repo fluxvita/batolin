@@ -39,6 +39,7 @@ import {
 import {
   formatSeatHeading,
   hostCapabilities,
+  isForeignSeat,
   isSeat,
   isSeatOnThisComputer,
   seatBackground,
@@ -394,7 +395,10 @@ function computeThreadStatesStamp(states) {
   let out = String(states.size);
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
-    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}`;
+    const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
+    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
+    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
   return out;
 }
@@ -404,6 +408,7 @@ function computeThreadStatesStamp(states) {
  * `"For you"` question state changed since the last draw (#742).
  * @param {{
  *   line: string | null,
+ *   me?: string,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -415,6 +420,7 @@ function computeThreadStatesStamp(states) {
  * @param {typeof buildThreads} [buildFn]
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
+  const me = typeof targetPage.me === "string" ? targetPage.me : "";
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -441,11 +447,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fyStampFor(activeLine),
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -460,11 +468,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fallbackFyStamp ?? "",
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -479,11 +489,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(snap.objects),
       closedStamp,
       fyStampFor(snap.line),
+      me,
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -1363,7 +1375,7 @@ function startBrowserApp() {
         page.localDevice,
         page.priorityOverrides,
         liveAccounts,
-        { skipPersonMessages: page.forYouSupported },
+        { skipPersonMessages: page.forYouSupported, me: page.me },
       ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
       for (const it of items) {
         out.push({
@@ -2067,6 +2079,11 @@ function startBrowserApp() {
       if (m["result"] !== null && typeof m["result"] === "object") {
         applyLocalStatus(/** @type {Record<string, unknown>} */ (m["result"]));
       }
+      return;
+    }
+
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
       return;
     }
 
@@ -2834,7 +2851,7 @@ function startBrowserApp() {
       page.localDevice,
       page.priorityOverrides,
       liveQuotaAccounts,
-      { skipPersonMessages: page.forYouSupported },
+      { skipPersonMessages: page.forYouSupported, me: page.me },
     ).filter((it) => !hiddenAlerts.has(it.key));
     const seatCount = [...page.status.objects.values()].filter(isSeat).length;
     const workingCount = [...page.status.objects.values()].filter(
@@ -3001,6 +3018,7 @@ function startBrowserApp() {
       objects: page.status.objects,
       threads: page.threads,
       localDevice: page.localDevice,
+      me: page.me,
       localAccounts: liveQuotaAccounts,
       adapters: liveAdapters,
       archivedAlerts: hiddenAlerts,
@@ -3112,6 +3130,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
+              if (isForeignSeat(o, page.me)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3126,6 +3145,7 @@ function startBrowserApp() {
           stageEl: el("cosmos-stage"),
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
+          me: page.me,
           islands,
           resources,
           offsets: page.cosmosOffsets,
