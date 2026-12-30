@@ -797,7 +797,7 @@ For a colleague who is new on your hub, when the two of you can speak in person 
 
    Have bob read you the check code on their page, in person or by phone, and compare; do not read yours out first. Your passphrase confirms it. Not the same, or not asked yet? Leave it at the choice it stands on, and nothing happens.
 
-Then their session takes the seat `bob-desk` and goes on by itself. It and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` shows what is open, `btl invite cancel bob` takes it back.
+Then their session takes the seat `bob-desk` and goes on by itself. It and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` lists those not used yet, `btl invite cancel bob` takes one back.
 
 They have set no passphrase. One is asked for when it is first needed, for a second computer of theirs or another line: `btl device passphrase`, in their own terminal. To leave, `btl line leave team` needs none.
 
