@@ -1455,6 +1455,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     await new Promise((r) => setTimeout(r, 0));
   }
 
+  async function waitUntil(
+    check: () => boolean,
+    label: string,
+    timeoutMs = 5_000,
+    intervalMs = 10,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!check()) {
+      if (Date.now() >= deadline) {
+        assert.fail(`timed out after ${timeoutMs} ms waiting for: ${label}`);
+      }
+      await new Promise((r) => setTimeout(r, intervalMs));
+    }
+  }
+
   it("inbox sheet checks state, clears password field, binds exact proposal_id/hash, and claims by returned id", async () => {
     const dom = installFakeDom(["proposal-sheet", "proposal-backdrop"]);
     try {
@@ -3125,7 +3140,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(receipts.some((r) => r.includes("Copied")));
 
       // After 400ms arming completes, Open in new tab becomes active and allows navigation.
-      await new Promise((r) => setTimeout(r, 430));
+      await waitUntil(
+        () => openAnchor.attrs["aria-disabled"] === undefined,
+        "external link Open button to finish 400ms arming",
+      );
       assert.equal(openAnchor.attrs["aria-disabled"], undefined);
       let armedPrevented = false;
       openAnchor.listeners["click"]?.[0]?.({
@@ -10963,7 +10981,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         await flush();
         sentCtrl.setComposeDraft("ping remote");
         assert.equal(await sentCtrl.sendSeatMessage(), true);
-        await new Promise((r) => setTimeout(r, 30));
+        await waitUntil(
+          () => sentText().includes(RELAYED_TAKEN_MESSAGE),
+          "msg.sent poll to advance relayed row to taken",
+        );
         assert.ok(
           sentText().includes(RELAYED_TAKEN_MESSAGE),
           `expected msg.sent taken text in ${sentText()}`,
@@ -12635,13 +12656,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .findAll(dom.el("message"), () => true)
           .map((n) => n.textContent)
           .join(" ");
-      for (
-        let attempt = 0;
-        attempt < 50 && readOpsMsgText().includes("Loading message…");
-        attempt += 1
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await waitUntil(
+        () => !readOpsMsgText().includes("Loading message…"),
+        "Ops message detail to finish loading",
+      );
       const opsMsgText = readOpsMsgText();
       assert.match(opsMsgText, /Also addressed to @qa/);
       assert.match(opsMsgText, /File "notes\.txt"/);
@@ -15278,14 +15296,20 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         for (let i = 0; i < 20; i++) await write("bulk", `bulk message ${i}`);
         okRes(await op.request("seat.unregister", { seat: "bulk" }));
         fyCtrl.scheduleNotDeliveredRefresh(5);
-        await new Promise((r) => setTimeout(r, 30));
+        const readOverflowBox = () =>
+          dom.findAll(fyCtrl.element as never, (n) => n.id === "fy-not-delivered")[0];
+        const readOverflowRows = () => {
+          const box = readOverflowBox();
+          return box === undefined ? [] : dom.findAll(box, (n) => n.className === "fy-nd-row");
+        };
+        await waitUntil(
+          () => readOverflowRows().length === 20,
+          "20 not-delivered rows after scheduled refresh",
+        );
 
-        const overflowBox = dom.findAll(
-          fyCtrl.element as never,
-          (n) => n.id === "fy-not-delivered",
-        )[0];
+        const overflowBox = readOverflowBox();
         assert.ok(overflowBox !== undefined);
-        const overflowRows = dom.findAll(overflowBox, (n) => n.className === "fy-nd-row");
+        const overflowRows = readOverflowRows();
         assert.equal(overflowRows.length, 20);
         const moreNote = dom.findAll(overflowBox, (n) => n.className.includes("fy-nd-more"))[0];
         assert.equal(moreNote?.textContent, "and 5 more: batolin log");
@@ -15385,7 +15409,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
         // Advance clock past 24h for `01JFSOON` and let the scheduled expiry timer fire
         fakeNow += 50;
-        await new Promise((r) => setTimeout(r, 70));
+        await waitUntil(() => drawCalls >= 1, "not_delivered expiry timer to trigger redraw");
         assert.ok(drawCalls >= 1, "expiry timer triggers redraw to update top-bar pill too");
         assert.equal(fyCtrl.syncNotDeliveredExpiry(fakeNow), 1);
         const afterOneTitle =
@@ -21263,11 +21287,14 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         taA.value = "Ping local helper on another line";
         taA.dispatch("input");
         dom.findAll(boxA, (n) => n.tag === "form")[0]?.dispatch("submit");
-        await new Promise((r) => setTimeout(r, 10));
+        const readSentNote = () =>
+          dom.findAll(forYouCtrl?.element as never, (n) => n.className.includes("fy-sent-note"))[0];
+        await waitUntil(
+          () => readSentNote()?.textContent === "Queued",
+          "initial cross-line New message outcome to render Queued",
+        );
 
-        const initialNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
-          n.className.includes("fy-sent-note"),
-        )[0];
+        const initialNoteA = readSentNote();
         assert.equal(initialNoteA?.textContent, "Queued");
 
         // Outcome arrives AFTER the initial post-send lookup, while the user is actively focused in `<textarea>`.
@@ -21284,10 +21311,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               ts: "2026-12-26T12:00:02.000Z",
             },
           ];
-          await new Promise((r) => setTimeout(r, 65));
-          const updatedNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
-            n.className.includes("fy-sent-note"),
-          )[0];
+          await waitUntil(
+            () => readSentNote()?.textContent === "Delivered",
+            "cross-line New message log.query poll to update outcome to Delivered",
+          );
+          const updatedNoteA = readSentNote();
           assert.equal(
             updatedNoteA?.textContent,
             "Delivered",
@@ -21317,20 +21345,22 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         taB.value = "Ping remote helper on another computer";
         taB.dispatch("input");
         dom.findAll(boxB, (n) => n.tag === "form")[0]?.dispatch("submit");
-        await new Promise((r) => setTimeout(r, 15));
+        await waitUntil(
+          () => readSentNote()?.textContent === RELAYED_WAITING_MESSAGE,
+          "cross-line relayed New message to render waiting status",
+        );
 
         assert.equal(pageState["queueSeat"], null, "Seat Drawer remains closed");
-        const waitingNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
-          n.className.includes("fy-sent-note"),
-        )[0];
+        const waitingNoteB = readSentNote();
         assert.equal(waitingNoteB?.textContent, RELAYED_WAITING_MESSAGE);
 
         // Hub later reports the other computer took the message (`state: "taken"`).
         msgSentReply = { state: "taken" };
-        await new Promise((r) => setTimeout(r, 65));
-        const takenNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
-          n.className.includes("fy-sent-note"),
-        )[0];
+        await waitUntil(
+          () => readSentNote()?.textContent === RELAYED_TAKEN_MESSAGE,
+          "cross-line msg.sent poll to advance relayed outcome to taken",
+        );
+        const takenNoteB = readSentNote();
         assert.equal(takenNoteB?.textContent, RELAYED_TAKEN_MESSAGE);
         assert.ok(msgSentCount >= 2, "polled msg.sent beyond initial post-send lookup");
       } finally {
@@ -21461,7 +21491,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.ok(q1Card);
         dom.findAll(q1Card, (n) => n.className.includes("fy-dismiss-btn"))[0]?.dispatch("click");
-        await new Promise((r) => setTimeout(r, 10));
+        await waitUntil(
+          () => Boolean(forYouCtrl?.getThreadDecisionState()?.resolvedIds.has(q1.id)),
+          "dismissing q1 to invalidate thread decision state",
+        );
         rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
         assert.equal(
           pageState.threads.get(q1.id)?.status,
@@ -21487,7 +21520,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ta.value = "Proceed with option B";
         ta.dispatch("input");
         dom.findAll(q2CardOpen, (n) => n.tag === "form")[0]?.dispatch("submit");
-        await new Promise((r) => setTimeout(r, 15));
+        await waitUntil(
+          () => Boolean(forYouCtrl?.getThreadDecisionState()?.resolvedIds.has(q2.id)),
+          "answering q2 to invalidate thread decision state",
+        );
         rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
         assert.equal(
           pageState.threads.get(q2.id)?.status,
@@ -21579,18 +21615,22 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.ok(box);
         dom.findAll(box, (n) => n.tag === "form")[0]?.dispatch("submit");
-        await new Promise((r) => setTimeout(r, 5));
+        await waitUntil(() => refreshCalls >= 1, "initial post-send refreshInbox lookup", 5_000, 1);
         const afterInitialLookup = refreshCalls;
         assert.equal(afterInitialLookup, 1, "initial post-send refreshInbox performs 1 lookup");
 
-        // Wait well past >18 intervals (`10 + 15*7 = 115ms` for 8 attempts; 360ms would run >20 if uncapped).
-        await new Promise((r) => setTimeout(r, 360));
+        // Wait for all 8 capped backoff lookups to complete (`10 + 15*7 = 115ms` nominal).
+        await waitUntil(
+          () => refreshCalls - afterInitialLookup >= 8,
+          "8 capped outcome poll attempts",
+        );
         assert.equal(
           refreshCalls - afterInitialLookup,
           8,
           "must cap automatic backoff lookups at exactly 8 attempts when outcome stays unsettled",
         );
 
+        // Negative check: waiting well past several intervals must not trigger a 9th lookup.
         await new Promise((r) => setTimeout(r, 80));
         assert.equal(refreshCalls - afterInitialLookup, 8);
       } finally {
@@ -22982,13 +23022,18 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         // Also seed a sent message matching ID_QUEUED to verify `.drawer-sent-row` says `"Taken out by you."` (never `"Not delivered:"`)
         await ctrl.publishToSeat({ line: "my-fleet", seat: "dev", body: "Deploy staging preview" });
         ctrl.openSeatDrawer("dev", { line: "my-fleet" });
-        await new Promise((r) => setTimeout(r, 10));
+        const findAskButtons = () =>
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => typeof n.attrs["data-q-drop-ask"] === "string",
+          );
+        await waitUntil(
+          () => findAskButtons().length === 3,
+          "Seat Drawer queue.list to render 3 Take out buttons",
+        );
 
         // 1. Only `queued`, `hold`, and `failed` rows offer `Take out`; `handed` and `unconfirmed` do not
-        const askButtons = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => typeof n.attrs["data-q-drop-ask"] === "string",
-        );
+        const askButtons = findAskButtons();
         assert.deepEqual(
           askButtons.map((b) => b.attrs["data-q-drop-ask"]),
           [ID_QUEUED, ID_HOLD, ID_FAILED],
@@ -23053,7 +23098,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom
           .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_QUEUED)[0]
           ?.dispatch("click");
-        await new Promise((r) => setTimeout(r, 10));
+        const findOutcome = (kind: string) =>
+          dom.findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-outcome"] === kind)[0];
+        await waitUntil(
+          () => findOutcome("dropped") !== undefined,
+          "queue.drop dropped outcome banner",
+        );
 
         assert.deepEqual(dropCalls, [
           {
@@ -23061,10 +23111,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             line: "my-fleet",
           },
         ]);
-        const outcomeEl = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
-        )[0];
+        const outcomeEl = findOutcome("dropped");
         assert.ok(outcomeEl);
         const outcomeText = dom
           .findAll(outcomeEl, () => true)
@@ -23096,11 +23143,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom
           .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_HOLD)[0]
           ?.dispatch("click");
-        await new Promise((r) => setTimeout(r, 10));
-        const keptEl = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => n.attrs["data-q-drop-outcome"] === "kept",
-        )[0];
+        await waitUntil(() => findOutcome("kept") !== undefined, "queue.drop kept outcome banner");
+        const keptEl = findOutcome("kept");
         assert.ok(keptEl);
         const keptText = dom
           .findAll(keptEl, () => true)
@@ -23119,11 +23163,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom
           .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
           ?.dispatch("click");
-        await new Promise((r) => setTimeout(r, 10));
-        const errEl = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => n.attrs["data-q-drop-outcome"] === "error",
-        )[0];
+        await waitUntil(
+          () => findOutcome("error") !== undefined,
+          "queue.drop not_listed error banner",
+        );
+        const errEl = findOutcome("error");
         assert.ok(errEl);
         assert.ok(
           dom
@@ -23142,26 +23186,31 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom
           .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
           ?.dispatch("click");
-        await new Promise((r) => setTimeout(r, 5));
+        await waitUntil(() => resolveDeferredDrop !== null, "deferred dev queue.drop to start");
         assert.ok(resolveDeferredDrop !== null, "dev queue.drop is in flight");
 
         // Closing and reopening `@dev` while in flight keeps its Taking out… state intact
         ctrl.closeDrawer();
         ctrl.openSeatDrawer("dev", { line: "my-fleet" });
-        await new Promise((r) => setTimeout(r, 10));
-        const inFlightYes = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => n.attrs["data-q-drop-yes"] === ID_FAILED,
-        )[0];
+        const findInFlightYes = () =>
+          dom.findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0];
+        await waitUntil(
+          () => findInFlightYes() !== undefined,
+          "reopened @dev drawer to render in-flight Taking out button",
+        );
+        const inFlightYes = findInFlightYes();
         assert.equal(inFlightYes?.textContent, "Taking out…");
         assert.equal(inFlightYes?.disabled, true);
 
         // Switch to `@ops` and open a confirmation prompt on `ID_OPS_QUEUED`
         ctrl.openSeatDrawer("ops", { line: "my-fleet" });
-        await new Promise((r) => setTimeout(r, 10));
-        dom
-          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_OPS_QUEUED)[0]
-          ?.dispatch("click");
+        const findOpsAsk = () =>
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-ask"] === ID_OPS_QUEUED,
+          )[0];
+        await waitUntil(() => findOpsAsk() !== undefined, "@ops queue.list to render Take out");
+        findOpsAsk()?.dispatch("click");
         assert.equal(
           dom.findAll(
             dom.el("drawer-queue"),
@@ -23174,6 +23223,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         // Resolve `@dev`'s in-flight `queue.drop` while `@ops` is open: `@ops`'s confirmation stays open!
         const finishDevDrop: () => void = resolveDeferredDrop ?? (() => {});
         finishDevDrop();
+        await waitUntil(
+          () => !queueItems.some((x) => x.message.id === ID_FAILED),
+          "deferred @dev queue.drop to complete",
+        );
+        // Negative check: allow any late redraw from @dev to run, then confirm @ops prompt stayed open.
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(
           dom.findAll(
@@ -23186,11 +23240,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
         // Reopening `@dev` shows `@dev`'s completed `"Taken out by you."` banner
         ctrl.openSeatDrawer("dev", { line: "my-fleet" });
-        await new Promise((r) => setTimeout(r, 10));
-        const devDroppedBanner = dom.findAll(
-          dom.el("drawer-queue"),
-          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
-        )[0];
+        await waitUntil(
+          () => findOutcome("dropped") !== undefined,
+          "reopened @dev drawer to render completed dropped banner",
+        );
+        const devDroppedBanner = findOutcome("dropped");
         assert.ok(devDroppedBanner !== undefined);
         ctrl.closeDrawer();
         await new Promise((r) => setTimeout(r, 10));
