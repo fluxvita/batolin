@@ -128,6 +128,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  resolveSeatUser,
   STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -524,8 +525,8 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
  */
 export async function backfillLineState(ctx, line) {
   const snap = ensureLineSnapshot(ctx.page.allLines, line);
-  const knownSnapBefore = new Set(snap.objects.keys());
-  const knownActiveBefore = line === ctx.page.line ? new Set(ctx.page.status.objects.keys()) : null;
+  const knownSnapBefore = new Map(snap.objects);
+  const knownActiveBefore = line === ctx.page.line ? new Map(ctx.page.status.objects) : null;
 
   const stTask = ctx.ask("status.get", {}, line).then((stRes) => {
     if (stRes?.ok && Array.isArray(stRes.result)) {
@@ -1856,7 +1857,7 @@ function startBrowserApp() {
     page.pendingLineSnapshots++;
     try {
       const snap = ensureLineSnap(line);
-      const knownBefore = new Set(snap.objects.keys());
+      const knownBefore = new Map(snap.objects);
       const stTask = ask("status.get", {}, line).then((stRes) => {
         if (stRes.ok && Array.isArray(stRes.result)) {
           reconcileStatusObjects(snap.objects, stRes.result, knownBefore);
@@ -3236,6 +3237,14 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
+      const activeRuleOpts = {
+        localDevice: page.localDevice,
+        ...(activeLineRole === "owner" || activeLineRole === "collaborator"
+          ? { role: activeLineRole }
+          : {}),
+      };
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -3247,9 +3256,7 @@ function startBrowserApp() {
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
           const users = new Set(
-            seats
-              .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
-              .filter((u) => u !== ""),
+            seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
@@ -3333,6 +3340,7 @@ function startBrowserApp() {
           localDevice: page.localDevice,
           me: page.me,
           localAccounts: liveQuotaAccounts,
+          lineRole: activeLineRole,
           lens: page.canvasLens,
           permActor: page.permActor,
           permActorMembers: page.permActorMembers,
@@ -3375,6 +3383,7 @@ function startBrowserApp() {
                 actor,
                 dryTarget,
                 "turn",
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             } else {
@@ -3434,6 +3443,8 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          localDevice: page.localDevice,
+          lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,
           dryTier: page.permDryTier,
@@ -3446,6 +3457,7 @@ function startBrowserApp() {
               page.permActor,
               tgt,
               page.permDryTier,
+              activeRuleOpts,
             );
             page.permDryVerdict = v.verdict;
             draw();
@@ -3460,6 +3472,7 @@ function startBrowserApp() {
                 page.permActor,
                 page.permDryTarget,
                 tier,
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             }

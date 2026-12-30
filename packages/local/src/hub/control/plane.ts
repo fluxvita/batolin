@@ -2591,17 +2591,19 @@ export interface OpenedBetween {
   match: readonly MatchItem[];
   /** Whether messages wake the other side: `turn`, else `passive`; never `now`. */
   wake: boolean;
+  /** Their one name it is to (0063); not given: all that begin with their prefix. */
+  to?: string;
 }
 
 /** Rules with two more entries of `open`, one for each way; of version 3 at least, which has it. */
 function withOpening(
   text: string,
   them: { user: string; prefix: string },
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): string {
   const doc = JSON.parse(text) as { version?: number; open?: unknown[] };
   const ours = { match: [...o.match] };
-  const theirs = { user: them.user, match: [{ prefix: them.prefix }] };
+  const theirs = { user: them.user, match: [o.to ?? { prefix: them.prefix }] };
   const deliver = o.wake ? "turn" : "passive";
   const open = [
     ...(doc.open ?? []),
@@ -2617,7 +2619,7 @@ export function openingFits(
   db: DatabaseSync,
   line: string,
   them: Collaborator,
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): void {
   const { text } = db.prepare("SELECT text FROM line_rules WHERE line = ?").get(line) as {
     text: string;
