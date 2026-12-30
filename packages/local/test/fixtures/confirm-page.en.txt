@@ -90,7 +90,7 @@ asked for on "laptop", open until 2026-01-15 08:15
 # user.admit: one of two let in, asked for by a session, no session woken
 Let bob in?
   bob gets an account on your hub, and takes part in team with the computer "laptop"
-  Their bob-desk and your api, qa-* can write to each other. It wakes no session: it comes with its next turn
+  Their bob-desk and your api, qa-* can write to each other without waking a session: messages come with its next turn
   The sessions of api, qa-* may do what they write: read files, run commands, whatever they can do on that computer
   They see none of your other seats and lines, and can confirm nothing in your name
   The session dev asked for this invitation

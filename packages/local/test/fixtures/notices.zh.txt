@@ -5,6 +5,8 @@ batolin: !! 2026-12-26 10:00: lan:bob 用你给的配对码加入了，电脑是
 batolin: !! 2026-12-26 10:00: 你给 lan:bob 的重设码用掉了，电脑是 “desk”，核对码 7KQ2M-9XTRB。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销
 batolin: !! 2026-12-26 10:00: 你给 lan:bob 的重设码作废了：有人输错了五次，最后一次在电脑 “desk” 上，核对码 7KQ2M-9XTRB。问一下对方，是不是本人输的。不是的话，“desk” 在别人手里：让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销。要新的重设码：batolin hub user reset bob
 batolin: !! 2026-12-26 10:00: 你的电脑 “desk” 有了一把新的确认密钥（用你账号的重设码）
+batolin: !! 2026-12-26 10:00: bob 第一次设了 batolin 口令，在电脑 “desk” 上（核对码 7KQ2M-9XTRB）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，去掉这个账号：batolin hub user remove bob
+batolin: !! 2026-12-26 10:00: bob 第一次设了 batolin 口令，在电脑 “desk” 上（核对码 7KQ2M-9XTRB）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，马上告诉中枢的管理员
 batolin: !! 2026-12-26 10:00: 电脑 “desk” 登记到了你的账号（在它上面从备份恢复中枢时登记的）
 batolin: !! 2026-12-26 10:00: 你的电脑 “desk” 有了一把新的确认密钥（在它上面从备份恢复中枢时登记的）
 batolin: !! 2026-12-26 10:00: 电脑 “desk” 登记到了你的账号
@@ -31,6 +33,8 @@ batolin: !! 2026-12-26 10:00: lan:bob 退出了你的 line “ops”
 batolin: !! 2026-12-26 10:00: lan:carol 把你从 line “ops” 上移除了
 batolin: !! 2026-12-26 10:00: 中枢的管理员删掉了账号 lan:carol：它不再参加这些 line：ops、team
 batolin: !! 2026-12-26 10:00: lan:bob 确认了你的电脑：对方在 line ops 上的一些席位和你的，现在可以互相发消息了
+batolin: !! 2026-12-26 10:00: bob 申请加入 ops。对一下核对码，再放行：batolin invite admit bob
+batolin: !! 2026-12-26 10:00: 用 bob 这份邀请来申请的太多了，后来的进不来。看一看：batolin invite admit bob
 batolin: !! 2026-12-26 10:00: lan:bob 接受了你的邀请，参加了 line ops：你的席位 api、qa-* 和对方的现在可以互相发消息了
 batolin: !! 2026-12-26 10:00: lan:bob 接受了邀请，参加了 line ops。先确认那台电脑是谁的：batolin invite open ops --to bob。在那之前，一条消息都过不去
 batolin: !! 2026-12-26 10:00: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）。先问对方这台是不是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去

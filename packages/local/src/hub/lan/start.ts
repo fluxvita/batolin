@@ -49,6 +49,7 @@ import { keepHubBefore } from "./before-upgrade.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
 import { recordDeviceSchema } from "./device-schemas.ts";
+import { FirstKey } from "./first-key.ts";
 import { clearOver } from "./go-back.ts";
 import {
   HANDED_OVER_FILE,
@@ -638,8 +639,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
             return host === null || host === undefined || isLocalOrigin(`https://${host}:7443`);
           },
           changed: () => joining.recheck(),
+          cancel: (id) => proposals.cancel(id, "join_rejected"),
           ...now,
         }),
+        new FirstKey(db, options.now ?? Date.now),
         new Invites(db, options.now ?? Date.now),
         new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
         new ResetCodes({
