@@ -360,6 +360,8 @@ export const en = {
   hub_same_user:
     "the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended",
   hub_idle_sleep: "the hub could not ask the system not to sleep while idle: {why}",
+  no_passphrase_yet:
+    "you have set no batolin passphrase on this computer yet. A second computer of yours, another line, and sharing a line of yours take one. In your own terminal: batolin device passphrase",
   hub_listen_lost:
     "the hub's LAN address {address} (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>",
   hub_address_lost:
@@ -948,6 +950,10 @@ export const zh: Chinese<typeof en> = {
     "这个系统用户名下的会话，不用你确认就能直接改局域网中枢的数据：数据也归这个系统用户。建议另建一个系统用户，专门跑中枢",
   ],
   hub_idle_sleep: ["f27cfb5f", "中枢没能让系统在闲置时不睡：{why}"],
+  no_passphrase_yet: [
+    "3450c17e",
+    "你在这台电脑上还没有设 batolin 口令。加你的第二台电脑、参加别的 line、共享自己的 line，都要用它。在自己的终端里执行：batolin device passphrase",
+  ],
   hub_listen_lost: [
     "818f9a02",
     "别的电脑现在连不上中枢：它的局域网地址 {address}（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>",
