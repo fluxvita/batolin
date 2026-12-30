@@ -577,7 +577,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       authenticate: (req) => deviceAuth.authenticate(req),
       auth: deviceAuth,
       proposals: {
-        submit: (device, jws, versions) => proposals.submitProposal(device, jws, versions),
+        submit: (device, jws, versions, withoutKey) =>
+          proposals.submitProposal(device, jws, versions, withoutKey),
         state: async (device, id) => proposals.proposalState(device, id),
         onDecided: (listener) => proposals.onDecided(listener),
       },

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, ownCheckCode, PASSPHRASE } from "./steps.ts";
+import { connected, hubUp, localsUp, ownCheckCode, PASSPHRASE, SHARED } from "./steps.ts";
 
 // An account removed from a LAN hub (5.11 "删除账号", decision 0053), every part a process of its own:
 // box is joseph's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
@@ -45,7 +45,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await comesIn(all, box, laptop, at, "alice");
     await comesIn(all, box, tablet, at, "maria");
     await laptop.ok(["line", "init", "docs"]);
-    await laptop.ok(["line", "share", "docs"], { answers: CONFIRMED });
+    await laptop.ok(["line", "share", "docs"], { answers: SHARED });
     await laptop.ok(["invite", "create", "docs", "--to", "maria"], { answers: MINE });
     await laptop.ok(["seat", "register", "docs:notes"]);
     await all.wait("maria sees it", async () =>

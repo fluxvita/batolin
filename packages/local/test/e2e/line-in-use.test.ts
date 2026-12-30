@@ -4,7 +4,7 @@ import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { type Session, sessions } from "./sessions.ts";
-import { CONFIRMED, hubUp, joined, localsUp } from "./steps.ts";
+import { CONFIRMED, hubUp, joined, localsUp, SHARED } from "./steps.ts";
 
 // A line two computers each use on their own, put on the hub while sessions are open on it (5.0
 // "参加时已经在的席位和来源"), every part but the sessions a process of its own (devices.ts,
@@ -99,7 +99,7 @@ describe("a line in use shared, joined, left and joined again", { skip: NOT_AMON
     await hubUp(all, box, port);
     await joined(all, box, laptop, port);
     await all.step("team shared from box, joined on laptop", async () => {
-      const shared = await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+      const shared = await box.ok(["line", "share", "team"], { answers: SHARED });
       assert.match(shared.all, /dev/, "said which seats come along");
       await laptop.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
     });

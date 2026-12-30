@@ -127,7 +127,13 @@ export const NOTICE_POLL_MS = 1000;
 /** Proposals a device submits (5.10 proposal.submit, proposal.get, proposal.decided). */
 export interface DeviceProposals {
   /** `rulesVersions`: those the device reads, from its hello. */
-  submit(device: string, jws: unknown, rulesVersions: readonly number[]): Promise<unknown>;
+  submit(
+    device: string,
+    jws: unknown,
+    rulesVersions: readonly number[],
+    /** The device knows that it may be carried out with no confirm key (0064), as it gave it. */
+    withoutKey?: unknown,
+  ): Promise<unknown>;
   state(device: string, proposalId: unknown): Promise<unknown>;
   onDecided(
     listener: (
@@ -1141,7 +1147,12 @@ export class DeviceServer {
       case "auth.renew":
         return this.renew(c, id, f);
       case "proposal.submit":
-        return this.proposals(op).submit(c.device, f["proposal"], c.rulesVersions);
+        return this.proposals(op).submit(
+          c.device,
+          f["proposal"],
+          c.rulesVersions,
+          f["without_key"],
+        );
       case "proposal.get":
         return this.proposals(op).state(c.device, f["proposal_id"]);
       case "device.list":

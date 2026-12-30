@@ -6,7 +6,7 @@ import { freePort } from "../hub/ports.ts";
 import { type Device, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { released, withoutTag } from "./release.ts";
-import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, teamShared } from "./steps.ts";
+import { connected, hubUp, joined, localsUp, PASSPHRASE, SHARED, teamShared } from "./steps.ts";
 
 // A second person on a LAN hub (decision record 0053), asked for from a computer that is brought up
 // to date while the hub's own is not: the hub knows nothing of it. Every part a process of its own.
@@ -112,7 +112,7 @@ describe("a person off a line, one of the owner's computers with an earlier bato
     );
     // A later notice it knows: there, so the one before did not hold it up.
     await box.ok(["line", "init", "later"]);
-    await box.ok(["line", "share", "later"], { answers: CONFIRMED });
+    await box.ok(["line", "share", "later"], { answers: SHARED });
     await box.ok(["line", "remove", "later"], {
       answers: [{ when: /Remove it\?[^◇]*$/, type: "y" }, ...MINE],
     });
@@ -158,7 +158,7 @@ describe("leaving a line, with an earlier batolin on the hub's computer", {
     await localsUp(all, [box, laptop]);
     await hubUp(all, box, port);
     await box.ok(["line", "init", "team"]);
-    await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+    await box.ok(["line", "share", "team"], { answers: SHARED });
     const { stdout } = await box.ok(["hub", "user", "add", "alice"], { answers: MINE });
     const code = /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
     await laptop.ok(

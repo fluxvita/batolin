@@ -4,7 +4,7 @@ import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { released, withoutTag } from "./release.ts";
-import { CONFIRMED, connected, hubUp, joined, localsUp, seat } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, joined, localsUp, SHARED, seat } from "./steps.ts";
 
 // Names and what things are for, of a seat (decision record 0057) and of a line (0058), while the
 // hub's computer is on a released batolin that knows of neither, and once it is brought up to date.
@@ -52,7 +52,7 @@ describe("names and descriptions, with an earlier batolin on the hub's computer"
       await laptop.ok(["line", "describe", "team", "--name", "Release", "-"], {
         input: "Ships the CLI.",
       });
-      await laptop.ok(["line", "share", "team"], { answers: CONFIRMED });
+      await laptop.ok(["line", "share", "team"], { answers: SHARED });
       await tablet.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
       await all.wait("laptop says the others do not see it", async () =>
         (await lineOn(laptop))[2] === true ? true : null,

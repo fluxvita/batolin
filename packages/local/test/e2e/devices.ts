@@ -261,10 +261,14 @@ export function devices(t: TestContext): Devices {
     const answer = async () => {
       for (let next = answers[0]; next !== undefined; next = answers[0]) {
         let m = next.when.exec(out.all.slice(from));
-        if (m === null && next.optional === true && answers[1] !== undefined) {
-          m = answers[1].when.exec(out.all.slice(from));
-          if (m !== null) next = answers[1];
-          if (m !== null) answers.shift();
+        // Those that need not be asked are passed over once what comes after them is.
+        for (let i = 0; m === null && answers[i]?.optional === true; i++) {
+          const after = answers[i + 1];
+          if (after === undefined) break;
+          m = after.when.exec(out.all.slice(from));
+          if (m === null) continue;
+          next = after;
+          answers.splice(0, i + 1);
         }
         if (m === null) return;
         from += m.index + m[0].length;

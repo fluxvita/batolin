@@ -54,6 +54,7 @@ import type { RemovedUser, Removing, UserRemoveParams } from "../lan/removal.ts"
 import type { UserResetParams } from "../lan/reset-codes.ts";
 import { takeAway, tellLineGone } from "../lan/take-away.ts";
 import { hasUnsafe } from "../text.ts";
+import { isAsLinesStart } from "./as-lines-start.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
 /** How long a proposal may be confirmed for, from when it is made (5.10: initial value 15 min). */
@@ -714,7 +715,25 @@ export interface Submitted {
   proposal_id: string;
   confirm_url: string | null;
   confirm_by?: ConfirmBy;
+  /** Carried out as it was submitted (0064), or failed so, with why; absent: it waits. */
+  state?: "confirmed" | "failed";
+  reason?: string;
 }
+
+/** What came of a decision, for whoever is told once it is committed. */
+interface Decided {
+  initiator: string | null;
+  voided: string[];
+  done: Cancelled[];
+  failure: ControlError | null;
+  secret: Secret | undefined;
+}
+
+/** The `reason` a proposal carried out without a confirm key is kept with (0064). */
+export const WITHOUT_KEY = "without_key";
+/** How many of them an account may have an hour (a guardrail, initial value). */
+export const WITHOUT_KEY_HOUR = 10;
+const HOUR_MS = 60 * 60 * 1000;
 
 /** Cut short a transaction whose proposal turned out not to be pending. */
 class NotPending extends Error {}
@@ -773,6 +792,8 @@ export class Proposals {
     device: string,
     jws: unknown,
     rulesVersions: readonly number[] = [1],
+    /** Beside the proposal, not signed: it can only have a confirmation asked for, not left out. */
+    withoutKey: unknown = undefined,
   ): Promise<Submitted> {
     if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
       throw new ControlError(
@@ -834,6 +855,9 @@ export class Proposals {
     if (standing === undefined || standing.revoked_at !== null) {
       throw new ControlError("bad_credential", "this device may not submit proposals");
     }
+    if (withoutKey !== undefined && typeof withoutKey !== "boolean") {
+      throw new ControlError("bad_request", "without_key must be true or false");
+    }
     // Confirmable no longer than the submission itself is valid (5.10). Made (checked and
     // canonical) before its jti is spent: a submission refused for its content may come again.
     const prepared = this.prepare(
@@ -841,7 +865,72 @@ export class Proposals {
       { user: standing.user, device, rulesVersions },
       exp * 1000,
     );
-    return this.insert(prepared, { jti, until: Math.max(exp * 1000, now + 1000) });
+    const submission = { jti, until: Math.max(exp * 1000, now + 1000) };
+    // The device only says that it knows of this; whether it is so is for the hub to see.
+    if (withoutKey === true) {
+      const done = this.carriedOut(prepared, submission);
+      if (done !== null) return done;
+    }
+    return this.insert(prepared, submission);
+  }
+
+  /**
+   * line.create carried out as it is submitted, with no confirm key (5.10, decision 0064): on a LAN
+   * hub, by a device of its administrator's account, with exactly the rules a line starts with, and
+   * no more than WITHOUT_KEY_HOUR of them an hour. Null, and nothing recorded, where any of that is
+   * not so: it waits to be confirmed as any other. Such a line is nobody else's to see yet: whoever
+   * is to take part in it, a device or a person, is confirmed with the key.
+   */
+  private carriedOut(
+    p: ReturnType<Proposals["prepare"]>,
+    submission: { jti: string; until: number },
+  ): Submitted | null {
+    if (this.o.lanKinds === undefined) return null;
+    const content = JSON.parse(p.content) as ProposalContent;
+    if (content.kind !== "line.create" || !isAsLinesStart(content.params.rules)) return null;
+    const made = this.o.control.inTransaction((ops) => {
+      if (!this.isAdministrator(p.userId)) return null;
+      const { n } = this.o.db
+        .prepare(
+          `SELECT count(*) AS n FROM proposals
+           WHERE kind = 'line.create' AND user_id = ? AND reason = ? AND decided > ?`,
+        )
+        .get(p.userId, WITHOUT_KEY, p.now - HOUR_MS) as { n: number };
+      if (n >= WITHOUT_KEY_HOUR) return null;
+      const submitted = this.insert(p, submission);
+      const decided = this.decideIn(ops, p.id, p.userId, p.now, null, () => {
+        // Every device of the account is told: one that did not do it sees that it was done.
+        addNotice(
+          this.o.db,
+          p.userId,
+          {
+            event: "line.created",
+            line: content.params.name,
+            device_name: p.initiator.device_name,
+          },
+          p.now,
+        );
+      });
+      if (decided.failure === null) {
+        this.o.db.prepare("UPDATE proposals SET reason = ? WHERE id = ?").run(WITHOUT_KEY, p.id);
+      }
+      return { submitted, decided };
+    });
+    if (made === null) return null;
+    // Its device has the outcome with this reply: no proposal.decided besides.
+    const { failure } = this.finishDecided(p.id, made.decided, false);
+    const { confirm_by: _nobody, ...rest } = made.submitted;
+    return failure === null
+      ? { ...rest, state: "confirmed" }
+      : { ...rest, state: "failed", reason: failure.code };
+  }
+
+  /** Whether `user` is the LAN hub's administrator. */
+  private isAdministrator(user: string): boolean {
+    const admin = this.o.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
+      | { value: string }
+      | undefined;
+    return admin?.value === user;
   }
 
   /**
@@ -956,70 +1045,95 @@ export class Proposals {
     by: string | null = null,
   ): Confirmation {
     const now = this.now();
-    const voided: string[] = [];
-    let done: Cancelled[] = [];
-    let initiator: string | null = null;
-    let failure: ControlError | null = null;
-    let secret: Secret | undefined;
+    let decided: Decided;
     try {
-      this.o.control.inTransaction((ops) => {
-        // user_id: the column confirmerOf reads; changing one changes the other.
-        const r = this.o.db
-          .prepare(
-            `UPDATE proposals SET state = 'confirmed', decided = ?1, announced = 1
-             WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
-               AND (initiator_device IS NULL OR EXISTS (
-                 SELECT 1 FROM devices d
-                 WHERE d.id = proposals.initiator_device AND d.revoked_at IS NULL))
-             RETURNING content, initiator_device`,
-          )
-          .get(now, proposalId, userId) as
-          | { content: string; initiator_device: string | null }
-          | undefined;
-        if (r === undefined) throw new NotPending();
-        initiator = r.initiator_device;
-        const content = JSON.parse(r.content) as ProposalContent;
-        try {
-          // Under a savepoint: a failure undoes the operation alone, and the proposal is
-          // recorded as failed in this same transaction (5.10).
-          ops.attempt(() => {
-            // First: a line or an account removed takes what is about it with it, for that reason.
-            done = this.superseded(proposalId, content, userId, now);
-            secret = this.perform(proposalId, content, userId, ops, now, by);
-            if (content.kind === "device.revoke") {
-              // Its pending proposals are cancelled with the revocation, in this transaction.
-              voided.push(...this.voidPending(content.params.device, now));
-            }
-          });
-        } catch (err) {
-          if (!(err instanceof ControlError)) throw err;
-          failure = err;
-          this.o.db
-            .prepare(
-              // Marked told already, by the confirmation's UPDATE in this transaction.
-              "UPDATE proposals SET state = 'failed', reason = ? WHERE id = ?",
-            )
-            .run(err.code, proposalId);
-        }
-      });
+      decided = this.o.control.inTransaction((ops) =>
+        this.decideIn(ops, proposalId, userId, now, by),
+      );
     } catch (err) {
       if (err instanceof NotPending) return { ok: false, state: "not_pending" };
       throw err;
     }
+    const { failure, secret } = this.finishDecided(proposalId, decided, true);
+    if (failure !== null) {
+      return { ok: false, state: "failed", reason: failure.code, message: failure.message };
+    }
+    return secret === undefined ? { ok: true } : { ok: true, ...secret };
+  }
+
+  /**
+   * Marks the pending proposal confirmed and performs it, in the caller's transaction; `also`, with
+   * what it does, only where that succeeds. Throws NotPending.
+   */
+  private decideIn(
+    ops: ConfirmedOps,
+    proposalId: string,
+    userId: string,
+    now: number,
+    by: string | null,
+    also: () => void = () => {},
+  ): Decided {
+    // user_id: the column confirmerOf reads; changing one changes the other.
+    const r = this.o.db
+      .prepare(
+        `UPDATE proposals SET state = 'confirmed', decided = ?1, announced = 1
+         WHERE id = ?2 AND user_id = ?3 AND state = 'pending' AND expires > ?1
+           AND (initiator_device IS NULL OR EXISTS (
+             SELECT 1 FROM devices d
+             WHERE d.id = proposals.initiator_device AND d.revoked_at IS NULL))
+         RETURNING content, initiator_device`,
+      )
+      .get(now, proposalId, userId) as
+      | { content: string; initiator_device: string | null }
+      | undefined;
+    if (r === undefined) throw new NotPending();
+    const content = JSON.parse(r.content) as ProposalContent;
+    const decided: Decided = {
+      ...{ initiator: r.initiator_device, voided: [], done: [], failure: null },
+      secret: undefined,
+    };
+    try {
+      // Under a savepoint: a failure undoes the operation alone, and the proposal is
+      // recorded as failed in this same transaction (5.10).
+      ops.attempt(() => {
+        // First: a line or an account removed takes what is about it with it, for that reason.
+        decided.done = this.superseded(proposalId, content, userId, now);
+        decided.secret = this.perform(proposalId, content, userId, ops, now, by);
+        if (content.kind === "device.revoke") {
+          // Its pending proposals are cancelled with the revocation, in this transaction.
+          decided.voided.push(...this.voidPending(content.params.device, now));
+        }
+        also();
+      });
+    } catch (err) {
+      if (!(err instanceof ControlError)) throw err;
+      decided.failure = err;
+      this.o.db
+        .prepare(
+          // Marked told already, by the confirmation's UPDATE in this transaction.
+          "UPDATE proposals SET state = 'failed', reason = ? WHERE id = ?",
+        )
+        .run(err.code, proposalId);
+    }
+    return decided;
+  }
+
+  /** Tells whom a decision concerns, once its transaction is committed; `tell`: its device too. */
+  private finishDecided(proposalId: string, decided: Decided, tell: boolean): Decided {
+    const { initiator, voided, done, failure } = decided;
     this.notifyPendingChanged(proposalId);
     for (const v of voided) this.notifyPendingChanged(v);
-    const failed = failure as ControlError | null;
-    if (failed !== null) {
-      if (initiator !== null) {
-        this.decided(initiator, proposalId, { state: "failed", reason: failed.code });
+    if (failure !== null) {
+      if (tell && initiator !== null) {
+        this.decided(initiator, proposalId, { state: "failed", reason: failure.code });
       }
-      this.log(`proposal ${proposalId} confirmed but failed: ${failed.code}: ${failed.message}`);
-      return { ok: false, state: "failed", reason: failed.code, message: failed.message };
+      this.log(`proposal ${proposalId} confirmed but failed: ${failure.code}: ${failure.message}`);
+      return decided;
     }
-    if (initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
+    if (tell && initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
     for (const v of voided) this.announceVoided(v);
     this.announceCancelled(done);
-    return secret === undefined ? { ok: true } : { ok: true, ...secret };
+    return decided;
   }
 
   /** Those waiting that something else carried out made void: whoever looks at them is told. */

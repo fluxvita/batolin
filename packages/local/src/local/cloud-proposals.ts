@@ -257,17 +257,24 @@ export async function submitProposal(
   kind: string,
   params: Record<string, unknown>,
   now: number,
+  withoutKey = false,
 ): Promise<{
   proposal_id: string;
   confirm_url: string | null;
   confirm_by?: { account: string; device_name: string | null } | null;
+  /** Decided as it was submitted (0064); failed, with why, a code. */
+  state?: "confirmed" | "failed";
+  reason?: string;
 }> {
   // A LAN hub's proposals name its network, not an address (5.11), and it has no pages: its
   // confirm_url is null, confirmed with batolin confirm on a device.
   const lan = file.mode === "lan";
   const aud = lan ? `lan:${file.network_id}` : file.origin;
   const proposal = proposalSubmission(key, { kind, params, origin: aud, now });
-  const r = await ask(channel, "proposal.submit", { proposal });
+  const r = await ask(channel, "proposal.submit", {
+    proposal,
+    ...(withoutKey ? { without_key: true } : {}),
+  });
   const id = r["proposal_id"];
   const url = r["confirm_url"];
   if (lan) {
@@ -277,7 +284,12 @@ export async function submitProposal(
     // Who confirms it (5.11), passed on only as text a terminal shows as it is; a hub that
     // does not say: null.
     const confirmBy = confirmByOf(r["confirm_by"]);
-    return { proposal_id: id, confirm_url: null, confirm_by: confirmBy };
+    const made = { proposal_id: id, confirm_url: null, confirm_by: confirmBy };
+    const { state, reason } = r;
+    // Only where it was asked for: any other is waited for as ever.
+    if (!withoutKey || (state !== "confirmed" && state !== "failed")) return made;
+    const why = typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason) ? { reason } : {};
+    return { ...made, state, ...why };
   }
   // The address the person is sent to: the cloud's own confirmation page, nothing else, and
   // nothing a terminal would take for more than text.
@@ -512,12 +524,19 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
+        const withoutKey = request.frame["without_key"] ?? false;
+        if (typeof withoutKey !== "boolean" || (withoutKey && kind !== "line.create")) {
+          throw new ProtocolError(
+            "bad_request",
+            "without_key goes with line.create: true or false",
+          );
+        }
         const channel = linked(o.channel);
         const lines = linesAsked(kind, p, file.device_id);
         if (lines.length > 0) o.asking?.lines(lines);
         let made: Awaited<ReturnType<typeof submitProposal>>;
         try {
-          made = await submitProposal(channel, file, key, kind, p, now());
+          made = await submitProposal(channel, file, key, kind, p, now(), withoutKey);
         } catch (err) {
           // It may be with the hub all the same, and be confirmed: asked for still.
           const sent = err instanceof ProtocolError && err.extra["sent"] === true;

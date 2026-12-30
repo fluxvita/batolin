@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, localsUp, ownCheckCode, PASSPHRASE, seat } from "./steps.ts";
+import { connected, hubUp, localsUp, ownCheckCode, PASSPHRASE, SHARED, seat } from "./steps.ts";
 
 // The text a colleague's agent is given (#1116), its commands taken out of it and run in its order:
 // box is joseph's, the hub's computer; laptop is alice's, her agent a session there.
@@ -23,7 +23,7 @@ describe("the text for a colleague's agent, followed", { skip: NOT_AMONG_FEW }, 
     await localsUp(all, [box, laptop]);
     await hubUp(all, box, port);
     await box.ok(["line", "init", "team"]);
-    await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+    await box.ok(["line", "share", "team"], { answers: SHARED });
     await seat(box, "dev");
     const made = await box.ok(["hub", "user", "add", "alice", "--line", "team", "--open", "dev"], {
       answers: MINE,

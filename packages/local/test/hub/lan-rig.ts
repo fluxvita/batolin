@@ -248,6 +248,8 @@ export async function rig(
     m: Member,
     kind: string,
     params: Record<string, unknown>,
+    /** Beside the proposal, in the request. */
+    more: Record<string, unknown> = {},
   ): Promise<Record<string, unknown>> => {
     const iat = Math.floor(Date.now() / 1000);
     const proposal = await m.device.submission({
@@ -258,7 +260,7 @@ export async function rig(
       exp: iat + 15 * 60,
       jti: randomBytes(16).toString("base64url"),
     });
-    return ch.ask("proposal.submit", { proposal });
+    return ch.ask("proposal.submit", { proposal, ...more });
   };
   /** `m` confirms (or rejects) proposal `id` on `ch` as 5.11 says: the reply frame. */
   const decide = async (

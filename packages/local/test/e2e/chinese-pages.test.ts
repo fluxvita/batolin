@@ -81,6 +81,7 @@ describe("the main path in Chinese, every part a process of its own", {
     };
     const pass = (when: RegExp): Answer => ({ when, type: PASS });
     const CONFIRM = [pass(/输入这台电脑的 batolin 口令来确认[^\n]*：$/)];
+    const PUT: Answer[] = [{ when: /放到这台电脑的中枢上？[^◇]*$/, type: "" }];
     const NEW = [pass(/定一个新的 batolin 口令：$/), pass(/定一个新的 batolin 口令，再输一遍：$/)];
 
     // Enter at each question of a first start: what it proposes.
@@ -112,7 +113,7 @@ describe("the main path in Chinese, every part a process of its own", {
       const s = await box.json<{ cloud: { state: string } }>(["local", "status"]);
       return s.cloud.state === "connected" ? true : null;
     });
-    for (const line of ["team", "lab"]) await page(box, ["line", "share", line], CONFIRM);
+    for (const line of ["team", "lab"]) await page(box, ["line", "share", line], PUT);
     await page(
       laptop,
       ["device", "join", "--name", "laptop", "--lan", `127.0.0.1:${port}`],

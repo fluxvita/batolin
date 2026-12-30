@@ -14,6 +14,7 @@ import {
   type WaitDeps,
   waitForProposal,
 } from "./proposal-wait.ts";
+import { note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords } from "./words/confirm.ts";
 import { linesWords } from "./words/lines.ts";
@@ -96,6 +97,12 @@ export async function proposeAndWait(
     params: Record<string, unknown>;
     /** line.create: when the name and description shown were last changed (0058). */
     described?: string;
+    /** line.create: the person was asked, and it may be carried out with no confirm key (0064). */
+    withoutKey?: boolean;
+    /** Said before the page to be confirmed, where it is to be all the same. */
+    needsKey?: string;
+    /** What is said where the hub did not carry it out. */
+    notDone?: (reason: string | null) => string;
     /** The line over where to confirm it, whole. */
     toConfirm: string;
     /** The command's: English until it is said in Chinese whole (decision 0054). */
@@ -117,6 +124,7 @@ export async function proposeAndWait(
       kind: o.kind,
       params: o.params,
       ...(o.described === undefined ? {} : { described: o.described }),
+      ...(o.withoutKey === true ? { without_key: true } : {}),
     },
     o.language,
   )) as Submitted;
@@ -126,6 +134,41 @@ export async function proposeAndWait(
       message: say("answer_not_shown"),
     });
   }
+  if (submitted.state === "confirmed") return submitted.proposal_id;
+  if (submitted.state === "failed") {
+    const reason = submitted.reason ?? null;
+    throw new RequestError({
+      code: "failed",
+      message: o.notDone?.(reason) ?? o.unchanged,
+      ...(reason === null ? {} : { reason }),
+    });
+  }
+  if (o.withoutKey === true && o.needsKey !== undefined) await note(ctx, o.needsKey);
+  await confirmed(ctx, submitted, o, deps);
+  await waitForProposal(
+    ctx,
+    client,
+    submitted.proposal_id,
+    { language: o.language, what: o.what, unchanged: o.unchanged, ms: timeoutS * 1000 },
+    deps,
+  );
+  return submitted.proposal_id;
+}
+
+/** Says how the proposal is confirmed, and confirms it here on a LAN hub; throws LeftPending. */
+async function confirmed(
+  ctx: CommandContext,
+  submitted: Submitted,
+  o: {
+    command: string;
+    kind: string;
+    toConfirm: string;
+    language: Language;
+    values: Record<string, unknown>;
+  },
+  deps: WaitDeps,
+): Promise<void> {
+  const say = confirmWords(o.language);
   const file = o.values["passphrase-file"];
   const passphraseFile = typeof file === "string" ? file : undefined;
   const ask =
@@ -143,12 +186,4 @@ export async function proposeAndWait(
     ask,
   });
   if (done === "leave" || done === "left") throw new LeftPending(submitted);
-  await waitForProposal(
-    ctx,
-    client,
-    submitted.proposal_id,
-    { language: o.language, what: o.what, unchanged: o.unchanged, ms: timeoutS * 1000 },
-    deps,
-  );
-  return submitted.proposal_id;
 }
