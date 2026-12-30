@@ -61,6 +61,7 @@ import {
   configuredAccounts,
   type LocalStatus,
 } from "./admin.ts";
+import { asksOf } from "./asks.ts";
 import {
   BUILTIN_BACKOFF,
   BUILTIN_HOST_LOOKUP,
@@ -130,6 +131,7 @@ import {
   refuseWhileRemoving,
   type SeatStateNotice,
 } from "./messages.ts";
+import { openedToOf } from "./opened-to.ts";
 import { PersonInbox } from "./person-inbox.ts";
 import { PersonNotices } from "./person-notices.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
@@ -161,6 +163,7 @@ import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
 import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
+import { Unasked } from "./unasked.ts";
 import { Undeclared } from "./undeclared.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
 import type { WasSeat } from "./was-seat.ts";
@@ -226,6 +229,8 @@ export class LocalProcess {
   readonly recorded: RecordedSessions | null;
   /** That it is there, noted every minute; null without a store. */
   readonly presence: Presence | null;
+  /** Open seats that come to run commands without asking (0065). */
+  readonly unasked: Unasked | null;
   /** Expiry and history cleanup; null without a store. */
   readonly cleanup: Cleanup | null;
   /** The wildcard seats of the lines not on the cloud (4.8); null without a store. */
@@ -952,6 +957,35 @@ export class LocalProcess {
       // What an earlier local process waited for.
       soon();
     }
+    const openedTo = (line: string, seat: string) => {
+      if (store === null) return null;
+      const its = this.rules?.rules(line);
+      return its === undefined ? null : openedToOf(store.cloudLines.get(line), its, seat);
+    };
+    const asks = (line: string, seat: string) => {
+      if (store === null) return { asks: null, mode: null };
+      const last = store.identities.seat(line, seat)?.instance ?? null;
+      const live = last !== null && last.ended === null ? last : null;
+      const declared =
+        extra.config?.view().config?.seats.find((d) => d.line === line && d.name === seat) ?? null;
+      const host = live?.host ?? declared?.kind ?? null;
+      return asksOf({
+        declaration: host === null ? null : (this.declarations.get(host) ?? null),
+        // Declared for another host than the session it has now: not started so.
+        start:
+          declared === null || declared.start === null || declared.kind !== host
+            ? null
+            : { ...declared.start, kind: declared.kind },
+        live:
+          live === null
+            ? null
+            : {
+                reported: store.reportedModes.of(live.seq),
+                skips: live.skipsConfirmation !== null,
+                launched: store.identities.launched(live.seq),
+              },
+      });
+    };
     this.status =
       store === null || states === null
         ? null
@@ -1018,6 +1052,8 @@ export class LocalProcess {
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
+            openedTo,
+            asks,
             signalsOf: (instance, accountRef) =>
               this.signals?.view(instance, accountRef) ?? {
                 question: null,
@@ -1241,6 +1277,17 @@ export class LocalProcess {
           });
     const recorded = this.recorded;
     if (adapters !== null && recorded !== null) adapters.onListed = () => void recorded.check();
+    this.unasked =
+      store === null || status === null
+        ? null
+        : new Unasked({
+            ...{ store, asks, openedTo, log: (line) => log.write(line) },
+            seats: () =>
+              status
+                .listedLines()
+                .flatMap((line) => status.seatNames(line).map((seat) => ({ line, seat }))),
+            deviceId: () => this.cloud?.deviceId() ?? null,
+          });
     this.presence = store === null ? null : new Presence(store, (line) => log.write(line));
     this.cleanup =
       store === null || messages === null
@@ -2069,6 +2116,7 @@ export class LocalProcess {
     this.lineRemoval?.resume();
     this.endingLines?.start();
     this.presence?.start();
+    this.unasked?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
     this.cleanup?.start();
     this.wildcards?.start();
@@ -2445,6 +2493,7 @@ export class LocalProcess {
     this.cloud?.stop();
     this.launcher?.stop();
     this.presence?.stop();
+    this.unasked?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
     this.undeclared?.stop();

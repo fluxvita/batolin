@@ -8220,4 +8220,167 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("excludes blocked collaborator seats from Needs you on shared lines while keeping own remote seats", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+        })();`,
+      });
+
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"sam-core\"]') !== null && document.querySelector('#territory-graph [data-seat=\"api\"]') !== null",
+      );
+
+      // Push a 0.6.x cloud-shaped collaborator seat (no user, device_name: null, remote_reason: null)
+      // and a 0.7.0 collaborator seat (user: "sam") as blocked on team-line.
+      await cdp.eval(`(() => {
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "mick-desk",
+            state: "blocked",
+            waiting_for: "input needed",
+            host: null,
+            instance: "1.9",
+            device_name: null,
+            remote_reason: null,
+          },
+        });
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "sam-core",
+            user: "sam",
+            state: "blocked",
+            waiting_for: "Approve Bash",
+            host: "claude-code",
+            instance: "1.8",
+            device_name: "sam-laptop",
+            remote_reason: null,
+          },
+        });
+      })()`);
+
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"mick-desk\"]') !== null",
+      );
+      const foreignAudit = await cdp.eval<{
+        triageText: string;
+        hasMickCard: boolean;
+        mickBlocked: boolean;
+      }>(`(() => {
+        const dock = document.getElementById("triage-dock");
+        const mick = document.querySelector('#territory-graph [data-seat="mick-desk"]');
+        return {
+          triageText: dock?.textContent ?? "",
+          hasMickCard: mick !== null,
+          mickBlocked: Boolean(mick && ((mick.textContent ?? "").includes("blocked") || mick.classList.contains("is-blocked"))),
+        };
+      })()`);
+      assert.equal(foreignAudit.hasMickCard, true, "collaborator seat still renders on canvas");
+      assert.equal(
+        foreignAudit.mickBlocked,
+        true,
+        "collaborator seat keeps its blocked status on canvas",
+      );
+      assert.equal(
+        foreignAudit.triageText.includes("@mick-desk"),
+        false,
+        "0.6.x unnamed collaborator blocked seat must not enter Needs you",
+      );
+      assert.equal(
+        foreignAudit.triageText.includes("@sam-core"),
+        false,
+        "0.7.0 collaborator blocked seat must not enter Needs you",
+      );
+
+      // Clicking @mick-desk opens its drawer with composer disabled and no Enter/Clear actions
+      await cdp.clickReal('#territory-graph [data-seat="mick-desk"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("@mick-desk")',
+      );
+      const drawerAudit = await cdp.eval<{
+        disabled: boolean;
+        hint: string;
+        actionCount: number;
+      }>(`(() => ({
+        disabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
+        hint: document.getElementById("drawer-compose-hint")?.textContent ?? "",
+        actionCount: document.querySelectorAll("#drawer-actions button").length,
+      }))()`);
+      assert.equal(drawerAudit.disabled, true);
+      assert.match(drawerAudit.hint, /another user's seat/);
+      assert.equal(drawerAudit.actionCount, 0);
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // Now block own remote seat @api on alice-desktop -> ONLY @api enters Needs you
+      await cdp.eval(`(() => {
+        window.__pushBoard({
+          type: "status",
+          line: "team-line",
+          status: {
+            seat: "api",
+            user: "alice",
+            state: "blocked",
+            waiting_for: "input needed",
+            host: "codex",
+            instance: "2.1",
+            device_name: "alice-desktop",
+            remote_reason: null,
+            signals: {
+              question: {
+                kind: "permission",
+                text: "input needed",
+                since: "2026-12-29T07:00:00Z",
+              },
+            },
+          },
+        });
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("triage-dock")?.textContent ?? "").includes("@api")',
+      );
+      const ownRemoteAudit = await cdp.eval<string>(
+        'document.getElementById("triage-dock")?.textContent ?? ""',
+      );
+      assert.equal(
+        ownRemoteAudit.includes("@api"),
+        true,
+        "own remote blocked seat enters Needs you",
+      );
+      assert.equal(ownRemoteAudit.includes("@mick-desk"), false);
+      assert.equal(ownRemoteAudit.includes("@sam-core"), false);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
