@@ -1009,6 +1009,14 @@ export class LocalProcess {
               null,
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
+            ...(store === null
+              ? {}
+              : {
+                  users: {
+                    self: (line: string) => store.cloudLines.selfUserOn(line),
+                    of: (line: string, seat: string) => store.cloudLines.userOf(line, seat),
+                  },
+                }),
             lineDescribed: (line) =>
               this.lineDescribe?.of(line) ?? { title: null, about: null, pending: false },
             ...(extra.rules === undefined
@@ -1107,7 +1115,7 @@ export class LocalProcess {
     // A pull landing, or the lines taken part in changing: the names of other devices a
     // whole-line status.follow gives may have changed (4.14).
     if (status !== null && store !== null && extra.remote !== undefined) {
-      store.cloudLines.onLineChanged((line) => status.namesChanged(line));
+      store.cloudLines.onLineChanged((line) => status.usersChanged(line));
     }
     // A name the relay registered for this device under one of its wildcard seats (5.10
     // name.hold): a seat of that wildcard seat from now on (4.8).
@@ -1334,6 +1342,8 @@ export class LocalProcess {
         protocols: [...SUPPORTED_VERSIONS],
         data_dir: this.paths.home,
         started_at: this.startedAt ?? new Date().toISOString(),
+        // Of the registration there is: the last known while the hub is away, none without one.
+        user: this.cloud?.deviceId() == null ? null : (store?.cloudLines.selfUser() ?? null),
         // Null until set (4.13: start asks for it only then); commands use default
         // meanwhile.
         current_line: store?.currentLine() ?? null,
