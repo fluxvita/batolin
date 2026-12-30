@@ -71,8 +71,8 @@ export interface RegistrationOptions {
    */
   lan?: {
     tokenExtras(device: string): Record<string, unknown>;
-    /** Whether the join this device code was given for was cleared (access_denied). */
-    voided(deviceCodeHash: string): boolean;
+    /** Whether the join this device code was given for was cleared (access_denied), and why. */
+    voided(deviceCodeHash: string): { why: string | null } | null;
     /** A grant of its own (5.11 pair_code), or null when it is not one. */
     grant?(
       grant: string | null,
@@ -401,8 +401,11 @@ export class Registration {
       this.o.db
         .prepare("UPDATE device_authorizations SET last_poll = ? WHERE device_code_hash = ?")
         .run(now, hash);
-      if (this.o.lan?.voided(hash) === true) {
-        throw new GrantError(400, "access_denied", "the join was cleared (join.reject)");
+      const voided = this.o.lan?.voided(hash) ?? null;
+      if (voided !== null) {
+        throw new GrantError(
+          ...[400, "access_denied", "the join was cleared (join.reject)", voided.why ?? undefined],
+        );
       }
       const proposal = row.proposal_id === null ? null : this.o.proposals.get(row.proposal_id);
       const state = row.proposal_id === null ? "pending" : proposal?.state;

@@ -233,6 +233,9 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   // As that, of all the devices of the person (0063).
   "line.leave",
   "invite.decline",
+  // An invitation is bound to this hub's certificate: the next hub has another (0063).
+  "admission.create",
+  "admission.cancel",
   "name.register",
   "name.unregister",
   "name.hold",
