@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { endingIn, endingOn, endingSaid } from "../src/cli/invitations-end.ts";
 import { RequestError } from "../src/client.ts";
@@ -27,13 +28,23 @@ describe("the invitations that end with a hub's certificate", () => {
     assert.deepEqual(endingIn(h.r.dir, h.now() + 25 * 3600_000), [], "their time over");
   });
 
-  // Fails if a hub of an earlier batolin, or one that cannot be read, keeps the command from going on.
-  it("none where there is no such thing: an earlier hub, a directory with none", async (t) => {
-    const old = () => Promise.reject(new RequestError({ code: "unknown_op", message: "no" }));
-    assert.deepEqual(await endingOn(old), []);
+  // Fails if a hub of an earlier batolin is said to have invitations that nobody ever made; or if
+  // one that did not say, or cannot be read, passes for one that has none.
+  it("none where there is no such thing; not known where the hub does not say", async (t) => {
+    const no = (code: string) => () => Promise.reject(new RequestError({ code, message: "no" }));
+    assert.deepEqual(await endingOn(no("unknown_op")), []);
+    for (const code of ["offline", "internal"]) assert.equal(await endingOn(no(code)), null, code);
+    assert.equal(await endingOn(() => Promise.reject(new Error("the connection went"))), null);
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-ending-")));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    assert.deepEqual(endingIn(dir, 0), []);
+    assert.equal(endingIn(dir, 0), null, "no storage");
+    const path = join(dir, "control.db");
+    const db = new DatabaseSync(path);
+    db.exec("CREATE TABLE devices (id TEXT)");
+    db.close();
+    assert.deepEqual(endingIn(dir, 0), [], "an earlier one's");
+    writeFileSync(path, "nothing that is a database, though long enough to be one");
+    assert.equal(endingIn(dir, 0), null, "not to be read");
   });
 
   // Fails if nothing to say is said, or a name could pass for batolin's own words.

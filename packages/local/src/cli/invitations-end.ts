@@ -4,6 +4,7 @@
 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { RequestError } from "../client.ts";
 import type { AdmissionListed } from "../protocol/admission.ts";
 import { BUSY_TIMEOUT_MS } from "../sqlite.ts";
 import { visible } from "./picker.ts";
@@ -17,16 +18,30 @@ const each = (v: unknown): Ending[] =>
     typeof name === "string" && typeof line === "string" ? [{ name, line }] : [],
   );
 
-/** Those of the hub `control` asks; none of one of an earlier batolin, which has no such thing. */
-export async function endingOn(control: (op: string) => Promise<unknown>): Promise<Ending[]> {
-  return each(await control("admission.list").catch(() => []));
+/**
+ * Those of the hub `control` asks: none of one of an earlier batolin, which has no such thing; null
+ * when it does not say.
+ */
+export async function endingOn(
+  control: (op: string) => Promise<unknown>,
+): Promise<Ending[] | null> {
+  try {
+    return each(await control("admission.list"));
+  } catch (err) {
+    return err instanceof RequestError && err.code === "unknown_op" ? [] : null;
+  }
 }
 
-/** Those of the hub that is stopped in `dir`, good at `now`; none where they cannot be read. */
-export function endingIn(dir: string, now: number): Ending[] {
+/**
+ * Those of the hub that is stopped in `dir`, good at `now`: none of an earlier batolin's; null
+ * where they cannot be read.
+ */
+export function endingIn(dir: string, now: number): Ending[] | null {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(join(dir, "control.db"), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
+    const has = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'lan_admissions'").get();
+    if (has === undefined) return [];
     return each(
       db
         .prepare(
@@ -35,8 +50,7 @@ export function endingIn(dir: string, now: number): Ending[] {
         .all(now),
     );
   } catch {
-    // An earlier batolin's, or not to be read: it says so itself where that matters.
-    return [];
+    return null;
   } finally {
     db?.close();
   }
