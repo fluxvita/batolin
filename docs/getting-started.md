@@ -53,6 +53,8 @@ Not in a terminal (for example when a Claude Code session runs it for you), it a
 
 Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal (from 0.4.0 on); `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
+**Going back to the version before.** From 0.7.0 on, an upgrade that changes the form of your data keeps a copy of it first, for 14 days; `btl start` says so. To go back within that time, do not uninstall yet: run `btl local go-back`, which says what will be gone (all that came after the upgrade), puts the copy in place and names the commands to run next. `btl local go-back --undo` takes it back. The copy is as private as the data itself, and only you can read it. A message whose time is over stays in the copy until that goes, and deleting a line deletes the copy with it.
+
 ## 3. Before the sessions: trust and permissions
 
 **Who:** you. Accepting a host's trust prompt and deciding what a session may run without asking are yours.
