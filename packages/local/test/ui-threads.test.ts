@@ -29,7 +29,9 @@ import {
   formatTranscriptTime,
   groupTranscriptTurns,
   hostCapabilities,
+  inbox,
   isAskQuestionTool,
+  isForeignSeat,
   layout,
   normalizePriority,
   normalizeTranscript,
@@ -1531,24 +1533,29 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.ok(items[0]?.detail.includes("[Bash] pnpm test"));
   });
 
-  it("normalizes 0036 transcript entries including #388 unknown markers and role-aware length caps", () => {
+  it("normalizes 0036 transcript entries including #388 unknown markers, truncated flag, and role-aware length caps", () => {
     const longTool = "x".repeat(2500);
-    const longReply = "y".repeat(3200);
+    const longReply = "y".repeat(16_384);
     const entries = normalizeTranscript([
       { at: "2026-12-19T10:00:00Z", kind: "batolin", text: "batch 1" },
       { at: "2026-12-19T10:00:05Z", kind: "tool_call", tool: "shell_exec", text: longTool },
       { at: "2026-12-19T10:00:06Z", kind: "assistant", text: longReply },
+      { at: "2026-12-19T10:00:06Z", kind: "assistant", text: "cut batch", truncated: true },
       { at: "2026-12-19T10:00:07Z", kind: "internal_noise", text: "skipped" },
     ]);
-    assert.equal(entries.length, 4);
+    assert.equal(entries.length, 5);
     assert.equal(entries[0]?.kind, "batolin");
+    assert.equal(entries[0]?.truncated, undefined);
     assert.equal(entries[1]?.tool, "shell_exec");
     assert.equal(entries[1]?.text.length, 2048);
     assert.ok(entries[1]?.text.endsWith("…"));
+    assert.equal(entries[1]?.truncated, true);
     assert.equal(entries[2]?.kind, "assistant");
-    assert.equal(entries[2]?.text.length, 3200);
+    assert.equal(entries[2]?.text.length, 16_384);
+    assert.equal(entries[2]?.truncated, undefined);
     assert.equal("phase" in (entries[2] ?? {}), false, "protocol entries do not carry phase");
-    assert.equal(entries[3]?.kind, "unknown");
+    assert.equal(entries[3]?.truncated, true);
+    assert.equal(entries[4]?.kind, "unknown");
   });
 
   it("formats same-day transcript timestamps as HH:MM:SS and cross-day timestamps with YYYY-MM-DD", () => {
@@ -4049,5 +4056,133 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.deepEqual(qaSummary?.alsoTo, ["orch"]);
     assert.deepEqual(orchSummary?.alsoTo, ["qa"]);
     assert.deepEqual(soloSummary?.alsoTo, []);
+  });
+
+  it("excludes collaborator seats from Needs you while keeping own local and remote seats", () => {
+    // 1. Ownership classification across 0.6.x cloud shapes and 0.7.0 explicit-user shapes
+    const ownLocal = { seat: "dev", state: "blocked", waiting_for: "Approve Bash", instance: "1" };
+    const ownLocalNullUser = { seat: "local-null", state: "blocked", user: null, instance: "2" };
+    const ownRemote = {
+      seat: "office-dev",
+      state: "blocked",
+      waiting_for: "input needed",
+      device_name: "office-mac",
+      remote_reason: null,
+      instance: "3",
+    };
+    const ownRemoteOffline = {
+      seat: "api",
+      state: "unknown",
+      device_name: null,
+      remote_reason: "offline",
+      instance: null,
+    };
+    const ownRemoteExplicitOffline = {
+      seat: "api-known",
+      user: "zoe",
+      state: "unknown",
+      device_name: null,
+      remote_reason: "hub_offline",
+      instance: null,
+    };
+    const foreignCloud06 = {
+      seat: "mick-desk",
+      state: "blocked",
+      waiting_for: "input needed",
+      host: null,
+      device_name: null,
+      remote_reason: null,
+      instance: "4",
+    };
+    const foreignCloudHolderOffline = {
+      seat: "mick-old",
+      state: "unknown",
+      device_name: null,
+      remote_reason: "holder_offline",
+      instance: null,
+    };
+    const foreignLan07 = {
+      seat: "sam-core",
+      user: "lan:sam",
+      state: "blocked",
+      waiting_for: "Approve Bash",
+      device_name: "sam-mbp",
+      remote_reason: null,
+      instance: "5",
+    };
+    const foreignNullUserRemote = {
+      seat: "anon-col",
+      user: null,
+      state: "failed",
+      device_name: null,
+      remote_reason: null,
+      instance: null,
+    };
+
+    assert.equal(isForeignSeat(ownLocal, "zoe"), false);
+    assert.equal(isForeignSeat(ownLocalNullUser, "zoe"), false);
+    assert.equal(isForeignSeat(ownRemote, "zoe"), false);
+    assert.equal(isForeignSeat(ownRemoteOffline, "zoe"), false);
+    assert.equal(isForeignSeat(ownRemoteExplicitOffline, "zoe"), false);
+    assert.equal(isForeignSeat(foreignCloud06, "zoe"), true);
+    assert.equal(isForeignSeat(foreignCloud06, ""), true);
+    assert.equal(isForeignSeat(foreignCloudHolderOffline, "zoe"), true);
+    assert.equal(isForeignSeat(foreignLan07, "lan:zoe"), true);
+    assert.equal(isForeignSeat(foreignNullUserRemote, "lan:zoe"), true);
+
+    // 2. attentionItems, inbox, and buildThreads exclude collaborator blocked/failed seats
+    const states = new Map<string, Record<string, unknown>>([
+      ["dev", ownLocal],
+      ["office-dev", ownRemote],
+      ["mick-desk", foreignCloud06],
+      ["sam-core", foreignLan07],
+      ["anon-col", foreignNullUserRemote],
+    ]);
+    const msgs = [
+      {
+        id: "m-mick",
+        ts: "2026-12-29T07:00:00Z",
+        subject: "seat.mick-desk",
+        from: { kind: "seat", name: "router" },
+        origin: "session",
+        reply_to: null,
+        refs: [],
+        body: "Collaborator task",
+      },
+      {
+        id: "m-sam",
+        ts: "2026-12-29T07:01:00Z",
+        subject: "seat.sam-core",
+        from: { kind: "seat", name: "router" },
+        origin: "session",
+        reply_to: null,
+        refs: [],
+        body: "Another collaborator task",
+      },
+      {
+        id: "m-own",
+        ts: "2026-12-29T07:02:00Z",
+        subject: "seat.office-dev",
+        from: { kind: "person", name: "zoe" },
+        origin: "person",
+        reply_to: null,
+        refs: [],
+        body: "Own remote task",
+      },
+    ];
+    const threads = buildThreads(msgs, states, { me: "lan:zoe" });
+    assert.equal(threads.get("m-mick")?.status, "quiet");
+    assert.equal(threads.get("m-sam")?.status, "quiet");
+    assert.equal(threads.get("m-own")?.status, "needs_you");
+
+    const items = attentionItems(states, threads, "my-mac", new Map(), [], { me: "lan:zoe" });
+    assert.deepEqual(items.map((it) => it.seat).sort(), ["dev", "office-dev"]);
+    assert.equal(items.find((it) => it.seat === "office-dev")?.where, "office-mac");
+
+    const inboxRows = inbox(states.values(), "lan:zoe");
+    assert.deepEqual(
+      inboxRows.map((r) => r.seat),
+      ["dev", "office-dev"],
+    );
   });
 });
