@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Default the main Board workspace to the All lines overview on initial load and page refresh, syncing the top-left line switcher, summary badges, and dropdown menu cleanly between All lines and single-line views.
+The page opens on the overview of all lines, and goes back to it when it is loaded again. The switcher at the top left, the summary beside it and its menu follow, for all lines and for one.

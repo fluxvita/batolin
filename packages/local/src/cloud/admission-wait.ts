@@ -47,6 +47,7 @@ import {
   type Withdrawal,
   withdrawDevice,
 } from "./lan-join.ts";
+import { mayBeKeptOff, systemCode } from "./local-network.ts";
 import { type Pin, pinnedFetch } from "./pinned.ts";
 import { newRegistrationDir, registrations } from "./registrations.ts";
 import { TokenClient, tokenFrom } from "./token-client.ts";
@@ -176,6 +177,8 @@ export interface AdmissionWaitOptions {
   lines: () => string[];
   /** Something to see changed: the page and the commands look again. */
   changed?: () => void;
+  /** What became of this one is deleted next. */
+  lapsed?: (ask: Ask) => void;
   log: (line: string) => void;
   now?: () => number;
   timers?: {
@@ -183,6 +186,8 @@ export interface AdmissionWaitOptions {
     clearTimeout(handle: unknown): void;
   };
   hub?: HubSide;
+  /** Which system this is, for a hub that cannot be reached; as it is when left out. */
+  on?: Parameters<typeof mayBeKeptOff>[1];
 }
 
 /** What the person said: `session` as in Ask. */
@@ -234,9 +239,16 @@ export class AdmissionWait {
     const k = this.kept;
     if (k === null) return null;
     if (k.ended !== undefined && this.now() - k.ended >= ADMISSION_MS) {
+      // Not again, whatever `lapsed` looks at; and the file goes last: a stop before that tells anew.
+      this.kept = null;
+      this.o.lapsed?.(this.shown(k));
       this.write(null);
       return null;
     }
+    return this.shown(k);
+  }
+
+  private shown(k: Kept): Ask {
     const { version: _v, invite, deviceName: _n, device: _d, code: _c, ...rest } = k;
     const { networkId: _i, pin: _p, interval: _s, ...ask } = rest;
     const away = this.pending(k) && this.away;
@@ -280,7 +292,9 @@ export class AdmissionWait {
       pin = await this.hub.look(invitation.origin, signal);
     } catch (err) {
       const message = say("pair_no_hub", { hub: invitation.origin, why: (err as Error).message });
-      throw new LanJoinError({ code: "unavailable", message });
+      const failed = { code: systemCode(err), afterMs: this.now() - asked };
+      const off = mayBeKeptOff({ ...failed, origin: invitation.origin }, this.o.on);
+      throw new LanJoinError({ code: off ? "kept_off" : "unavailable", message });
     }
     // Nothing was sent yet: another hub at the address learns nothing of this computer.
     if (pin.fingerprint !== invitation.fingerprint) {
