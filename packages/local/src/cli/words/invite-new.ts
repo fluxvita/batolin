@@ -37,13 +37,13 @@ export const en = {
   none_to_cancel: "There is no invitation for {name} to take back",
 
   intro:
-    'Please set up batolin for me and join the line "{line}" of my colleague {from}. batolin lets agent sessions on different computers send each other messages. Do whatever you can do yourself: I only click once, in the browser.',
+    'Please set up batolin for me and join the line "{line}" of my colleague {from}. batolin lets agent sessions on different computers send each other messages. Do whatever you can do yourself, and I say yes where you have to ask; besides that I only click once, in the browser.',
   keep: "Keep to this: do not click on that page for me, and do not ask me for a passphrase. If batolin refuses a command of yours, stop and tell me, and do not work around it. Do not change your own permission settings, and do not use sudo. If a step fails, stop and give me its words as they are.",
   step_check: "1. Check: macOS, and Node.js 24 or later.",
   step_install:
     "2. Install. If you can run commands now without asking me about each, stop first and ask me whether to go on. Then: npm install --global @fluxvita/batolin; the version has to be {version} or later.",
   step_start:
-    "3. Connect: batolin start --yes --line default --json. If CLAUDE_CONFIG_DIR is set in this session, add --account and that directory.",
+    "3. Connect: batolin start --yes --line default --json. If CLAUDE_CONFIG_DIR is set in this session, add --account and that directory. If you are Claude Code and ask me before you run commands, tell me now: once I am away, you will stop at the next batolin command. If I do not want that, I can run batolin account allow-batolin in my own terminal, followed by the configuration directory of this session (~/.claude unless CLAUDE_CONFIG_DIR is set), and a batolin command run by itself is not asked about any more. Write the whole command out for me. Do not run it for me, and do not change permissions yourself.",
   step_ask: "4. Ask to join: batolin device join --invite {invitation}",
   step_ask_says:
     'It opens a page in the browser. Tell me: see whose hub it is and what they can do, click "Join, and let this session get the messages" if I want to, and read the check code on the page to {from}, in person or by phone, not by chat.',
@@ -100,8 +100,8 @@ export const zh: Chinese<typeof en> = {
   none_to_cancel: ["708f7cc3", "没有给 {name} 的邀请可以作废"],
 
   intro: [
-    "73751637",
-    "请帮我装好 batolin，加入同事 {from} 的 line「{line}」。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，我只在浏览器里点一次。",
+    "827c9135",
+    "请帮我装好 batolin，加入同事 {from} 的 line「{line}」。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，要问我的我来点头；我另外只在浏览器里点一次。",
   ],
   keep: [
     "4d2b0429",
@@ -113,8 +113,8 @@ export const zh: Chinese<typeof en> = {
     "2. 安装。你现在要是不逐条问我就能执行命令，先停下，问我要不要继续。然后 npm install --global @fluxvita/batolin，版本要是 {version} 或更新。",
   ],
   step_start: [
-    "817068ba",
-    "3. 接入：batolin start --yes --line default --json。这个会话设了 CLAUDE_CONFIG_DIR 的，加上 --account 和那个目录。",
+    "9abc4036",
+    "3. 接入：batolin start --yes --line default --json。这个会话设了 CLAUDE_CONFIG_DIR 的，加上 --account 和那个目录。你是 Claude Code、执行命令之前又要问我的，现在告诉我：我走开以后，你会停在下一条 batolin 命令上。不想这样，我可以在自己的终端里执行 batolin account allow-batolin，后面写上你这个会话的配置目录（没有设 CLAUDE_CONFIG_DIR 的是 ~/.claude），以后单独执行 batolin 的命令就不再问。你把整条写给我，不要替我执行，也不要自己去改权限。",
   ],
   step_ask: ["2ff6edc8", "4. 申请加入：batolin device join --invite {invitation}"],
   step_ask_says: [
