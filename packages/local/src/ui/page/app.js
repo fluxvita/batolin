@@ -521,8 +521,8 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
  */
 export async function backfillLineState(ctx, line) {
   const snap = ensureLineSnapshot(ctx.page.allLines, line);
-  const knownSnapBefore = new Set(snap.objects.keys());
-  const knownActiveBefore = line === ctx.page.line ? new Set(ctx.page.status.objects.keys()) : null;
+  const knownSnapBefore = new Map(snap.objects);
+  const knownActiveBefore = line === ctx.page.line ? new Map(ctx.page.status.objects) : null;
 
   const stTask = ctx.ask("status.get", {}, line).then((stRes) => {
     if (stRes?.ok && Array.isArray(stRes.result)) {
@@ -1744,7 +1744,7 @@ function startBrowserApp() {
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
     const snap = ensureLineSnap(line);
-    const knownBefore = new Set(snap.objects.keys());
+    const knownBefore = new Map(snap.objects);
     const stTask = ask("status.get", {}, line).then((stRes) => {
       if (stRes.ok && Array.isArray(stRes.result)) {
         reconcileStatusObjects(snap.objects, stRes.result, knownBefore);
