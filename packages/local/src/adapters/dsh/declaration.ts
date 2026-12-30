@@ -85,6 +85,7 @@ export function declaration(): AdapterDeclaration {
     account_env: [...ACCOUNT_ENV],
     permission_modes: [...PERMISSION_PRESETS],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    asks: { never: [...SKIP_PERMISSION_MODES], host_decides: [] },
     read_only_permission_modes: [...READ_ONLY_PERMISSION_MODES],
     session_permission_modes: [...SESSION_PERMISSION_MODES],
     sandbox_write_modes: [...SANDBOX_WRITE_MODES],

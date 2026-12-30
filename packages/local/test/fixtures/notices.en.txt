@@ -21,6 +21,7 @@ batolin: !! 2026-12-26 10:00: the account lan:bob was removed from this hub (con
 batolin: !! 2026-12-26 10:00: notice newer.kind
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
+batolin: !! 2026-12-26 10:00: dev now runs commands without asking, and it is open to Ann, Bob: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line ops shows which rule opens it, and the rules file is where to change it
 batolin: !! notices from the hub:
 batolin: !! 2026-12-26 10:00: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
 batolin: !! 2026-12-26 10:00: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.

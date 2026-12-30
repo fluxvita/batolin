@@ -22,6 +22,7 @@ import {
   nameListed,
   openedCap,
   openedFor,
+  openedTo,
   type Parties,
   type Problem,
   partyOf,
@@ -968,6 +969,31 @@ test("openedFor: by user then name, one direction, the most intrusive", () => {
   assert.equal(openedFor(r, alice("a-qa"), owner("orch")), null);
   assert.equal(openedFor(r, owner("other"), alice("a-dev")), null);
   assert.equal(openedFor(r, owner("orch"), { user: BOB, name: "a-dev" }), null, "by user first");
+});
+
+// Fails if a person it is open to is missed, for having no name yet that matches too, or is told of
+// twice; if a less intrusive entry hides a more intrusive one; or if whom it may write to, or
+// another's seat of the same name, counts.
+test("openedTo: each other user once, by the most intrusive", () => {
+  const r = rules({
+    version: 3,
+    open: [
+      { from: { user: ALICE, match: ["a-dev"] }, to: { match: [{ prefix: "de" }] } },
+      { from: { user: ALICE, match: ["a-later"] }, to: { match: ["dev"] }, deliver: "turn" },
+      { from: { user: BOB, match: [{ prefix: "b-" }] }, to: { match: ["dev"] } },
+      { from: { match: ["qa"] }, to: { user: ALICE, match: ["a-dev"] }, deliver: "now" },
+    ],
+  });
+  assert.deepEqual(openedTo(r, { user: null, name: "dev" }), [
+    { user: ALICE, deliver: "turn" },
+    { user: BOB, deliver: "passive" },
+  ]);
+  assert.deepEqual(openedTo(r, { user: null, name: "desk" }), [
+    { user: ALICE, deliver: "passive" },
+  ]);
+  assert.deepEqual(openedTo(r, { user: null, name: "qa" }), []);
+  assert.deepEqual(openedTo(r, { user: BOB, name: "dev" }), []);
+  assert.deepEqual(openedTo(r, { user: ALICE, name: "a-dev" }), [{ user: null, deliver: "now" }]);
 });
 
 // Fails if grants or open written for a line only on this device are not pointed out (they are

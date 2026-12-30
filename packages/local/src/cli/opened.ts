@@ -71,3 +71,9 @@ export function acceptedWaits(
   const all = { ...given, end, devices: inARow(on, language) };
   return on.length === 1 ? say("accepted_on", all) : say("accepted_on_several", all);
 }
+
+/** A seat's object (an operator's, 4.14): open to somebody, and run without asking (0065). */
+export function opensUnasked(o: object): boolean {
+  const { asks, opened_to: to } = o as { asks?: unknown; opened_to?: unknown };
+  return asks === "never" && Array.isArray(to) && to.length > 0;
+}
