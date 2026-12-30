@@ -125,6 +125,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  resolveSeatUser,
   STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -3201,6 +3202,14 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
+      const activeRuleOpts = {
+        localDevice: page.localDevice,
+        ...(activeLineRole === "owner" || activeLineRole === "collaborator"
+          ? { role: activeLineRole }
+          : {}),
+      };
+
       const allSnapsForSolar = collectAllLineSnapshots();
       syncSolarCosmosTheme(
         shouldActivateSolarEaster(allSnapsForSolar.length, page.solarEasterDismissed),
@@ -3217,9 +3226,7 @@ function startBrowserApp() {
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
           const users = new Set(
-            seats
-              .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
-              .filter((u) => u !== ""),
+            seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
@@ -3314,6 +3321,7 @@ function startBrowserApp() {
           localDevice: page.localDevice,
           me: page.me,
           localAccounts: liveQuotaAccounts,
+          lineRole: activeLineRole,
           lens: page.canvasLens,
           permActor: page.permActor,
           permActorMembers: page.permActorMembers,
@@ -3356,6 +3364,7 @@ function startBrowserApp() {
                 actor,
                 dryTarget,
                 "turn",
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             } else {
@@ -3415,6 +3424,8 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          localDevice: page.localDevice,
+          lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,
           dryTier: page.permDryTier,
@@ -3427,6 +3438,7 @@ function startBrowserApp() {
               page.permActor,
               tgt,
               page.permDryTier,
+              activeRuleOpts,
             );
             page.permDryVerdict = v.verdict;
             draw();
@@ -3441,6 +3453,7 @@ function startBrowserApp() {
                 page.permActor,
                 page.permDryTarget,
                 tier,
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             }

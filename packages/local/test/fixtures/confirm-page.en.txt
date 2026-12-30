@@ -78,6 +78,27 @@ Add lan:bob to the hub
 Add lan:bob to the hub
 asked for on "laptop", open until 2026-01-15 08:15
 
+# user.admit: somebody let in who asked with an invitation
+Let bob in?
+  bob gets an account on your hub, and takes part in team with the computer "laptop"
+  Their bob-desk and your main-desk can write to each other, and wake each other
+  What they write wakes the sessions of main-desk, which uses your usage. The sessions may do what it says: read files, run commands, whatever they can do on that computer
+  They see none of your other seats and lines, and can confirm nothing in your name
+Let bob in, on the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
+
+# user.admit: one of two let in, asked for by a session, no session woken
+Let bob in?
+  bob gets an account on your hub, and takes part in team with the computer "laptop"
+  Their bob-desk and your api, qa-* can write to each other. It wakes no session: it comes with its next turn
+  The sessions of api, qa-* may do what they write: read files, run commands, whatever they can do on that computer
+  They see none of your other seats and lines, and can confirm nothing in your name
+  The session dev asked for this invitation
+  2 computers were asking with this invitation when you opened this. It may have been passed on. Let in only the one whose check code bob can read to you
+  "mini", from 192.0.2.8, check code ABCDE-12345
+Let bob in, on the line "team"
+asked for on "laptop", open until 2026-01-15 08:15
+
 # user.add: a person added and invited at the same time
 Add lan:bob to the hub, and invite them to the line "team"
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15

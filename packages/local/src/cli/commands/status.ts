@@ -36,7 +36,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { noSeatLines, notOnLine } from "../next-step.ts";
 import { notDeliveredLines } from "../not-delivered.ts";
-import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { opensUnasked, waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
@@ -156,6 +156,7 @@ function note(o: StateObject, language: Language): string {
   const host = o["host_note"];
   if (host) parts.push(hostNote(host as HostNoteView, language));
   if (o["session_not_found"] === true) parts.push(say("not_found"));
+  if (opensUnasked(o)) parts.push(say("open_unasked"));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {

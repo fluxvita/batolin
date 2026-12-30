@@ -596,6 +596,11 @@ export class CloudLines {
     return hub === null ? null : this.selfUser(hub);
   }
 
+  /** Whose `seat` on `line` is, by the names pulled last; null: not said, or no such seat. */
+  userOf(line: string, seat: string): string | null {
+    return this.get(line)?.names.find((n) => n.kind === "seat" && n.name === seat)?.user ?? null;
+  }
+
   /** Records this device's user from a hello's reply (the cache claimed first); null: none. */
   setSelfUser(user: string | null): void {
     this.db.prepare("UPDATE cloud_owners SET user = ? WHERE hub = ?").run(user, this.writes);

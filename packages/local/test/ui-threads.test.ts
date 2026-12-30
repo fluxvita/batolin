@@ -7,10 +7,14 @@
 // - Keyed DOM list reconciliation preserving node identity across updates/reorders.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import { collaboratorView } from "../src/hub/control/plane.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import { notice } from "../src/local/format.ts";
+import { rulesDocument } from "../src/local/line-requests.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import {
   classifyInteriorTier,
@@ -85,6 +89,7 @@ import {
   isThreadRelevantToMe,
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
+  matchesRuleNameList,
   matchLocalAccountQuota,
   matchLocalAccountRecord,
   nextPriority,
@@ -102,6 +107,8 @@ import {
   quotaLevel,
   recipient,
   relations,
+  resolveLineOwner,
+  resolveSeatUser,
   rootOf,
   STALE_QUIET_MIN,
   seatAttentionKey,
@@ -873,18 +880,30 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
   it("extracts explicit open gates and computes subtree impact and active flow edges", () => {
     const objs = new Map<string, Record<string, unknown>>([
-      ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
+      ["pm", { seat: "pm", user: "lan:alice", state: "idle", instance: {} }],
       [
         "api",
-        { seat: "api", user: "alice", device_name: "dev-desktop", state: "working", instance: {} },
+        {
+          seat: "api",
+          user: "lan:alice",
+          device_name: "dev-desktop",
+          state: "working",
+          instance: {},
+        },
       ],
       [
         "sam-core",
-        { seat: "sam-core", user: "sam", device_name: null, state: "working", instance: {} },
+        { seat: "sam-core", user: "lan:sam", device_name: null, state: "working", instance: {} },
       ],
       [
         "bench",
-        { seat: "bench", user: "alice", device_name: "linux-box", state: "idle", instance: {} },
+        {
+          seat: "bench",
+          user: "lan:alice",
+          device_name: "linux-box",
+          state: "idle",
+          instance: {},
+        },
       ],
     ]);
     const rules = {
@@ -892,13 +911,13 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       star: { hub: "pm" },
       open: [
         {
-          from: { user: "alice", match: "pm" },
-          to: { user: "sam", match: "sam-*" },
+          from: { match: ["pm"] },
+          to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
           deliver: "passive",
         },
       ],
     };
-    const gates = openGates(rules, objs.values(), "alice");
+    const gates = openGates(rules, objs.values(), "lan:alice");
     assert.equal(gates.length, 1);
     assert.equal(gates[0]?.maxDeliver, "passive");
     assert.deepEqual(gates[0]?.seats, ["sam-core"]);
@@ -908,7 +927,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
         id: "r1",
         ts: "2026-01-01T10:00:00Z",
         subject: "seat.pm",
-        from: person("alice"),
+        from: person("lan:alice"),
         body: "Ship v0.2",
       }),
       msg({
@@ -939,10 +958,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     ];
     const threads = buildThreads(msgs, objs);
 
-    const imp = subtreeImpact("r1", threads, objs, "alice");
+    const imp = subtreeImpact("r1", threads, objs, "lan:alice");
     assert.deepEqual(imp.foreignSeats, ["sam-core"]);
 
-    const flows = activeFlowEdges(msgs, threads, "r1", objs, "alice", "mac-mini");
+    const flows = activeFlowEdges(msgs, threads, "r1", objs, "lan:alice", "mac-mini");
     const crossUser = flows.find((f) => f.to === "sam-core");
     assert.equal(crossUser?.boundary, "cross_user");
 
@@ -954,11 +973,11 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
   it("adapts 4D territoryLayout across federated blackbox/transparent, scale pool folding, solo, and mesh", () => {
     // 1. Federated team-line: blackbox hides foreign enclosures; transparent reveals them
     const teamObjs = [
-      { seat: "pm", user: "alice", device_name: "dev-desktop", state: "idle", instance: {} },
-      { seat: "design", user: "alice", state: "idle", instance: {} },
+      { seat: "pm", user: "lan:alice", device_name: "dev-desktop", state: "idle", instance: {} },
+      { seat: "design", user: "lan:alice", state: "idle", instance: {} },
       {
         seat: "sam-core",
-        user: "sam",
+        user: "lan:sam",
         device_name: null,
         state: "working",
         instance: {},
@@ -970,8 +989,8 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       star: { hub: "pm" },
       open: [
         {
-          from: { user: "alice", match: "pm" },
-          to: { user: "sam", match: "sam-*" },
+          from: { match: ["pm"] },
+          to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
           deliver: "passive",
         },
       ],
@@ -980,10 +999,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       objects: teamObjs,
       rules: teamRules,
       localDevice: "mac-mini",
-      me: "alice",
+      me: "lan:alice",
       width: 1100,
-      openGatesList: openGates(teamRules, teamObjs, "alice"),
-      collabVisibility: new Map([["sam", "blackbox"]]),
+      openGatesList: openGates(teamRules, teamObjs, "lan:alice"),
+      collabVisibility: new Map([["lan:sam", "blackbox"]]),
     });
     assert.equal(bb.team, true);
     assert.ok(bb.divider !== null);
@@ -998,10 +1017,10 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       objects: teamObjs,
       rules: teamRules,
       localDevice: "mac-mini",
-      me: "alice",
+      me: "lan:alice",
       width: 1100,
-      openGatesList: openGates(teamRules, teamObjs, "alice"),
-      collabVisibility: new Map([["sam", "transparent"]]),
+      openGatesList: openGates(teamRules, teamObjs, "lan:alice"),
+      collabVisibility: new Map([["lan:sam", "transparent"]]),
     });
     assert.equal(
       tr.enclosures.some((e) => e.isForeign && e.name === "sam-laptop"),
@@ -1011,10 +1030,11 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
     // 2. Scale multi-device: pools fold >=4 normal wildcard seats while abnormal seat pops out
     const scaleObjs = [
-      { seat: "dispatch", state: "idle", instance: {} },
-      { seat: "ops", device_name: "linux-box", state: "blocked", instance: {} },
+      { seat: "dispatch", user: "alice", state: "idle", instance: {} },
+      { seat: "ops", user: "alice", device_name: "linux-box", state: "blocked", instance: {} },
       ...Array.from({ length: 6 }, (_, i) => ({
         seat: `worker-${i + 1}`,
+        user: "alice",
         device_name: "linux-box",
         state: i < 4 ? "working" : "idle",
         instance: {},
@@ -1084,13 +1104,16 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     assert.ok(fNode !== undefined && eNode !== undefined && aNode !== undefined);
     assert.ok(fNode.y > aNode.y, "fixed spatial grid coordinates keep exact home slot in row 2");
 
-    // 4. Mesh: zero fake hub bus
+    // 4. Mesh: zero fake hub bus (using §4.15 seats[].publish)
     const meshLay = territoryLayout({
       objects: [
         { seat: "alpha", state: "idle", instance: {} },
         { seat: "beta", state: "idle", instance: {} },
       ],
-      rules: { version: 1, grants: [{ seat: "alpha", publish: ["seat.beta"] }] },
+      rules: {
+        version: 1,
+        seats: [{ match: ["alpha"], publish: { allow: ["seat.beta"] } }],
+      },
       localDevice: "mac-mini",
       me: "alice",
       width: 900,
@@ -1166,11 +1189,11 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
     // 6. Dragging enclosures, child seats (auto-hugging), and sources keeps siblings & viewBox stable
     const multiObjs = [
-      { seat: "orch", state: "idle", instance: {} },
+      { seat: "orch", user: "alice", state: "idle", instance: {} },
       { seat: "feishu", state: "connected" },
-      { seat: "ui", state: "working", instance: {} },
-      { seat: "build", device_name: "linux-box", state: "working", instance: {} },
-      { seat: "bench", device_name: "linux-box", state: "idle", instance: {} },
+      { seat: "ui", user: "alice", state: "working", instance: {} },
+      { seat: "build", user: "alice", device_name: "linux-box", state: "working", instance: {} },
+      { seat: "bench", user: "alice", device_name: "linux-box", state: "idle", instance: {} },
     ];
     const baseMulti = territoryLayout({
       objects: multiObjs,
@@ -1220,56 +1243,58 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
 
   it("evaluates permission reachability, dry-run verdicts, and cross-line shared resource cosmos", () => {
     const teamStates = new Map<string, Record<string, unknown>>([
-      ["pm", { seat: "pm", user: "alice", state: "idle", instance: {} }],
-      ["api", { seat: "api", user: "alice", state: "working", instance: {} }],
-      ["sam-core", { seat: "sam-core", user: "sam", state: "working", instance: {} }],
-      ["mia-web", { seat: "mia-web", user: "mia", state: "idle", instance: {} }],
+      ["pm", { seat: "pm", user: "lan:alice", state: "idle", instance: {} }],
+      ["api", { seat: "api", user: "lan:alice", state: "working", instance: {} }],
+      ["sam-core", { seat: "sam-core", user: "lan:sam", state: "working", instance: {} }],
+      ["mia-web", { seat: "mia-web", user: "lan:mia", state: "idle", instance: {} }],
     ]);
     const teamRules = {
       version: 3,
       star: { hub: "pm" },
-      manage: [{ seat: "pm", start_stop: ["api"] }],
       open: [
         {
-          from: { user: "alice", match: "pm" },
-          to: { user: "sam", match: "sam-*" },
+          from: { match: ["pm"] },
+          to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
           deliver: "passive",
         },
         {
-          from: { user: "alice", match: "pm" },
-          to: { user: "mia", match: "mia-*" },
+          from: { match: ["pm"] },
+          to: { user: "lan:mia", match: [{ prefix: "mia-" }] },
           deliver: "turn",
         },
       ],
     };
 
-    const pmPerm = evaluatePermissions(teamRules, teamStates, "alice", "pm");
-    assert.equal(pmPerm.outgoing.get("api")?.canManage, true);
+    const pmPerm = evaluatePermissions(teamRules, teamStates, "lan:alice", "pm");
+    assert.equal(pmPerm.outgoing.get("api")?.effect, "allow");
     assert.equal(pmPerm.outgoing.get("sam-core")?.maxDeliver, "passive");
     assert.equal(pmPerm.outgoing.get("mia-web")?.maxDeliver, "turn");
 
     // Dry-run: `turn` against passive-only airlock MUST be denied; `passive` allowed!
     assert.equal(
-      dryRunDispatch(teamRules, teamStates, "alice", "pm", "sam-core", "turn").verdict,
+      dryRunDispatch(teamRules, teamStates, "lan:alice", "pm", "sam-core", "turn").verdict,
       "deny",
     );
     assert.equal(
-      dryRunDispatch(teamRules, teamStates, "alice", "pm", "sam-core", "passive").verdict,
+      dryRunDispatch(teamRules, teamStates, "lan:alice", "pm", "sam-core", "passive").verdict,
       "allow",
     );
 
     // Cross-user isolation: non-hub `api` cannot reach `sam-core` directly
-    const apiPerm = evaluatePermissions(teamRules, teamStates, "alice", "api");
+    const apiPerm = evaluatePermissions(teamRules, teamStates, "lan:alice", "api");
     assert.equal(apiPerm.outgoing.get("sam-core")?.effect, "isolated");
 
-    // Mesh explicit deny overrides allow
+    // §4.15 mesh seats[].publish.deny overrides allow
     const meshStates = new Map<string, Record<string, unknown>>([
       ["beta", { seat: "beta", state: "idle", instance: {} }],
       ["gamma", { seat: "gamma", state: "stopped", instance: null }],
     ]);
-    const meshRules = { version: 1, grants: [{ seat: "beta", deny: ["seat.gamma"] }] };
+    const meshRules = {
+      version: 1,
+      seats: [{ match: ["beta"], publish: { deny: ["seat.gamma"] } }],
+    };
     assert.equal(
-      dryRunDispatch(meshRules, meshStates, "alice", "beta", "gamma", "turn").verdict,
+      dryRunDispatch(meshRules, meshStates, "lan:alice", "beta", "gamma", "turn").verdict,
       "deny",
     );
 
@@ -1282,6 +1307,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             "orch",
             {
               seat: "orch",
+              user: "alice",
               device_name: "dev-desktop",
               account: "~/.claude-work",
               state: "working",
@@ -1293,6 +1319,7 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
             "build",
             {
               seat: "build",
+              user: "alice",
               device_name: "linux-box",
               account: "~/.codex",
               state: "working",
@@ -4183,6 +4210,424 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.deepEqual(
       inboxRows.map((r) => r.seat),
       ["dev", "office-dev"],
+    );
+  });
+});
+
+describe("§4.15 & §6.2 cross-user openGates and evaluatePermissions (#1101)", () => {
+  const OWNER = "lan:joseph";
+  const ALICE = "lan:alice";
+  const BOB = "lan:bob";
+
+  const makeFiveSeats = () =>
+    new Map<string, Record<string, unknown>>([
+      ["dev", { seat: "dev", user: OWNER, state: "idle", instance: {} }],
+      ["hiddenowner", { seat: "hiddenowner", user: OWNER, state: "idle", instance: {} }],
+      [
+        "alice-desk",
+        { seat: "alice-desk", user: ALICE, device_name: null, state: "idle", instance: {} },
+      ],
+      [
+        "alice-secret",
+        { seat: "alice-secret", user: ALICE, device_name: null, state: "idle", instance: {} },
+      ],
+      ["bob-qa", { seat: "bob-qa", user: BOB, device_name: null, state: "idle", instance: {} }],
+    ]);
+
+  const rawRulesText = JSON.stringify(
+    {
+      version: 3,
+      open: [
+        {
+          from: { user: ALICE, match: ["alice-desk"] },
+          to: { match: ["dev"] },
+          deliver: "turn",
+        },
+        {
+          from: { match: ["dev"] },
+          to: { user: ALICE, match: ["alice-desk"] },
+          deliver: "turn",
+        },
+        {
+          from: { user: BOB, match: ["bob-qa"] },
+          to: { user: ALICE, match: ["alice-desk"] },
+          deliver: "passive",
+        },
+      ],
+    },
+    null,
+    2,
+  );
+
+  it("draws no fake passive gates when rules have no open entries (§6.2 default refusal)", () => {
+    const seats = makeFiveSeats();
+    const checked = validateRules(
+      JSON.stringify({ version: 3 }),
+      "shared",
+      "rules/shared.json",
+      EMPTY_DIRECTORY,
+    );
+    assert.deepEqual(checked.problems, []);
+    assert.ok(checked.rules !== null);
+    const closedDoc = rulesDocument(checked.rules).rules;
+
+    assert.deepEqual(openGates(closedDoc, seats.values(), OWNER), []);
+    assert.deepEqual(openGates(closedDoc, seats.values(), ALICE), []);
+    assert.deepEqual(openGates({ version: 3, open: [] }, seats.values(), BOB), []);
+
+    const lay = territoryLayout({
+      objects: [...seats.values()],
+      rules: closedDoc,
+      localDevice: "joseph-mac",
+      me: OWNER,
+      width: 1100,
+      openGatesList: openGates(closedDoc, seats.values(), OWNER),
+    });
+    assert.equal(lay.team, true);
+    assert.equal(lay.gates.length, 0, "no gate pill may be drawn when nothing is open");
+
+    const devPerm = evaluatePermissions(closedDoc, seats, OWNER, "dev");
+    assert.equal(devPerm.outgoing.get("alice-desk")?.effect, "isolated");
+    assert.equal(devPerm.outgoing.get("bob-qa")?.effect, "isolated");
+    assert.equal(devPerm.outgoing.get("hiddenowner")?.effect, "allow");
+  });
+
+  it("matches §4.15 name lists (exact names and {prefix}) without treating arrays or invalid values as *", () => {
+    assert.equal(matchesRuleNameList(["alice-desk"], "alice-desk"), true);
+    assert.equal(matchesRuleNameList(["alice-desk"], "alice-secret"), false);
+    assert.equal(matchesRuleNameList([{ prefix: "alice-" }], "alice-desk"), true);
+    assert.equal(matchesRuleNameList([{ prefix: "alice-" }], "alice-secret"), true);
+    assert.equal(matchesRuleNameList([{ prefix: "alice-" }], "bob-qa"), false);
+    assert.equal(matchesRuleNameList("alice-desk", "alice-desk"), false);
+    assert.equal(matchesRuleNameList(null, "alice-desk"), false);
+
+    const checked = validateRules(rawRulesText, "shared", "rules/shared.json", EMPTY_DIRECTORY);
+    assert.deepEqual(checked.problems, []);
+    assert.ok(checked.rules !== null);
+    const ownerRules = rulesDocument(checked.rules).rules;
+    const seats = makeFiveSeats();
+
+    const ownerGates = openGates(ownerRules, seats.values(), OWNER);
+    assert.equal(ownerGates.length, 3);
+    // Neither gate with alice covers alice-secret
+    assert.deepEqual(ownerGates[0]?.seats, ["alice-desk"]);
+    assert.deepEqual(ownerGates[1]?.seats, ["alice-desk"]);
+    // Peer gate bob-qa -> alice-desk covers only bob-qa and alice-desk, never alice-secret
+    assert.deepEqual(ownerGates[2]?.seats, ["bob-qa", "alice-desk"]);
+  });
+
+  it("resolves omitted user in open to the line owner across owner, alice, and bob views", () => {
+    const checked = validateRules(rawRulesText, "shared", "rules/shared.json", EMPTY_DIRECTORY);
+    assert.ok(checked.rules !== null);
+    const ownerRules = rulesDocument(checked.rules).rules;
+    const aliceRules = collaboratorView(rawRulesText, ALICE);
+    const bobRules = collaboratorView(rawRulesText, BOB);
+
+    const allSeats = makeFiveSeats();
+    // On alice's real page (#1100): hiddenowner is not seen; dev, alice-desk, alice-secret, and bob-qa are.
+    const aliceVisibleSeats = new Map(
+      [...allSeats.entries()].filter(([name]) => name !== "hiddenowner"),
+    );
+    // On bob's real page (#1100): only bob-qa and alice-desk are seen.
+    const bobVisibleSeats = new Map(
+      [...allSeats.entries()].filter(([name]) => name === "bob-qa" || name === "alice-desk"),
+    );
+
+    assert.equal(resolveLineOwner(ownerRules, [...allSeats.values()], OWNER), OWNER);
+    assert.equal(resolveLineOwner(aliceRules, [...aliceVisibleSeats.values()], ALICE), OWNER);
+    assert.equal(resolveLineOwner(ownerRules, [...allSeats.values()], ALICE), OWNER);
+
+    // Alice's page keeps BOTH gates between her and joseph plus bob's gate (3 total)
+    const aliceGates = openGates(aliceRules, aliceVisibleSeats.values(), ALICE);
+    assert.equal(aliceGates.length, 3);
+    assert.deepEqual(
+      aliceGates.map((g) => ({
+        from: g.fromUser,
+        to: g.toUser,
+        deliver: g.maxDeliver,
+        seats: g.seats,
+      })),
+      [
+        { from: ALICE, to: OWNER, deliver: "turn", seats: ["dev"] },
+        { from: OWNER, to: ALICE, deliver: "turn", seats: ["dev"] },
+        { from: BOB, to: ALICE, deliver: "passive", seats: ["bob-qa"] },
+      ],
+    );
+
+    // Even if joseph's dev seat is not in objects yet, alice is never mistaken for the owner
+    const aliceOnlyOwnAndBob = [...aliceVisibleSeats.values()].filter((s) => s["seat"] !== "dev");
+    const aliceGatesWithoutOwnerSeat = openGates(aliceRules, aliceOnlyOwnAndBob, ALICE);
+    assert.equal(
+      aliceGatesWithoutOwnerSeat.length,
+      3,
+      "both gates with the owner stay even before an owner seat appears",
+    );
+
+    // Territory layout staggers bidirectional gates between alice and joseph so they do not overlap
+    const aliceLayout = territoryLayout({
+      objects: [...aliceVisibleSeats.values()],
+      rules: aliceRules,
+      localDevice: "alice-mac",
+      me: ALICE,
+      width: 1100,
+      openGatesList: aliceGates,
+    });
+    assert.equal(aliceLayout.gates.length, 3);
+    const josephGates = aliceLayout.gates.filter((g) => g.fromUser === OWNER || g.toUser === OWNER);
+    assert.equal(josephGates.length, 2);
+    assert.notEqual(josephGates[0]?.y, josephGates[1]?.y, "two gates to one user must not stack");
+
+    // Bob's page sees only his passive gate to alice-desk (never alice-secret, never owner)
+    const bobGates = openGates(bobRules, bobVisibleSeats.values(), BOB);
+    assert.deepEqual(
+      bobGates.map((g) => ({
+        from: g.fromUser,
+        to: g.toUser,
+        deliver: g.maxDeliver,
+        seats: g.seats,
+      })),
+      [{ from: BOB, to: ALICE, deliver: "passive", seats: ["alice-desk"] }],
+    );
+  });
+
+  it("evaluates dev -> alice-desk as open and enforces unidirectional open in evaluatePermissions", () => {
+    const checked = validateRules(rawRulesText, "shared", "rules/shared.json", EMPTY_DIRECTORY);
+    assert.ok(checked.rules !== null);
+    const ownerRules = rulesDocument(checked.rules).rules;
+    const aliceRules = collaboratorView(rawRulesText, ALICE);
+    const seats = makeFiveSeats();
+
+    // 1. dev -> alice-desk is allow (turn), both from joseph's page and from alice's page
+    for (const [viewer, r] of [
+      [OWNER, ownerRules],
+      [ALICE, aliceRules],
+    ] as const) {
+      const devPerm = evaluatePermissions(r, seats, viewer, "dev");
+      assert.equal(devPerm.outgoing.get("alice-desk")?.effect, "allow");
+      assert.equal(devPerm.outgoing.get("alice-desk")?.maxDeliver, "turn");
+      assert.equal(devPerm.outgoing.get("alice-secret")?.effect, "isolated");
+      assert.equal(devPerm.outgoing.get("bob-qa")?.effect, "isolated");
+
+      const hiddenPerm = evaluatePermissions(r, seats, viewer, "hiddenowner");
+      assert.equal(hiddenPerm.outgoing.get("alice-desk")?.effect, "isolated");
+    }
+
+    // 2. Unidirectional open (§4.15): bob-qa -> alice-desk is allow (passive),
+    //    while alice-desk -> bob-qa is isolated!
+    const bobPerm = evaluatePermissions(ownerRules, seats, OWNER, "bob-qa");
+    assert.equal(bobPerm.outgoing.get("alice-desk")?.effect, "allow");
+    assert.equal(bobPerm.outgoing.get("alice-desk")?.maxDeliver, "passive");
+    assert.equal(bobPerm.outgoing.get("alice-secret")?.effect, "isolated");
+    assert.equal(bobPerm.outgoing.get("dev")?.effect, "isolated");
+    assert.equal(bobPerm.incoming.get("alice-desk")?.effect, "isolated");
+
+    const aliceDeskPerm = evaluatePermissions(aliceRules, seats, ALICE, "alice-desk");
+    assert.equal(aliceDeskPerm.outgoing.get("dev")?.effect, "allow");
+    assert.equal(aliceDeskPerm.outgoing.get("dev")?.maxDeliver, "turn");
+    assert.equal(
+      aliceDeskPerm.outgoing.get("bob-qa")?.effect,
+      "isolated",
+      "one-way open from bob-qa to alice-desk must not open alice-desk -> bob-qa",
+    );
+    assert.equal(aliceDeskPerm.incoming.get("bob-qa")?.effect, "allow");
+    assert.equal(aliceDeskPerm.incoming.get("bob-qa")?.maxDeliver, "passive");
+    assert.equal(aliceDeskPerm.outgoing.get("alice-secret")?.effect, "allow");
+
+    assert.equal(
+      dryRunDispatch(aliceRules, seats, ALICE, "alice-desk", "bob-qa", "passive").verdict,
+      "deny",
+    );
+    assert.equal(
+      dryRunDispatch(ownerRules, seats, OWNER, "bob-qa", "alice-desk", "passive").verdict,
+      "allow",
+    );
+    assert.equal(
+      dryRunDispatch(ownerRules, seats, OWNER, "bob-qa", "alice-desk", "turn").verdict,
+      "deny",
+    );
+  });
+
+  it("keeps demo/ui-demo.ts team-line and all demo lines valid under §4.15 validateRules", () => {
+    const demoSrc = readFileSync(new URL("../demo/ui-demo.ts", import.meta.url), "utf8");
+    assert.equal(
+      demoSrc.includes("match: ["),
+      true,
+      "ui-demo.ts open rules must write match as a list",
+    );
+    assert.equal(
+      /from:\s*\{\s*user:\s*ME\b/.test(demoSrc) || /to:\s*\{\s*user:\s*ME\b/.test(demoSrc),
+      false,
+      "ui-demo.ts must not write user for the line owner in open rules",
+    );
+    const demoTeamRules = {
+      version: 3,
+      limits: { seat_hour: 60 },
+      star: { hub: "pm" },
+      open: [
+        {
+          from: { match: ["pm"] },
+          to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+          deliver: "passive",
+        },
+        {
+          from: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+          to: { match: ["pm"] },
+          deliver: "passive",
+        },
+        {
+          from: { match: ["pm"] },
+          to: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+          deliver: "turn",
+        },
+        {
+          from: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+          to: { match: ["pm"] },
+          deliver: "turn",
+        },
+      ],
+    };
+    const checked = validateRules(
+      JSON.stringify(demoTeamRules),
+      "team-line",
+      "lines/team-line/rules.json",
+      EMPTY_DIRECTORY,
+    );
+    assert.deepEqual(checked.problems, []);
+    assert.ok(checked.rules !== null);
+  });
+
+  it("never takes user: null or an absent user (older local process) for mine unless the seat is on this computer (#1100, #1112)", () => {
+    const ME = "lan:joseph";
+    const LOCAL = "joseph-mac";
+
+    const localOmitted = { seat: "here-legacy", state: "idle", instance: "1.1" };
+    const localNull = { seat: "here-null", user: null, state: "idle", instance: "1.2" };
+    const localExplicitDevice = {
+      seat: "here-named",
+      user: null,
+      device_name: LOCAL,
+      state: "idle",
+      instance: "1.3",
+    };
+    const remoteNullUnnamed = {
+      seat: "ext-null",
+      user: null,
+      device_name: null,
+      remote_reason: null,
+      state: "idle",
+      instance: "2.1",
+    };
+    const remoteOmittedUnnamed = {
+      seat: "ext-legacy",
+      device_name: null,
+      remote_reason: null,
+      state: "working",
+      instance: "3.1",
+    };
+    const remoteOmittedOtherDev = {
+      seat: "ext-box",
+      device_name: "other-box",
+      remote_reason: null,
+      account: "secret@other",
+      state: "working",
+      instance: "4.1",
+      signals: { quota_level: "at" },
+    };
+
+    // 1. resolveSeatUser: only seats on this computer default to `me` without a `user` string
+    assert.equal(resolveSeatUser(localOmitted, ME, LOCAL), ME);
+    assert.equal(resolveSeatUser(localNull, ME, LOCAL), ME);
+    assert.equal(resolveSeatUser(localExplicitDevice, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteNullUnnamed, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteOmittedUnnamed, ME, LOCAL), ME);
+    assert.notEqual(resolveSeatUser(remoteOmittedOtherDev, ME, LOCAL), ME);
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["here-legacy", localOmitted],
+      ["here-null", localNull],
+      ["here-named", localExplicitDevice],
+      ["ext-null", remoteNullUnnamed],
+      ["ext-legacy", remoteOmittedUnnamed],
+      ["ext-box", remoteOmittedOtherDev],
+    ]);
+
+    // 2. territoryLayout: all 3 local seats stay in own left zone; all 3 off-computer seats go to right "unknown" zone
+    const lay = territoryLayout({
+      objects: [...states.values()],
+      rules: { version: 3 },
+      localDevice: LOCAL,
+      me: ME,
+      width: 1100,
+    });
+    assert.equal(lay.team, true);
+    const foreignZone = lay.zones.find((z) => z.isForeign);
+    assert.equal(foreignZone?.user, "unknown");
+    assert.equal(foreignZone?.seatCount, 3);
+    for (const ownName of ["here-legacy", "here-null", "here-named"]) {
+      assert.equal(lay.nodes.find((n) => n.name === ownName)?.isForeign, false, ownName);
+    }
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      assert.equal(lay.nodes.find((n) => n.name === extName)?.isForeign, true, extName);
+    }
+
+    // 3. evaluatePermissions: person & local seat cannot manage or message unknown off-computer seats without `open`
+    const personPerm = evaluatePermissions({ version: 3 }, states, ME, "__person__", {
+      localDevice: LOCAL,
+    });
+    assert.equal(personPerm.outgoing.get("here-legacy")?.effect, "allow");
+    assert.equal(personPerm.outgoing.get("here-null")?.effect, "allow");
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      const rel = personPerm.outgoing.get(extName);
+      assert.equal(rel?.boundary, "cross_user", extName);
+      assert.equal(rel?.canManage, false, extName);
+      assert.equal(rel?.effect, "isolated", extName);
+    }
+    const seatPerm = evaluatePermissions({ version: 3 }, states, ME, "here-null", {
+      localDevice: LOCAL,
+    });
+    assert.equal(seatPerm.outgoing.get("here-legacy")?.effect, "allow");
+    for (const extName of ["ext-null", "ext-legacy", "ext-box"]) {
+      assert.equal(seatPerm.outgoing.get(extName)?.effect, "isolated", extName);
+    }
+
+    // 4. activeFlowEdges & subtreeImpact: messages to unknown off-computer seats are `cross_user` and `foreignSeats`
+    const rawMsgs = [
+      msg({
+        id: "m-ext-1",
+        ts: "2026-12-28T10:00:00Z",
+        subject: "seat.ext-legacy",
+        from: seat("here-null"),
+        body: "ping legacy remote",
+      }),
+      msg({
+        id: "m-ext-2",
+        ts: "2026-12-28T10:01:00Z",
+        subject: "seat.ext-null",
+        from: seat("here-legacy"),
+        body: "ping null remote",
+      }),
+    ];
+    const ths = buildThreads(rawMsgs, states);
+    const flows = activeFlowEdges(rawMsgs, ths, null, states, ME, LOCAL);
+    assert.equal(flows.find((f) => f.id === "here-null->ext-legacy")?.boundary, "cross_user");
+    assert.equal(flows.find((f) => f.id === "here-legacy->ext-null")?.boundary, "cross_user");
+    const imp = subtreeImpact("m-ext-1", ths, states, ME, LOCAL);
+    assert.deepEqual(imp.foreignSeats, ["ext-legacy"]);
+    assert.deepEqual(imp.workingSeats, []);
+
+    // 5. sharedResourceGraph & accountQuotaPools: off-computer unknown/legacy seats never leak into own devices or quotas
+    const res = sharedResourceGraph([{ line: "shared", objects: states }], LOCAL, ME);
+    assert.deepEqual(
+      res.devices.map((d) => d.label),
+      [LOCAL],
+      "must not merge other-box without user===me into own devices",
+    );
+    assert.deepEqual(res.quotas, [], "must not merge off-computer unknown seat accounts");
+    const pools = accountQuotaPools(states.values(), ME, [], Date.now(), LOCAL);
+    assert.deepEqual(
+      pools.map((p) => p.seats),
+      [["here-legacy", "here-null", "here-named"]],
+      "only local own seats enter accountQuotaPools; off-computer unknown/legacy seats are excluded",
     );
   });
 });
