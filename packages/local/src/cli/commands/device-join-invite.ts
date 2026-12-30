@@ -24,6 +24,8 @@ import type { Language } from "../words/catalogue.ts";
 /** How long a session's command waits for the owner at most: then its user is told. */
 export const INVITE_WAIT_MS = 15 * 60_000;
 const LOOK_MS = 2000;
+/** Let in, how long the command waits for this computer to be on the hub (initial value). */
+export const HERE_WAIT_MS = 2 * 60_000;
 
 export interface InviteDeps {
   now?: () => number;
@@ -81,14 +83,23 @@ async function forSession(
   const ask = async () =>
     (await client.request("join.ask", { invite }, { signal: ctx.signal })) as unknown as AskReply;
   let said = "";
+  let since: number | null = null;
   for (;;) {
     const r = await ask();
+    if (r.state === "admitted" && r.place === "coming") {
+      since ??= now();
+      if (now() - since < HERE_WAIT_MS) {
+        await sleep(LOOK_MS, ctx.signal);
+        continue;
+      }
+    }
     const waited = now() - began;
     const over = waited >= INVITE_WAIT_MS;
     const nobody = r.state === "asked" && r.page !== true && waited >= PAGE_WAIT_MS;
     if ((r.state !== "asked" && r.state !== "waiting") || over || nobody) {
       ctx.emit(r, () => ended(r, invite, nobody));
-      if (r.state === "admitted") return EXIT.ok;
+      if (r.state === "admitted" && (r.place ?? "here") === "here") return EXIT.ok;
+      if (r.place === "coming") return EXIT.timeout;
       return r.state === "asked" || r.state === "waiting" ? EXIT.timeout : EXIT.error;
     }
     if (said !== r.state) {
@@ -119,6 +130,12 @@ function ended(r: AskReply, invite: string, nobody: boolean): string {
     case "waiting":
       return `Not let in yet. Batolin goes on waiting by itself, also when this session is closed. Tell your user. ${again}`;
     case "admitted":
+      if (r.place === "coming") {
+        return `Let in to ${r.line} as ${r.name}, but the line has not come from the hub to this computer yet. Do not run batolin join now. Batolin goes on trying by itself: once the line is here, it gives this session its seat and tells it so. Tell your user, and stop here.`;
+      }
+      if (r.place === "off") {
+        return `Let in to ${r.line} as ${r.name}, but this computer is off that hub again. Do not take a seat. Tell your user.`;
+      }
       return r.seat === true
         ? `Let in to ${r.line} as ${r.name}. Your user lets this session get the messages: take the seat with batolin join.`
         : `Let in to ${r.line} as ${r.name}. Your user did not choose this session for the messages: do not take a seat unless they say so.`;

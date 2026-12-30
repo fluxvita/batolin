@@ -12,7 +12,7 @@ import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { declaration as opencode } from "../src/adapters/opencode/declaration.ts";
 import { seatChecks } from "../src/cli/commands/doctor.ts";
 import { row } from "../src/cli/commands/status.ts";
-import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
+import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { StatusReporter } from "../src/cloud/status-link.ts";
 import { asksOf } from "../src/local/asks.ts";
 import { openedToOf } from "../src/local/opened-to.ts";
@@ -482,7 +482,8 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
 
   const file = join(sb.home, "join-ask.json");
   /** The person said yes to that session and the hub let them in, and batolin starts. */
-  const letIn = async (over: object, mode: string | null) => {
+  const letIn = async (over: object, mode: string | null, asks = false) => {
+    (s.local.store as Store).cloudLines.setJoined([]);
     await s.local.stop();
     const kept = {
       ...{ version: 1, invite, state: "admitted", seat: true, session: "claude-code one" },
@@ -492,6 +493,12 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
       ...{ pin: { fingerprint, certificate: certificate.toString("base64url") }, ...over },
     };
     writeFileSync(file, JSON.stringify(kept), { mode: 0o600 });
+    // Registered there; the hub is out of reach.
+    writeCloudFile(sb.home, {
+      ...{ origin: "https://127.0.0.1:1", device_id: "d".repeat(43), mode: "lan" },
+      ...{ certificate: kept.pin.certificate, fingerprint, epoch: 1 },
+      ...{ device_name: "laptop", network_id: kept.networkId },
+    });
     await restart();
     const did: string[] = [];
     s.local.callers.seatChosen = async (line, seat, { sessionId }) => {
@@ -500,6 +507,10 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
     };
     await list(STAND_IN_PID);
     if (mode !== null) await says(mode);
+    if (asks) {
+      const session = await connect({ client: { kind: "cli", version: "1" }, session_hint: hint });
+      assert.equal(ok(await session.request("join.ask", { invite }))["place"], "coming");
+    }
     const store = s.local.store as Store;
     store.cloudLines.setJoined(["team"]);
     store.cloudLines.put({
@@ -508,7 +519,7 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
     });
     const desk = () =>
       (JSON.parse(readFileSync(file, "utf8")) as { desk?: { how: string } }).desk?.how;
-    await until(() => desk() !== undefined);
+    await until(() => desk() !== undefined, 20_000);
     return [desk(), did];
   };
   const seated = ["one is team:mick-desk"];
@@ -516,4 +527,6 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
   assert.deepEqual(await letIn({ sure: true }, "bypassPermissions"), ["seated", seated]);
   assert.deepEqual(await letIn({}, "default"), ["seated", seated]);
   assert.deepEqual(await letIn({}, null), ["seated", seated], "it has said nothing");
+  // Told that the line is not here yet, it is not taken to know the rest: seated once it is (#1219).
+  assert.deepEqual(await letIn({}, null, true), ["seated", seated]);
 });

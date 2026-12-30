@@ -89,7 +89,8 @@ async function rig(t: TestContext, names: string[]) {
   const on = "::1";
   const port = await freePort(on);
   const net = { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) };
-  for (const d of [box, ...rest]) d.also("./one-lan.ts", net);
+  box.also("./one-lan.ts", net);
+  for (const d of rest) d.also("./asks-often.ts", net);
   const opened = rest.map(browser);
   await localsUp(all, [box, ...rest]);
   await hubUp(all, box, port, LAN);
@@ -202,13 +203,16 @@ describe("let in with one text on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       assert.match(failed.all, /still waiting, with the same check code/);
       assert.equal(codeOf(await mick.page.look()), code);
     });
+    // At once, as it is told: the line is here by then (#1219).
+    const joins = mick.command.then(() => mick.session.cli(["join", "team:mick-desk"]));
     await all.step("let in", r.letIn);
     const told = await mick.command;
     assert.equal(told.code, 0, told.all);
     assert.match(told.all, /take the seat with batolin join/);
+    const joined = await joins;
+    assert.equal(joined.code, 0, joined.all);
     assert.ok(!told.all.includes(code), "the check code is not the session's");
     await r.interrupted(other);
-    await mick.session.ok(["join", "team:mick-desk"]);
     await r.seated(mick.d, "s-work");
     await all.step("both write to each other", () => r.talk(mick.d, mick.session));
     assert.match(text(await mick.page.look()), /There is nothing else for you to do/);

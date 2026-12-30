@@ -176,6 +176,9 @@ import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
 
+/** States of its connection that a person has to end: until then nothing comes from that hub. */
+const OFF_THE_HUB: ReadonlySet<string> = new Set(["replaced", "revoked", "reregister_required"]);
+
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
 /** How long a seat whose name the hub refused is kept for its session to be told (5.0). */
@@ -919,9 +922,13 @@ export class LocalProcess {
               return waits || asks(seat.line, seat.seat).asks === "never";
             },
             desk: {
-              // As given on the hub: the rules come with it.
-              ready: (line) =>
-                store.cloudLines.isJoined(line) && this.rules?.rules(line).rules != null,
+              place: (line) => {
+                // As given on the hub: the rules come with it.
+                const here = store.cloudLines.isJoined(line);
+                if (here && this.rules?.rules(line).rules != null) return "here";
+                if (theRegistration(paths.home).cloud.kind === "absent") return "off";
+                return OFF_THE_HUB.has(this.cloud?.status().state ?? "none") ? "off" : "coming";
+              },
               seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
               tellSession: (line, seat) => messages?.admittedNotice(line, seat) ?? false,
               tellPerson: (seated) => {

@@ -14,7 +14,7 @@ import { joinAssets } from "../ui/join-page/assets.ts";
 import { browserCommand, type Runner, runProgram, writeLauncher } from "../ui/open.ts";
 import type { OpenSession } from "./adapters.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
-import type { RequestContext } from "./connections.ts";
+import { type RequestContext, Written } from "./connections.ts";
 import { type AskingSession, JoinAsks, type JoinAsksOptions } from "./join-asks.ts";
 import { JoinDesk, type JoinDeskOptions } from "./join-desk.ts";
 import type { RecordedSession } from "./store/identities.ts";
@@ -30,7 +30,7 @@ export interface JoinPartsOptions {
   /** Whether that session, a seat or not, is known to run commands without asking. */
   skips: JoinDeskOptions["skips"];
   /** How the session that was chosen is given its seat (join-desk.ts). */
-  desk: Pick<JoinDeskOptions, "ready" | "seat" | "tellSession" | "tellPerson">;
+  desk: Pick<JoinDeskOptions, "place" | "seat" | "tellSession" | "tellPerson">;
   log: (line: string) => void;
   /** Tests only. */
   hub?: AdmissionWaitOptions["hub"];
@@ -54,6 +54,7 @@ export class JoinParts {
       wait: this.wait,
       lines: o.lines,
       takesPart: o.takesPart,
+      place: o.desk.place,
       registered: () => {
         const { cloud } = theRegistration(o.home);
         if (cloud.kind === "absent") return null;
@@ -106,7 +107,11 @@ export class JoinParts {
     const { invite, show = false } = ctx.request.frame;
     if (typeof show !== "boolean") throw new ProtocolError("bad_request", "show is true or false");
     if (ctx.caller.kind === "operator") return this.asks.ask(invite, "person");
-    return this.asks.ask(invite, await this.asking(ctx), show);
+    const reply = await this.asks.ask(invite, await this.asking(ctx), show);
+    // Not before it is written out: a command that is gone by then has heard nothing.
+    return new Written(reply, (ok) => {
+      if (ok) this.asks.heard(reply);
+    });
   }
 
   private async answer(ctx: RequestContext): Promise<unknown> {

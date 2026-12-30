@@ -17,6 +17,7 @@ import {
   PAGE_IDLE_MS,
   PAGE_WAIT_MS,
 } from "../src/local/join-asks.ts";
+import type { LinePlace } from "../src/local/join-desk.ts";
 import {
   ADMISSION_PAGE_MS,
   type Invitation,
@@ -82,6 +83,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
     },
     lines: () => ["default"],
     takesPart: () => false,
+    place: () => "here",
     registered: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
@@ -471,11 +473,42 @@ describe("the page", () => {
     assert.equal(r.asks.look(text()).carries, true);
     r.pass(1);
     assert.equal(r.asks.look(text()).carries, false);
-    await r.asks.ask(text(), { ...SESSION, key: "claude s2" });
+    r.asks.heard(await r.asks.ask(text(), { ...SESSION, key: "claude s2" }));
     assert.equal(r.asks.look(text()).carries, false);
+    // Asked, but the answer did not get to it.
     await r.asks.ask(text(), SESSION);
     r.pass(3600_000);
+    assert.equal(r.asks.look(text()).carries, false);
+    r.asks.heard(await r.asks.ask(text(), SESSION));
+    r.pass(3600_000);
     assert.equal(r.asks.look(text()).carries, true);
+  });
+
+  // Fails if a session is told that it can take the seat, or taken to know, before the line it was
+  // let in to is here (#1219); or if the line is not the one agreed to the second time.
+  it("let in: the line not here yet", async (t) => {
+    let place: LinePlace = "coming";
+    const asked: string[] = [];
+    const r = rig(t, {
+      place: (line) => {
+        asked.push(line);
+        return place;
+      },
+    });
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    assert.equal((await r.asks.ask(text(), SESSION)).place, undefined);
+    r.set({ state: "admitted", now: { line: "infra" } as NonNullable<Ask["now"]> });
+    for (const p of ["coming", "off", "here"] as const) {
+      place = p;
+      const reply = await r.asks.ask(text(), SESSION);
+      assert.deepEqual([reply.state, reply.seat, reply.place], ["admitted", true, p]);
+      r.asks.heard(reply);
+      r.pass(ASKED_LATELY_MS);
+      assert.equal(r.asks.look(text()).carries, p === "here", p);
+    }
+    assert.deepEqual([...new Set(asked)], ["infra"]);
+    assert.equal((await r.asks.ask(text(), { ...SESSION, key: "claude s2" })).place, undefined);
   });
 
   // Fails if any session that runs the same command is told that it may take the seat.

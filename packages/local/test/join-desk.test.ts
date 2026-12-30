@@ -10,6 +10,7 @@ import {
   DESK_WAIT_MS,
   JoinDesk,
   type JoinDeskOptions,
+  type LinePlace,
 } from "../src/local/join-desk.ts";
 
 const PROCESS = { pid: 42, start: 1000 };
@@ -36,7 +37,7 @@ function rig(o: Partial<JoinDeskOptions> = {}, given: Partial<Ask> = {}) {
     new JoinDesk({
       wait,
       askedLately: () => false,
-      ready: () => true,
+      place: () => "here",
       skips: () => false,
       seat: async (...a) => {
         did.push(["seat", ...a]);
@@ -171,21 +172,32 @@ describe("the seat of the session that was chosen", () => {
     assert.equal(known.did.length, 3);
   });
 
-  // Fails if it gives up before the line is here, or tries for ever.
-  it("the line's rules: waited for, two minutes at most", async () => {
-    let ready = false;
-    const r = rig({ ready: () => ready });
+  // Fails if it gives up before the line is here, however long that takes: the session may have been
+  // told that it is seated then; or if it is told twice; or if the wait for the line is taken off
+  // the time there is for the seat.
+  it("the line: waited for, and one that never comes any more is not", async () => {
+    let place: LinePlace = "coming";
+    let tries = 0;
+    const r = rig({
+      place: () => place,
+      seat: async () => {
+        if (tries++ === 0) throw new Error("not listed");
+        return { already: false, name: "work" };
+      },
+    });
     r.desk.look();
-    await r.pass(DESK_WAIT_MS / 2);
-    ready = true;
-    await r.pass(DESK_AGAIN_MS);
-    assert.equal(r.did.length, 3);
-    const never = rig({ ready: () => false });
-    never.desk.look();
-    await never.pass(DESK_WAIT_MS - 1);
-    assert.equal(never.ask().desk, undefined);
-    await never.pass(DESK_AGAIN_MS);
-    assert.deepEqual([never.did, never.ask().desk], [[notSeated("other")], { how: "not" }]);
+    await r.pass(DESK_WAIT_MS * 10);
+    assert.deepEqual([r.did, r.ask().desk], [[], undefined]);
+    place = "here";
+    await r.pass(DESK_AGAIN_MS * 3);
+    assert.deepEqual(
+      r.did.map((d) => (d as unknown[])[0]),
+      ["session", "person"],
+    );
+    const off = rig({ place: () => "off" });
+    off.desk.look();
+    await off.pass(0);
+    assert.deepEqual([off.did, off.ask().desk], [[notSeated("other")], { how: "not" }]);
   });
 
   // Fails if a refusal that stands is tried again, one that may pass is not, or the session is told

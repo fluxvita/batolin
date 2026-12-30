@@ -10,7 +10,14 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { AdmissionWait, Ask, AskingProcess, Desk } from "../cloud/admission-wait.ts";
 import type { NoticeSeated } from "./store/cloud-notices.ts";
 
-/** For the hub to be connected to and the line's rules to be here (initial value). */
+/**
+ * How a line stands on a computer that was let in to it: `here`, a seat can be taken; `coming`, the
+ * hub has not been got through to yet, or the line's rules are not here; `off`, it is off that hub
+ * again.
+ */
+export type LinePlace = "here" | "coming" | "off";
+
+/** For a session's seat to be given, once the line is here (initial value). */
 export const DESK_WAIT_MS = 2 * 60_000;
 export const DESK_AGAIN_MS = 2000;
 
@@ -24,8 +31,7 @@ export interface JoinDeskOptions {
   wait: Pick<AdmissionWait, "current" | "carried" | "seated">;
   /** Its command asked a moment ago: it goes on by itself. */
   askedLately: (session: string) => boolean;
-  /** The line is taken part in here, and its rules are known. */
-  ready: (line: string) => boolean;
+  place: (line: string) => LinePlace;
   /** Whether that session is known to run commands without asking. */
   skips: (host: string, sessionId: string) => boolean;
   /** Callers.seatChosen. */
@@ -109,9 +115,12 @@ export class JoinDesk {
     const ask = this.due();
     if (ask === null) return false;
     if (this.o.askedLately(ask.session)) return true;
+    const { line, prefix } = ask.now ?? ask.invitation;
+    const place = this.o.place(line);
+    // However long the hub is out of reach: the session may have been told that this is done for it.
+    if (place === "coming") return true;
     this.since ??= this.now();
     const late = this.now() - this.since >= DESK_WAIT_MS;
-    const { line, prefix } = ask.now ?? ask.invitation;
     const seat = `${prefix}desk`;
     const at = ask.session.indexOf(" ");
     const [host, sessionId] = [ask.session.slice(0, at), ask.session.slice(at + 1)];
@@ -124,7 +133,7 @@ export class JoinDesk {
       this.o.tellPerson({ line, seat, session, why: never ? "never" : "other" });
       return false;
     };
-    if (!this.o.ready(line)) return not(late, "the line's rules are not here");
+    if (place === "off") return not(true, "this computer is off the hub again");
     // They were not told of that when they agreed, perhaps a day ago.
     if (ask.sure !== true && this.o.skips(host, sessionId)) {
       return not(true, "it runs commands without asking now", true);

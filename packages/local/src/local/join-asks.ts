@@ -26,6 +26,7 @@ import {
   refusal,
   type Timers,
 } from "../ui/page-host.ts";
+import type { LinePlace } from "./join-desk.ts";
 
 /** The session that asked, as the page names it. */
 export interface AskingSession {
@@ -97,6 +98,8 @@ export interface AskReply {
   reason?: string | null;
   /** With `asked`: whether somebody came to the page. If not, the person is sent to a terminal. */
   page?: boolean;
+  /** Of `admitted`, to the session that is to take the seat: it can only once this is `here`. */
+  place?: LinePlace;
 }
 
 export interface JoinAsksOptions {
@@ -105,6 +108,8 @@ export interface JoinAsksOptions {
   takesPart: (line: string) => boolean;
   /** The lines there are on this computer. */
   lines: () => string[];
+  /** Whether a line this computer was let in to can be used here yet. */
+  place: (line: string) => LinePlace;
   /** The hub or cloud this computer is on; null: none. */
   registered: () => { origin: string; fingerprint: string | null } | null;
   /** This computer's name, as the hub's owner sees it. */
@@ -184,11 +189,7 @@ export class JoinAsks {
     if (session === "person") return this.reply(invitation, null);
     const key = session?.key ?? null;
     const known = this.reply(invitation, key);
-    if (key !== null) {
-      this.lastAsked.set(key, this.now());
-      // It goes on from here by itself.
-      if (known.state === "admitted" && known.seat === true) this.o.wait.carried();
-    }
+    if (key !== null) this.lastAsked.set(key, this.now());
     if (show && known.state === "waiting") return this.showAgain(text, invitation, key, known);
     if (known.state !== "asked") return known;
     const page = this.page;
@@ -209,6 +210,13 @@ export class JoinAsks {
     else this.askers.set(invitation.id, session);
     await this.openPage(text, invitation, session);
     return this.reply(invitation, key);
+  }
+
+  /** `reply` got to the session: told that it can take the seat, it goes on by itself. */
+  heard(reply: AskReply): void {
+    if (reply.state === "admitted" && reply.seat === true && reply.place === "here") {
+      this.o.wait.carried();
+    }
   }
 
   /** Its command waits for the person or the hub, and will ask again in a moment. */
@@ -352,7 +360,12 @@ export class JoinAsks {
     if (ask !== null) {
       // What was changed is the person's to look at: for the session it is waited on still.
       const state = ask.state === "differs" ? "waiting" : ask.state;
-      return { state, ...base, ...(state === "refused" ? { reason: ask.reason ?? null } : {}) };
+      const to = (ask.now ?? ask.invitation).line;
+      return {
+        ...{ state, ...base },
+        ...(state === "refused" ? { reason: ask.reason ?? null } : {}),
+        ...(state === "admitted" && seat === true ? { place: this.o.place(to) } : {}),
+      };
     }
     if (this.saidNo(invitation)) return { state: "declined", ...base };
     if (this.now() >= expires) return { state: "expired", ...base };
