@@ -11,6 +11,7 @@ import {
   JoinDesk,
   type JoinDeskOptions,
   type LinePlace,
+  linePlace,
 } from "../src/local/join-desk.ts";
 
 const PROCESS = { pid: 42, start: 1000 };
@@ -82,6 +83,34 @@ const notSeated = (why: string) => [
   "person",
   { line: "apps", seat: "mick-desk", session: "work", why },
 ];
+
+describe("how a line stands here once let in", () => {
+  const there = {
+    joined: true,
+    rules: true,
+    registered: true,
+    unlisted: false,
+    state: "connected",
+  };
+  // Each row fails if what it names is not looked at.
+  for (const [what, over, place] of [
+    ["on it, with its rules", {}, "here"],
+    ["the hub away since", { state: "offline" }, "here"],
+    ["its rules not here", { rules: false }, "coming"],
+    ["not on it yet", { joined: false, rules: false }, "coming"],
+    ["connecting", { joined: false, rules: false, state: "connecting" }, "coming"],
+    ["no connection made yet", { joined: false, rules: false, state: null }, "coming"],
+    // The list of before is not taken for the one to come (CloudSync.isOff, cloud-sync.test.ts).
+    ["connected again, nothing pulled", { rules: false, unlisted: false }, "coming"],
+    ["the hub's list is without it", { joined: false, rules: false, unlisted: true }, "off"],
+    ["no cloud.json", { joined: false, rules: false, registered: false, state: null }, "off"],
+    ["revoked", { joined: false, rules: false, state: "revoked" }, "off"],
+    ["replaced", { joined: false, rules: false, state: "replaced" }, "off"],
+    ["to register again", { joined: false, rules: false, state: "reregister_required" }, "off"],
+  ] as const) {
+    it(what, () => assert.equal(linePlace({ ...there, ...over }), place));
+  }
+});
 
 describe("the seat of the session that was chosen", () => {
   // Fails if another session or seat than the one agreed to is taken, the person is not told, or it
@@ -204,7 +233,10 @@ describe("the seat of the session that was chosen", () => {
   // of one that has it, knows, or was told of already (#1219).
   it("not come of it for as long as it is kept: told once", async () => {
     const r = rig({ place: () => "coming" });
-    await r.desk.lapsed(r.ask());
+    r.desk.look();
+    await r.pass(10_000);
+    r.desk.lapsed(r.ask());
+    // At once, for what became of it is deleted next.
     assert.deepEqual(r.did, [notSeated("other")]);
     const others: Partial<Ask>[] = [
       { seat: false },
@@ -214,7 +246,7 @@ describe("the seat of the session that was chosen", () => {
       { desk: { how: "not" } },
       { desk: { how: "seated", seat: "mick-desk", session: null, wakes: true } },
     ];
-    for (const o of others) await r.desk.lapsed({ ...r.ask(), ...o });
+    for (const o of others) r.desk.lapsed({ ...r.ask(), ...o });
     assert.equal(r.did.length, 1);
   });
 

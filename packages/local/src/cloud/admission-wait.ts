@@ -177,7 +177,7 @@ export interface AdmissionWaitOptions {
   lines: () => string[];
   /** Something to see changed: the page and the commands look again. */
   changed?: () => void;
-  /** What became of this one is not kept any longer. */
+  /** What became of this one is deleted next. */
   lapsed?: (ask: Ask) => void;
   log: (line: string) => void;
   now?: () => number;
@@ -239,8 +239,10 @@ export class AdmissionWait {
     const k = this.kept;
     if (k === null) return null;
     if (k.ended !== undefined && this.now() - k.ended >= ADMISSION_MS) {
-      this.write(null);
+      // Not again, whatever `lapsed` looks at; and the file goes last: a stop before that tells anew.
+      this.kept = null;
       this.o.lapsed?.(this.shown(k));
+      this.write(null);
       return null;
     }
     return this.shown(k);

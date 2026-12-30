@@ -116,6 +116,7 @@ import {
   type SubsPort,
 } from "./hubs.ts";
 import { inviteNewHandlers } from "./invite-new.ts";
+import { linePlace } from "./join-desk.ts";
 import { JoinParts, type JoinPartsOptions } from "./join-parts.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -175,9 +176,6 @@ import type { WasSeat } from "./was-seat.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
-
-/** States of its connection that a person has to end: until then nothing comes from that hub. */
-const OFF_THE_HUB: ReadonlySet<string> = new Set(["replaced", "revoked", "reregister_required"]);
 
 /** local.stop with instances: how long the instances batolin started get to stop (4.14). */
 export const STOP_INSTANCES_MS = 30_000;
@@ -922,14 +920,14 @@ export class LocalProcess {
               return waits || asks(seat.line, seat.seat).asks === "never";
             },
             desk: {
-              place: (line) => {
-                // As given on the hub: the rules come with it.
-                const here = store.cloudLines.isJoined(line);
-                if (here && this.rules?.rules(line).rules != null) return "here";
-                if (theRegistration(paths.home).cloud.kind === "absent") return "off";
-                if (extra.cloudSync?.isOff?.(line) === true) return "off";
-                return OFF_THE_HUB.has(this.cloud?.status().state ?? "none") ? "off" : "coming";
-              },
+              place: (line) =>
+                linePlace({
+                  joined: store.cloudLines.isJoined(line),
+                  rules: this.rules?.rules(line).rules != null,
+                  registered: theRegistration(paths.home).cloud.kind !== "absent",
+                  unlisted: extra.cloudSync?.isOff?.(line) === true,
+                  state: this.cloud?.status().state ?? null,
+                }),
               seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
               tellSession: (line, seat) => messages?.admittedNotice(line, seat) ?? false,
               tellPerson: (seated) => {

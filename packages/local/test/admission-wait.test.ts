@@ -113,10 +113,10 @@ function rig(t: TestContext) {
       return { kind: "withdrawn" };
     },
   };
-  const lapsed: Ask[] = [];
+  const lapsed: [Ask, boolean][] = [];
   const make = () =>
     new AdmissionWait({
-      lapsed: (ask) => lapsed.push(ask),
+      lapsed: (ask) => lapsed.push([ask, existsSync(join(home, JOIN_ASK_FILE))]),
       ...{ home, hub, lines: () => lines, now: () => now, log: (l) => logs.push(l) },
       on: { platform: "darwin", release: "25.6.0" },
       timers: {
@@ -316,9 +316,9 @@ describe("waiting", () => {
     assert.equal(r.wait.current(), null);
     assert.equal(existsSync(join(r.home, JOIN_ASK_FILE)), false);
     assert.deepEqual(
-      r.lapsed.map((a) => [a.state, a.invitation.line]),
-      [["admitted", "apps"]],
-      "said once that it is kept no longer (#1219)",
+      r.lapsed.map(([a, there]) => [a.state, a.invitation.line, there]),
+      [["admitted", "apps", true]],
+      "said once, before the file goes (#1219)",
     );
   });
 

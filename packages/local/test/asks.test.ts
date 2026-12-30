@@ -2,7 +2,7 @@
 // 0065): by what is known of its mode, for this computer's person alone.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
@@ -13,7 +13,9 @@ import { declaration as opencode } from "../src/adapters/opencode/declaration.ts
 import { seatChecks } from "../src/cli/commands/doctor.ts";
 import { row } from "../src/cli/commands/status.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { newRegistrationDir } from "../src/cloud/registrations.ts";
 import { StatusReporter } from "../src/cloud/status-link.ts";
+import { deviceKey } from "../src/device-key.ts";
 import { asksOf } from "../src/local/asks.ts";
 import { openedToOf } from "../src/local/opened-to.ts";
 import { localParts } from "../src/local/process.ts";
@@ -21,7 +23,7 @@ import { argvAsks } from "../src/local/seat-defaults.ts";
 import { SESSIONS_KEPT, SessionModes } from "../src/local/session-modes.ts";
 import type { SeatStatus } from "../src/local/status.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { writeInvite } from "../src/protocol/admission.ts";
+import { ADMISSION_MS, writeInvite } from "../src/protocol/admission.ts";
 import { type AdapterDeclaration, parseAdapter } from "../src/protocol/hello.ts";
 import {
   assertNotRoot,
@@ -481,8 +483,9 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
   assert.equal(await shown(null), null);
 
   const file = join(sb.home, "join-ask.json");
+  const device = deviceKey(newRegistrationDir(sb.home)).thumbprint;
   /** The person said yes to that session and the hub let them in, and batolin starts. */
-  const letIn = async (over: object, mode: string | null, asks = false) => {
+  const keep = async (over: object) => {
     (s.local.store as Store).cloudLines.setJoined([]);
     await s.local.stop();
     const kept = {
@@ -495,11 +498,14 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
     writeFileSync(file, JSON.stringify(kept), { mode: 0o600 });
     // Registered there; the hub is out of reach.
     writeCloudFile(sb.home, {
-      ...{ origin: "https://127.0.0.1:1", device_id: "d".repeat(43), mode: "lan" },
+      ...{ origin: "https://127.0.0.1:1", device_id: device, mode: "lan" },
       ...{ certificate: kept.pin.certificate, fingerprint, epoch: 1 },
       ...{ device_name: "laptop", network_id: kept.networkId },
     });
     await restart();
+  };
+  const letIn = async (over: object, mode: string | null, asks = false) => {
+    await keep(over);
     const did: string[] = [];
     s.local.callers.seatChosen = async (line, seat, { sessionId }) => {
       did.push(`${sessionId} is ${line}:${seat}`);
@@ -529,4 +535,17 @@ it("a session chosen to join with an invitation: looked at as it asks, and befor
   assert.deepEqual(await letIn({}, null), ["seated", seated], "it has said nothing");
   // Told that the line is not here yet, it is not taken to know the rest: seated once it is (#1219).
   assert.deepEqual(await letIn({}, null, true), ["seated", seated]);
+
+  // Stopped as the day ended without it: told as batolin starts again, once.
+  const ended = Date.now() - ADMISSION_MS;
+  const store = () => s.local.store as Store;
+  const told = () =>
+    store()
+      .cloudNotices.all(device)
+      .map((n) => n.event);
+  const before = told().filter((e) => e === "join_not_seated").length;
+  await keep({ ended });
+  await until(() => !existsSync(file));
+  await restart();
+  assert.equal(told().filter((e) => e === "join_not_seated").length, before + 1);
 });
