@@ -89,10 +89,21 @@ export const en = {
   lookup_failed:
     "in the last hour the processes of {n} caller(s) could not be read, last at {time}: {why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again",
   plugin_refused:
-    "{which} still runs batolin's plugin {was}, which does not work with batolin {version}: no message reaches its sessions until you restart it",
+    "no message reaches the sessions of {which}: it still runs the older plugin {was}, which does not work with batolin {batolin}. The plugin is up to date ({version}); restart it",
+  plugin_refused_which:
+    "no message reaches {which}, open since {time} (process {pid}): it still runs the older plugin {was}, which does not work with batolin {batolin}. The plugin is up to date ({version}); only that one needs a restart",
+  plugin_refused_disk_unknown:
+    "{which} still runs batolin's plugin {was}, which does not work with batolin {batolin}: no message reaches its sessions until you restart it",
   plugin_may_be_old:
-    "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
-  plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
+    "the plugin is up to date ({version}), but a dsh that is open may still run the older one: restart it",
+  plugin_not_reloaded:
+    "the plugin is up to date ({version}), but {which}, which is open, still runs the older {was}: restart it",
+  plugin_not_reloaded_which:
+    "the plugin is up to date ({version}), but {which}, open since {time} (process {pid}), still runs the older {was}. Only that one needs a restart",
+  plugin_not_reloaded_disk_unknown:
+    "{which} still runs batolin's plugin {was}: restart it to load {batolin}",
+  plugin_old_on_disk:
+    "the plugin of {which} is an older one, {disk}, on disk too: run batolin start, which brings it up to date, then restart that dsh",
   asked_by_session:
     "run from an agent session, batolin doctor does not see what only you are told, such as an open dsh with an older plugin or a session that is not the seat it joined: run it in your own terminal for those",
   plugin_home: "a {host} with {home}",
@@ -498,16 +509,36 @@ export const zh: Chinese<typeof en> = {
     "你自己的命令现在可能也按会话对待：最近一小时有 {n} 个调用者的进程读不出来，最近一次是 {time}：{why}。没有凭证的调用者都这样，到读得出来为止",
   ],
   plugin_refused: [
-    "5e8c0eab",
-    "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {version} 不能一起工作。重启它就好",
+    "32e167d3",
+    "消息送不到 {which} 的会话：它还在用旧插件 {was}，和 batolin {batolin} 不能一起工作。插件已经更新到 {version}，重启它就好",
+  ],
+  plugin_refused_which: [
+    "19f1d64a",
+    "消息送不到 {time} 打开的 {which}（进程 {pid}）：它还在用旧插件 {was}，和 batolin {batolin} 不能一起工作。插件已经更新到 {version}，只要重启这一个",
+  ],
+  plugin_refused_disk_unknown: [
+    "5e7728dd",
+    "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {batolin} 不能一起工作。重启它就好",
   ],
   plugin_may_be_old: [
-    "93db4ab4",
-    "正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 {version}",
+    "44b126fc",
+    "插件已经更新到 {version}，但正开着的 dsh 可能还在用旧的：重启它",
   ],
   plugin_not_reloaded: [
-    "87b4723e",
-    "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
+    "21acf05c",
+    "插件已经更新到 {version}，但正开着的 {which} 还在用旧的 {was}：重启它就好",
+  ],
+  plugin_not_reloaded_which: [
+    "45a09e24",
+    "插件已经更新到 {version}，但 {time} 打开的 {which} 还在用旧的 {was}（进程 {pid}）。只要重启这一个",
+  ],
+  plugin_not_reloaded_disk_unknown: [
+    "59d34673",
+    "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {batolin}",
+  ],
+  plugin_old_on_disk: [
+    "63091817",
+    "{which} 装着的插件也还是旧的 {disk}：先执行 batolin start 更新它，再重启这个 dsh",
   ],
   asked_by_session: [
     "0d716557",
