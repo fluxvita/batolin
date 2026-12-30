@@ -158,6 +158,20 @@ class CdpSession {
   }
 
   /**
+   * Waits until the seat drawer is open and as large as it will be: it opens scaled, and what is
+   * measured in it meanwhile is narrower than it is (#1180).
+   */
+  drawerOpened(): Promise<void> {
+    return this.waitFor(`(() => {
+      const drawer = document.getElementById("seat-drawer");
+      if (drawer.hidden || !drawer.classList.contains("is-open")) return false;
+      if (drawer.getAnimations().some((a) => a.playState !== "finished")) return false;
+      const m = new DOMMatrixReadOnly(getComputedStyle(drawer).transform);
+      return m.a === 1 && m.d === 1;
+    })()`);
+  }
+
+  /**
    * Loads a page, `url` or the same one again, and waits until it is there: what is looked at next
    * is never the page from before, which may well show what is waited for (#1017).
    */
@@ -7216,7 +7230,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.querySelector("#drawer-tx-list .tx-ask-card.is-pending") !== null',
       );
-      await new Promise((r) => setTimeout(r, 200));
+      await cdp.drawerOpened();
 
       // 1. Header tabs stay single-line & top-right close button stays inside drawer bounds
       const headerAudit = await cdp.eval<{
@@ -7464,7 +7478,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           deviceScaleFactor: 1,
           mobile: false,
         });
-        await new Promise((r) => setTimeout(r, 120));
+        await cdp.waitFor(`window.innerWidth === ${vp.width}`);
+        await cdp.drawerOpened();
         const crowdedAudit = await cdp.eval<{
           ovHeight: number;
           txHeight: number;
