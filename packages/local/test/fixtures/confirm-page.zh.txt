@@ -90,7 +90,7 @@
 # user.admit: one of two let in, asked for by a session, no session woken
 让 bob 进来？
   bob 会在你的中枢上有一个账号，用电脑 "laptop" 参加 team
-  TA 的 bob-desk 和你的 api、qa-* 能互发消息。不会叫醒会话：等会话下一轮时才送到
+  TA 的 bob-desk 和你的 api、qa-* 能互发消息，不叫醒会话：消息等会话下一轮时送到
   TA 写来的话，api、qa-* 的会话可能照着做：读文件、执行命令，它在那台电脑上能做的都算
   TA 看不到你别的席位和别的 line，不能替你确认任何事
   这份邀请是会话 dev 要的

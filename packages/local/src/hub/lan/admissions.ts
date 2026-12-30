@@ -140,7 +140,7 @@ export function desksOf(db: DatabaseSync, line: string, user: string): string[] 
 /**
  * It is good no more, and neither is any join waiting on it but `but`; each is told `why` when it
  * asks. In the caller's transaction. What was made to let one of them in is confirmed for nothing:
- * the join is looked at as it is carried out.
+ * the join is looked at as it is carried out. The ids of those proposals, for the caller to cancel.
  */
 export function endAdmission(
   db: DatabaseSync,
@@ -148,14 +148,34 @@ export function endAdmission(
   why: AdmissionEnd,
   now: number,
   but: number | null = null,
-): void {
+): string[] {
   db.prepare(
     "UPDATE lan_admissions SET ended = ?, ended_at = ? WHERE id = ? AND ended IS NULL",
   ).run(...[why, now, id]);
+  const made = db
+    .prepare(
+      `SELECT a.proposal_id AS id FROM lan_joins j
+       JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
+       WHERE j.admission = ? AND j.voided IS NULL AND j.id IS NOT ? AND a.proposal_id IS NOT NULL`,
+    )
+    .all(id, but) as { id: string }[];
   db.prepare(
     `UPDATE lan_joins SET voided = ?, ended = ?
      WHERE admission = ? AND voided IS NULL AND id IS NOT ?`,
   ).run(now, why, id, but);
+  return made.map((m) => m.id);
+}
+
+/**
+ * This hub takes another certificate, or another hub goes on for it (5.11): every invitation, and
+ * every join that waits on one, is bound to the certificate there was, and is over. In the
+ * confirmation's transaction, which cancels every proposal that waits as well.
+ */
+export function endAllAdmissions(db: DatabaseSync, now: number): void {
+  const rows = db.prepare("SELECT id FROM lan_admissions WHERE ended IS NULL").all() as {
+    id: string;
+  }[];
+  for (const { id } of rows) endAdmission(db, id, "hub_changed", now);
 }
 
 export interface AdmissionsOptions {
@@ -166,6 +186,8 @@ export interface AdmissionsOptions {
   reachable: () => boolean;
   /** Joins waiting changed: one that ended with its invitation. */
   changed: () => void;
+  /** Cancels a proposal to let one of those in, in the transaction there is. */
+  cancel: (proposalId: string) => void;
   now?: () => number;
 }
 
@@ -255,7 +277,7 @@ export class Admissions implements LanOps {
           { why: "invited" },
         );
       }
-      for (const b of before) endAdmission(db, b.id, "invite_cancelled", now);
+      for (const b of before) this.end(b.id, now);
       const { n } = db
         .prepare(
           "SELECT count(*) AS n FROM lan_admissions WHERE line = ? AND ended IS NULL AND expires > ?",
@@ -341,6 +363,11 @@ export class Admissions implements LanOps {
     }));
   }
 
+  /** One cancelled, or asked for anew: what would have let somebody in with it goes too. */
+  private end(id: string, now: number): void {
+    for (const p of endAdmission(this.o.db, id, "invite_cancelled", now)) this.o.cancel(p);
+  }
+
   private cancel(p: Record<string, unknown>): Record<string, never> {
     const { db } = this.o;
     const now = this.now();
@@ -348,7 +375,7 @@ export class Admissions implements LanOps {
     if (its === null) throw new ControlError("not_found", "there is no such invitation");
     db.exec("BEGIN IMMEDIATE");
     try {
-      endAdmission(db, its.id, "invite_cancelled", now);
+      this.end(its.id, now);
       db.exec("COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");

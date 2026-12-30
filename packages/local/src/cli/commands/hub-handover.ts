@@ -9,7 +9,9 @@ import { RequestError } from "../../client.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { endingOn, endingSaid } from "../invitations-end.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import { note } from "../window-lines.ts";
 
 const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -57,6 +59,11 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
       if (!showable(submitted) || !PROPOSAL_ID.test(submitted.proposal_id)) {
         throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
       }
+      // They end once the target has confirmed too: this hub's certificate is not the next one's.
+      const ending = await endingOn((operation) =>
+        viaHub(ctx, client, "cloud.control", { operation }, "en"),
+      );
+      for (const line of endingSaid(ending, "en")) await note(ctx, line);
       // Confirmed on the spot (4.13 "局域网上交了就当场确认", confirming.ts): shown, then the
       // person's choice in a terminal, or a confirmation with --passphrase-file; off a terminal
       // without one, only submitted and said how to confirm it (batolin confirm <id>).
@@ -71,9 +78,11 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
       const pid = submitted.proposal_id;
       if (done === "pending") {
         // Confirmed first here: the target confirms second (confirmHere said where).
-        ctx.emit(
-          { state: "awaiting_target", proposal_id: pid },
-          () => `until it is confirmed there, withdraw it with: batolin confirm --reject ${pid}`,
+        ctx.emit({ state: "awaiting_target", proposal_id: pid, invitations_ending: ending }, () =>
+          [
+            `until it is confirmed there, withdraw it with: batolin confirm --reject ${pid}`,
+            ...endingSaid(ending, "en"),
+          ].join("\n"),
         );
         return EXIT.ok;
       }
