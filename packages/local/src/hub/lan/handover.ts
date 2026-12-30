@@ -100,6 +100,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "invites" },
   { db: "control", table: "lan_invite_opens" },
   { db: "control", table: "lan_known_devices" },
+  { db: "control", table: "lan_admitted" },
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },

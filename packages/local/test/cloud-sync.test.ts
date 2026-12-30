@@ -13,6 +13,7 @@ import {
   RETRY_FIRST_MS,
   type SyncPort,
 } from "../src/cloud/sync.ts";
+import { openingNow } from "../src/cloud/waiting-invites.ts";
 import { Store } from "../src/local/store/store.ts";
 import { removeTree } from "./helpers.ts";
 
@@ -1173,5 +1174,74 @@ describe("sync: view, owner and collaborators", () => {
       names: [...good.names, named("c-dev", carol, null)],
     });
     assert.equal(opened.cache.get("ops")?.names.length, 2);
+  });
+});
+
+// What the notice of an accepted invitation says of it (4.14 `opening`) hangs on whether what is
+// kept of the line is of now (#1120).
+describe("whether what is kept of a line is as the hub has it", () => {
+  const [alice, bob] = ["lan:alice", "lan:bob"];
+  const theirs = { user: bob, match: [{ prefix: "b-" }] };
+  const opened = {
+    version: 3,
+    open: [
+      { from: { match: ["dev"] }, to: theirs, deliver: "turn" },
+      { from: theirs, to: { match: ["dev"] }, deliver: "turn" },
+    ],
+  };
+  const ops = (version: number, rules: object, on: boolean) => ({
+    ...{ version, rules, names: [], subscriptions: [], view: "owner", owner: alice },
+    collaborators: on ? [{ user: bob, name: "Bob", prefix: "b-" }] : [],
+  });
+  const HELLO = { lines: ["ops"], user: alice };
+
+  // Fails if a computer that slept while the seats were opened on another says, once it is back and
+  // before it has the line as it is now, that the person is off the line, or that nothing was opened.
+  for (const [why, before] of [
+    ["asleep since before they accepted", ops(1, { version: 1 }, false)],
+    ["asleep since they accepted", ops(1, { version: 1 }, true)],
+  ] as const) {
+    it(`${why}: not known until the line is pulled again`, async (t) => {
+      const r = rig(t);
+      const invite = { line: "ops", account: bob, match: ["dev"], until: 1_000 };
+      // Past its time, nothing waiting by the hub's own word.
+      const now = () => openingNow(invite, [], r.cache.get("ops"), r.sync.isCurrent("ops"), 2_000);
+      r.cloud.lines.set("ops", before as never);
+      await r.sync.connected(r.cloud, HELLO);
+      assert.equal(now(), before.collaborators.length === 0 ? "gone" : "lapsed");
+      r.sync.disconnected();
+      r.cloud.lines.set("ops", ops(2, opened, true) as never);
+      assert.equal(now(), null, "away");
+      const during: unknown[] = [];
+      r.cloud.during = () => during.push(now());
+      await r.sync.connected(r.cloud, HELLO);
+      assert.deepEqual(during, [null], "back, the line on its way");
+      assert.equal(now(), "opened");
+    });
+  }
+
+  // Fails if a line is taken for current while a change the hub told of is not pulled, or its pull
+  // failed; or is not again, once pulled, with the version it had.
+  it("not while a change told of is still to come, or could not be had", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", ops(1, { version: 1 }, true) as never);
+    assert.equal(r.sync.isCurrent("ops"), false);
+    await r.sync.connected(r.cloud, HELLO);
+    assert.equal(r.sync.isCurrent("ops"), true);
+    r.sync.event({ event: "sync.changed", line: "ops", version: 1 });
+    assert.equal(r.sync.isCurrent("ops"), true, "the version there is");
+    r.cloud.errors = ["internal"];
+    r.sync.event({ event: "sync.changed", line: "ops", version: 2 });
+    assert.equal(r.sync.isCurrent("ops"), false);
+    await settle();
+    assert.equal(r.sync.isCurrent("ops"), false, "refused");
+    r.cloud.lines.set("ops", ops(2, opened, true) as never);
+    r.clock.advance(600_000);
+    await settle();
+    assert.equal(r.sync.isCurrent("ops"), true, "tried again");
+    r.sync.disconnected();
+    assert.equal(r.sync.isCurrent("ops"), false);
+    await r.sync.connected(r.cloud, HELLO);
+    assert.equal(r.sync.isCurrent("ops"), true, "nothing changed meanwhile");
   });
 });
