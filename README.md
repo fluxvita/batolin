@@ -54,7 +54,7 @@ Or have an agent install it for you: tell a Claude Code session `"install https:
 
 Terminal output supports English and Chinese (`btl language zh`, `en`, or `system`).
 
-More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs, and inviting another person onto your LAN hub: [Getting started](https://github.com/fluxvita/batolin/blob/v0.6.0/docs/getting-started.md).
+More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs, and inviting another person onto your LAN hub: [Getting started](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md).
 
 ## How it works
 
@@ -89,7 +89,7 @@ More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs
 
 - **macOS only, so far.** Linux should work by design; nobody has tried it from end to end. Windows is not supported.
 - **One local network so far.** Computers across different networks (public cloud) are not ready yet. A computer joins one LAN hub at a time, and collaborator invitations and check codes are handled in the CLI rather than on the page.
-- **Guardrails vs. security boundaries.** Between programs of the same user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [SECURITY.md](SECURITY.md). On a LAN hub run by someone else, join only hubs run by people you trust: whoever runs a hub can read the messages on its lines and, if they mean to, send some into the sessions there—see the [guide](https://github.com/fluxvita/batolin/blob/v0.6.0/docs/getting-started.md#9-another-person-on-your-lan-hub).
+- **Guardrails vs. security boundaries.** Between programs of the same user on one computer, batolin's limits are guardrails against a session that goes wrong, not a security boundary: see [SECURITY.md](SECURITY.md). On a LAN hub run by someone else, join only hubs run by people you trust: whoever runs a hub can read the messages on its lines and, if they mean to, send some into the sessions there—see the [guide](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md#9-another-person-on-your-lan-hub).
 - **Sessions decide when to write to you**, and do not always get it right. Read/answered state in **For you** is stored per computer, not synced across devices.
 - **No external webhook/connector ingest yet.**
 
@@ -119,7 +119,7 @@ The steps are on a page of their own: [docs/install-for-agents.md](docs/install-
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.0/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.0/docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - UI demo without daemon or accounts: [`packages/local/demo/README.md`](packages/local/demo/README.md)

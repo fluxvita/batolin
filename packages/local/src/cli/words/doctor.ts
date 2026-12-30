@@ -180,6 +180,8 @@ export const en = {
     "{where} is a session you opened without batolin's plugin (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; put batolin's plugin there with batolin account add --host antigravity",
   name_mismatch:
     "{where} is a session now named {name}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or {upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister",
+  open_unasked:
+    "{seat} runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   batches_full:
     "{where} was handed {batches} batches of messages that are not finished, as many as it may have: since {time} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, {fix}: the messages waiting are sent then, those handed before are shown as unconfirmed",
   stop_and_start:
@@ -655,6 +657,10 @@ export const zh: Chinese<typeof en> = {
   name_mismatch: [
     "08deae31",
     "{where} 的会话已经改名为 {name}，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或{upstream}不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister",
+  ],
+  open_unasked: [
+    "d012a8ef",
+    "{seat} 不问你就执行，而它放开给了 {user}：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain {seat} --line {line}，再到规则文件里改",
   ],
   batches_full: [
     "f0be8fb3",
