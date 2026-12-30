@@ -237,6 +237,38 @@ describe("notice.dismiss", () => {
     assert.deepEqual(await r.actions(), ["passkey.added"]);
   });
 
+  // Fails if this computer's own word is taken for one of the hub's: numbered among them, it would
+  // stand for one of theirs that never comes, or be acknowledged to it.
+  it("this computer's own: beside the hub's, and not counted with them", async (t) => {
+    const r = await rig(t);
+    const seated = { line: "ops", seat: "bob-desk", session: "work", woken: false };
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", at: 1, seated });
+    assert.equal(r.cloudNotices.contiguous(DEVICE), null);
+    r.cloudNotices.keep(DEVICE, n(1, "passkey.removed"));
+    r.cloudNotices.renumbered(DEVICE, "1".repeat(22));
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_seated", at: 1, seated });
+    r.cloudNotices.keep(DEVICE, n(1, "passkey.added"));
+    assert.equal(r.cloudNotices.contiguous(DEVICE), 1);
+    const { notices } = await r.page();
+    assert.equal(notices.length, 4);
+    const own = notices.find((one) => one.action === "join_seated");
+    assert.deepEqual({ ...own, ...seated }, own);
+    // Beside the other kind this computer writes, one after the other: neither takes the number of
+    // the other, nor is said as the hub's.
+    const users = [{ user: "lan:ann", name: "Ann" }];
+    const unasked = { line: "ops", seat: "dev", users };
+    r.cloudNotices.keepOwn(DEVICE, { event: "seat_stopped_asking", at: 1, unasked });
+    r.cloudNotices.keepOwn(DEVICE, { event: "join_not_seated", at: 1, seated });
+    const kept = r.cloudNotices.all(DEVICE);
+    assert.equal(kept.length, 6);
+    assert.equal(new Set(kept.map((one) => one.seq)).size, 6);
+    const [asked, not] = ["seat_stopped_asking", "join_not_seated"].map((e) =>
+      kept.find((one) => one.event === e),
+    );
+    assert.deepEqual([asked?.unasked, not?.seated], [unasked, seated]);
+    assert.equal(r.cloudNotices.contiguous(DEVICE), 1);
+  });
+
   // Fails if one of another account's is marked said, or is an error, as is one unknown.
   it("another account's, or unknown: passed over", async (t) => {
     const r = await rig(t);

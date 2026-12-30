@@ -2727,14 +2727,20 @@ export interface HostPlugin {
   profile: string | null;
   home: string;
   refused: boolean;
+  /** The host's process it is in, and when that was opened (Unix ms); null: not known. */
+  pid: number | null;
+  started_at: number | null;
 }
+
+const whole = (v: unknown) =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 
 /** adapter.sessions `host_plugins` (4.14), optional: what is not of its shape is left out. */
 function parsePlugins(value: unknown): HostPlugin[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, PLUGINS_MAX).flatMap((p: unknown) => {
     if (typeof p !== "object" || p === null) return [];
-    const { version, profile, home, refused } = p as Record<string, unknown>;
+    const { version, profile, home, refused, pid, started_at } = p as Record<string, unknown>;
     if (typeof version !== "string" || typeof home !== "string") return [];
     return [
       {
@@ -2742,6 +2748,8 @@ function parsePlugins(value: unknown): HostPlugin[] {
         profile: typeof profile === "string" ? profile : null,
         home,
         refused: refused === true,
+        pid: whole(pid),
+        started_at: whole(started_at),
       },
     ];
   });
