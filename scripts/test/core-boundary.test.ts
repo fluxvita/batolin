@@ -40,6 +40,10 @@ const SHARED = [
   // names.ts loads seen.ts only.
   "names.ts",
   "seen.ts",
+  // The copy kept before an upgrade (4.13, decision 0066). Not without state: it reads and writes
+  // before-upgrade/ and after-upgrade/ in the data directory. Shared because the local process and
+  // the hub each keep their part there under one about.json, which has one way of being written.
+  "before-upgrade.ts",
 ];
 
 function files(dir: string): string[] {
