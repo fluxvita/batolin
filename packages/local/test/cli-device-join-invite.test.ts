@@ -207,7 +207,7 @@ describe("device join --invite in the person's terminal", () => {
       },
       { picks: [0, 0] },
     );
-    assert.match(r.out, /Another session is asking now/);
+    assert.match(r.out, /What this page says has changed/);
     assert.equal(r.asked.at(-1)?.params["shown"], "s2");
   });
 

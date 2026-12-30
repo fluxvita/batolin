@@ -81,7 +81,7 @@ export const en = {
     'The account {name} has another computer already. If that is not yours, choose "Do not join", and call {from}',
   unclear:
     "You have not joined: {from}'s hub did not say clearly what you were let in to. Have them upgrade batolin and send a new text",
-  session_changed: "Another session is asking now. Please look again",
+  session_changed: "What this page says has changed. Please look again",
 
   no_hub:
     "Not asked yet: {from}'s hub cannot be reached. You have to be on the same network, and their computer has to be on. Then click again",
@@ -194,7 +194,7 @@ export const zh: Chinese<typeof en> = {
     "fa83da7d",
     "没有加入：{from} 的中枢没有说清楚放行了什么。请 TA 升级 batolin，再重新发一段",
   ],
-  session_changed: ["1416561d", "来申请的换了一个会话，请再看一遍"],
+  session_changed: ["db2c3007", "这一页上的内容变了，请再看一遍"],
 
   no_hub: [
     "03a80e50",
