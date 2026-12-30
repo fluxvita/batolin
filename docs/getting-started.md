@@ -53,6 +53,8 @@ Not in a terminal (for example when a Claude Code session runs it for you), it a
 
 Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal (from 0.4.0 on); `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
+**Going back to the version before.** On a computer without a hub, install the version before again, and it goes on with the same data. On the hub's computer, an upgrade to 0.7.0 changes the form of the hub's data, and keeps a copy of it first, for 14 days; `btl start` says so. To go back within that time, do not uninstall yet: run `btl local go-back`, which says what will be gone, puts the copy in place and names the commands to run next. `btl local go-back --undo` takes it back. The copy holds names, rules, accounts and the hub's key, and no messages; only you can read it. If you, the administrator, remove a line of yours or an account, the copy is deleted with it, and you are told before.
+
 ## 3. Before the sessions: trust and permissions
 
 **Who:** you. Accepting a host's trust prompt and deciding what a session may run without asking are yours.

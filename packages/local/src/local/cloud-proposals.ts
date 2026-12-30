@@ -72,6 +72,7 @@ export const CONTROL_OPS: readonly string[] = [
   "line.available",
   "line.contents",
   "user.list",
+  "hub.kept",
   "invite.list",
   "invite.decline",
   // Not admission.create: asked for with invite.new, where who asks is filled in (0063).
