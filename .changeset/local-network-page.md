@@ -2,4 +2,4 @@
 "@fluxvita/batolin": minor
 ---
 
-The page on which a colleague joins says so too when macOS may be keeping batolin off the local network, with what to do (#1183).
+The page on which a colleague joins says when macOS may be keeping batolin off the local network, and what to do about it (#1183).
