@@ -46,6 +46,25 @@ async function setup(t: TestContext) {
   return { w, dev, orch, op, send, drop, told, stage, reserved };
 }
 
+describe("what is to be taken out, of a queue too large to be given whole (#1152)", () => {
+  // Fails if a message of which nothing was given looks as if there were nothing in it.
+  it("a body left out is said to be", () => {
+    const entry = (body: string, cut?: true): Entry => ({
+      message: {
+        id: "01HZZZZZZZZZZZZZZZZZ000001",
+        ts: "2026-12-29T00:00:00.000Z",
+        subject: "x",
+        body,
+      },
+      ...{ stage: "queued", mode: "turn", ...(cut ? { cut } : {}) },
+    });
+    const text = (e: Entry) => goingText([e], "dev", Date.parse(e.message.ts), "en").split("\n")[1];
+    assert.match(text(entry("", true)) ?? "", /"…"$/);
+    assert.match(text(entry("have a look", true)) ?? "", /"have a look"$/);
+    assert.match(text(entry("")) ?? "", /""$/);
+  });
+});
+
 describe("queue.drop (4.14)", () => {
   // Fails if the message stays, or goes from the record; if the session gets it later; if its sender is
   // not told, or in other words; or if the log says it waited too long.
