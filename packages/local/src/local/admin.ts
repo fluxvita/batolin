@@ -57,6 +57,8 @@ export interface LocalStatus {
   protocols: number[];
   data_dir: string;
   started_at: string;
+  /** This device's user on its hub or cloud, its stable identifier; null when it is on none. */
+  user: string | null;
   /** 4.13 "当前 line": null until set (start or line use); commands without a line use default. */
   current_line: string | null;
   /** The host kinds the adopted config.json declares seats of, each once. */

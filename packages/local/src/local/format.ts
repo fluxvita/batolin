@@ -854,6 +854,8 @@ export type Notice =
    * (Unix ms), when it is cleared here too, or null when it is not by itself.
    */
   | { kind: "line_ending"; seat: string; line: string; clears_at: number | null }
+  /** Its user joined a hub and chose this session for the seat (5.11): it goes on, woken for it. */
+  | { kind: "admitted"; seat: string; line: string }
   /** Its line joined, this seat's name could not be registered there yet: retried (5.0). */
   | { kind: "registration_retrying"; seat: string; line: string; code: string }
   /**
@@ -1196,6 +1198,15 @@ export function notice(
             ? "This session's sandbox reaches batolin and nothing else on the network: installing " +
               "packages or fetching pages will fail. If the work needs that, say so in your reply.\n"
             : ""),
+      };
+    case "admitted":
+      if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
+      return {
+        subject: inbox,
+        body:
+          `you are in: your user was let in to line ${n.line}, and this session is now seat ` +
+          `${n.seat} on it, as they chose. Go on with step 6 of the text they gave you; ` +
+          "batolin join is not needed any more. For how to use batolin, run: batolin guide\n",
       };
     case "seat_state": {
       if (!STATES.has(n.state)) throw new Error(`not a state: ${n.state}`);

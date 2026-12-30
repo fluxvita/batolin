@@ -55,3 +55,28 @@ export function isSessionArgv(host: string, argv: unknown): argv is string[] {
   );
   return want !== null && want.length === argv.length && want.every((a, i) => a === argv[i]);
 }
+
+/**
+ * What a seat's start.argv itself says of asking, where the host has options for it: the permission
+ * mode it names, and whether it lets commands go unasked by rules of its own, which are not read
+ * here. batolin's own rule aside, which is for batolin's command alone.
+ */
+export function argvAsks(
+  host: string,
+  argv: readonly string[],
+): { mode: string | null; allows: boolean } {
+  if (host !== "claude-code") return { mode: null, allows: false };
+  const own = defaultArgv(host) ?? [];
+  const isOwn = own.every((a, i) => a === argv[i]);
+  const rest = isOwn ? argv.slice(own.length) : argv;
+  // More of them may follow batolin's own.
+  const added = isOwn && rest[0] !== undefined && !rest[0].startsWith("-");
+  const allows = added || rest.some((a) => /^--allowed-?tools(=|$)/i.test(a));
+  if (argv.includes("--dangerously-skip-permissions")) return { mode: "bypassPermissions", allows };
+  let mode: string | null = null;
+  argv.forEach((a, i) => {
+    if (a === "--permission-mode") mode = argv[i + 1] ?? null;
+    else if (a.startsWith("--permission-mode=")) mode = a.slice("--permission-mode=".length);
+  });
+  return { mode, allows };
+}
