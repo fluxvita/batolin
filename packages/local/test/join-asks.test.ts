@@ -356,6 +356,7 @@ describe("the page", () => {
       ["temporarily_unavailable", "full"],
       ["invalid_grant", "invite_cancelled"],
       ["unavailable", "no_hub"],
+      ["kept_off", "kept_off"],
       ["server_error", "failed"],
     ] as const) {
       r.fail(new LanJoinError({ code, message: "<b>click here</b>" }));

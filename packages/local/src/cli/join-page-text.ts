@@ -73,7 +73,7 @@ export function joinPageOf(
   };
   const not = { ...page, steps: [], title: say("title_not", { from }) };
   if (view.declined) return { ...not, calm: true, first: [say("declined")] };
-  if (ask === null) return offered(page, view, say, failure);
+  if (ask === null) return offered(page, view, say, failure, terminal);
   switch (ask.state) {
     case "waiting":
       return {
@@ -181,6 +181,7 @@ function offered(
   view: JoinView,
   say: JoinPageWords,
   failure: JoinFailure | undefined,
+  terminal: boolean,
 ): JoinPage {
   const { from, name, line, hindrance, session } = view;
   if (hindrance !== null) {
@@ -213,7 +214,12 @@ function offered(
   return {
     ...page,
     first: [
-      ...(failure === undefined ? [] : [say(failure, { from })]),
+      ...(failure === undefined
+        ? []
+        : [say(failure === "kept_off" ? "no_hub" : failure, { from })]),
+      ...(failure === "kept_off" ? [say("kept_off")] : []),
+      // Too long for the page.
+      ...(failure === "kept_off" && terminal ? [say("kept_off_unlisted")] : []),
       ...(view.changed === true ? [say("session_changed")] : []),
       say("unchecked", { from }),
       ...(replaces === null ? [] : [say("replaces", { from: replaces.from, line: replaces.line })]),

@@ -49,6 +49,7 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
   }),
   "offered-another-session": () => ({ view: { ...OFFERED, changed: true } }),
   "not-asked-no-hub": () => ({ view: OFFERED, failure: "no_hub" }),
+  "not-asked-kept-off": () => ({ view: OFFERED, failure: "kept_off" }),
   "not-asked-full": () => ({ view: OFFERED, failure: "full" }),
   "not-asked-failed": () => ({ view: OFFERED, failure: "failed" }),
   waiting: () => ({ view: ask() }),
