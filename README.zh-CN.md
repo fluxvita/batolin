@@ -54,7 +54,7 @@ btl ui             # 打开本地网页工作台
 
 终端文字支持中英文切换：`btl language zh`、`en` 或 `system`。
 
-接入第二个账号、有消息才启动的席位、其他宿主、局域网多机中枢以及邀请同事协作，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/zh-CN/getting-started.md)。
+接入第二个账号、有消息才启动的席位、其他宿主、局域网多机中枢以及邀请同事协作，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.7.0/docs/zh-CN/getting-started.md)。
 
 ## 架构与工作原理
 
@@ -89,7 +89,7 @@ btl ui             # 打开本地网页工作台
 
 - **目前只在 macOS 上用过。** Linux 按设计应该能用，没有人从头到尾试过；不支持 Windows。
 - **目前仅限单一局域网。** 跨公网的不同网络（云端中枢）尚未就绪；一台电脑同一时间只能接入一个局域网 Hub，同事邀请与核对码目前在命令行操作，暂未在网页展示。
-- **护栏与安全边界。** 同一台电脑、同一操作系统用户下，batolin 的限制是防会话出错的护栏，不是安全边界：见 [SECURITY.md](SECURITY.md)。加入他人运行的局域网 Hub 时，请只加入你信任的人的中枢：中枢的主人读得到上面各条 line 的消息，存心的话，还能往上面的会话里送消息。详见[上手指南](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/zh-CN/getting-started.md)。
+- **护栏与安全边界。** 同一台电脑、同一操作系统用户下，batolin 的限制是防会话出错的护栏，不是安全边界：见 [SECURITY.md](SECURITY.md)。加入他人运行的局域网 Hub 时，请只加入你信任的人的中枢：中枢的主人读得到上面各条 line 的消息，存心的话，还能往上面的会话里送消息。详见[上手指南](https://github.com/fluxvita/batolin/blob/v0.7.0/docs/zh-CN/getting-started.md)。
 - **什么时候写给你由会话自己判断**，不一定每次都对；**For you** 的已读/已答状态保存在本机，不跨电脑同步。
 - **外部事件入站（Webhook / 连接器）还没有。**
 
@@ -115,7 +115,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.7.0/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.7.0/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 无守护进程/无账号的界面 Demo：[`packages/local/demo/README.md`](packages/local/demo/README.md)
