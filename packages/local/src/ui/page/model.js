@@ -139,7 +139,7 @@ export function applyStatus(view, event) {
  * every seat present in `list`, deletes only names that were already in `knownBefore` when
  * `status.get` was asked (or all current names when `knownBefore` is omitted), and when
  * `knownBefore` is a `Map` snapshot taken before `status.get`, preserves any seat whose object
- * reference changed on the live stream while `status.get` was in flight (#729).
+ * reference changed on the live stream while `status.get` was in flight (#729, #1182).
  * @param {Map<string, Record<string, unknown>>} objects
  * @param {readonly unknown[]} list
  * @param {ReadonlySet<string> | ReadonlyMap<string, Record<string, unknown>>} [knownBefore]

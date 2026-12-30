@@ -46,6 +46,26 @@ export function shouldDismissTriageOutside(target) {
 }
 
 /**
+ * Returns `true` when a captured `scroll` event on `scrollTarget` could move `activeTarget`
+ * relative to the viewport (page-level scroll or a scrollable ancestor containing `activeTarget`),
+ * while ignoring background scrolling in unrelated panes (#1182).
+ * @param {EventTarget | null} scrollTarget
+ * @param {Element | null} activeTarget
+ * @param {Document} [doc]
+ * @returns {boolean}
+ */
+export function shouldHideUiTooltipOnScroll(scrollTarget, activeTarget, doc = document) {
+  if (activeTarget === null || scrollTarget === null) return false;
+  if (scrollTarget === doc || scrollTarget === doc.documentElement || scrollTarget === doc.body) {
+    return true;
+  }
+  return (
+    typeof (/** @type {{ contains?: unknown }} */ (scrollTarget).contains) === "function" &&
+    /** @type {Node} */ (scrollTarget).contains(activeTarget)
+  );
+}
+
+/**
  * Computes fixed viewport coordinates and placement (`above` vs below) for `#ui-tooltip`.
  * Centers horizontally over `anchorRect` clamped within an 8px margin, and flips above when
  * placing below would clip or cover bottom-edge controls.
@@ -588,7 +608,13 @@ export function createPopoversController(deps) {
       hideUiTooltip();
     });
     document.addEventListener("pointerdown", () => hideUiTooltip(), true);
-    document.addEventListener("scroll", () => hideUiTooltip(), true);
+    document.addEventListener(
+      "scroll",
+      (e) => {
+        if (shouldHideUiTooltipOnScroll(e.target, activeTipTarget, document)) hideUiTooltip();
+      },
+      true,
+    );
     if (typeof window.addEventListener === "function") {
       window.addEventListener("blur", () => hideUiTooltip());
       window.addEventListener("resize", () => hideUiTooltip());

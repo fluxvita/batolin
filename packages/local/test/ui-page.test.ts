@@ -224,6 +224,7 @@ import {
   createPopoversController,
   isExpandedControl,
   shouldDismissTriageOutside,
+  shouldHideUiTooltipOnScroll,
 } from "../src/ui/page/popovers.js";
 import {
   createSeatDrawerController,
@@ -25936,6 +25937,46 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.match(dom.el("drawer-compose-hint").textContent, /another user's seat/);
         assert.equal(dom.findAll(dom.el("drawer-actions"), (n) => n.tag === "button").length, 0);
         drawerCtrl.closeDrawer();
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("shouldHideUiTooltipOnScroll (#1182)", () => {
+    it("hides only on document/root scrolling or an ancestor container holding activeTipTarget", () => {
+      const dom = installFakeDom(["zoom-fit-btn", "timeline-track", "for-you-sec"]);
+      try {
+        const zoomBtn = dom.el("zoom-fit-btn");
+        const timelineTrack = dom.el("timeline-track");
+        const forYouSec = dom.el("for-you-sec");
+        const replyBtn = dom.doc.createElement("button");
+        forYouSec.append(replyBtn);
+
+        assert.equal(shouldHideUiTooltipOnScroll(null, zoomBtn as never, dom.doc as never), false);
+        assert.equal(
+          shouldHideUiTooltipOnScroll(timelineTrack as never, null, dom.doc as never),
+          false,
+        );
+        // Unrelated sibling scroll container (`#timeline-track` scrolling while hovering `#zoom-fit-btn`)
+        assert.equal(
+          shouldHideUiTooltipOnScroll(timelineTrack as never, zoomBtn as never, dom.doc as never),
+          false,
+        );
+        // Ancestor scroll container (`#for-you-sec` scrolling while hovering a button inside it)
+        assert.equal(
+          shouldHideUiTooltipOnScroll(forYouSec as never, replyBtn as never, dom.doc as never),
+          true,
+        );
+        // Document / root scrolling
+        assert.equal(
+          shouldHideUiTooltipOnScroll(dom.doc as never, zoomBtn as never, dom.doc as never),
+          true,
+        );
+        assert.equal(
+          shouldHideUiTooltipOnScroll(dom.doc.body as never, zoomBtn as never, dom.doc as never),
+          true,
+        );
       } finally {
         dom.restore();
       }
