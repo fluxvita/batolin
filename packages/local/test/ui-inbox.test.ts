@@ -210,6 +210,33 @@ const failure = (p: Promise<unknown>) =>
 const passphrase = { kind: "passphrase", passphrase: PASS };
 
 describe("the decision inbox (4.13)", () => {
+  // Fails if somebody who asked with an invitation (0063) can be let in from the page, which asks
+  // nobody to compare their check code; or is not told from a computer of one's own to approve.
+  it("somebody asking with an invitation: listed as such, and not let in here", async (t) => {
+    const content = { ...contentOf(), kind: "user.admit", params: { name: "bob", open: {} } };
+    const admission = { id: "i", name: "bob", line: "team" };
+    const own = { index: 4, device_name: "phone", address: "10.0.0.9", created: "t" };
+    const r = rig(t, { content: () => content, joins: [{ ...own, index: 5, admission }, own] });
+    const listed = (await r.inbox.request("joins.list", {})) as Record<string, unknown>[];
+    assert.deepEqual(
+      listed.map((j) => [j["index"], j["admission"]]),
+      [
+        [5, { name: "bob", line: "team" }],
+        [4, undefined],
+      ],
+    );
+    assert.equal(await code(r.inbox.request("join.claim", { index: 5 })), "not_allowed");
+    assert.ok(!r.ops.some((x) => x.op === "join.claim"));
+    const given = {
+      ...{ proposal_id: ID, content_sha256: contentHash(content), proof: passphrase },
+    };
+    const refused = await failure(r.inbox.request("proposal.confirm", given));
+    assert.equal(refused?.code, "not_allowed");
+    assert.match(String(refused?.message), /batolin invite admit/);
+    assert.ok(!r.ops.some((x) => x.op === "proposal.challenge"), "nothing signed");
+    assert.deepEqual(await r.inbox.request("proposal.reject", given), { state: "rejected" });
+  });
+
   // Fails if proposal.show does not give the content's hash computed here (JCS), the page from the
   // content, or may_confirm from proposal.list.
   it("proposal.show: the hash computed here, the page, may_confirm", async (t) => {

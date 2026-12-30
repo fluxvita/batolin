@@ -70,6 +70,10 @@ describe("a hub's certificate renewed", () => {
   it("confirmed: new files, every device told, what waited cancelled", async (t) => {
     const r = await hub(t);
     const waiting = await r.propose(r.admin);
+    // An invitation, which has the old certificate in it (0063).
+    r.reopen().exec(`INSERT INTO lan_admissions
+      (id, name, line, prefix, open, user_id, device, by_session, created, expires)
+      VALUES ('i', 'bob', 'team', 'bob-', '{}', 'u', 'd', 0, 0, ${Date.now() + 3_600_000})`);
     const other = await r.connect(r.members.other);
     const id = await r.submitted();
     assert.equal(readRekeyed(r.dir), null, "nothing made before it is confirmed");
@@ -89,6 +93,10 @@ describe("a hub's certificate renewed", () => {
     assert.deepEqual(r.oldKeyLeft(), []);
     const h = await r.anew();
     assert.equal(h.proposals.get(waiting)?.state, "cancelled");
+    const { ended } = r.reopen().prepare("SELECT ended FROM lan_admissions").get() as {
+      ended: string | null;
+    };
+    assert.equal(ended, "hub_changed");
   });
 
   // Fails if a hub cut short after the confirmation comes back with the old certificate (the

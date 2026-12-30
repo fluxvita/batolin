@@ -104,6 +104,8 @@ export interface SyncOptions {
    * draft's base is recorded when it is the same as the rules pulled (5.0, rules-draft.ts).
    */
   draftText?: (line: string) => string | null;
+  /** A pull of `line` is over, whatever came of it. */
+  pulled?(line: string): void;
 }
 
 /**
@@ -134,6 +136,8 @@ export class CloudSync {
   private readonly again = new Set<string>();
   /** The last version a sync.changed named during the line's current pull. */
   private readonly changed = new Map<string, string>();
+  /** The lines pulled on this connection, the hub having told of no other version since. */
+  private readonly current = new Set<string>();
   /** The version ensureVersion last pulled for, by line. */
   private readonly ensured = new Map<string, string>();
   /** Moves on each time a line is joined: a pull from before does not forget it. */
@@ -304,6 +308,7 @@ export class CloudSync {
       }
       const cached = this.o.lines.get(line);
       if (cached?.version !== null && JSON.stringify(cached?.version) === version) return true;
+      this.current.delete(line);
       this.background(line);
       return true;
     }
@@ -337,6 +342,15 @@ export class CloudSync {
     return true;
   }
 
+  /**
+   * Whether the cache of `line` is as the hub has it now, as far as it told: pulled since this
+   * connection began, and no change told of that is not pulled yet. Not so for one known from
+   * before only, however lately: while this device was away, anything may have changed.
+   */
+  isCurrent(line: string): boolean {
+    return this.current.has(line) && !this.pulling.has(line);
+  }
+
   /** Pulls `line`; if a pull of it is going, once more after that one. */
   pull(line: string): Promise<void> {
     const running = this.pulling.get(line);
@@ -360,6 +374,7 @@ export class CloudSync {
       } finally {
         // At once, not a microtask later: an event right after finds no pull going.
         this.pulling.delete(line);
+        this.o.pulled?.(line);
       }
     })();
     this.pulling.set(line, done);
@@ -371,6 +386,7 @@ export class CloudSync {
     this.epoch++;
     this.helloSteps = false;
     this.changed.clear();
+    this.current.clear();
     this.ensured.clear();
     for (const r of this.retries.values()) this.timers.clearTimeout(r.timer);
     this.retries.clear();
@@ -514,10 +530,15 @@ export class CloudSync {
     for (let i = 0; i < MAX_PULLS_FOR_CHANGES; i++) {
       // 5.10: only what is said while this pull goes counts.
       this.changed.delete(line);
+      this.current.delete(line);
+      const epoch = this.epoch;
       const version = await this.pullOnce(line);
       if (version === null) return;
       const seen = this.changed.get(line);
-      if (seen === undefined || seen === version) return;
+      if (seen === undefined || seen === version) {
+        if (this.epoch === epoch) this.current.add(line);
+        return;
+      }
     }
     this.o.log(`cloud: ${line} keeps changing; pulled ${MAX_PULLS_FOR_CHANGES} times`);
   }

@@ -13,6 +13,7 @@ import {
   constellationLayout,
   cosmosTetherPath,
   fitPebbleLabel,
+  isForeignSeat,
   MORANDI_HUE_KEYS,
   MORANDI_HUES,
   mergeCloseVertices,
@@ -303,6 +304,7 @@ function destroyCosmosRuntime(rt) {
  *   viewportEl: HTMLElement,
  *   tooltipEl: HTMLElement,
  *   currentLine: string | null,
+ *   me?: string,
  *   islands: {
  *     line: string, displayName?: string, about?: string | null, pending?: boolean, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
@@ -375,6 +377,7 @@ export function renderConstellationCosmos(ctx) {
     offsets: ctx.offsets,
     savedPositions: mergedPositions,
     showAddGhost: typeof ctx.onCreateProject === "function",
+    me: ctx.me ?? "",
   });
 
   if (prevRuntime !== undefined) {
@@ -1199,6 +1202,7 @@ export function renderConstellationCosmos(ctx) {
     let failedCount = 0;
     let blockedOnlyCount = 0;
     for (const s of isl.seats) {
+      if (isForeignSeat(s, ctx.me ?? "")) continue;
       const st = stateClass(s["state"]);
       if (st === "failed" || st === "start_failed") failedCount += 1;
       else if (st === "blocked") blockedOnlyCount += 1;
