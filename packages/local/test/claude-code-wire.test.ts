@@ -522,6 +522,8 @@ function run(
   script: string,
   env: NodeJS.ProcessEnv,
   input?: string,
+  /** Node.js's own options. */
+  options: readonly string[] = [],
 ): {
   done: Promise<{ code: number | null; stdout: string; stderr: string }>;
   kill: () => void;
@@ -530,10 +532,8 @@ function run(
   /** How far it is: what is known of it, for the message when it does not end. */
   sofar: () => string;
 } {
-  const child = spawn(process.execPath, [script, "hook", "claude-code", "UserPromptSubmit"], {
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const args = [...options, script, "hook", "claude-code", "UserPromptSubmit"];
+  const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"] });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (d) => {
@@ -704,15 +704,20 @@ test("the hook's entry point prints the taken batches as context", async (t) => 
   }).start(identity(sb.home));
   const input = JSON.stringify({ session_id: SESSION, permission_mode: "auto", prompt: "hi" });
   const env = { [HOME_ENV]: sb.home, PATH: NODE_ONLY_PATH, CLAUDE_CODE_SESSION_ID: SESSION };
-  // The hook gives up in silence when its time is over (3 s, a new process's start included),
-  // which a busy machine can use up: that run says nothing, and another is made.
-  let r = await run(HOOK_MAIN, env, input).done;
-  for (let tries = 1; tries < 4 && r.stdout === ""; tries++) {
-    r = await run(HOOK_MAIN, env, input).done;
-  }
+  // The hook gives up in silence when its time is over (HOOK_BUDGET_MS, from its process's start):
+  // that start alone, from the sources, can take all of it on a busy computer (#1013). Its clock
+  // stands still here, so that only what comes after is limited; and a silent run is made again.
+  const still = ["--import", "data:text/javascript,performance.now=()=>0"];
+  const runs: string[] = [];
+  let r: { code: number | null; stdout: string; stderr: string };
+  do {
+    const at = Date.now();
+    r = await run(HOOK_MAIN, env, input, still).done;
+    runs.push(`${Date.now() - at} ms ${JSON.stringify(r)}`);
+  } while (r.stdout === "" && runs.length < 4);
   assert.equal(r.code, 0);
+  assert.notEqual(r.stdout, "", `silent each time: ${runs.join("; ")}`);
   assert.deepEqual(JSON.parse(r.stdout), {
     hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: batch.text },
   });
-  await until(() => true);
 });

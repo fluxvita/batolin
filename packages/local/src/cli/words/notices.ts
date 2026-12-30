@@ -47,6 +47,8 @@ export const en = {
   user_left:
     "the hub's administrator removed the account {account}: it no longer takes part in {lines}",
   left_yours: "{account} left your line {line}",
+  stopped_asking:
+    "{seat} now runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   taken_off: "{account} took you off the line {line}",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
   invite_waiting:
@@ -128,6 +130,10 @@ export const zh: Chinese<typeof en> = {
   user_removed: ["b8a56eaf", "账号 {account} 从这个中枢上删掉了{by}"],
   user_left: ["cc15c6e2", "中枢的管理员删掉了账号 {account}：它不再参加这些 line：{lines}"],
   left_yours: ["66dca2ef", "{account} 退出了你的 line {line}"],
+  stopped_asking: [
+    "175fe028",
+    "{seat} 现在不问你就执行，而它放开给了 {user}：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain {seat} --line {line}，再到规则文件里改",
+  ],
   taken_off: ["f0489e83", "{account} 把你从 line {line} 上移除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
   invite_waiting: [

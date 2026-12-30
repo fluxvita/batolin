@@ -55,6 +55,10 @@ const OPENED = [
   { action: "collaborator.left", at, account: "lan:bob", line: "ops" },
   { action: "collaborator.removed", at, account: "lan:carol", line: "ops" },
   { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
+  {
+    ...{ action: "seat_stopped_asking", at, line: "ops", seat: "dev" },
+    users: ["Ann", "Bob"].map((name) => ({ user: `lan:${name.toLowerCase()}`, name })),
+  },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, action: "admission.asked" },
   { ...ACCEPTED, action: "admission.crowded" },

@@ -39,7 +39,9 @@ import {
 import {
   formatSeatHeading,
   hostCapabilities,
+  isForeignSeat,
   isSeat,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -385,7 +387,10 @@ function computeThreadStatesStamp(states) {
   let out = String(states.size);
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
-    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}`;
+    const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
+    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
+    out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
   return out;
 }
@@ -395,6 +400,7 @@ function computeThreadStatesStamp(states) {
  * `"For you"` question state changed since the last draw (#742).
  * @param {{
  *   line: string | null,
+ *   me?: string,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -406,6 +412,7 @@ function computeThreadStatesStamp(states) {
  * @param {typeof buildThreads} [buildFn]
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
+  const me = typeof targetPage.me === "string" ? targetPage.me : "";
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -432,11 +439,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fyStampFor(activeLine),
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -451,11 +460,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(targetPage.status.objects),
       closedStamp,
       fallbackFyStamp ?? "",
+      me,
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -470,11 +481,13 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       computeThreadStatesStamp(snap.objects),
       closedStamp,
       fyStampFor(snap.line),
+      me,
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
+        me,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -640,6 +653,24 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
     return { text: `${safeLine} is the default line`, disabled: true, title };
   }
   return { text: `Make ${safeLine} the default line`, disabled: false, title };
+}
+
+/**
+ * Formats read-only guidance when clicking a rule edge or seat badge in the blueprint view.
+ * `batolin rules check` takes no line argument; `batolin rules push <line>` requires the line name.
+ * @param {string} line
+ * @param {string} role
+ * @param {boolean} isShared
+ * @returns {string}
+ */
+export function formatRuleChangeGuidance(line, role, isShared) {
+  const safeLine = visible(line);
+  if (role === "collaborator") {
+    return `Only the line owner can change rules on ${safeLine}.`;
+  }
+  return isShared
+    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
+    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
 }
 
 /**
@@ -968,6 +999,8 @@ function startBrowserApp() {
     canvasLens: "flow",
     permActor: "__person__",
     permDryTarget: "",
+    /** @type {string[]} */
+    permActorMembers: [],
     /** @type {"passive" | "turn" | "now"} */
     permDryTier: "turn",
     /** @type {"allow" | "warn" | "deny" | null} */
@@ -1334,7 +1367,7 @@ function startBrowserApp() {
         page.localDevice,
         page.priorityOverrides,
         liveAccounts,
-        { skipPersonMessages: page.forYouSupported },
+        { skipPersonMessages: page.forYouSupported, me: page.me },
       ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
       for (const it of items) {
         out.push({
@@ -2031,6 +2064,11 @@ function startBrowserApp() {
       if (m["result"] !== null && typeof m["result"] === "object") {
         applyLocalStatus(/** @type {Record<string, unknown>} */ (m["result"]));
       }
+      return;
+    }
+
+    if (type === "following" && id === page.transcriptId) {
+      drawerCtrl.transcriptFollowing(m);
       return;
     }
 
@@ -2798,7 +2836,7 @@ function startBrowserApp() {
       page.localDevice,
       page.priorityOverrides,
       liveQuotaAccounts,
-      { skipPersonMessages: page.forYouSupported },
+      { skipPersonMessages: page.forYouSupported, me: page.me },
     ).filter((it) => !hiddenAlerts.has(it.key));
     const workingCount = [...page.status.objects.values()].filter(
       (o) => isSeat(o) && stateClass(o["state"]) === "working",
@@ -2946,6 +2984,7 @@ function startBrowserApp() {
       objects: page.status.objects,
       threads: page.threads,
       localDevice: page.localDevice,
+      me: page.me,
       localAccounts: liveQuotaAccounts,
       adapters: liveAdapters,
       archivedAlerts: hiddenAlerts,
@@ -3057,6 +3096,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
+              if (isForeignSeat(o, page.me)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3071,6 +3111,7 @@ function startBrowserApp() {
           stageEl: el("cosmos-stage"),
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
+          me: page.me,
           islands,
           resources,
           offsets: page.cosmosOffsets,
@@ -3125,6 +3166,8 @@ function startBrowserApp() {
           localAccounts: liveQuotaAccounts,
           lens: page.canvasLens,
           permActor: page.permActor,
+          permActorMembers: page.permActorMembers,
+          permReadOnly: page.lineRoles.get(page.line ?? "") === "collaborator",
           permDryTarget: page.permDryTarget,
           permDryVerdict: page.permDryVerdict,
           showRules: page.showRules,
@@ -3153,6 +3196,7 @@ function startBrowserApp() {
           onClickOperator: () => openPalette(),
           onSelectPermActor: (actor, dryTarget) => {
             page.permActor = actor;
+            page.permActorMembers = [];
             page.permDryTarget = dryTarget ?? "";
             if (dryTarget) {
               const v = dryRunDispatch(
@@ -3168,6 +3212,16 @@ function startBrowserApp() {
               page.permDryVerdict = null;
             }
             draw();
+          },
+          onSelectPermGroup: (groupKey, members) => {
+            page.permActor = groupKey;
+            page.permActorMembers = members;
+            page.permDryTarget = "";
+            page.permDryVerdict = null;
+            draw();
+          },
+          onInspectRuleAction: () => {
+            showRuleChangeGuidance();
           },
           onInspectAirlock: (gate) => {
             showReceipt(
@@ -3207,7 +3261,7 @@ function startBrowserApp() {
         const permRes = renderPermissionInspector({
           doc: document,
           el: el("perm-inspector"),
-          visible: page.canvasLens === "perm",
+          visible: false,
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
@@ -3248,6 +3302,7 @@ function startBrowserApp() {
           page.permDryTarget = permRes.target;
           page.permDryVerdict = permRes.verdict;
         }
+        syncRulesEditChrome();
         if (
           pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)
         ) {
@@ -3340,12 +3395,67 @@ function startBrowserApp() {
     draw();
   }
 
+  function syncRulesEditChrome() {
+    const isPerm = page.canvasLens === "perm";
+    const isCollaborator = page.lineRoles.get(page.line ?? "") === "collaborator";
+    document.documentElement.dataset["canvasLens"] = isPerm ? "perm" : "flow";
+    const editBtn = document.getElementById("lens-perm-btn");
+    if (editBtn !== null) {
+      editBtn.classList.toggle("is-on", isPerm);
+      editBtn.setAttribute("aria-pressed", String(isPerm));
+      editBtn.title = isPerm
+        ? "Exit communication rules view (P / Esc)"
+        : isCollaborator
+          ? "View communication rules (P · read-only)"
+          : "View communication rules (P)";
+    }
+  }
+
+  /**
+   * Read-only guidance shown when a user clicks a rule edge or seat badge in the blueprint view.
+   * Direct on-canvas rule editing waits for `rules.edit` (#1150).
+   */
+  function showRuleChangeGuidance() {
+    const line = page.line;
+    if (line === null) return;
+    const role = page.lineRoles.get(line) ?? "unknown";
+    const hasOpen = Array.isArray(page.rules?.["open"]) && page.rules["open"].length > 0;
+    const hasNonLocalSeat = [...page.status.objects.values()].some(
+      (o) =>
+        isSeat(o) &&
+        !isSeatOnThisComputer(o, page.localDevice) &&
+        !(typeof o["user"] === "string" && o["user"] === page.me),
+    );
+    const isShared = role === "owner" || hasOpen || hasNonLocalSeat;
+    showReceipt(formatRuleChangeGuidance(line, role, isShared));
+  }
+
   /** @param {"flow" | "perm"} lens */
   function setCanvasLens(lens) {
+    const prev = page.canvasLens;
     page.canvasLens = lens;
-    el("lens-flow-btn").classList.toggle("is-on", lens === "flow");
-    el("lens-perm-btn").classList.toggle("is-on", lens === "perm");
-    requestAnimationFrame(() => updateSegmentedSlider("lens-slider", `#lens-${lens}-btn`, ""));
+    if (prev !== lens) {
+      document.documentElement.dataset["tidePhase"] = lens === "perm" ? "rising" : "ebbing";
+    }
+    if (lens === "perm") {
+      const curExists =
+        page.permActor !== "__person__" &&
+        (page.status.objects.has(page.permActor) || page.permActorMembers.length > 0);
+      if (!curExists) {
+        const ownSeat = [...page.status.objects.values()].find(
+          (o) => isSeat(o) && isSeatOnThisComputer(o, page.localDevice),
+        );
+        const anySeat = ownSeat ?? [...page.status.objects.values()].find((o) => isSeat(o));
+        if (anySeat !== undefined) {
+          page.permActor = String(anySeat["seat"]);
+          page.permActorMembers = [];
+        }
+      }
+    } else {
+      page.permActorMembers = [];
+    }
+    document.getElementById("lens-flow-btn")?.classList.toggle("is-on", lens === "flow");
+    syncRulesEditChrome();
     draw();
   }
 
@@ -3441,7 +3551,7 @@ function startBrowserApp() {
   function wire() {
     hydrateStaticIcons();
     popoversCtrl.wireGlobalTooltips();
-    updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+    syncRulesEditChrome();
     updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
     // View nav tabs
@@ -3648,9 +3758,13 @@ function startBrowserApp() {
       }
     });
 
-    // Canvas lens & tools
-    el("lens-flow-btn").addEventListener("click", () => setCanvasLens("flow"));
-    el("lens-perm-btn").addEventListener("click", () => setCanvasLens("perm"));
+    // Canvas lens & tools (single wrench icon toggles read-only blueprint rules view)
+    document
+      .getElementById("lens-flow-btn")
+      ?.addEventListener("click", () => setCanvasLens("flow"));
+    el("lens-perm-btn").addEventListener("click", () =>
+      setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm"),
+    );
     el("ctrl-rules").addEventListener("click", () => {
       page.showRules = !page.showRules;
       el("ctrl-rules").classList.toggle("is-on", page.showRules);
@@ -4081,6 +4195,9 @@ function startBrowserApp() {
           page.selectedNodes.clear();
           syncSelectionBadge();
           draw();
+        } else if (page.canvasLens === "perm") {
+          e.preventDefault();
+          setCanvasLens("flow");
         } else if (page.boardThreadsOpen) {
           e.preventDefault();
           closeBoardThreadsDrawer();
