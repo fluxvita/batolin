@@ -1168,12 +1168,13 @@ export function isDroppedByPersonRecord(rej) {
 
 /**
  * Returns true when a `queue.list` entry's stage has not yet gone to the session and can be
- * taken out via `queue.drop` (`queued`, `hold`, or `failed`, matching `cli/commands/queue-drop.ts`).
+ * taken out via `queue.drop` (`queued`, `hold`, `closed`, or `failed`, matching
+ * `cli/commands/queue-drop.ts`).
  * @param {unknown} stage
  * @returns {boolean}
  */
 export function canDropQueueStage(stage) {
-  return stage === "queued" || stage === "hold" || stage === "failed";
+  return stage === "queued" || stage === "hold" || stage === "closed" || stage === "failed";
 }
 
 /**

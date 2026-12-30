@@ -1,0 +1,1672 @@
+// Hours without work (Decision 0061, #1151 & #1195):
+//   - Driven by `local.status.hours` / `local.follow` (`{ closed, until, why, rev }`) with zero
+//     polling: calls `hours.get` only when supported and when `rev` changes.
+//   - Silently hides all Hours UI (`#hours-btn`, `#hours-popover`, `#ops-hours-panel`) against
+//     0.6.x local processes or servers where `hours.get` is absent / unsupported.
+//   - Header quick-override popover (`Close` | `Normal` | `Open` + quick durations) names any
+//     per-seat schedules that remain closed after pressing `Open`.
+//   - `Ops -> Hours` schedule editor supports computer-level `spans` (multi-day picker, `From`/`To`,
+//     overnight indicator, `Clear`), incremental boolean toggles (`own_seats`, optional #1195
+//     `sources`, `tell_others`), and per-seat overrides sending strictly `{ line, seat, spans }`.
+//   - Pure DOM nodes only; 100% CSP safe.
+
+import { iconEl } from "./icons.js";
+import { textElement } from "./text.js";
+
+/** @type {readonly ("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")[]} */
+export const HOURS_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const WEEKDAYS = /** @type {const} */ (["mon", "tue", "wed", "thu", "fri"]);
+const WEEKEND = /** @type {const} */ (["sat", "sun"]);
+const DAY_LABELS = /** @type {const} */ ({
+  mon: "Mon",
+  tue: "Tue",
+  wed: "Wed",
+  thu: "Thu",
+  fri: "Fri",
+  sat: "Sat",
+  sun: "Sun",
+});
+const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const HHMM_RE = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+const NAME_RE = /^[a-z0-9_-]{1,64}$/;
+export const MAX_HOURS_SPANS = 32;
+
+/**
+ * @typedef {"mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun"} HoursDay
+ * @typedef {{ days: HoursDay[], from: string, to: string }} HoursSpan
+ * @typedef {{
+ *   closed: boolean,
+ *   until: string | null,
+ *   why: "spans" | "now" | null,
+ *   rev: number,
+ * }} LocalHoursSummary
+ * @typedef {{
+ *   line: string,
+ *   seat: string,
+ *   closed: boolean,
+ *   until: string | null,
+ *   spans: HoursSpan[],
+ * }} HoursSeatEntry
+ * @typedef {{
+ *   line: string,
+ *   seat: string,
+ *   count: number,
+ * }} HoursWaitingLong
+ * @typedef {{
+ *   closed: boolean,
+ *   until: string | null,
+ *   why: "spans" | "now" | null,
+ *   own_seats: boolean,
+ *   sources: boolean | null,
+ *   tell_others: boolean,
+ *   spans: HoursSpan[],
+ *   seats: HoursSeatEntry[],
+ *   waiting: number,
+ *   waiting_long: HoursWaitingLong[],
+ * }} HoursViewState
+ * @typedef {{ until: string | null, others_only: boolean }} SeatClosedInfo
+ */
+
+/** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
+function t(tag, text, o) {
+  return textElement(document, tag, text, o);
+}
+
+/**
+ * Returns `true` when an error code indicates the local process or server does not support Hours
+ * (`0.6.x` daemon or older UI proxy).
+ * @param {unknown} code
+ * @returns {boolean}
+ */
+export function isHoursUnsupportedError(code) {
+  return code === "unknown_op" || code === "not_listed" || code === "not_allowed";
+}
+
+/**
+ * Parses `local.status.hours` / `local.follow` summary (`{ closed, until, why, rev }`).
+ * Returns `null` when absent (e.g. `0.6.x` local process) or malformed.
+ * @param {unknown} raw
+ * @returns {LocalHoursSummary | null}
+ */
+export function parseLocalHoursSummary(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof rec["closed"] !== "boolean") return null;
+  const rev = rec["rev"];
+  if (typeof rev !== "number" || !Number.isSafeInteger(rev) || rev < 0) return null;
+  const untilRaw = rec["until"];
+  const until = typeof untilRaw === "string" && untilRaw !== "" ? untilRaw : null;
+  const whyRaw = rec["why"];
+  const why = whyRaw === "spans" || whyRaw === "now" ? whyRaw : null;
+  return { closed: rec["closed"], until, why, rev };
+}
+
+/**
+ * Normalizes one span entry from `hours.get`.
+ * @param {unknown} raw
+ * @returns {HoursSpan | null}
+ */
+function normalizeSpan(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  const daysRaw = Array.isArray(rec["days"]) ? rec["days"] : [];
+  /** @type {HoursDay[]} */
+  const days = [];
+  for (const d of HOURS_DAYS) {
+    if (daysRaw.includes(d)) days.push(d);
+  }
+  const from = typeof rec["from"] === "string" ? rec["from"] : "";
+  const to = typeof rec["to"] === "string" ? rec["to"] : "";
+  if (days.length === 0 || !HHMM_RE.test(from) || !HHMM_RE.test(to) || from === to) return null;
+  return { days, from, to };
+}
+
+/**
+ * Normalizes the reply of `hours.get` / `hours.set` / `hours.now`.
+ * Preserves `sources` as `boolean | null` so #1195's independent switch renders only when the
+ * backend exposes it.
+ * @param {unknown} raw
+ * @returns {HoursViewState | null}
+ */
+export function normalizeHoursView(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof rec["closed"] !== "boolean") return null;
+  const until = typeof rec["until"] === "string" && rec["until"] !== "" ? rec["until"] : null;
+  const why = rec["why"] === "spans" || rec["why"] === "now" ? rec["why"] : null;
+  const own_seats = rec["own_seats"] === true;
+  const sources = typeof rec["sources"] === "boolean" ? rec["sources"] : null;
+  const tell_others = rec["tell_others"] === true;
+  const spans = (Array.isArray(rec["spans"]) ? rec["spans"] : [])
+    .map(normalizeSpan)
+    .filter((s) => s !== null);
+  /** @type {HoursSeatEntry[]} */
+  const seats = [];
+  for (const item of Array.isArray(rec["seats"]) ? rec["seats"] : []) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const s = /** @type {Record<string, unknown>} */ (item);
+    if (typeof s["line"] !== "string" || typeof s["seat"] !== "string") continue;
+    seats.push({
+      line: s["line"],
+      seat: s["seat"],
+      closed: s["closed"] === true,
+      until: typeof s["until"] === "string" && s["until"] !== "" ? s["until"] : null,
+      spans: (Array.isArray(s["spans"]) ? s["spans"] : [])
+        .map(normalizeSpan)
+        .filter((x) => x !== null),
+    });
+  }
+  const waiting =
+    typeof rec["waiting"] === "number" && Number.isFinite(rec["waiting"]) && rec["waiting"] > 0
+      ? Math.floor(rec["waiting"])
+      : 0;
+  /** @type {HoursWaitingLong[]} */
+  const waiting_long = [];
+  for (const item of Array.isArray(rec["waiting_long"]) ? rec["waiting_long"] : []) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const w = /** @type {Record<string, unknown>} */ (item);
+    if (typeof w["line"] !== "string" || typeof w["seat"] !== "string") continue;
+    const count =
+      typeof w["count"] === "number" && Number.isFinite(w["count"]) && w["count"] > 0
+        ? Math.floor(w["count"])
+        : 0;
+    if (count > 0) waiting_long.push({ line: w["line"], seat: w["seat"], count });
+  }
+  return {
+    closed: rec["closed"],
+    until,
+    why,
+    own_seats,
+    sources,
+    tell_others,
+    spans,
+    seats,
+    waiting,
+    waiting_long,
+  };
+}
+
+/**
+ * Parses `o.closed` from a seat state object (`{ until, others_only }` or `null`).
+ * Matches `protocol/closed.ts` `closedIn()`.
+ * @param {unknown} raw
+ * @returns {SeatClosedInfo | null}
+ */
+export function parseSeatClosed(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const rec = /** @type {Record<string, unknown>} */ (raw);
+  if (typeof rec["others_only"] !== "boolean") return null;
+  const untilRaw = rec["until"];
+  const until = typeof untilRaw === "string" && untilRaw !== "" ? untilRaw : null;
+  return { until, others_only: rec["others_only"] };
+}
+
+/**
+ * Formats an RFC3339 timestamp as a concise local wall-clock time (`08:00`, `tomorrow 08:00`,
+ * `Mon 08:00`, or `YYYY-MM-DD HH:MM`).
+ * @param {string | null | undefined} iso
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatHoursUntil(iso, nowMs = Date.now()) {
+  if (typeof iso !== "string" || iso === "") return "";
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const d = new Date(at);
+  const now = new Date(nowMs);
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const hhmm = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  const startOfDay = (/** @type {Date} */ x) =>
+    new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(d) - startOfDay(now)) / 86_400_000);
+  if (dayDiff === 0) return hhmm;
+  if (dayDiff === 1) return `tomorrow ${hhmm}`;
+  if (dayDiff > 1 && dayDiff < 7) return `${SHORT_WEEKDAYS[d.getDay()] ?? ""} ${hhmm}`;
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${hhmm}`;
+}
+
+/**
+ * Returns `true` when `to` is earlier than `from` (crosses midnight into the next day).
+ * @param {string} from
+ * @param {string} to
+ * @returns {boolean}
+ */
+export function isOvernightSpan(from, to) {
+  if (!HHMM_RE.test(from) || !HHMM_RE.test(to)) return false;
+  return to < from;
+}
+
+/**
+ * Validates a list of spans using the same constraints as `protocol/config.ts`.
+ * Returns an error string on the first invalid span, or `null` if valid.
+ * @param {readonly { days: readonly string[], from: string, to: string }[]} spans
+ * @returns {string | null}
+ */
+export function validateHoursSpans(spans) {
+  if (!Array.isArray(spans)) return "Spans must be a list.";
+  if (spans.length > MAX_HOURS_SPANS) {
+    return `At most ${MAX_HOURS_SPANS} time spans are allowed.`;
+  }
+  for (let i = 0; i < spans.length; i += 1) {
+    const sp = spans[i];
+    if (sp === undefined) continue;
+    const label = `Span ${i + 1}`;
+    const validDays = HOURS_DAYS.filter((d) => sp.days.includes(d));
+    if (validDays.length === 0) return `${label}: select at least one day.`;
+    if (!HHMM_RE.test(sp.from) || !HHMM_RE.test(sp.to)) {
+      return `${label}: enter times as HH:MM (00:00–23:59).`;
+    }
+    if (sp.from === sp.to) return `${label}: From and To cannot be the same time.`;
+  }
+  return null;
+}
+
+/**
+ * Canonicalizes a validated list of spans (days ordered Mon..Sun, deduplicated).
+ * @param {readonly { days: readonly string[], from: string, to: string }[]} spans
+ * @returns {HoursSpan[]}
+ */
+export function canonicalizeSpans(spans) {
+  return spans.map((sp) => ({
+    days: HOURS_DAYS.filter((d) => sp.days.includes(d)),
+    from: sp.from,
+    to: sp.to,
+  }));
+}
+
+/** @param {readonly HoursDay[]} a @param {readonly HoursDay[]} b */
+function sameDays(a, b) {
+  return a.length === b.length && a.every((d) => b.includes(d));
+}
+
+/**
+ * Concise single-line label for a span (e.g. `Daily 22:00–08:00`, `Weekdays 19:00–09:00`).
+ * @param {HoursSpan} sp
+ * @returns {string}
+ */
+export function formatSpanShort(sp) {
+  const days = sameDays(sp.days, HOURS_DAYS)
+    ? "Daily"
+    : sameDays(sp.days, WEEKDAYS)
+      ? "Weekdays"
+      : sameDays(sp.days, WEEKEND)
+        ? "Weekend"
+        : sp.days.map((d) => DAY_LABELS[d]).join(", ");
+  return `${days} ${sp.from}–${sp.to}`;
+}
+
+/**
+ * Builds an incremental `hours.set` request body matching `local/hours-requests.ts`:
+ * - Single-flag updates omit `spans` and other flags (backend preserves omitted fields).
+ * - Computer-level `spans` updates omit booleans.
+ * - Per-seat updates send strictly `{ line, seat, spans }` and never booleans.
+ * @param {{
+ *   line?: string,
+ *   seat?: string,
+ *   spans?: readonly { days: readonly string[], from: string, to: string }[],
+ *   own_seats?: boolean,
+ *   sources?: boolean,
+ *   tell_others?: boolean,
+ * }} change
+ * @returns {Record<string, unknown>}
+ */
+export function buildHoursSetPayload(change) {
+  if (change.line !== undefined || change.seat !== undefined) {
+    return {
+      line: change.line,
+      seat: change.seat,
+      spans: canonicalizeSpans(change.spans ?? []),
+    };
+  }
+  /** @type {Record<string, unknown>} */
+  const payload = {};
+  if (change.spans !== undefined) payload["spans"] = canonicalizeSpans(change.spans);
+  if (change.own_seats !== undefined) payload["own_seats"] = change.own_seats;
+  if (change.sources !== undefined) payload["sources"] = change.sources;
+  if (change.tell_others !== undefined) payload["tell_others"] = change.tell_others;
+  return payload;
+}
+
+/**
+ * Builds a `hours.now` request body (`normal` never includes `until`).
+ * @param {"closed" | "open" | "normal"} state
+ * @param {string | null} [untilIso]
+ * @returns {{ state: "closed" | "open" | "normal", until?: string }}
+ */
+export function buildHoursNowPayload(state, untilIso = null) {
+  if (state === "normal") return { state: "normal" };
+  if (typeof untilIso === "string" && untilIso !== "") return { state, until: untilIso };
+  return { state };
+}
+
+/**
+ * Computes the next occurrence of a local wall-clock time (`hh:mm`) strictly after `nowMs`.
+ * @param {number} hour
+ * @param {number} minute
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function nextLocalClockIso(hour, minute, nowMs = Date.now()) {
+  const at = new Date(nowMs);
+  at.setHours(hour, minute, 0, 0);
+  if (at.getTime() <= nowMs) {
+    at.setDate(at.getDate() + 1);
+    at.setHours(hour, minute, 0, 0);
+  }
+  return at.toISOString();
+}
+
+/**
+ * Returns per-seat overrides that remain closed after pressing `Open` on the whole computer.
+ * Per #1151: `hours.now { state: "open" }` overrides the computer's schedule only; per-seat hours
+ * stay closed while their spans say so and must be named after pressing `Open`.
+ * @param {HoursViewState | null} view
+ * @returns {HoursSeatEntry[]}
+ */
+export function stillClosedSeatsAfterOpen(view) {
+  if (view === null) return [];
+  return view.seats.filter((s) => s.closed);
+}
+
+/**
+ * Computes the header `#hours-btn` presentation from `local.status.hours` + `hours.get`.
+ * Quiet icon-only when taking work normally; elevated compact pill when closed, overridden open,
+ * holding waiting messages, or when per-seat hours keep a seat closed.
+ * @param {LocalHoursSummary | null} summary
+ * @param {HoursViewState | null} view
+ * @param {number} [nowMs]
+ * @returns {{
+ *   elevated: boolean,
+ *   tone: "calm" | "closed" | "open-now" | "waiting",
+ *   icon: "clock" | "sleep",
+ *   label: string,
+ *   waitingCount: number,
+ *   title: string,
+ * }}
+ */
+export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
+  const closed = view?.closed ?? summary?.closed ?? false;
+  const until = view !== null ? view.until : (summary?.until ?? null);
+  const why = view !== null ? view.why : (summary?.why ?? null);
+  const waiting = view?.waiting ?? 0;
+  const closedSeats = view !== null ? view.seats.filter((s) => s.closed) : [];
+  const untilTxt = formatHoursUntil(until, nowMs);
+
+  if (closed) {
+    const label = untilTxt !== "" ? `Closed · until ${untilTxt}` : "Closed";
+    const title =
+      untilTxt !== ""
+        ? `Not taking work until ${untilTxt}${waiting > 0 ? ` (${waiting} waiting)` : ""}`
+        : `Not taking work until changed back${waiting > 0 ? ` (${waiting} waiting)` : ""}`;
+    return { elevated: true, tone: "closed", icon: "sleep", label, waitingCount: waiting, title };
+  }
+
+  if (why === "now") {
+    const label = untilTxt !== "" ? `Open · until ${untilTxt}` : "Open (override)";
+    const title =
+      untilTxt !== ""
+        ? `Taking work (override until ${untilTxt})`
+        : "Taking work (manual override)";
+    return { elevated: true, tone: "open-now", icon: "clock", label, waitingCount: waiting, title };
+  }
+
+  if (waiting > 0) {
+    return {
+      elevated: true,
+      tone: "waiting",
+      icon: "clock",
+      label: `${waiting} waiting`,
+      waitingCount: 0,
+      title: `Work hours: ${waiting} queued message${waiting === 1 ? "" : "s"} waiting on closed hours`,
+    };
+  }
+
+  if (closedSeats.length > 0) {
+    const seatLabel =
+      closedSeats.length === 1 ? "1 seat closed" : `${closedSeats.length} seats closed`;
+    return {
+      elevated: true,
+      tone: "waiting",
+      icon: "sleep",
+      label: seatLabel,
+      waitingCount: 0,
+      title: `Computer taking work · ${closedSeats.map((s) => `${s.line}:${s.seat}`).join(", ")} closed by own hours`,
+    };
+  }
+
+  const schedSummary =
+    view !== null && view.spans.length > 0
+      ? `Work hours: taking work (closed ${view.spans.map(formatSpanShort).join("; ")})`
+      : "Work hours: taking work";
+  return {
+    elevated: false,
+    tone: "calm",
+    icon: "clock",
+    label: "",
+    waitingCount: 0,
+    title: schedSummary,
+  };
+}
+
+/**
+ * Honest seat-drawer closed notice copy (Decision 0061, #1151):
+ * - Foreign seat with `until === null` MUST say `"Not taking work (resume time not shared)"`
+ *   (never "permanently closed" or "indefinitely").
+ * - Local/own seat makes clear that what the owner writes themselves goes through as usual.
+ * @param {SeatClosedInfo} closed
+ * @param {boolean} isForeign
+ * @param {number} [nowMs]
+ * @returns {{ headline: string, detail: string }}
+ */
+export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now()) {
+  const untilTxt = formatHoursUntil(closed.until, nowMs);
+  if (isForeign) {
+    if (untilTxt === "") {
+      return {
+        headline: "Not taking work (resume time not shared)",
+        detail: "Messages sent here wait until it takes work again.",
+      };
+    }
+    return {
+      headline: `Not taking work until ${untilTxt}`,
+      detail: "Messages sent here wait until then.",
+    };
+  }
+  const headline =
+    untilTxt !== "" ? `Not taking work until ${untilTxt}` : "Not taking work until changed back";
+  const detail = closed.others_only
+    ? "Other users' messages wait. What you write yourself goes through as usual."
+    : "Other users' and your own seats' messages wait. What you write yourself goes through as usual.";
+  return { headline, detail };
+}
+
+/**
+ * Concise canvas hover tooltip line for a seat with `closed !== null`.
+ * @param {SeatClosedInfo} closed
+ * @param {boolean} isForeign
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatSeatClosedTooltip(closed, isForeign, nowMs = Date.now()) {
+  const untilTxt = formatHoursUntil(closed.until, nowMs);
+  if (isForeign) {
+    return untilTxt !== ""
+      ? `Not taking work until ${untilTxt}`
+      : "Not taking work (resume time not shared)";
+  }
+  return untilTxt !== "" ? `Closed · until ${untilTxt}` : "Closed · until changed back";
+}
+
+/**
+ * Creates a day-picker + From/To span editor row with live overnight (`to < from`) badge.
+ * @param {HoursSpan} span
+ * @param {{
+ *   onChange: (next: HoursSpan) => void,
+ *   onRemove: () => void,
+ *   disabled?: boolean,
+ * }} opts
+ * @returns {HTMLElement}
+ */
+function renderSpanEditorRow(span, opts) {
+  const row = document.createElement("div");
+  row.className = "hrs-span-row";
+
+  const daysGroup = document.createElement("div");
+  daysGroup.className = "hrs-days-group";
+  daysGroup.setAttribute("role", "group");
+  daysGroup.setAttribute("aria-label", "Days of week");
+
+  for (const day of HOURS_DAYS) {
+    const active = span.days.includes(day);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `hrs-day-btn${active ? " is-on" : ""}`;
+    btn.setAttribute("data-hours-day", day);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.textContent = DAY_LABELS[day];
+    btn.disabled = opts.disabled === true;
+    btn.addEventListener("click", () => {
+      const nextDays = active
+        ? span.days.filter((d) => d !== day)
+        : HOURS_DAYS.filter((d) => d === day || span.days.includes(d));
+      opts.onChange({ ...span, days: nextDays });
+    });
+    daysGroup.append(btn);
+  }
+
+  const presets = document.createElement("div");
+  presets.className = "hrs-day-presets";
+  for (const [label, list] of /** @type {const} */ ([
+    ["Daily", HOURS_DAYS],
+    ["Weekdays", WEEKDAYS],
+    ["Weekend", WEEKEND],
+  ])) {
+    const pBtn = document.createElement("button");
+    pBtn.type = "button";
+    pBtn.className = `hrs-preset-btn${sameDays(span.days, list) ? " is-on" : ""}`;
+    pBtn.textContent = label;
+    pBtn.disabled = opts.disabled === true;
+    pBtn.addEventListener("click", () => {
+      opts.onChange({ ...span, days: [...list] });
+    });
+    presets.append(pBtn);
+  }
+
+  const timeGroup = document.createElement("div");
+  timeGroup.className = "hrs-time-group";
+
+  const fromLabel = document.createElement("label");
+  fromLabel.className = "hrs-time-field";
+  fromLabel.append(t("span", "From", { className: "hrs-time-lbl" }));
+  const fromInp = document.createElement("input");
+  fromInp.type = "time";
+  fromInp.className = "hrs-time-input mono";
+  fromInp.value = span.from;
+  fromInp.disabled = opts.disabled === true;
+  fromInp.setAttribute("aria-label", "Closed from");
+  fromInp.addEventListener("input", () => {
+    opts.onChange({ ...span, from: fromInp.value });
+  });
+  fromLabel.append(fromInp);
+
+  const toLabel = document.createElement("label");
+  toLabel.className = "hrs-time-field";
+  toLabel.append(t("span", "To", { className: "hrs-time-lbl" }));
+  const toInp = document.createElement("input");
+  toInp.type = "time";
+  toInp.className = "hrs-time-input mono";
+  toInp.value = span.to;
+  toInp.disabled = opts.disabled === true;
+  toInp.setAttribute("aria-label", "Closed until");
+  toInp.addEventListener("input", () => {
+    opts.onChange({ ...span, to: toInp.value });
+  });
+  toLabel.append(toInp);
+
+  timeGroup.append(fromLabel, t("span", "→", { className: "hrs-time-arrow" }), toLabel);
+
+  if (isOvernightSpan(span.from, span.to)) {
+    const overnight = t("span", "Next day · crosses midnight", {
+      className: "hrs-overnight-pill",
+    });
+    overnight.setAttribute("data-hours-overnight", "true");
+    timeGroup.append(overnight);
+  }
+
+  const rmBtn = document.createElement("button");
+  rmBtn.type = "button";
+  rmBtn.className = "ic-btn sm hrs-span-remove";
+  rmBtn.title = "Remove time span";
+  rmBtn.setAttribute("aria-label", "Remove time span");
+  rmBtn.disabled = opts.disabled === true;
+  rmBtn.append(iconEl(document, "close", { size: 12 }));
+  rmBtn.addEventListener("click", opts.onRemove);
+
+  const topLine = document.createElement("div");
+  topLine.className = "hrs-span-top";
+  topLine.append(daysGroup, presets, rmBtn);
+
+  row.append(topLine, timeGroup);
+  return row;
+}
+
+/**
+ * Controller for Decision 0061 Hours UI:
+ *   - `#hours-btn` header status pill
+ *   - `#hours-popover` quick `Close | Normal | Open` + duration override popover
+ *   - `#ops-hours-panel` schedule, scope toggles (`own_seats`, optional #1195 `sources`,
+ *     `tell_others`), and per-seat overrides editor
+ * @param {{
+ *   page: any,
+ *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<any>,
+ *   showReceipt: (msg: string, isError?: boolean) => void,
+ *   closeOtherTopPopovers: () => void,
+ *   openOpsHours: () => void,
+ *   listLocalSeats?: () => { line: string, seat: string }[],
+ *   now?: () => number,
+ * }} deps
+ */
+export function createHoursController(deps) {
+  const { page } = deps;
+  const nowFn = deps.now ?? Date.now;
+
+  /** @type {boolean} */
+  let supported = false;
+  /** @type {LocalHoursSummary | null} */
+  let localSummary = null;
+  /** @type {number | null} */
+  let lastFetchedRev = null;
+  /** @type {HoursViewState | null} */
+  let view = null;
+  /** @type {boolean} */
+  let loading = false;
+  /** @type {boolean} */
+  let savingNow = false;
+  /** @type {boolean} */
+  let savingSpans = false;
+  /** @type {string | null} */
+  let savingFlag = null;
+  /** @type {string | null} */
+  let popoverError = null;
+  /** @type {string | null} */
+  let opsError = null;
+  /** @type {boolean} */
+  let openNoticeActive = false;
+
+  // Draft state for Ops computer-level spans editor
+  /** @type {HoursSpan[] | null} */
+  let draftSpans = null;
+  /** @type {boolean} */
+  let draftSpansDirty = false;
+
+  // Draft state for Ops per-seat override editor
+  /** @type {{ line: string, seat: string, spans: HoursSpan[], isNew: boolean } | null} */
+  let seatDraft = null;
+  /** @type {boolean} */
+  let savingSeat = false;
+  /** @type {string | null} */
+  let seatError = null;
+
+  /** @type {number} */
+  let fetchSeq = 0;
+
+  /** @returns {boolean} */
+  function isSupported() {
+    return supported;
+  }
+
+  /** @returns {boolean} */
+  function isPopoverOpen() {
+    return page.hoursPopoverOpen === true;
+  }
+
+  /** @returns {HoursViewState | null} */
+  function currentView() {
+    return view;
+  }
+
+  function hideAll() {
+    supported = false;
+    localSummary = null;
+    lastFetchedRev = null;
+    view = null;
+    openNoticeActive = false;
+    page.hoursPopoverOpen = false;
+    const btn = document.getElementById("hours-btn");
+    if (btn !== null) {
+      btn.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+    }
+    const pop = document.getElementById("hours-popover");
+    if (pop !== null) {
+      pop.hidden = true;
+      pop.replaceChildren();
+    }
+    const panel = document.getElementById("ops-hours-panel");
+    if (panel !== null) {
+      panel.hidden = true;
+      panel.replaceChildren();
+    }
+  }
+
+  function closePopover() {
+    page.hoursPopoverOpen = false;
+    const pop = document.getElementById("hours-popover");
+    if (pop !== null) pop.hidden = true;
+    const btn = document.getElementById("hours-btn");
+    if (btn !== null) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function togglePopover() {
+    if (!supported) return;
+    const next = !page.hoursPopoverOpen;
+    if (next) deps.closeOtherTopPopovers();
+    page.hoursPopoverOpen = next;
+    const btn = document.getElementById("hours-btn");
+    if (btn !== null) btn.setAttribute("aria-expanded", String(next));
+    if (next) {
+      popoverError = null;
+      if (view === null && !loading) void refresh();
+    }
+    renderPopover();
+  }
+
+  /**
+   * Synchronizes the `#hours-btn` header control.
+   */
+  function renderHeaderButton() {
+    const btn = document.getElementById("hours-btn");
+    if (btn === null) return;
+    if (!supported) {
+      btn.hidden = true;
+      return;
+    }
+    const st = formatHoursHeaderState(localSummary, view, nowFn());
+    btn.hidden = false;
+    btn.title = st.title;
+    btn.setAttribute("aria-label", st.title);
+    btn.setAttribute("aria-expanded", String(Boolean(page.hoursPopoverOpen)));
+    btn.className = st.elevated
+      ? `hours-btn is-elevated is-${st.tone}`
+      : "hdr-btn is-icon-only hours-btn is-calm";
+    const ic = iconEl(document, st.icon, { size: 14, className: "btn-ic" });
+    if (st.elevated && st.label !== "") {
+      /** @type {Node[]} */
+      const kids = [ic, t("span", st.label, { className: "hours-btn-lbl" })];
+      if (st.waitingCount > 0) {
+        const cnt = t("span", String(st.waitingCount), { className: "hours-btn-cnt mono" });
+        cnt.setAttribute("data-hours-waiting-cnt", String(st.waitingCount));
+        kids.push(cnt);
+      }
+      btn.replaceChildren(...kids);
+    } else {
+      btn.replaceChildren(ic);
+    }
+  }
+
+  /**
+   * Applies an authoritative `HoursViewState` from `hours.get`, `hours.set`, or `hours.now`.
+   * @param {HoursViewState} next
+   * @param {{ fromOpenAction?: boolean }} [opts]
+   */
+  function applyView(next, opts = {}) {
+    view = next;
+    if (!draftSpansDirty) {
+      draftSpans = next.spans.map((s) => ({ days: [...s.days], from: s.from, to: s.to }));
+    }
+    if (opts.fromOpenAction) {
+      openNoticeActive = !next.closed && stillClosedSeatsAfterOpen(next).length > 0;
+    } else if (next.closed || stillClosedSeatsAfterOpen(next).length === 0) {
+      openNoticeActive = false;
+    }
+    renderAll();
+  }
+
+  /**
+   * Calls `hours.get` and updates state, hiding all Hours UI silently if the backend returns an
+   * unsupported error (`unknown_op`, `not_listed`, `not_allowed`).
+   * @param {number | null} [targetRev]
+   */
+  async function refresh(targetRev = localSummary?.rev ?? null) {
+    const seq = ++fetchSeq;
+    loading = true;
+    const r = await deps.ask("hours.get", {});
+    if (seq !== fetchSeq) return;
+    loading = false;
+    if (!r.ok) {
+      if (isHoursUnsupportedError(r.error?.code)) {
+        hideAll();
+        return;
+      }
+      popoverError = r.error?.message || r.error?.code || "Could not load work hours.";
+      opsError = popoverError;
+      renderAll();
+      return;
+    }
+    const parsed = normalizeHoursView(r.result);
+    if (parsed === null) {
+      hideAll();
+      return;
+    }
+    supported = true;
+    if (targetRev !== null) lastFetchedRev = targetRev;
+    popoverError = null;
+    opsError = null;
+    applyView(parsed);
+  }
+
+  /**
+   * Handles `local.status.hours` / `local.follow` updates with zero polling.
+   * When absent (e.g. `0.6.x` daemon), hides all Hours controls cleanly.
+   * When `rev` changes, immediately calls `hours.get`.
+   * @param {unknown} rawHours
+   */
+  function applyLocalHours(rawHours) {
+    const parsed = parseLocalHoursSummary(rawHours);
+    if (parsed === null) {
+      hideAll();
+      return;
+    }
+    const revChanged = lastFetchedRev !== parsed.rev;
+    localSummary = parsed;
+    supported = true;
+    renderHeaderButton();
+    if (page.hoursPopoverOpen) renderPopover();
+    if (revChanged) {
+      lastFetchedRev = parsed.rev;
+      void refresh(parsed.rev);
+    }
+  }
+
+  /**
+   * Sends `hours.now` (`closed` | `open` | `normal`, optional `until`).
+   * @param {"closed" | "open" | "normal"} state
+   * @param {string | null} [untilIso]
+   */
+  async function applyNow(state, untilIso = null) {
+    if (savingNow) return;
+    savingNow = true;
+    popoverError = null;
+    renderPopover();
+    renderOpsPanel();
+    const payload = buildHoursNowPayload(state, untilIso);
+    const r = await deps.ask("hours.now", payload);
+    savingNow = false;
+    if (!r.ok) {
+      if (isHoursUnsupportedError(r.error?.code)) {
+        hideAll();
+        return;
+      }
+      popoverError = r.error?.message || r.error?.code || "Could not update work hours.";
+      renderPopover();
+      renderOpsPanel();
+      return;
+    }
+    const parsed = normalizeHoursView(r.result);
+    if (parsed !== null) {
+      localSummary = {
+        closed: parsed.closed,
+        until: parsed.until,
+        why: parsed.why,
+        rev: localSummary?.rev ?? 0,
+      };
+      applyView(parsed, { fromOpenAction: state === "open" });
+      if (state === "open") {
+        const stillClosed = stillClosedSeatsAfterOpen(parsed);
+        if (stillClosed.length > 0) {
+          deps.showReceipt(
+            `Taking work now; still closed by seat hours: ${stillClosed.map((s) => `${s.line}:${s.seat}`).join(", ")}`,
+          );
+        } else {
+          deps.showReceipt("Taking work now");
+        }
+      } else if (state === "closed") {
+        const untilTxt = formatHoursUntil(parsed.until, nowFn());
+        deps.showReceipt(
+          untilTxt !== "" ? `Closed until ${untilTxt}` : "Closed until changed back",
+        );
+      } else {
+        deps.showReceipt("Returned to usual work hours");
+      }
+    } else {
+      renderAll();
+    }
+  }
+
+  /**
+   * Saves computer-level `spans` ONLY (`hours.set({ spans })`).
+   * @param {HoursSpan[]} nextSpans
+   */
+  async function saveComputerSpans(nextSpans) {
+    const err = validateHoursSpans(nextSpans);
+    if (err !== null) {
+      opsError = err;
+      renderOpsPanel();
+      return;
+    }
+    savingSpans = true;
+    opsError = null;
+    renderOpsPanel();
+    const r = await deps.ask("hours.set", buildHoursSetPayload({ spans: nextSpans }));
+    savingSpans = false;
+    if (!r.ok) {
+      if (isHoursUnsupportedError(r.error?.code)) {
+        hideAll();
+        return;
+      }
+      opsError = r.error?.message || r.error?.code || "Could not save schedule.";
+      renderOpsPanel();
+      return;
+    }
+    draftSpansDirty = false;
+    const parsed = normalizeHoursView(r.result);
+    if (parsed !== null) applyView(parsed);
+    deps.showReceipt(nextSpans.length === 0 ? "Cleared work-hours schedule" : "Saved work hours");
+  }
+
+  /**
+   * Saves a single boolean scope/privacy flag ONLY (`hours.set({ [key]: value })`).
+   * @param {"own_seats" | "sources" | "tell_others"} key
+   * @param {boolean} value
+   */
+  async function saveFlag(key, value) {
+    if (savingFlag !== null) return;
+    savingFlag = key;
+    opsError = null;
+    renderOpsPanel();
+    const r = await deps.ask("hours.set", buildHoursSetPayload({ [key]: value }));
+    savingFlag = null;
+    if (!r.ok) {
+      if (isHoursUnsupportedError(r.error?.code)) {
+        hideAll();
+        return;
+      }
+      opsError = r.error?.message || r.error?.code || `Could not update ${key}.`;
+      renderOpsPanel();
+      return;
+    }
+    const parsed = normalizeHoursView(r.result);
+    if (parsed !== null) applyView(parsed);
+    deps.showReceipt("Updated work-hours setting");
+  }
+
+  /**
+   * Saves or clears one per-seat override sending strictly `{ line, seat, spans }`.
+   * @param {string} line
+   * @param {string} seat
+   * @param {HoursSpan[]} nextSpans
+   */
+  async function saveSeatSpans(line, seat, nextSpans) {
+    if (!NAME_RE.test(line) || !NAME_RE.test(seat)) {
+      seatError = "Line and seat names must use lowercase letters, digits, _ or -.";
+      renderOpsPanel();
+      return;
+    }
+    const err = validateHoursSpans(nextSpans);
+    if (err !== null) {
+      seatError = err;
+      renderOpsPanel();
+      return;
+    }
+    savingSeat = true;
+    seatError = null;
+    renderOpsPanel();
+    const r = await deps.ask("hours.set", buildHoursSetPayload({ line, seat, spans: nextSpans }));
+    savingSeat = false;
+    if (!r.ok) {
+      if (isHoursUnsupportedError(r.error?.code)) {
+        hideAll();
+        return;
+      }
+      seatError = r.error?.message || r.error?.code || "Could not save seat hours.";
+      renderOpsPanel();
+      return;
+    }
+    seatDraft = null;
+    const parsed = normalizeHoursView(r.result);
+    if (parsed !== null) applyView(parsed);
+    deps.showReceipt(
+      nextSpans.length === 0
+        ? `Cleared hours override for ${line}:${seat}`
+        : `Saved hours override for ${line}:${seat}`,
+    );
+  }
+
+  function renderPopover() {
+    const pop = document.getElementById("hours-popover");
+    if (pop === null) return;
+    if (!supported || !page.hoursPopoverOpen) {
+      pop.hidden = true;
+      return;
+    }
+    pop.hidden = false;
+
+    const nowMs = nowFn();
+    const closed = view?.closed ?? localSummary?.closed ?? false;
+    const until = view !== null ? view.until : (localSummary?.until ?? null);
+    const why = view !== null ? view.why : (localSummary?.why ?? null);
+    const waiting = view?.waiting ?? 0;
+    const untilTxt = formatHoursUntil(until, nowMs);
+
+    const head = document.createElement("div");
+    head.className = "rv-pop-head hrs-pop-head";
+    head.append(t("strong", "Work hours"));
+    const stateBadge = t(
+      "span",
+      closed ? "Closed" : why === "now" ? "Open (override)" : "Taking work",
+      {
+        className: `hrs-state-pill${closed ? " is-closed" : why === "now" ? " is-open-now" : " is-open"}`,
+      },
+    );
+    head.append(stateBadge);
+
+    const body = document.createElement("div");
+    body.className = "hrs-pop-body";
+
+    const statusLine = closed
+      ? untilTxt !== ""
+        ? `Not taking work until ${untilTxt}${why === "now" ? " (manual override)" : " (scheduled)"}`
+        : "Not taking work until changed back"
+      : why === "now"
+        ? untilTxt !== ""
+          ? `Taking work by override until ${untilTxt}`
+          : "Taking work by manual override"
+        : view !== null && view.spans.length > 0
+          ? `Following schedule (${view.spans.map(formatSpanShort).join("; ")})`
+          : "Taking work at all hours (no schedule set)";
+    body.append(t("p", statusLine, { className: "hrs-pop-summary" }));
+
+    if (waiting > 0) {
+      body.append(
+        t("p", `${waiting} message${waiting === 1 ? "" : "s"} waiting while closed`, {
+          className: "hrs-pop-waiting",
+        }),
+      );
+    }
+
+    // 3-way segmented mode switch: Close | Normal | Open
+    const modeVal = why === "now" ? (closed ? "closed" : "open") : "normal";
+    const seg = document.createElement("div");
+    seg.className = "hrs-now-seg";
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Override work hours now");
+    for (const [key, label] of /** @type {const} */ ([
+      ["closed", "Close"],
+      ["normal", "Normal"],
+      ["open", "Open"],
+    ])) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `hrs-seg-btn${modeVal === key ? " is-on" : ""}`;
+      b.setAttribute("data-hours-now", key);
+      b.setAttribute("aria-pressed", String(modeVal === key));
+      b.disabled = savingNow;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        void applyNow(key, null);
+      });
+      seg.append(b);
+    }
+    body.append(seg);
+
+    // Quick duration buttons (apply Close or Open for a fixed window)
+    const durTarget = modeVal === "open" ? "open" : "closed";
+    const durWrap = document.createElement("div");
+    durWrap.className = "hrs-dur-wrap";
+    durWrap.append(
+      t("span", durTarget === "open" ? "Keep open for:" : "Close for:", {
+        className: "hrs-dur-lbl",
+      }),
+    );
+    const durRow = document.createElement("div");
+    durRow.className = "hrs-dur-row";
+    for (const [label, mins, clock] of /** @type {const} */ ([
+      ["1h", 60, null],
+      ["2h", 120, null],
+      ["4h", 240, null],
+      ["8h", 480, null],
+      ["Until 08:00", null, [8, 0]],
+    ])) {
+      const db = document.createElement("button");
+      db.type = "button";
+      db.className = "btn-subtle sm hrs-dur-btn";
+      db.setAttribute("data-hours-dur", label);
+      db.disabled = savingNow;
+      db.textContent = label;
+      db.addEventListener("click", () => {
+        const untilIso =
+          clock !== null
+            ? nextLocalClockIso(clock[0], clock[1], nowFn())
+            : new Date(nowFn() + (mins ?? 60) * 60_000).toISOString();
+        void applyNow(durTarget, untilIso);
+      });
+      durRow.append(db);
+    }
+    durWrap.append(durRow);
+    body.append(durWrap);
+
+    // Per-seat still-closed notice (explicitly names seats staying closed after Open)
+    const stillClosed = !closed ? stillClosedSeatsAfterOpen(view) : [];
+    if (stillClosed.length > 0) {
+      const box = document.createElement("div");
+      box.className = `hrs-still-closed${openNoticeActive ? " is-emphasized" : ""}`;
+      box.setAttribute("role", "status");
+      box.setAttribute("data-hours-still-closed", "true");
+      box.append(
+        t(
+          "div",
+          openNoticeActive
+            ? "Computer is open, but these seats are still closed by their own hours:"
+            : "Seats currently closed by their own hours:",
+          { className: "hrs-still-closed-title" },
+        ),
+      );
+      const ul = document.createElement("ul");
+      ul.className = "hrs-still-closed-list";
+      for (const s of stillClosed) {
+        const seatUntil = formatHoursUntil(s.until, nowMs);
+        ul.append(
+          t(
+            "li",
+            `${s.line}:${s.seat}${seatUntil !== "" ? ` · until ${seatUntil}` : " · until changed back"}`,
+            { className: "mono" },
+          ),
+        );
+      }
+      box.append(ul);
+      body.append(box);
+    }
+
+    if (view !== null && view.waiting_long.length > 0) {
+      const wl = document.createElement("div");
+      wl.className = "hrs-wait-long";
+      wl.append(
+        t(
+          "span",
+          `Waiting >7d: ${view.waiting_long.map((w) => `${w.line}:${w.seat} (${w.count})`).join(", ")}`,
+        ),
+      );
+      body.append(wl);
+    }
+
+    if (popoverError !== null) {
+      const err = t("p", popoverError, { className: "hrs-err" });
+      err.setAttribute("role", "alert");
+      body.append(err);
+    }
+
+    const foot = document.createElement("div");
+    foot.className = "hrs-pop-foot";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.id = "hours-open-ops-btn";
+    editBtn.className = "btn-subtle sm";
+    editBtn.textContent = "Edit schedule in Ops →";
+    editBtn.addEventListener("click", () => {
+      closePopover();
+      deps.openOpsHours();
+    });
+    foot.append(editBtn);
+
+    pop.replaceChildren(head, body, foot);
+  }
+
+  function renderOpsPanel() {
+    const panel = document.getElementById("ops-hours-panel");
+    if (panel === null) return;
+    if (!supported) {
+      panel.hidden = true;
+      panel.replaceChildren();
+      return;
+    }
+    panel.hidden = false;
+    const nowMs = nowFn();
+
+    // Header
+    const head = document.createElement("div");
+    head.className = "screen-head hours-ops-head";
+    const headLeft = document.createElement("div");
+    headLeft.className = "hours-ops-head-left";
+    headLeft.append(t("h2", "Hours"));
+    const headerSt = formatHoursHeaderState(localSummary, view, nowMs);
+    headLeft.append(
+      t("span", headerSt.elevated && headerSt.label !== "" ? headerSt.label : "Taking work", {
+        className: `hrs-state-pill${headerSt.tone === "closed" ? " is-closed" : headerSt.tone === "open-now" ? " is-open-now" : " is-open"}`,
+      }),
+    );
+    const headRight = document.createElement("div");
+    headRight.className = "hours-ops-actions";
+    const refBtn = document.createElement("button");
+    refBtn.type = "button";
+    refBtn.id = "hours-refresh-btn";
+    refBtn.className = "ic-btn sm";
+    refBtn.title = "Refresh work hours (hours.get)";
+    refBtn.setAttribute("aria-label", "Refresh work hours");
+    refBtn.append(iconEl(document, "refresh", { size: 13 }));
+    refBtn.addEventListener("click", () => {
+      draftSpansDirty = false;
+      void refresh();
+    });
+    headRight.append(refBtn);
+    head.append(headLeft, headRight);
+
+    const body = document.createElement("div");
+    body.className = "hours-ops-body";
+
+    if (view === null) {
+      body.append(
+        t("p", loading ? "Loading work hours…" : "Work hours unavailable.", { className: "hint" }),
+      );
+      panel.replaceChildren(head, body);
+      return;
+    }
+
+    // Section 1: Computer-level spans
+    const spansSec = document.createElement("div");
+    spansSec.className = "hrs-section";
+    const spansHead = document.createElement("div");
+    spansHead.className = "hrs-sec-head";
+    spansHead.append(
+      t("h3", "Computer schedule (closed hours)"),
+      t(
+        "span",
+        "Checked by this computer's local clock and time zone. A later From than To crosses midnight.",
+        { className: "hint" },
+      ),
+    );
+    spansSec.append(spansHead);
+
+    const currentDraft =
+      draftSpans ?? view.spans.map((s) => ({ days: [...s.days], from: s.from, to: s.to }));
+    const spansList = document.createElement("div");
+    spansList.className = "hrs-spans-list";
+    spansList.id = "hours-spans-list";
+
+    if (currentDraft.length === 0) {
+      spansList.append(
+        t("p", "No closed hours scheduled. This computer takes work at any hour.", {
+          className: "hint hrs-empty",
+        }),
+      );
+    } else {
+      currentDraft.forEach((sp, idx) => {
+        spansList.append(
+          renderSpanEditorRow(sp, {
+            disabled: savingSpans,
+            onChange: (next) => {
+              const copy = currentDraft.map((x, i) => (i === idx ? next : x));
+              draftSpans = copy;
+              draftSpansDirty = true;
+              opsError = null;
+              renderOpsPanel();
+            },
+            onRemove: () => {
+              draftSpans = currentDraft.filter((_, i) => i !== idx);
+              draftSpansDirty = true;
+              opsError = null;
+              renderOpsPanel();
+            },
+          }),
+        );
+      });
+    }
+    spansSec.append(spansList);
+
+    const spansActions = document.createElement("div");
+    spansActions.className = "hrs-spans-actions";
+    const addSpanBtn = document.createElement("button");
+    addSpanBtn.type = "button";
+    addSpanBtn.id = "hours-add-span-btn";
+    addSpanBtn.className = "btn-subtle sm";
+    addSpanBtn.disabled = savingSpans || currentDraft.length >= MAX_HOURS_SPANS;
+    addSpanBtn.append(iconEl(document, "plus", { size: 12 }), t("span", "Add time span"));
+    addSpanBtn.addEventListener("click", () => {
+      draftSpans = [...currentDraft, { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }];
+      draftSpansDirty = true;
+      opsError = null;
+      renderOpsPanel();
+    });
+
+    const saveSpansBtn = document.createElement("button");
+    saveSpansBtn.type = "button";
+    saveSpansBtn.id = "hours-save-spans-btn";
+    saveSpansBtn.className = "btn-gold sm";
+    saveSpansBtn.disabled = savingSpans || !draftSpansDirty;
+    saveSpansBtn.textContent = savingSpans ? "Saving…" : "Save schedule";
+    saveSpansBtn.addEventListener("click", () => {
+      void saveComputerSpans(currentDraft);
+    });
+
+    const clearSpansBtn = document.createElement("button");
+    clearSpansBtn.type = "button";
+    clearSpansBtn.id = "hours-clear-spans-btn";
+    clearSpansBtn.className = "btn-subtle sm";
+    clearSpansBtn.disabled = savingSpans || (view.spans.length === 0 && currentDraft.length === 0);
+    clearSpansBtn.textContent = "Clear";
+    clearSpansBtn.addEventListener("click", () => {
+      void saveComputerSpans([]);
+    });
+
+    spansActions.append(addSpanBtn, saveSpansBtn, clearSpansBtn);
+    spansSec.append(spansActions);
+
+    // Section 2: Scope & privacy switches (room for #1195 `sources` beside `own_seats`)
+    const flagsSec = document.createElement("div");
+    flagsSec.className = "hrs-section hrs-flags-sec";
+    flagsSec.append(t("h3", "Scope & visibility"));
+
+    const flagsGrid = document.createElement("div");
+    flagsGrid.className = "hrs-flags-grid";
+
+    /**
+     * @param {"own_seats" | "sources" | "tell_others"} key
+     * @param {string} id
+     * @param {string} title
+     * @param {string} desc
+     * @param {boolean} checked
+     */
+    const mkFlagRow = (key, id, title, desc, checked) => {
+      const lbl = document.createElement("label");
+      lbl.className = `hrs-flag-card${checked ? " is-on" : ""}`;
+      lbl.setAttribute("data-hours-flag", key);
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.id = id;
+      chk.checked = checked;
+      chk.disabled = savingFlag !== null;
+      chk.addEventListener("change", () => {
+        void saveFlag(key, chk.checked);
+      });
+      const copy = document.createElement("div");
+      copy.className = "hrs-flag-copy";
+      copy.append(
+        t("span", title, { className: "hrs-flag-title" }),
+        t("span", desc, { className: "hrs-flag-desc" }),
+      );
+      lbl.append(chk, copy);
+      return lbl;
+    };
+
+    const scopeRow = document.createElement("div");
+    scopeRow.className = "hrs-scope-pair";
+    scopeRow.append(
+      mkFlagRow(
+        "own_seats",
+        "hours-own-seats-toggle",
+        "Hold my own seats too",
+        "By default only other people's seats wait. What you write yourself always goes through.",
+        view.own_seats,
+      ),
+    );
+    if (view.sources !== null) {
+      scopeRow.append(
+        mkFlagRow(
+          "sources",
+          "hours-sources-toggle",
+          "Hold scheduled tasks & connected services",
+          "Independent switch for your own scheduled tasks and connected services.",
+          view.sources,
+        ),
+      );
+    }
+
+    flagsGrid.append(
+      scopeRow,
+      mkFlagRow(
+        "tell_others",
+        "hours-tell-others-toggle",
+        "Share resume time with other users",
+        "Off by default: others only see that a seat is not taking work, never when it resumes.",
+        view.tell_others,
+      ),
+    );
+    flagsSec.append(flagsGrid);
+
+    if (opsError !== null) {
+      const err = t("p", opsError, { className: "hrs-err" });
+      err.setAttribute("role", "alert");
+      flagsSec.append(err);
+    }
+
+    // Section 3: Per-seat overrides (sends strictly { line, seat, spans })
+    const seatsSec = document.createElement("div");
+    seatsSec.className = "hrs-section hrs-seats-sec";
+    const seatsHead = document.createElement("div");
+    seatsHead.className = "hrs-sec-head";
+    seatsHead.append(
+      t("h3", "Per-seat overrides"),
+      t(
+        "span",
+        "Optional extra closed hours for individual seats. Overrides remain in effect even if the computer is opened.",
+        { className: "hint" },
+      ),
+    );
+    seatsSec.append(seatsHead);
+
+    const seatsList = document.createElement("div");
+    seatsList.className = "hrs-seats-list";
+    if (view.seats.length === 0) {
+      seatsList.append(t("p", "No per-seat overrides.", { className: "hint hrs-empty" }));
+    } else {
+      for (const s of view.seats) {
+        const card = document.createElement("div");
+        card.className = `hrs-seat-card${s.closed ? " is-closed" : ""}`;
+        card.setAttribute("data-hours-seat", `${s.line}:${s.seat}`);
+        const info = document.createElement("div");
+        info.className = "hrs-seat-info";
+        const topRow = document.createElement("div");
+        topRow.className = "hrs-seat-top";
+        topRow.append(t("span", `${s.line}:${s.seat}`, { className: "mono hrs-seat-name" }));
+        if (s.closed) {
+          const untilTxt = formatHoursUntil(s.until, nowMs);
+          topRow.append(
+            t("span", untilTxt !== "" ? `Closed · until ${untilTxt}` : "Closed", {
+              className: "hrs-state-pill is-closed",
+            }),
+          );
+        } else {
+          topRow.append(t("span", "Open", { className: "hrs-state-pill is-open" }));
+        }
+        info.append(
+          topRow,
+          t("div", s.spans.map(formatSpanShort).join(" · "), { className: "hrs-seat-spans" }),
+        );
+
+        const acts = document.createElement("div");
+        acts.className = "hrs-seat-acts";
+        const editSeatBtn = document.createElement("button");
+        editSeatBtn.type = "button";
+        editSeatBtn.className = "btn-subtle sm";
+        editSeatBtn.textContent = "Edit";
+        editSeatBtn.disabled = savingSeat;
+        editSeatBtn.addEventListener("click", () => {
+          seatDraft = {
+            line: s.line,
+            seat: s.seat,
+            spans: s.spans.map((x) => ({ days: [...x.days], from: x.from, to: x.to })),
+            isNew: false,
+          };
+          seatError = null;
+          renderOpsPanel();
+        });
+        const clearSeatBtn = document.createElement("button");
+        clearSeatBtn.type = "button";
+        clearSeatBtn.className = "btn-subtle sm";
+        clearSeatBtn.setAttribute("data-hours-seat-clear", `${s.line}:${s.seat}`);
+        clearSeatBtn.textContent = "Clear";
+        clearSeatBtn.disabled = savingSeat;
+        clearSeatBtn.addEventListener("click", () => {
+          void saveSeatSpans(s.line, s.seat, []);
+        });
+        acts.append(editSeatBtn, clearSeatBtn);
+        card.append(info, acts);
+        seatsList.append(card);
+      }
+    }
+    seatsSec.append(seatsList);
+
+    if (seatDraft !== null) {
+      const draft = seatDraft;
+      const editor = document.createElement("div");
+      editor.className = "hrs-seat-editor";
+      editor.id = "hours-seat-editor";
+
+      const targetRow = document.createElement("div");
+      targetRow.className = "hrs-seat-target-row";
+      const knownSeats = deps.listLocalSeats?.() ?? [];
+      if (draft.isNew && knownSeats.length > 0) {
+        const pick = document.createElement("select");
+        pick.id = "hours-seat-select";
+        pick.className = "hrs-seat-select mono";
+        pick.setAttribute("aria-label", "Choose seat");
+        const curVal = `${draft.line}:${draft.seat}`;
+        for (const ks of knownSeats) {
+          const opt = document.createElement("option");
+          const val = `${ks.line}:${ks.seat}`;
+          opt.value = val;
+          opt.textContent = val;
+          if (val === curVal) opt.selected = true;
+          pick.append(opt);
+        }
+        pick.addEventListener("change", () => {
+          const [ln = "", st = ""] = pick.value.split(":");
+          seatDraft = { ...draft, line: ln, seat: st };
+          seatError = null;
+          renderOpsPanel();
+        });
+        targetRow.append(t("span", "Seat", { className: "hrs-time-lbl" }), pick);
+      } else {
+        const lineInp = document.createElement("input");
+        lineInp.type = "text";
+        lineInp.id = "hours-seat-line-input";
+        lineInp.className = "hrs-seat-input mono";
+        lineInp.placeholder = "line";
+        lineInp.value = draft.line;
+        lineInp.disabled = !draft.isNew || savingSeat;
+        lineInp.setAttribute("aria-label", "Line name");
+        lineInp.addEventListener("input", () => {
+          seatDraft = { ...draft, line: lineInp.value.trim() };
+        });
+        const seatInp = document.createElement("input");
+        seatInp.type = "text";
+        seatInp.id = "hours-seat-name-input";
+        seatInp.className = "hrs-seat-input mono";
+        seatInp.placeholder = "seat";
+        seatInp.value = draft.seat;
+        seatInp.disabled = !draft.isNew || savingSeat;
+        seatInp.setAttribute("aria-label", "Seat name");
+        seatInp.addEventListener("input", () => {
+          seatDraft = { ...draft, seat: seatInp.value.trim() };
+        });
+        targetRow.append(
+          t("span", "Seat", { className: "hrs-time-lbl" }),
+          lineInp,
+          t("span", ":", { className: "mono" }),
+          seatInp,
+        );
+      }
+      editor.append(targetRow);
+
+      const sList = document.createElement("div");
+      sList.className = "hrs-spans-list";
+      draft.spans.forEach((sp, idx) => {
+        sList.append(
+          renderSpanEditorRow(sp, {
+            disabled: savingSeat,
+            onChange: (next) => {
+              seatDraft = { ...draft, spans: draft.spans.map((x, i) => (i === idx ? next : x)) };
+              seatError = null;
+              renderOpsPanel();
+            },
+            onRemove: () => {
+              seatDraft = { ...draft, spans: draft.spans.filter((_, i) => i !== idx) };
+              seatError = null;
+              renderOpsPanel();
+            },
+          }),
+        );
+      });
+      editor.append(sList);
+
+      if (seatError !== null) {
+        const err = t("p", seatError, { className: "hrs-err" });
+        err.setAttribute("role", "alert");
+        editor.append(err);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "hrs-spans-actions";
+      const addRowBtn = document.createElement("button");
+      addRowBtn.type = "button";
+      addRowBtn.className = "btn-subtle sm";
+      addRowBtn.disabled = savingSeat || draft.spans.length >= MAX_HOURS_SPANS;
+      addRowBtn.textContent = "+ Add span";
+      addRowBtn.addEventListener("click", () => {
+        seatDraft = {
+          ...draft,
+          spans: [...draft.spans, { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }],
+        };
+        renderOpsPanel();
+      });
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.id = "hours-seat-save-btn";
+      saveBtn.className = "btn-gold sm";
+      saveBtn.disabled = savingSeat;
+      saveBtn.textContent = savingSeat ? "Saving…" : "Save seat hours";
+      saveBtn.addEventListener("click", () => {
+        void saveSeatSpans(draft.line, draft.seat, draft.spans);
+      });
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn-subtle sm";
+      cancelBtn.disabled = savingSeat;
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        seatDraft = null;
+        seatError = null;
+        renderOpsPanel();
+      });
+      foot.append(addRowBtn, saveBtn, cancelBtn);
+      editor.append(foot);
+      seatsSec.append(editor);
+    } else {
+      const addSeatBtn = document.createElement("button");
+      addSeatBtn.type = "button";
+      addSeatBtn.id = "hours-add-seat-btn";
+      addSeatBtn.className = "btn-subtle sm";
+      addSeatBtn.append(iconEl(document, "plus", { size: 12 }), t("span", "Add seat override"));
+      addSeatBtn.addEventListener("click", () => {
+        const known = deps.listLocalSeats?.() ?? [];
+        const existing = new Set((view?.seats ?? []).map((s) => `${s.line}:${s.seat}`));
+        const first = known.find((k) => !existing.has(`${k.line}:${k.seat}`)) ?? known[0];
+        seatDraft = {
+          line: first?.line ?? String(page.line ?? ""),
+          seat: first?.seat ?? "",
+          spans: [{ days: [...HOURS_DAYS], from: "22:00", to: "08:00" }],
+          isNew: true,
+        };
+        seatError = null;
+        renderOpsPanel();
+      });
+      seatsSec.append(addSeatBtn);
+    }
+
+    if (view.waiting_long.length > 0) {
+      const wl = document.createElement("div");
+      wl.className = "hrs-wait-long";
+      wl.append(
+        t(
+          "span",
+          `Messages waiting over 7 days: ${view.waiting_long.map((w) => `${w.line}:${w.seat} (${w.count})`).join(", ")}`,
+        ),
+      );
+      body.append(wl);
+    }
+
+    body.append(spansSec, flagsSec, seatsSec);
+    panel.replaceChildren(head, body);
+  }
+
+  function renderAll() {
+    renderHeaderButton();
+    if (page.hoursPopoverOpen) renderPopover();
+    renderOpsPanel();
+  }
+
+  function focusPanel() {
+    const panel = document.getElementById("ops-hours-panel");
+    if (panel === null || panel.hidden) return;
+    if (typeof panel.scrollIntoView === "function") {
+      panel.scrollIntoView({ behavior: "auto", block: "start" });
+    }
+  }
+
+  return {
+    isSupported,
+    isPopoverOpen,
+    currentView,
+    applyLocalHours,
+    refresh,
+    togglePopover,
+    closePopover,
+    renderHeaderButton,
+    renderPopover,
+    renderOpsPanel,
+    renderAll,
+    focusPanel,
+    hideAll,
+    applyNow,
+    saveComputerSpans,
+    saveFlag,
+    saveSeatSpans,
+  };
+}

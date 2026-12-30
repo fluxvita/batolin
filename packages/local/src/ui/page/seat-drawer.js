@@ -116,6 +116,7 @@ import {
   visible,
 } from "./text.js";
 import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
+import { formatHoursUntil, formatSeatClosedBanner, parseSeatClosed } from "./work-hours.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -167,6 +168,8 @@ function hourMinute(ms) {
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
  *   openRebindSeatSheet?: (seat: string, line: string) => void,
  *   openSeatThreads?: (seat: string, line: string, threadId: string) => void,
+ *   openOpsHours?: () => void,
+ *   isHoursSupported?: () => boolean,
  *   whyGone?: (seat: string) => string | null,
  *   onSubject?: () => void,
  *   draw: () => void,
@@ -3231,17 +3234,38 @@ export function createSeatDrawerController(deps) {
           confirmingQueueDrop.id === msgId) ||
           inFlightIdForSeat === msgId);
 
+      const stageStr = String(entry["stage"] ?? "");
+      const isClosedStage = stageStr === "closed";
+      const closedUntilStr =
+        isClosedStage && typeof entry["until"] === "string" && entry["until"] !== ""
+          ? formatHoursUntil(entry["until"], nowMs)
+          : "";
+
       const li = document.createElement("li");
-      li.className = `q-row${isConfirming ? " is-confirming" : ""}`;
+      li.className = `q-row${isConfirming ? " is-confirming" : ""}${isClosedStage ? " is-closed-stage" : ""}`;
       if (msgId !== null) li.setAttribute("data-q-msg-id", msgId);
-      li.setAttribute("data-q-stage", String(entry["stage"] ?? ""));
+      li.setAttribute("data-q-stage", stageStr);
 
       const top = document.createElement("div");
       top.className = "q-row-top";
 
       const main = document.createElement("div");
       main.className = "q-main";
-      main.append(t("span", row.text, { className: "mono" }));
+      if (isClosedStage) {
+        const headRow = document.createElement("div");
+        headRow.className = "q-stage-row";
+        headRow.append(t("span", "Waiting (closed)", { className: "q-stage-pill is-closed" }));
+        if (closedUntilStr !== "") {
+          headRow.append(t("span", `until ${closedUntilStr}`, { className: "q-stage-until mono" }));
+        }
+        const idBit = `${String(msg["id"] ?? "")}${msg["subject"] === undefined ? "" : ` on ${String(msg["subject"])}`}`;
+        if (idBit.trim() !== "") {
+          headRow.append(t("span", idBit, { className: "mono q-stage-id" }));
+        }
+        main.append(headRow);
+      } else {
+        main.append(t("span", row.text, { className: "mono" }));
+      }
       if (hasMeta) {
         const previewBits = [
           ...(fromObj !== undefined ? [`from ${senderLabel}`] : []),
@@ -4590,6 +4614,41 @@ export function createSeatDrawerController(deps) {
       }
     }
 
+    // 0061 Hours without work: calm honest status strip when this seat is not taking work
+    const closedSec = document.getElementById("drawer-closed-sec");
+    if (closedSec !== null) {
+      const closedInfo = !gone && o !== undefined ? parseSeatClosed(o["closed"]) : null;
+      if (closedInfo === null) {
+        closedSec.hidden = true;
+        closedSec.replaceChildren();
+      } else {
+        const copy = formatSeatClosedBanner(closedInfo, isForeign);
+        closedSec.hidden = false;
+        closedSec.className = `drawer-sec drawer-closed-sec${isForeign ? " is-foreign" : ""}`;
+        const head = document.createElement("div");
+        head.className = "drawer-closed-head";
+        head.append(
+          iconEl(document, "sleep", { size: 13, className: "drawer-closed-ic" }),
+          t("strong", copy.headline, { className: "drawer-closed-title" }),
+        );
+        const detail = t("p", copy.detail, { className: "drawer-closed-detail" });
+        /** @type {Node[]} */
+        const nodes = [head, detail];
+        if (!isForeign && !elsewhere && deps.isHoursSupported?.() === true && deps.openOpsHours) {
+          const manageBtn = document.createElement("button");
+          manageBtn.type = "button";
+          manageBtn.className = "btn-subtle sm drawer-closed-manage";
+          manageBtn.textContent = "Manage hours";
+          manageBtn.addEventListener("click", () => {
+            closeDrawer();
+            deps.openOpsHours?.();
+          });
+          nodes.push(manageBtn);
+        }
+        closedSec.replaceChildren(...nodes);
+      }
+    }
+
     // 0057 Seat name & description section (`seat.describe`)
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
@@ -5037,6 +5096,7 @@ export function createSeatDrawerController(deps) {
         adapters,
         wildcardSeats: wildcardSeatsList(),
         replyBlockedCause: rbCause,
+        isForeign,
       });
       for (const [k, v] of row.cells) {
         detailDl.append(t("dt", k), t("dd", v));

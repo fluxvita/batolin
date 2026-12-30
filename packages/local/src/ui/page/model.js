@@ -4,9 +4,10 @@
 
 import { describeReplyBlocked, resolveSeatSandbox } from "./capabilities.js";
 import { quoted } from "./text.js";
+import { formatSeatClosedTooltip, parseSeatClosed } from "./work-hours.js";
 
 /**
- * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
+ * @typedef {{ message: Record<string, unknown>, stage: string, mode: string, until?: string | null }} Queued
  * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
  *   sessions: string }} AccountRow
  * @typedef {{ line: string, source: string, rules: Record<string, unknown> | null,
@@ -242,6 +243,7 @@ function formatOpenCommand(raw) {
  *   adapters?: readonly unknown[] | null,
  *   wildcardSeats?: readonly Record<string, unknown>[] | null,
  *   replyBlockedCause?: string | null,
+ *   isForeign?: boolean,
  * }} [opts]
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
  */
@@ -286,9 +288,13 @@ export function seatRow(o, opts = {}) {
   const titleRows = rawTitle === null ? [] : [["title", titleCell]];
   /** @type {[string, string][]} */
   const aboutRows = rawAbout === null ? [] : [["about", aboutCell]];
+  const closedInfo = parseSeatClosed(o["closed"]);
+  const closedCell =
+    closedInfo !== null ? formatSeatClosedTooltip(closedInfo, opts.isForeign === true) : null;
   /** @type {[string, string][]} */
   const cells = [
     ["state", String(o["state"])],
+    ...(closedCell !== null ? [/** @type {[string, string]} */ (["hours", closedCell])] : []),
     ...titleRows,
     ...aboutRows,
     ["host", text(o["host"])],
@@ -361,10 +367,15 @@ export function logParams(f) {
  * @param {Queued[]} list queue.list's result
  */
 export function queueRows(list) {
-  return list.map((q) => ({
-    messageId: typeof q.message["id"] === "string" ? q.message["id"] : null,
-    text: `${q.stage} (${q.mode}) ${String(q.message["id"] ?? "")}${q.message["subject"] === undefined ? "" : ` on ${String(q.message["subject"])}`}`,
-  }));
+  return list.map((q) => {
+    const stageLabel = q.stage === "closed" ? "Waiting (closed)" : q.stage;
+    return {
+      messageId: typeof q.message["id"] === "string" ? q.message["id"] : null,
+      stage: q.stage,
+      until: typeof q.until === "string" && q.until !== "" ? q.until : null,
+      text: `${stageLabel} (${q.mode}) ${String(q.message["id"] ?? "")}${q.message["subject"] === undefined ? "" : ` on ${String(q.message["subject"])}`}`,
+    };
+  });
 }
 
 /**

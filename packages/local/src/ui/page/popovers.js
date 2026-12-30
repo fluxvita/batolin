@@ -90,6 +90,7 @@ export function computeUiTooltipPosition(anchorRect, tipRect, viewport) {
  *   renderOverlay: (force?: boolean) => void,
  *   renderSeatDrawer: () => void,
  *   setQuietMode: (enabled: boolean) => void,
+ *   closeHoursPopover?: () => void,
  * }} deps
  */
 export function createPopoversController(deps) {
@@ -622,13 +623,14 @@ export function createPopoversController(deps) {
     }
   }
 
-  /** @param {"history" | "notify" | "bg" | null} [keep] */
+  /** @param {"history" | "notify" | "bg" | "hours" | null} [keep] */
   function closeAllTopPopovers(keep = null) {
     closePorcelainMenu();
     closeAvatarPopover();
     if (keep !== "history") closeHistoryPopover();
     if (keep !== "notify") closeNotifyPopover();
     if (keep !== "bg") closeBackgroundPopover();
+    if (keep !== "hours") deps.closeHoursPopover?.();
   }
 
   function syncHistoryDot() {
