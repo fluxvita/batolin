@@ -130,12 +130,16 @@ export class JoinParts {
     const listed = (await this.o.openSessions()).find(
       (s) => s.host === host && s.session_id === sessionId,
     );
+    const { skips } = this.o;
     return {
       key: `${host} ${sessionId}`,
       name: listed?.session_name ?? null,
       directory: listed?.cwd ?? null,
-      // Not known to skip is not known to ask.
-      asks: this.o.skips(host, sessionId) ? false : null,
+      // As it is whenever it is looked at: it may change while the page is open. Not known to skip is
+      // not known to ask.
+      get asks() {
+        return skips(host, sessionId) ? false : null;
+      },
       process: pid === null || start === null ? null : { pid, start },
     };
   }

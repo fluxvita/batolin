@@ -422,6 +422,33 @@ const INVITE = (() => {
   });
 })();
 
+// Fails if the page keeps what was so as the session asked: its person would agree to one that does
+// not ask by now without having been told.
+it("the page of an invitation: the session's mode as it is now, not as it was", async (t) => {
+  const { connect, says, list, hint } = await rig(t, false);
+  await list(STAND_IN_PID);
+  await says("default");
+  const session = await connect({ client: { kind: "cli", version: "1" }, session_hint: hint });
+  ok(await session.request("join.ask", { invite: INVITE }));
+  const op = await connect();
+  const look = async (more: object = {}) =>
+    ok(await op.request("join.answer", { invite: INVITE, ...more })) as {
+      session: { asks: boolean | null };
+      shown: string;
+      changed?: true;
+      ask: unknown;
+    };
+  const before = await look();
+  assert.equal(before.session.asks, null);
+  await says("bypassPermissions");
+  const answered = await look({ answer: "session", shown: before.shown });
+  assert.deepEqual([answered.changed, answered.ask, answered.session.asks], [true, null, false]);
+  const again = await op.request("join.answer", {
+    ...{ invite: INVITE, answer: "session", shown: answered.shown },
+  });
+  assert.equal(code(again), "not_allowed", "they have to say that they know");
+});
+
 // Fails if a session that is a seat already is shown as not known, by its own word or by batolin
 // having found that what is pushed to it waits for a person.
 it("the page of an invitation: a session that is a seat already", async (t) => {
