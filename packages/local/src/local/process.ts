@@ -910,18 +910,17 @@ export class LocalProcess {
             sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
             openSessions: async () =>
               ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
-            skips: (line, seat) => this.states?.view(line, seat)?.skipsConfirmation === true,
+            // As the page is shown, and again before it is seated: it may have changed since.
+            skips: (host, id) => {
+              const seat = this.adapters?.bySessionId(host, id)?.claimed ?? null;
+              if (seat === null) return this.asksOfSession(host, id) === "never";
+              const waits = this.states?.view(seat.line, seat.seat)?.skipsConfirmation === true;
+              return waits || asks(seat.line, seat.seat).asks === "never";
+            },
             desk: {
               // As given on the hub: the rules come with it.
               ready: (line) =>
                 store.cloudLines.isJoined(line) && this.rules?.rules(line).rules != null,
-              skips: (host, id) => {
-                const seat = this.adapters?.bySessionId(host, id)?.claimed ?? null;
-                return (
-                  seat !== null &&
-                  this.states?.view(seat.line, seat.seat)?.skipsConfirmation === true
-                );
-              },
               seat: (line, seat, session) => this.callers.seatChosen(line, seat, session),
               tellSession: (line, seat) => messages?.admittedNotice(line, seat) ?? false,
               tellPerson: (seated) => {

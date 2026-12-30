@@ -2,7 +2,7 @@
 // 0065): by what is known of its mode, for this computer's person alone.
 
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
@@ -12,6 +12,7 @@ import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { declaration as opencode } from "../src/adapters/opencode/declaration.ts";
 import { seatChecks } from "../src/cli/commands/doctor.ts";
 import { row } from "../src/cli/commands/status.ts";
+import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
 import { StatusReporter } from "../src/cloud/status-link.ts";
 import { asksOf } from "../src/local/asks.ts";
 import { openedToOf } from "../src/local/opened-to.ts";
@@ -19,6 +20,8 @@ import { localParts } from "../src/local/process.ts";
 import { argvAsks } from "../src/local/seat-defaults.ts";
 import { SESSIONS_KEPT, SessionModes } from "../src/local/session-modes.ts";
 import type { SeatStatus } from "../src/local/status.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { writeInvite } from "../src/protocol/admission.ts";
 import { type AdapterDeclaration, parseAdapter } from "../src/protocol/hello.ts";
 import {
   assertNotRoot,
@@ -160,7 +163,11 @@ async function rig(t: TestContext, seated = true) {
   };
   let seq = Date.now();
   const begin = async () => {
-    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    const local = inProcessWithStore(t, sb, (store) => ({
+      ...localParts(sb.paths, store, () => {}),
+      // No page in the browser of whoever runs this.
+      joining: { open: async () => () => {} },
+    }));
     await local.start(identity(sb.home));
     const a = await connect({
       client: { kind: "adapter", version: "1" },
@@ -215,7 +222,7 @@ async function rig(t: TestContext, seated = true) {
     await s.local.stop();
     Object.assign(s, await begin());
   };
-  return { s, says, status, restart, hint, claim, list };
+  return { s, sb, connect, says, status, restart, hint, claim, list };
 }
 
 /** The object of the seat in what status.get gives, whole. */
@@ -403,4 +410,70 @@ it("no more sessions kept than there may be", () => {
   m.note(of(0), "plan");
   m.note(of(SESSIONS_KEPT), "auto");
   assert.deepEqual([m.of("h", "s0"), m.of("h", "s1"), m.of("h", "s2")], ["plan", null, "auto"]);
+});
+
+// Fails if a session that does not ask is offered on the page as one of which that is not known; if
+// one that stopped asking since its person chose it is seated all the same, or one that they were
+// told of is not; or if one of which nothing is known is refused for that (5.11, 0063).
+it("a session chosen to join with an invitation: looked at as it asks, and before it is seated", async (t) => {
+  const { s, connect, says, list, restart, hint, sb } = await rig(t, false);
+  const certificate = Buffer.from("a certificate");
+  const fingerprint = certificateFingerprint(certificate);
+  const expires = Date.now() + 3_600_000;
+  const invite = writeInvite({
+    ...{ id: Buffer.alloc(16, 1).toString("base64url"), origin: "https://192.168.1.5:7443" },
+    ...{ fingerprint, from: "lin", name: "mick" },
+    ...{ line: "team", prefix: "mick-", expires },
+    open: { match: ["lin-desk"], to: "mick-desk", wake: true },
+  });
+  /** As the page has it: false, it does not ask; null, not known. That it asks is never supposed. */
+  const shown = async (mode: string | null) => {
+    await restart();
+    await list(STAND_IN_PID);
+    if (mode !== null) await says(mode);
+    const session = await connect({ client: { kind: "cli", version: "1" }, session_hint: hint });
+    ok(await session.request("join.ask", { invite }));
+    const seen = ok(await (await connect()).request("join.answer", { invite }));
+    return (seen["session"] as { asks: unknown }).asks;
+  };
+  assert.equal(await shown("bypassPermissions"), false);
+  assert.equal(await shown("default"), null);
+  assert.equal(await shown(null), null);
+
+  const file = join(sb.home, "join-ask.json");
+  /** The person said yes to that session and the hub let them in, and batolin starts. */
+  const letIn = async (over: object, mode: string | null) => {
+    await s.local.stop();
+    const kept = {
+      ...{ version: 1, invite, state: "admitted", seat: true, session: "claude-code one" },
+      ...{ asked: Date.now(), until: expires, ended: Date.now() },
+      ...{ checkCode: "7KQ2M-X4T9P", deviceName: "laptop", device: "d", code: "c" },
+      ...{ networkId: Buffer.alloc(16, 2).toString("base64url"), interval: 5 },
+      ...{ pin: { fingerprint, certificate: certificate.toString("base64url") }, ...over },
+    };
+    writeFileSync(file, JSON.stringify(kept), { mode: 0o600 });
+    await restart();
+    const did: string[] = [];
+    s.local.callers.seatChosen = async (line, seat, { sessionId }) => {
+      did.push(`${sessionId} is ${line}:${seat}`);
+      return { already: false, name: null };
+    };
+    await list(STAND_IN_PID);
+    if (mode !== null) await says(mode);
+    const store = s.local.store as Store;
+    store.cloudLines.setJoined(["team"]);
+    store.cloudLines.put({
+      ...{ line: "team", version: 1, retention_days: 14, rulesProblem: null },
+      ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+    });
+    const desk = () =>
+      (JSON.parse(readFileSync(file, "utf8")) as { desk?: { how: string } }).desk?.how;
+    await until(() => desk() !== undefined);
+    return [desk(), did];
+  };
+  const seated = ["one is team:mick-desk"];
+  assert.deepEqual(await letIn({}, "bypassPermissions"), ["skips", []]);
+  assert.deepEqual(await letIn({ sure: true }, "bypassPermissions"), ["seated", seated]);
+  assert.deepEqual(await letIn({}, "default"), ["seated", seated]);
+  assert.deepEqual(await letIn({}, null), ["seated", seated], "it has said nothing");
 });
