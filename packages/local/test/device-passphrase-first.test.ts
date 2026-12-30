@@ -16,6 +16,7 @@ import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.
 import { CONFIRM_KEY_FILE, readConfirmKey, unlockConfirmKey } from "../src/confirm-key.ts";
 import { noConfirmKeyYet, noteNoConfirmKey } from "../src/confirm-key-none.ts";
 import { deviceKey } from "../src/device-key.ts";
+import { Presence } from "../src/ui/presence.ts";
 import { assertNotRoot, removeTree } from "./helpers.ts";
 
 assertNotRoot();
@@ -131,8 +132,16 @@ it("not for a session", async (t) => {
 it("never set, or lost", async (t) => {
   const r = rig(t);
   assert.match(whyNoKey(r.home, "en", "lost"), /you have none yet.*batolin device passphrase/);
+  // The same where the page asks for it.
+  const page = () => new Presence({ say: () => {} }).unlock("s", r.home, PASS);
+  const none = { code: "no_confirm_key" };
+  await assert.rejects(page(), {
+    ...none,
+    message: /you have none yet.*batolin device passphrase/,
+  });
   await r.run();
   unlinkSync(join(r.home, CONFIRM_KEY_FILE));
   assert.equal(whyNoKey(r.home, "en", "lost"), "lost");
+  await assert.rejects(page(), { ...none, message: /it is made when the device joins/ });
   await assert.rejects(r.run(), { code: "not_found" });
 });
