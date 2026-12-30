@@ -17648,10 +17648,11 @@ button.who-pill.is-seat:hover {
   }
 }
 
-/* ── Full-Height Borderless Vertical Line-Tab Rail (Browser Vertical-Tab Ergonomics) ─────────── */
+/* ── Full-Height Rectangular Frosted Drawer with Soft-Body Squeezed ↔ Blooming Line Spheres ─── */
 :root {
-  --line-rail-w: 68px;
-  --line-rail-peek-w: 204px;
+  --line-rail-drawer-w: 56px;
+  --line-rail-w: 82px;
+  --line-rail-peek-w: 254px;
 }
 
 .line-rail {
@@ -17668,13 +17669,10 @@ button.who-pill.is-seat:hover {
   border: none;
   box-shadow: none;
   background: transparent;
-  transition:
-    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 220ms var(--ease);
+  transition: opacity 220ms var(--ease);
   overflow: visible;
 }
 .line-rail.is-peek {
-  width: calc(var(--line-rail-peek-w) + 28px);
   z-index: 52;
 }
 .line-rail[hidden] {
@@ -17696,23 +17694,64 @@ body.has-seat-drawer .line-rail:focus-within {
   pointer-events: none;
 }
 
-/* Top All-lines constellation anchor (smoothly widens into "All lines  7" on peek) */
+/* Rectangular low-opacity warm frosted-glass drawer tray: melts into #f4f3ee canvas */
+.lr-drawer {
+  position: relative;
+  z-index: 3;
+  width: var(--line-rail-drawer-w);
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  border-radius: 0 14px 14px 0;
+  background: rgba(244, 243, 238, 0.28);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: none;
+  box-shadow: none;
+  overflow: hidden;
+  transition:
+    background 240ms var(--ease),
+    box-shadow 260ms var(--ease);
+}
+.line-rail.is-peek .lr-drawer {
+  background: linear-gradient(
+    180deg,
+    rgba(244, 243, 238, 0.36) 0%,
+    rgba(244, 243, 238, 0.3) 64%,
+    rgba(226, 241, 250, 0.3) 100%
+  );
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.54),
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    1px 0 0 rgba(17, 19, 24, 0.065),
+    16px 0 40px -16px rgba(17, 19, 24, 0.14);
+}
+
+/* Top All-lines constellation anchor inside drawer */
 .lr-head {
   position: relative;
   z-index: 4;
   width: 100%;
   display: flex;
-  justify-content: flex-start;
-  padding: 0 0 6px;
+  padding: 6px 6px 4px;
   flex-shrink: 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 200ms var(--ease);
+}
+.line-rail.is-peek .lr-head {
+  border-bottom-color: rgba(17, 19, 24, 0.055);
 }
 .lr-all-btn {
-  width: 40px;
+  width: 100%;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 12px;
   border: none;
-  border-radius: 0 6px 6px 0;
-  background: rgba(17, 19, 24, 0.05);
+  border-radius: 9px;
+  background: transparent;
   color: var(--ink-2);
   display: flex;
   align-items: center;
@@ -17720,17 +17759,8 @@ body.has-seat-drawer .line-rail:focus-within {
   overflow: hidden;
   cursor: pointer;
   transition:
-    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     background 160ms var(--ease),
-    color 160ms var(--ease),
-    box-shadow 200ms var(--ease);
-}
-.line-rail.is-peek .lr-all-btn {
-  width: var(--line-rail-peek-w);
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 4px 6px 20px -8px rgba(17, 19, 24, 0.14);
+    color 160ms var(--ease);
 }
 .lr-all-btn:hover {
   background: var(--ink);
@@ -17744,14 +17774,14 @@ body.has-seat-drawer .line-rail:focus-within {
   font-weight: 600;
   white-space: nowrap;
   opacity: 0;
-  transition: opacity 160ms var(--ease);
+  transition: opacity 180ms var(--ease);
 }
 .lr-all-cnt {
   margin-left: auto;
   font: 600 10px var(--mono);
   opacity: 0;
   color: var(--ink-3);
-  transition: opacity 160ms var(--ease);
+  transition: opacity 180ms var(--ease);
 }
 .line-rail.is-peek .lr-all-label,
 .line-rail.is-peek .lr-all-cnt {
@@ -17761,7 +17791,7 @@ body.has-seat-drawer .line-rail:focus-within {
   color: rgba(255, 255, 255, 0.72);
 }
 
-/* Main full-height body holding Pinned + Scrollable zones + 90° Orthogonal Bus Overlay */
+/* Main full-height sphere chamber inside the rectangular drawer */
 .lr-body {
   position: relative;
   z-index: 2;
@@ -17770,33 +17800,8 @@ body.has-seat-drawer .line-rail:focus-within {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  overflow: visible;
-}
-
-.lr-pinned-zone {
-  position: relative;
-  z-index: 3;
-  width: 100%;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-
-.lr-zone-sep {
-  position: relative;
-  z-index: 3;
-  width: 34px;
-  height: 1px;
-  margin: 6px 0 6px 3px;
-  background: rgba(17, 19, 24, 0.14);
-  flex-shrink: 0;
-  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.line-rail.is-peek .lr-zone-sep {
-  width: calc(var(--line-rail-peek-w) - 10px);
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .lr-scroll-zone {
@@ -17805,21 +17810,20 @@ body.has-seat-drawer .line-rail:focus-within {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
   overflow-y: auto;
-  overflow-x: visible;
+  overflow-x: hidden;
   scrollbar-width: none;
 }
 .lr-scroll-zone::-webkit-scrollbar {
   display: none;
 }
-.lr-scroll-zone.is-stretch {
-  justify-content: stretch;
+.lr-orb-stage {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
 }
-/* Smooth browser-tab edge feathering when many lines scroll (no ugly scrollbar!) */
+
+/* Smooth top/bottom feathering when many spheres scroll */
 .lr-scroll-zone.has-fade-bottom:not(.has-fade-top) {
   -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
@@ -17845,7 +17849,7 @@ body.has-seat-drawer .line-rail:focus-within {
   );
 }
 
-/* 90° Orthogonal Blueprint Bus Overlay */
+/* 90° Orthogonal Blueprint Bus Overlay riding right outside the drawer wall */
 .lr-bus-svg {
   position: absolute;
   inset: 0;
@@ -17853,7 +17857,7 @@ body.has-seat-drawer .line-rail:focus-within {
   height: 100%;
   pointer-events: none;
   overflow: visible;
-  z-index: 1;
+  z-index: 2;
 }
 .lr-bus-origin {
   fill: var(--ink);
@@ -17864,7 +17868,7 @@ body.has-seat-drawer .line-rail:focus-within {
   stroke-width: 1.25;
   stroke-linecap: square;
   stroke-linejoin: round;
-  opacity: 0.5;
+  opacity: 0.52;
   transition:
     opacity 160ms var(--ease),
     stroke-width 160ms var(--ease);
@@ -17877,7 +17881,7 @@ body.has-seat-drawer .line-rail:focus-within {
 }
 .lr-bus-path.is-hot {
   stroke: var(--bad);
-  opacity: 0.72;
+  opacity: 0.75;
 }
 .lr-bus-path.is-hi {
   opacity: 0.98;
@@ -17887,7 +17891,7 @@ body.has-seat-drawer .line-rail:focus-within {
   opacity: 0.14;
 }
 .lr-bus-term {
-  opacity: 0.68;
+  opacity: 0.7;
   transition: opacity 160ms var(--ease);
 }
 .lr-bus-term.is-device {
@@ -17906,221 +17910,161 @@ body.has-seat-drawer .line-rail:focus-within {
   opacity: 0.16;
 }
 
-/* Full-Height Borderless Noisy Vertical Tab Strip (Collapsed 40px ↔ Peek 198px) */
-.lr-item {
+/* Unified SVG Soft-Body Layer reusing exact All lines borderless frosted-grain pebble surfaces */
+.lr-bubbles-svg {
   position: relative;
-  z-index: 3;
-  width: 40px;
-  min-height: 40px;
-  flex-shrink: 0;
-  border: none;
-  border-radius: 0 5px 5px 0;
-  background: transparent;
-  padding: 0;
-  margin: 0;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
+  display: block;
+  overflow: visible;
+  z-index: 2;
+}
+
+.lr-bubble {
   cursor: pointer;
-  transition:
-    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms var(--ease),
-    filter 160ms var(--ease),
-    box-shadow 220ms var(--ease);
-}
-.lr-pinned-zone .lr-item {
-  height: 44px;
-  min-height: 44px;
-}
-.lr-scroll-zone.is-scrollable .lr-item {
-  height: 40px;
-  min-height: 40px;
-}
-.lr-item.is-current {
-  width: 46px;
-  box-shadow: 2px 4px 14px -4px rgba(17, 19, 24, 0.14);
-}
-.lr-item.is-unrelated {
-  opacity: 0.7;
-}
-.lr-item.is-unrelated:hover,
-.lr-item.is-unrelated:focus-visible,
-.line-rail.is-peek .lr-item.is-unrelated {
-  opacity: 0.94;
-}
-.lr-item:hover,
-.lr-item:focus-visible {
   outline: none;
-  filter: brightness(0.975) saturate(1.1);
+  transition:
+    opacity 180ms var(--ease),
+    filter 160ms var(--ease);
+}
+.lr-bubble.is-unrelated {
+  opacity: 0.86;
+}
+.lr-bubble.is-unrelated:hover,
+.lr-bubble.is-unrelated:focus-visible,
+.line-rail.is-peek .lr-bubble.is-unrelated {
+  opacity: 1;
+}
+.lr-bubble:hover .lr-pebble-surface,
+.lr-bubble:focus-visible .lr-pebble-surface {
+  filter: brightness(1.03) saturate(1.06);
 }
 
-/* Smooth Browser Vertical-Tab Hover Peek Expansion (floating overlay, zero Factory shift) */
-.line-rail.is-peek .lr-item {
-  width: calc(var(--line-rail-peek-w) - 6px);
-  border-radius: 0 7px 7px 0;
-  box-shadow: 4px 6px 18px -8px rgba(17, 19, 24, 0.13);
+.lr-pebble-surface {
+  pointer-events: none;
 }
-.line-rail.is-peek .lr-item.is-current,
-.line-rail.is-peek .lr-item:hover,
-.line-rail.is-peek .lr-item:focus-visible {
-  width: var(--line-rail-peek-w);
-  box-shadow: 6px 8px 22px -6px rgba(17, 19, 24, 0.18);
+.lr-bubble-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+}
+.lr-cur-bar,
+.lr-cur-orbit {
+  pointer-events: none;
 }
 
-.lr-spine-svg {
+/* Pixel-crisp HTML Label Overlay locked to each bubble's live 2D shoelace centroid */
+.lr-label-layer {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  pointer-events: none;
-}
-.lr-spine-grain {
-  mix-blend-mode: overlay;
-  opacity: 0.44;
-  pointer-events: none;
-}
-
-/* Crisp left-edge vernier spine stripe */
-.lr-spine-edge {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 0;
-  background: var(--lr-accent, var(--blue));
-  opacity: 0;
   pointer-events: none;
   z-index: 4;
-  transition:
-    width 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms var(--ease);
 }
-.lr-item.is-working .lr-spine-edge {
-  width: 2px;
-  opacity: 0.55;
-}
-.lr-item.is-current .lr-spine-edge {
-  width: 3px;
-  opacity: 0.96;
+.lr-label-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform;
 }
 
-/* Collapsed Upright Compact Face (2-char monogram + seat count — ZERO sideways text) */
+/* Collapsed Upright Compact Face (dead-centered on live squeezed bubble centroid) */
 .lr-compact-face {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  padding: 2px 2px 2px 3px;
-  pointer-events: none;
   color: var(--lr-ink, var(--ink));
-  opacity: 1;
-  transition: opacity 130ms var(--ease);
-}
-.line-rail.is-peek .lr-compact-face {
-  opacity: 0;
+  will-change: opacity;
 }
 .lr-mono-code {
-  font: 700 9.5px var(--sans);
+  font: 700 10.5px var(--sans);
   letter-spacing: 0.02em;
   line-height: 1.05;
-  opacity: 0.88;
+  opacity: 0.94;
 }
 .lr-mono-cnt {
   font: 600 10px var(--mono);
   line-height: 1;
-  opacity: 0.68;
+  opacity: 0.78;
 }
-.lr-item.is-current .lr-mono-code {
+.lr-label-node.is-current .lr-mono-code {
   opacity: 1;
 }
-.lr-item.is-current .lr-mono-cnt {
-  opacity: 0.92;
+.lr-label-node.is-current .lr-mono-cnt {
+  opacity: 0.96;
   font-weight: 700;
 }
 
-/* Peek Expanded Horizontal Browser-Tab Face (Chrome/Safari-style right-edge fade for long titles) */
+/* Expanded Full-Sphere Centered Face (matches All lines spheres!) */
 .lr-peek-face {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px 4px 11px;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateX(-6px);
-  transition:
-    opacity 160ms var(--ease) 40ms,
-    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.line-rail.is-peek .lr-peek-face {
-  opacity: 1;
-  transform: translateX(0);
-}
-.lr-peek-main {
-  flex: 1 1 auto;
-  min-width: 0;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.86);
+  width: 112px;
+  padding: 4px 6px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 1.5px;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  opacity: 0;
+  will-change: opacity, transform;
 }
 .lr-peek-title {
   display: block;
-  width: 100%;
-  text-align: left;
-  font: 600 12px var(--sans);
+  max-width: 100%;
+  font: 700 11.5px / 1.18 var(--sans);
+  letter-spacing: -0.015em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
-}
-.lr-item.is-current .lr-peek-title {
-  font-weight: 700;
+  text-overflow: ellipsis;
 }
 .lr-peek-sub {
   display: block;
-  width: 100%;
-  text-align: left;
-  font: 500 10px var(--mono);
+  max-width: 100%;
+  font: 500 9px / 1.15 var(--mono);
+  letter-spacing: -0.02em;
   color: var(--lr-ink, var(--ink-2));
-  opacity: 0.72;
+  opacity: 0.86;
   white-space: nowrap;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  text-overflow: ellipsis;
 }
-.lr-item:hover .lr-peek-sub,
-.lr-item.is-current .lr-peek-sub {
-  opacity: 0.96;
+.lr-orb-badge {
+  margin-top: 2px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font: 600 8.5px var(--sans);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.lr-orb-badge.is-fail {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+}
+.lr-orb-badge.is-warn {
+  background: rgba(217, 119, 6, 0.18);
+  color: #b45309;
 }
 
-.lr-peek-meta {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
 .lr-peek-dots {
+  margin-top: 2px;
   display: inline-flex;
   align-items: center;
-  gap: 2.5px;
+  gap: 3px;
 }
 .lr-peek-dots i {
   display: block;
   width: 5px;
   height: 5px;
-  border-radius: 1.2px;
+  border-radius: 99px;
 }
 .lr-peek-dots i.is-dev {
   background: var(--blue);
@@ -18131,23 +18075,18 @@ body.has-seat-drawer .line-rail:focus-within {
 .lr-peek-dots i.is-hot {
   background: var(--bad);
 }
-.lr-peek-cnt {
-  font: 600 11px var(--mono);
-  color: var(--lr-ink, var(--ink-2));
-  min-width: 16px;
-  text-align: right;
-}
 
-/* Single borderless status pip in top-right of strip */
+/* Compact status pip sitting cleanly inside the squeezed bubble interior */
 .lr-spine-pip {
   position: absolute;
-  top: 5px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
+  top: 0;
+  left: 0;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 99px;
-  z-index: 4;
+  z-index: 5;
   pointer-events: none;
+  will-change: transform, opacity;
 }
 .lr-spine-pip.is-fail {
   background: var(--bad);
@@ -18156,8 +18095,10 @@ body.has-seat-drawer .line-rail:focus-within {
   background: #d97706;
 }
 
-/* During FLIP flight, hide landing strips/pebbles cleanly until clones arrive */
-.line-rail.is-flight-landing.is-flight-landing .lr-item {
+/* During soft-body flight, hide landing orbs & exterior bus wires cleanly until spheres land */
+.line-rail.is-flight-landing.is-flight-landing .lr-item,
+.line-rail.is-flight-landing.is-flight-landing .lr-label-layer,
+.line-rail.is-flight-landing.is-flight-landing .lr-bus-svg {
   opacity: 0;
   transition: none;
 }
@@ -18168,7 +18109,16 @@ body.has-seat-drawer .line-rail:focus-within {
   transition: none;
 }
 
-/* Legacy popover element kept hidden when inline browser-tab peek is active */
+.sf-soft-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Legacy popover element kept hidden when drawer peek is active */
 .line-rail-popover {
   display: none;
 }
@@ -18196,7 +18146,7 @@ body.has-seat-drawer .line-rail:focus-within {
     -14px 0 22px rgba(2, 132, 199, 0.12);
 }
 
-/* Physical FLIP Shape-Morph & Pool Card-Gather Flight Overlay */
+/* Physical Soft-Body & Pool Card-Gather Flight Overlay */
 .spatial-flight-layer {
   position: absolute;
   inset: 0;
@@ -18269,26 +18219,16 @@ body.has-line-rail:not(.is-constellation-mode) .account-rail {
 
 @media (max-width: 720px) {
   :root {
-    --line-rail-w: 54px;
-    --line-rail-peek-w: 184px;
-  }
-  .lr-all-btn,
-  .lr-item {
-    width: 32px;
-  }
-  .lr-item.is-current {
-    width: 38px;
+    --line-rail-drawer-w: 48px;
+    --line-rail-w: 72px;
+    --line-rail-peek-w: 224px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .line-rail,
   .lr-all-btn,
-  .lr-item,
-  .lr-compact-face,
-  .lr-peek-face,
-  .lr-spine-edge,
-  .lr-zone-sep,
+  .lr-bubble,
   .lr-bus-path,
   .lr-bus-term {
     transition: none;

@@ -26114,7 +26114,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
   });
 
   describe("vertical line-tab rail, stacked pool deck local fold, and plane transitions", () => {
-    it("computes device/quota/hot-quota relations and splits >= 9 lines into pinned active/alert and scrollable overflow zones", async () => {
+    it("computes device/quota/hot-quota relations and renders soft-body sphere drawer for 12 lines", async () => {
       const resources = {
         devices: [
           {
@@ -26205,32 +26205,40 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           onHoverLine: () => {},
         });
 
+        const clsOf = (n: { className?: string; getAttribute?: (k: string) => string | null }) =>
+          n.getAttribute?.("class") ?? n.className ?? "";
         assert.equal(railEl.hidden, false);
-        const pinnedZone = dom.findAll(railEl, (n) => n.className === "lr-pinned-zone")[0];
-        const scrollZone = dom.findAll(railEl, (n) => n.className.includes("lr-scroll-zone"))[0];
-        assert.ok(pinnedZone !== undefined, "expected pinned zone for >= 9 lines");
-        assert.ok(scrollZone !== undefined, "expected scrollable zone for >= 9 lines");
+        const drawer = dom.findAll(railEl, (n) => clsOf(n) === "lr-drawer")[0];
+        const scrollZone = dom.findAll(railEl, (n) => clsOf(n).includes("lr-scroll-zone"))[0];
+        const bubblesSvg = dom.findAll(railEl, (n) => clsOf(n).includes("lr-bubbles-svg"))[0];
+        assert.ok(drawer !== undefined, "expected frosted glass drawer container");
+        assert.ok(scrollZone !== undefined, "expected scrollable sphere stage");
+        assert.ok(bubblesSvg !== undefined, "expected unified SVG soft-body sphere layer");
 
-        const pinnedLines = dom
-          .findAll(pinnedZone, (n) => n.className.includes("lr-item"))
-          .map((n) => n.dataset["railLine"]);
-        const scrollLines = dom
-          .findAll(scrollZone, (n) => n.className.includes("lr-item"))
-          .map((n) => n.dataset["railLine"]);
-        assert.deepEqual(
-          pinnedLines,
-          ["alpha", "line-7", "line-9"],
-          "current line and failed/blocked lines stay pinned in top zone",
+        const bubbleEls = dom.findAll(bubblesSvg, (n) => clsOf(n).includes("lr-item"));
+        assert.equal(
+          bubbleEls.length,
+          12,
+          "renders all 12 lines inside the soft-body sphere stage",
         );
-        assert.equal(scrollLines.length, 9);
+        const renderedLines = bubbleEls.map((n) => n.getAttribute("data-rail-line"));
+        assert.equal(renderedLines[0], "alpha");
+        assert.equal(renderedLines[1], "beta");
+
+        const currentBubble = bubbleEls.find((n) => n.getAttribute("data-rail-line") === "alpha");
+        assert.ok(currentBubble !== undefined && clsOf(currentBubble).includes("is-current"));
+        const failedBubble = bubbleEls.find((n) => n.getAttribute("data-rail-line") === "line-7");
+        assert.ok(failedBubble !== undefined && clsOf(failedBubble).includes("has-fail"));
+        const blockedBubble = bubbleEls.find((n) => n.getAttribute("data-rail-line") === "line-9");
+        assert.ok(blockedBubble !== undefined && clsOf(blockedBubble).includes("has-warn"));
 
         // Clicking a sibling line selects it; clicking All-lines header exits to cosmos
-        const betaBtn = dom.findAll(railEl, (n) => n.dataset["railLine"] === "beta")[0];
+        const betaBtn = bubbleEls.find((n) => n.getAttribute("data-rail-line") === "beta");
         assert.ok(betaBtn !== undefined);
         await betaBtn.dispatch("click");
         assert.equal(selected, "beta");
 
-        const allBtn = dom.findAll(railEl, (n) => n.className === "lr-all-btn")[0];
+        const allBtn = dom.findAll(railEl, (n) => clsOf(n) === "lr-all-btn")[0];
         assert.ok(allBtn !== undefined);
         await allBtn.dispatch("click");
         assert.equal(backed, true);
