@@ -737,6 +737,27 @@ export class Store {
   }
 
   /**
+   * Recent non-system messages involving `seat` on `line`, newest first (seat.brief): sent by
+   * `seat`, addressed directly to `seat.<seat>`, or delivered to `seat`.
+   */
+  recentSeatMessages(line: string, seat: string, limit: number): StoredMessage[] {
+    if (limit <= 0) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT m.* FROM messages m
+         WHERE m.line = ? AND m.from_kind != 'system'
+           AND (
+             (m.from_kind = 'seat' AND m.from_name = ?)
+             OR m.subject = ?
+             OR EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.seat = ?)
+           )
+         ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
+      )
+      .all(line, seat, `seat.${seat}`, seat, limit) as Row[];
+    return rows.map(toMessage);
+  }
+
+  /**
    * Removes dedup records and run log events past their retention (Store.retention). Messages
    * and their deliveries are cleaned up by cleanup.ts, which calls this too.
    */

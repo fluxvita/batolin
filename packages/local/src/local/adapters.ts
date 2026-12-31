@@ -1704,6 +1704,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * The working directory the host lists for a seat's live instance, from the latest session
+   * list; null when none is known.
+   */
+  sessionCwd(line: string, seat: string): string | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    const host = instance.host;
+    return (
+      this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)))?.cwd ?? null
+    );
+  }
+
+  /**
    * Whether the seat goes with its session's name (4.2, 4.14 `follows_name`): true when it was
    * claimed by that; false when the session joined it, or an operator gave it one; null for any
    * other (batolin started it, its environment says so), and without a live instance of a host.

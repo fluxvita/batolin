@@ -290,6 +290,14 @@ export class Messages {
     ];
   }
 
+  /** Operator-only publish entry point for local handoff orchestration (seat.handoff). */
+  publishAsOperator(ctx: RequestContext, frame: Record<string, unknown>): Record<string, unknown> {
+    if (ctx.caller.kind !== "operator") {
+      throw new ProtocolError("not_allowed", "only an operator can publish a handoff brief");
+    }
+    return this.publish({ ...ctx, request: { ...ctx.request, frame } }) as Record<string, unknown>;
+  }
+
   // ---- adapter.publish ----
 
   /**

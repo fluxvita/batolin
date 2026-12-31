@@ -2117,6 +2117,11 @@ export class Callers {
     return this.rebind(caller.line, ctx.request.frame);
   }
 
+  /** Operator-only rebind entry point for local handoff orchestration (seat.handoff). */
+  async rebindAsOperator(line: string, params: Record<string, unknown>): Promise<unknown> {
+    return this.rebind(line, params);
+  }
+
   /**
    * The session that the person chose as they joined a hub (5.11) takes `seat`, its process as it
    * was then: the same one ran a command of batolin's, so it has begun a turn; opened again, that is

@@ -73,6 +73,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "rules.read",
   "account.list",
   "primary.list",
+  "seat.brief",
   "seat.choices",
   // The sessions a seat can be given to (0057).
   "session.list",
@@ -100,6 +101,7 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.describe",
   // A line's: the page is its person's (0058). Without either of the two, it only reads.
   "line.describe",
+  "seat.handoff",
   "seat.rebind",
   // A person's message to a seat (0042): the local process holds it to that.
   "msg.publish",

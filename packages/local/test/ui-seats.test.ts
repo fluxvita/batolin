@@ -8,7 +8,13 @@ import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { validateConfig } from "../src/protocol/config.ts";
 import { CliBackend, connectorFor } from "../src/ui/backend.ts";
-import { queueDropParams, rebindParams, type SeatChoices, seatChoices } from "../src/ui/seats.ts";
+import {
+  handoffParams,
+  queueDropParams,
+  rebindParams,
+  type SeatChoices,
+  seatChoices,
+} from "../src/ui/seats.ts";
 import {
   assertNotRoot,
   identity,
@@ -363,5 +369,62 @@ describe("taking one waiting message out of a seat's queue from the page (#966)"
       dropped: [],
       kept: [{ id: p1.id, stage: "gone" }],
     });
+  });
+});
+
+describe("seat handoff from the page (seat.brief / seat.handoff)", () => {
+  const rebindAsked = {
+    line: "default",
+    seat: "dev",
+    mode: "rebind" as const,
+    session_id: "s2",
+    expect_instance: "1.3",
+  };
+  const freshAsked = {
+    line: "default",
+    seat: "dev",
+    mode: "fresh_start" as const,
+    expect_instance: null,
+  };
+
+  it("allowlists params strictly, forces limited: true, and forwards seat.brief / seat.handoff", async (t) => {
+    assert.deepEqual(handoffParams(rebindAsked), { ...rebindAsked, limited: true });
+    assert.deepEqual(handoffParams({ ...rebindAsked, send_brief: false }), {
+      ...rebindAsked,
+      send_brief: false,
+      limited: true,
+    });
+    assert.deepEqual(handoffParams({ ...freshAsked, brief: "Carry over open PR review" }), {
+      ...freshAsked,
+      brief: "Carry over open PR review",
+      limited: true,
+    });
+
+    const badCases: Record<string, unknown>[] = [
+      { ...rebindAsked, limited: false },
+      { ...rebindAsked, create: true },
+      { ...rebindAsked, pid: 1 },
+      { line: "default", seat: "dev", mode: "rebind", session_id: "s2" },
+      { line: "default", seat: "dev", mode: "rebind", expect_instance: null },
+      { ...freshAsked, session_id: "s2" },
+      { ...freshAsked, mode: "invalid" },
+      { ...freshAsked, send_brief: false, brief: "contradiction" },
+      { ...freshAsked, brief: "   " },
+      { ...freshAsked, brief: "a".repeat(8193) },
+    ];
+    for (const bad of badCases) {
+      assert.throws(() => handoffParams(bad), { code: "bad_request" }, JSON.stringify(bad));
+    }
+
+    const s = await serve(t);
+    const brief = (await s.ask("seat.brief", { seat: "dev" })) as Record<string, unknown>;
+    assert.equal(brief["seat"], "dev");
+    assert.equal(brief["expect_instance"], null);
+    assert.equal(typeof brief["brief"], "string");
+    assert.equal(
+      await s.refused("seat.handoff", { ...rebindAsked, limited: false }),
+      "bad_request",
+    );
+    assert.equal(await s.refused("seat.handoff", rebindAsked), "instance_changed");
   });
 });

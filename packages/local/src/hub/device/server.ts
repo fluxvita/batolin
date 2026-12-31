@@ -1406,6 +1406,8 @@ const NOT_A_DEVICES: ReadonlySet<string> = new Set([
   "rules.check",
   "rules.explain",
   "rules.forget",
+  "seat.brief",
+  "seat.handoff",
   "seat.leave",
   "seat.rebind",
   "seat.register",

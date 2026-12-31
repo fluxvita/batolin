@@ -11,6 +11,7 @@ import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { allowsBatolin } from "../cli/commands/hook-setup.ts";
 import { RequestError } from "../client.ts";
 import { DEFAULT_DSH_PROFILE, defaultArgv, isProfileName } from "../local/seat-defaults.ts";
+import { BRIEF_MAX_BYTES, type HandoffMode } from "../local/seat-handoff.ts";
 import { builtinSeatFacts, type SeatHostFacts } from "../local/seat-session.ts";
 import type { Config } from "../protocol/config.ts";
 
@@ -195,6 +196,76 @@ export function rebindParams(given: Record<string, unknown>): {
     });
   }
   return { line, seat, session_id, expect_instance, limited: true };
+}
+
+const HANDOFF = [
+  "line",
+  "seat",
+  "mode",
+  "expect_instance",
+  "session_id",
+  "send_brief",
+  "brief",
+] as const;
+
+/**
+ * seat.handoff as the page may ask it (decision 0057 parity): allowlisted fields only (never
+ * `limited: false`, `create`, or `pid`), mandatory `expect_instance`, and always forced to
+ * `limited: true` so hub and admin seats remain protected from the web UI.
+ */
+export function handoffParams(given: Record<string, unknown>): {
+  line: string;
+  seat: string;
+  mode: HandoffMode;
+  expect_instance: string | null;
+  session_id?: string;
+  send_brief?: boolean;
+  brief?: string;
+  limited: true;
+} {
+  const { line, seat, mode, expect_instance, session_id, send_brief, brief } = given;
+  const unknown = Object.keys(given).some((k) => !(HANDOFF as readonly string[]).includes(k));
+  const validMode = mode === "rebind" || mode === "fresh_start";
+  const validExpect =
+    Object.hasOwn(given, "expect_instance") &&
+    (expect_instance === null || typeof expect_instance === "string");
+  const validSession =
+    mode === "rebind"
+      ? typeof session_id === "string" && session_id !== ""
+      : session_id === undefined;
+  const validSendBrief = send_brief === undefined || typeof send_brief === "boolean";
+  const validBrief =
+    brief === undefined ||
+    (send_brief !== false &&
+      typeof brief === "string" &&
+      brief.trim() !== "" &&
+      Buffer.byteLength(brief) <= BRIEF_MAX_BYTES);
+  if (
+    unknown ||
+    !isName(line) ||
+    !isName(seat) ||
+    !validMode ||
+    !validExpect ||
+    !validSession ||
+    !validSendBrief ||
+    !validBrief
+  ) {
+    throw new RequestError({
+      code: "bad_request",
+      message:
+        "seat.handoff from the page takes line, seat, mode (rebind|fresh_start), expect_instance, optional send_brief/brief, and session_id for rebind only",
+    });
+  }
+  return {
+    line,
+    seat,
+    mode,
+    expect_instance,
+    ...(session_id === undefined ? {} : { session_id: session_id as string }),
+    ...(send_brief === undefined ? {} : { send_brief }),
+    ...(brief === undefined ? {} : { brief }),
+    limited: true,
+  };
 }
 
 const QUEUE_DROP = ["seat", "message_ids"] as const;

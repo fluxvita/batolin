@@ -46,6 +46,7 @@ import {
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
 import {
+  handoffParams,
   queueDropParams,
   rebindParams,
   type StatusForChoices,
@@ -169,6 +170,11 @@ export class CliBackend implements UiBackend {
     if (op === "seat.enter") return this.enter(params);
     if (op === "seat.rebind") {
       const { line: on, ...asked } = rebindParams(params);
+      const { client } = await this.clientFor(on);
+      return client.request(op, asked, { signal: this.o.ctx.signal });
+    }
+    if (op === "seat.handoff") {
+      const { line: on, ...asked } = handoffParams(params);
       const { client } = await this.clientFor(on);
       return client.request(op, asked, { signal: this.o.ctx.signal });
     }
