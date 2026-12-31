@@ -35,6 +35,7 @@ import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry, writeHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
+import { compareVersions } from "../src/semver.ts";
 import { VERSION } from "../src/version.ts";
 import {
   alive,
@@ -1427,11 +1428,14 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
       /the plugin is up to date \(\S+\), but a dsh that is open may still run the older one: restart it/,
     );
     // The same, from a version whose plugin is this one (#1072): updated, and no word of restarting.
-    version(PLUGIN_SINCE);
-    seen.length = 0;
-    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
-    assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
-    assert.doesNotMatch(seen.join(""), /restart/);
+    // There is none before the release PLUGIN_SINCE names is out (loaded-plugins.test.ts has the rest).
+    if ((compareVersions(PLUGIN_SINCE, VERSION) as number) < 0) {
+      version(PLUGIN_SINCE);
+      seen.length = 0;
+      await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+      assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
+      assert.doesNotMatch(seen.join(""), /restart/);
+    }
     // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
     assert.doesNotMatch(said, /restart/);
     const conn = await s.sb.raw();

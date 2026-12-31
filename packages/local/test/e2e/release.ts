@@ -27,10 +27,18 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.5.1": "833ffeb2d6833329eae3c023eb3f33725ade8872",
   "v0.6.0": "99c35d1ed3ce214628899f114f2036e4fcab54fa",
   "v0.6.1": "d6e95c445349f55d30430b86035e3d518655b491",
+  "v0.7.0": "e99ba275c520f192007cbc471f00dd0cbf570211",
 };
 
 /** The release before what is here. */
 export const LATEST = Object.keys(RELEASES).at(-1) as string;
+
+/**
+ * The last release whose data this version changes (KILLED in upgrade-killed.test.ts is checked for
+ * it): only from such a one is a copy kept, and is there something to go back to. LATEST again as
+ * soon as a step is added.
+ */
+export const OLDER_DATA = "v0.6.1";
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
 function commitOf(tag: string): string | null {

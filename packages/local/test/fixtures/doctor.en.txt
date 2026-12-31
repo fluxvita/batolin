@@ -231,6 +231,8 @@ seat dev on line team is a session you opened without batolin's plugin (or it ha
 # name_mismatch
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the hub do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the cloud do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
+# not_by_name
+The session “laptop” has a name like a seat's, but this computer does not take seats by a session's name. To have it take part, tell it: let this session take part
 # open_unasked
 dev runs commands without asking, and it is open to Ann: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line team shows which rule opens it, and the rules file is where to change it
 dev runs commands without asking, and it is open to Ann, Bob: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line team shows which rule opens it, and the rules file is where to change it

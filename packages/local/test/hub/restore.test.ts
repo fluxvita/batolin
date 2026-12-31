@@ -123,7 +123,7 @@ describe("a hub made again from its backup", () => {
   it("goes past every number given since, and leaves the holders there are", async (t) => {
     const { backup } = await backedUp(t);
     const home = place(t);
-    const now = new Date("2027-05-06T07:08:09.123Z");
+    const now = new Date("2099-05-06T07:08:09.123Z");
     const at = now.getTime();
     restoreHub(home, backup, { ...where, now });
     const dir = installRestored(home);

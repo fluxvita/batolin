@@ -51,7 +51,7 @@ import {
   turnStopped,
   waitingForSession,
 } from "../text.ts";
-import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
+import { namesToMend, unclaimedNameLine } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { type Language, ours } from "../words/catalogue.ts";
@@ -487,7 +487,7 @@ async function localLines(
       ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),
       ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, language)),
       ...tail,
-      ...unclaimedNames(s).map((u) => unclaimedNameLine(u, language)),
+      ...namesToMend(s).map((u) => unclaimedNameLine(u, language)),
     ],
   };
 }

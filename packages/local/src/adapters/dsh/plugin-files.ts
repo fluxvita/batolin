@@ -33,7 +33,7 @@ export const PLUGIN_PACKAGE = "batolin-dsh-plugin";
  * is brought back, main takes that release's plugin for its own; the test goes red once the release
  * is in its list.
  */
-export const PLUGIN_SINCE = "0.4.0";
+export const PLUGIN_SINCE = "0.7.1";
 
 /**
  * Whether the plugin of batolin `theirs` is the one of `ours`, this batolin. Of a newer one it
@@ -153,7 +153,7 @@ function joinSummary(args, r) {
   }
   if (r.joined !== true) {
     const by = typeof r.held_by?.session_name === "string" ? \` ("\${r.held_by.session_name}")\` : "";
-    return \`\${args.seat} is another session's now\${by}: this session waits for it, and becomes that seat by itself once that one closes. To wait no more, leave.\${r.may_be_open === true ? \` That session may still be open: its dsh runs another version of the plugin; ask your user to restart that dsh.\` : ""}\`;
+    return \`\${r.line ? \`\${r.line}:\${r.seat}\` : args.seat} is another session's now\${by}: this session waits for it, and becomes that seat by itself once that one closes. To wait no more, leave.\${r.may_be_open === true ? \` That session may still be open: its dsh runs another version of the plugin; ask your user to restart that dsh.\` : ""}\`;
   }
   const others = Array.isArray(r.seats) && r.seats.length > 0
     ? \`Other seats on this line: \${r.seats.join(", ")}\${r.seats_more > 0 ? \`, and \${r.seats_more} more\` : ""}.\`

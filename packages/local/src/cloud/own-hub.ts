@@ -13,6 +13,7 @@ import { DEFAULT_PORT } from "../hub/lan/addresses.ts";
 import { HUB_DIR } from "../hub/lan/control.ts";
 import { type Hub, readHub } from "../hub/lan/hub-data.ts";
 import type { CloudFile } from "./cloud-file.ts";
+import { usableRegistrations } from "./registrations.ts";
 
 /** The hub in this data directory when `file` (cloud.json) is pinned to it; else null. */
 export function ownHub(home: string, file: CloudFile): Hub | null {
@@ -24,6 +25,13 @@ export function ownHub(home: string, file: CloudFile): Hub | null {
     // Its files refused: not known to be this one's.
     return null;
   }
+}
+
+/** Whether the hub `device` is registered to is the one in this data directory. */
+export function onOwnHub(home: string, device: string | null): boolean {
+  return usableRegistrations(home).some(
+    ({ file }) => file.device_id === device && ownHub(home, file) !== null,
+  );
 }
 
 /** This computer itself, by any of its loopback names. */

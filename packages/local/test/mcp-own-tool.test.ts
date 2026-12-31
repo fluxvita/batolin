@@ -130,7 +130,7 @@ test("no seat yet, joined, sending, and gone again", async (t) => {
   const none = await s.call({ action: "join", seat: "teem:me" });
   assert.equal(none.isError, true);
   assert.match(none.text, /there is no line teem .*new_line: true, if your user wants a new one$/);
-  assert.match((await s.call({ action: "join", seat: "me" })).text, /seat is <line>:<name>/);
+  assert.match((await s.call({ action: "join", seat: "dev" })).text, /choose another name/);
 
   const joined = await s.call({ action: "join", seat: "default:me" });
   assert.equal(joined.isError, false, joined.text);

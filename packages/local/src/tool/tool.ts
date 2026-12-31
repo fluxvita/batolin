@@ -6,6 +6,7 @@ import { MARKS, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { type CommandContext, UsageError } from "../cli/command.ts";
 import { guideFor } from "../cli/commands/guide.ts";
 import {
+  choseItself,
   hasLeft,
   isNow,
   type Joined,
@@ -189,18 +190,26 @@ async function joined(
   signal: AbortSignal,
 ): Promise<string> {
   const { line, name } = seatTarget(seat);
-  if (line === null) throw new UsageError("seat is <line>:<name>");
-  const p = { line, name, ...(new_line === true ? { new_line } : {}) };
+  const p = {
+    ...(line === null ? {} : { line }),
+    name,
+    ...(new_line === true ? { new_line } : {}),
+  };
   const r = (await client.request("session.join", p, { signal }).catch((err: unknown) => {
-    throw noSuchLine(err, line, "join again with new_line: true, if your user wants a new one");
+    throw line === null
+      ? err
+      : noSuchLine(err, line, "join again with new_line: true, if your user wants a new one");
   })) as Joined;
-  if (!r.joined) return waitsFor(seat, r, "action: leave");
+  if (!r.joined) {
+    return waitsFor(r.line === undefined ? seat : `${r.line}:${r.seat}`, r, "action: leave");
+  }
   return [
-    ...isNow(r, await theLine(again, name, signal)),
+    ...isNow(r, await theLine(again, r.seat ?? name, signal)),
     ...(r.push?.length === 0
       ? ["messages do not wake this session: it sees them when its next turn starts"]
       : []),
     ...(r.recorded === false ? [NOT_REMEMBERED] : []),
+    ...choseItself({ ...r, to_describe: [] }),
     "how to work with batolin: action: guide",
   ].join("\n");
 }

@@ -35,8 +35,14 @@ export function clearLine(store: Store, line: string): void {
  * A local process whose processes are sessions a (200), b (400) and c (600), and this test's own
  * under the one `inside` names (null: a terminal's), for the commands.
  */
-export async function sessionsRig(t: TestContext, enabled: object = {}) {
+export async function sessionsRig(
+  t: TestContext,
+  enabled: object = {},
+  /** `newly`: with a store this version made (4.2). */
+  { newly = false } = {},
+) {
   const sb = new Sandbox(t);
+  sb.storeAsMade = newly;
   for (const line of ["default", "team", "ops"]) {
     mkdirSync(path(sb.home, "lines", line), { recursive: true, mode: 0o700 });
   }
