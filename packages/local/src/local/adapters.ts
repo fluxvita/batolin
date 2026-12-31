@@ -263,7 +263,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (byStatus ? s.status === null : s.pid === null && !this.perBatch(host)) continue;
         if (this.o.store.identities.liveInstanceOfSession(session_id) !== null) continue;
         const tried = this.notTaken.get(`${host}\u0000${session_id}`);
-        if (!byName) {
+        if (!byName && !this.startedAs(host, session_id, seatNamed(name))) {
           // Nothing is wrong: its person may only be used to names that made seats.
           if (seatNamed(name) !== null && meant(name)) {
             out.push({ host, session_id, name, reason: "not_by_name" });
@@ -677,10 +677,26 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return this.o.byName?.(host) !== false;
   }
 
-  /** The seat this session joined and is to be again, or waits for (4.2 "加入记录"); null: none. */
-  joinedBefore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
-    const r = host === null || sessionId === null ? null : this.joinOf(host, sessionId);
-    return r === null ? null : { line: r.line, seat: r.seat };
+  /** Whether batolin started this session for that very seat, which its name has it be again. */
+  private startedAs(
+    host: string,
+    sessionId: string,
+    to: { line: string; seat: string } | null,
+  ): boolean {
+    const as = this.o.store.identities.startedAs(host, sessionId);
+    return as !== null && as.line === to?.line && as.seat === to.seat;
+  }
+
+  /**
+   * The seat this session joined and is to be again, or waits for (4.2 "加入记录"), or the one
+   * batolin started it for, unless it is that no more; null: none.
+   */
+  seatBefore(session: RecordedSession): { line: string; seat: string } | null {
+    const { host, sessionId } = session;
+    if (host === null || sessionId === null) return null;
+    const r = this.joinOf(host, sessionId);
+    if (r !== null) return { line: r.line, seat: r.seat };
+    return this.hasLeft(session) ? null : this.o.store.identities.startedAs(host, sessionId);
   }
 
   /** Whether the seat's live instance is a session by its record, and not one batolin started. */
@@ -2249,8 +2265,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       );
     }
     // By its name alone, where that makes no seats: as one that is not there, not as an error.
-    const alone = its === null && identities.orphanedLaunch(line, seat) === null;
-    if (alone && !this.namesSeats(host)) {
+    // A session batolin started for this seat, opened again by its person, is it as before (4.2).
+    const alone =
+      its === null &&
+      identities.orphanedLaunch(line, seat) === null &&
+      !this.startedAs(host, sessionId, { line, seat });
+    const byName = this.namesSeats(host);
+    if (alone && !byName) {
       throw new ProtocolError(
         "not_allowed",
         "a session is no seat by its name on this computer (claim, in config.json): it joins one",
@@ -2300,6 +2321,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       }
       const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
       if (record !== null && its === null) this.o.store.joins.drop(record);
+      // Where names make no seats, it does not go with its name: as one batolin started.
+      if (!byName) identities.setClaimedName(instance.seq, null);
       // It joined this seat, and is found by its name before its record: as one that joined.
       if (its !== null) {
         identities.setClaimedName(instance.seq, null);

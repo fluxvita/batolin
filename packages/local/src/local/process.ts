@@ -631,7 +631,7 @@ export class LocalProcess {
             knownLines: () => this.knownLines(store),
             chosenLine: () => store.currentLine(),
             namesSeats: (host) => this.adapters?.namesSeats(host) ?? true,
-            joinedBefore: (session) => this.adapters?.joinedBefore(session) ?? null,
+            seatBefore: (session) => this.adapters?.seatBefore(session) ?? null,
             othersOn: (line) => {
               const its = store.cloudLines.get(line);
               if (its === null) return store.cloudLines.isJoined(line);

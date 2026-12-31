@@ -314,8 +314,8 @@ export interface CallersOptions {
   chosenLine?: () => string | null;
   /** whether a session of a host is a seat by its name here (4.2); */
   namesSeats?: (host: string) => boolean;
-  /** the seat it joined, which it is to be again or waits for; */
-  joinedBefore?: (session: RecordedSession) => { line: string; seat: string } | null;
+  /** the seat it joined or was started for, which it is to be again or waits for; */
+  seatBefore?: (session: RecordedSession) => { line: string; seat: string } | null;
   /** whether other users are on a line, or it is not known yet that there are none; */
   othersOn?: (line: string) => boolean;
   /** which of its name and its description a seat has not, that the session may write itself. */
@@ -1437,6 +1437,9 @@ export class Callers {
     const caller = spokenFor ?? ctx.caller;
     const { line: given, name, new_line: create } = ctx.request.frame;
     if (given === undefined) {
+      if (create !== undefined) {
+        throw new ProtocolError("bad_request", "a new line is named: <line>:<name>");
+      }
       const its = this.itsOwn(caller, session);
       if (its !== null) {
         // Its seat stays: one it had by its name is from now on one it joined (4.2, 0057).
@@ -1451,7 +1454,7 @@ export class Callers {
         };
       }
     }
-    const chosen = given === undefined ? this.chooses(name, create) : null;
+    const chosen = given === undefined ? this.chooses(name) : null;
     const line = chosen?.line ?? given;
     for (const [what, value] of Object.entries({ line, name })) {
       if (!isName(value)) throw new ProtocolError("bad_request", notAName(what, line, name));
@@ -1573,17 +1576,14 @@ export class Callers {
   /** The seat a session is, or is to be again: what taking part, with nothing named, comes to. */
   private itsOwn(caller: Caller, session: RecordedSession): { line: string; seat: string } | null {
     if (caller.kind === "seat") return { line: caller.line, seat: caller.name };
-    return this.o.joinedBefore?.(session) ?? null;
+    return this.o.seatBefore?.(session) ?? null;
   }
 
   /**
    * The line for a session that chooses its own seat (4.13 "加入"): the current one, or default. Not
    * one with other users on it: seats there may be written to by them, which its user is to say.
    */
-  private chooses(name: unknown, create: unknown): { line: string; by: "current" | "default" } {
-    if (create !== undefined) {
-      throw new ProtocolError("bad_request", "a new line is named: <line>:<name>");
-    }
+  private chooses(name: unknown): { line: string; by: "current" | "default" } {
     const current = this.o.chosenLine?.() ?? null;
     const line = current ?? DEFAULT_LINE;
     if (this.o.othersOn?.(line) === true) {

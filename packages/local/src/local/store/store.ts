@@ -314,15 +314,15 @@ export class Store {
       afterCheck: () => storeFaults.afterCheck?.(),
       withMigration: (raw, v) => {
         if (v === START_VALUES_INDEX + 1) takeOutValues(raw, isNew);
+        // Made just now: nobody here has seats by their sessions' names. An earlier one is not
+        // marked. With the last step, in its transaction: never one that is new and not marked.
+        if (isNew && v === MIGRATIONS.length) new Setting(raw, "names").write({ off: true });
       },
       midMigration: (v) => storeFaults.midMigration?.(v),
     });
     try {
       db.exec("PRAGMA secure_delete = OFF");
-      const store = new Store(db, options.now ?? Date.now);
-      // Made just now: nobody here has seats by their sessions' names. An earlier one is not marked.
-      if (isNew) store.names.write({ off: true });
-      return store;
+      return new Store(db, options.now ?? Date.now);
     } catch (error) {
       db.close();
       throw error;

@@ -60,6 +60,39 @@ describe("a session's name, on a computer where batolin is new (4.2)", () => {
     assert.equal(code(await off.claim("a", 200, "dev")), "not_allowed");
   });
 
+  // Fails if a session batolin started, opened again by its person, is not its seat any more: what
+  // is sent there would wait while it is open. Or if doctor has it join; if joining takes it to
+  // another seat; if its name moves it; or if it, or another, is a seat it was not started for.
+  it("one batolin started, opened again: the seat it was started for", async (t) => {
+    const s = await sessionsRig(t, {}, NEW);
+    const { identities } = s.store;
+    const { launch } = identities.issueLaunchCredential("team", "dev", null);
+    identities.bindStarted(launch, { host: "claude-code", sessionId: "a", pid: 200 });
+    const seq = identities.seat("team", "dev")?.instance?.seq as number;
+    identities.endInstance(seq);
+    assert.equal(s.held("team:dev"), null);
+
+    const named = { ...s.sessions.a, name: "team:dev" };
+    const other = { ...s.sessions.b, name: "team:dev" };
+    await s.list(named, other);
+    assert.deepEqual(
+      s.adapters?.unclaimedNames().filter((n) => n.reason === "not_by_name"),
+      [{ host: "claude-code", session_id: "b", name: "team:dev", reason: "not_by_name" }],
+    );
+    assert.equal(code(await s.claim("b", 400, "dev")), "not_allowed");
+    assert.equal(code(await s.claim("a", 200, "web")), "not_allowed");
+    // Not claimed yet, and told to take part: the same seat, by whatever name.
+    const r = ok(await s.from("a", "session.join", { name: "shop" })) as Frame;
+    assert.deepEqual([r["line"], r["seat"], r["kept"]], ["team", "dev", true]);
+    await s.only(s.sessions.b);
+    await s.list(named);
+    ok(await s.claim("a", 200, "dev"));
+    assert.equal(s.held("team:dev"), "a");
+    await s.list({ ...named, name: "team:web" });
+    assert.deepEqual([s.held("team:dev"), s.held("team:web")], ["a", null]);
+    assert.equal(s.adapters?.nameMismatch("team", "dev"), null);
+  });
+
   // Fails if doctor does not say why the name did nothing, or status speaks of it.
   it("doctor says it once, status does not", async (t) => {
     const s = await sessionsRig(t, {}, NEW);
@@ -91,6 +124,11 @@ describe("session.join with a name alone (4.13 加入, 4.14)", () => {
     const second = ok(await s.from("b", "session.join", { name: "docs" })) as Frame;
     assert.deepEqual([second["line"], second["line_by"]], ["team", "current"]);
     assert.deepEqual(s.records().sort(), ["a default:shop", "b team:docs"]);
+    // A new line is named, also by one that is a seat.
+    assert.equal(
+      code(await s.from("a", "session.join", { name: "x", new_line: true })),
+      "bad_request",
+    );
     assert.equal(
       code(await s.from("c", "session.join", { name: "x", new_line: true })),
       "bad_request",
@@ -114,6 +152,29 @@ describe("session.join with a name alone (4.13 加入, 4.14)", () => {
     ok(await s.from("a", "session.leave"));
     assert.equal(code(await s.from("b", "session.join", { name: "shop" })), "taken");
     ok(await s.from("a", "session.join", { name: "shop" }));
+    // One declared, whose session is still to come.
+    const { policy } = s.adapters as unknown as { policy: { isDeclared: unknown } };
+    policy.isDeclared = (line: string, seat: string) => line === "default" && seat === "nightly";
+    const declared = await s.from("b", "session.join", { name: "nightly" });
+    assert.equal(code(declared), "taken");
+    assert.match(message(declared), /choose another name/);
+    assert.equal(s.store.identities.seat("default", "nightly"), null);
+  });
+
+  // Fails if a session is asked to write what its seat is for where that goes to a hub which is not
+  // known to be this computer's own.
+  it("on somebody else's hub: not asked to describe itself", async (t) => {
+    const s = await sessionsRig(t, {}, NEW);
+    const join = () => s.from("a", "session.join", { name: "shop" });
+    assert.deepEqual((ok(await join()) as Frame)["to_describe"], ["title", "about"]);
+    const { cloudLines } = s.store;
+    const { isJoined, ownerDeviceOn } = cloudLines;
+    t.after(() => {
+      Object.assign(cloudLines, { isJoined, ownerDeviceOn });
+    });
+    cloudLines.isJoined = () => true;
+    cloudLines.ownerDeviceOn = () => "another-device";
+    assert.deepEqual((ok(await join()) as Frame)["to_describe"], []);
   });
 
   // Fails if a seat with management rights is had by asking for it this way, or the refusal tells
@@ -163,7 +224,9 @@ describe("session.join with a name alone (4.13 加入, 4.14)", () => {
     // Taken part in, and not known yet who else does.
     cloudLines.get = (() => null) as typeof get;
     cloudLines.isJoined = () => true;
-    assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "not_allowed");
+    const unknown = await s.from("a", "session.join", { name: "shop" });
+    assert.equal(code(unknown), "not_allowed");
+    assert.match(message(unknown), /other people take part in line default, or may: ask your user/);
   });
 
   // Fails if the command does not tell the session what to write and to tell its user.
