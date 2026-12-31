@@ -395,6 +395,8 @@ export function inProcessWithStore(
   // power loss only, which no test here simulates; the tests of the store's settings and of
   // what survives a crash open their stores with the default.
   const store = Store.open(sb.paths.store, { fullfsync: false });
+  // Sessions here take what they are pushed from the first moment on, but where a test says when.
+  store.begun.openingWaitMs = 0;
   if (!sb.storeAsMade) seatsByName(store);
   const parts = typeof extra === "function" ? extra(store) : extra;
   // As inProcess: the fixed hook entry only when a test asks for it.

@@ -21,6 +21,7 @@ used     席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 0,
 a        席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 Notes
 b        席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 team:c，但它还是 team:b（要换过去，在那个会话里执行：batolin join team:c）
 mute     席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了：它的模式里没有 batolin 工具，消息先等着
+new      席位  idle       2026-12-26T01:00:00.000Z  1.1   1       seat_hour 198               -     在这个会话里说一句话，等着的才进去
 open     席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     放开给了别人，而且不问你就执行
 skips-0  席位  idle       2026-12-26T01:00:00.000Z  1.1   2       seat_hour 198               -     消息先等着，不会送进去：它的权限模式跳过确认，Claude Code 会把送进去的消息扣下等你批准；随它的下一轮一起到
 skips-1  席位  idle       2026-12-26T01:00:00.000Z  1.1   1       seat_hour 198               -     消息先等着，不会送进去：它的权限模式跳过确认，Claude Code 会把送进去的消息扣下等你批准

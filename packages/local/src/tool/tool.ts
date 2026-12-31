@@ -173,7 +173,7 @@ const UNKNOWN =
 const UNSURE =
   "Not done: batolin cannot tell just now which session called. Try once more in a moment; if it says this again, tell your user.";
 const NO_SEAT =
-  "Not done: this session is no seat yet. When your user wants it to take part, use action: join with the seat they name; do not make up a name.";
+  "Not done: this session is no seat yet. When your user wants it to take part, use action: join, with a short name you choose yourself where they gave none.";
 
 /** Whether the session is a seat, is known and none, or cannot be told: from here, or this time. */
 function whose({ caller, session }: Client): "seat" | "no seat" | "unsure" | "unknown" {

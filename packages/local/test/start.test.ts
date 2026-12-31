@@ -1974,7 +1974,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.match(out, /batolin \S+ 正在运行/);
     assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
     assert.match(out, /默认的 line：proj（规则： ?\S+）/);
-    assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
+    assert.match(out, /在要一起干活的每个会话里说：[\s│]+参加 batolin/);
     // After what to do next, not in its way.
     assert.match(
       out,

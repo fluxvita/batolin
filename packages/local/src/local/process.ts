@@ -2593,6 +2593,8 @@ export class LocalProcess {
     const theirs = launch === undefined && instance !== null && instance.ended === null;
     const session = theirs ? (this.adapters?.sessionName(line, name) ?? null) : null;
     const stays = this.undeclared?.stays(line, name) === true;
+    // By its name alone, where names make seats (4.2); elsewhere nothing brings back a removed one.
+    const byName = instance?.host == null || this.adapters?.namesSeats(instance.host) !== false;
     return {
       running:
         launch === undefined
@@ -2604,7 +2606,7 @@ export class LocalProcess {
       stays,
       drops_at: this.undeclared?.dropsAt(line, name) ?? null,
       session: theirs
-        ? { name: session, comes_back: !stays && session === `${line}:${name}` }
+        ? { name: session, comes_back: byName && !stays && session === `${line}:${name}` }
         : null,
     };
   }

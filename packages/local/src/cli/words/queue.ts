@@ -65,6 +65,9 @@ export const en = {
       "{n} messages do not wake {seat}: the rules set {limit} to 0. They go in with the seat's next turn",
   },
   next_from: "{text}; the next goes in from {time}",
+  waits_opening: "the session has just been opened: it goes in a moment",
+  waits_first_words:
+    "nobody has written in the session since it was opened: it goes in with the first thing written there",
 
   which: "give the seat, then the ids of the messages (batolin queue <seat> shows them), or --all",
   not_both: "give ids or --all, not both",
@@ -137,6 +140,8 @@ export const zh: Chinese<typeof en> = {
     "有 {n} 条不会叫醒 {seat}：规则里 {limit} 是 0。它们随席位的下一轮一起带上",
   ],
   next_from: ["68b88d6d", "{text}，{time} 起送下一条"],
+  waits_opening: ["7eeeea46", "会话刚打开，马上就送"],
+  waits_first_words: ["4999a0a9", "会话打开以后还没有人说过话，跟第一句话一起进去"],
 
   which: ["a1aadefb", "先写席位，再写消息的 id（看 batolin queue <seat>），或者写 --all"],
   not_both: ["7612b113", "写 id 或者 --all，不要都写"],
