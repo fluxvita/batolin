@@ -410,6 +410,43 @@ describe("batolin device reset-key", () => {
     }
   });
 
+  // Fails if it is said that whoever has the old key can still connect where the hub itself says that
+  // it has no such device (#1197); if that warning is left out when it was said of another device or
+  // by another hub; or if without --force the key goes.
+  it("--force, the hub not knowing the device: nothing to revoke, no warning", async (t) => {
+    const make = (more: object) => {
+      const r = rig(t);
+      const cloud = { state: "offline", origin: ORIGIN, device_id: r.joinedAs, not_known: true };
+      r.answers["local.status"] = [{ cloud: { ...cloud, ...more } }];
+      r.answers["cloud.propose"] = [new RequestError({ code: "offline", message: "offline" })];
+      return r;
+    };
+    const r = make({});
+    const key = r.files().key;
+    assert.equal(await run(r, { force: true }), 0);
+    assert.notEqual(r.files().key, key);
+    assert.equal(r.files().cloud, null);
+    assert.match(
+      r.errors.join(""),
+      /does not know this computer any more, so there was nothing to revoke on it/,
+    );
+    assert.doesNotMatch(r.errors.join(""), /WARNING|can still connect/);
+    assert.ok(!r.asked.some((a) => a.op === "cloud.propose"));
+    for (const other of [
+      { not_known: false },
+      { origin: "https://other.example" },
+      { device_id: "x" },
+    ]) {
+      const w = make(other);
+      assert.equal(await run(w, { force: true }), 0);
+      assert.match(w.errors.join(""), /can still connect/, JSON.stringify(other));
+    }
+    const kept = make({});
+    const before = kept.files();
+    await assert.rejects(run(kept), /--force/);
+    assert.deepEqual(kept.files(), before);
+  });
+
   // Fails if an offline after the proposal went out is reported as not submitted (the local
   // process says it may be there already), or a timeout of the local process or the cloud here
   // gives exit 3 (the command's own wait) instead of 1.

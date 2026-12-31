@@ -35,6 +35,8 @@ describe("the text for a colleague's agent (#1116)", () => {
         "7443",
         VERSION,
         "joseph-desk",
+        // An agent that asks before each command stops once its person is away (#1221).
+        "batolin account allow-batolin",
       ])
         assert.ok(text.includes(said), `${language}: ${said}`);
       assert.ok(all.includes("batolin invite open team --to mick"));
