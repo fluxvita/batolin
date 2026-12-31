@@ -10,6 +10,8 @@
 // - `GENERIC` right after tool calls is a call's result, `tool_result`, in the calls' order.
 // - `SYSTEM_MESSAGE` and every other type are skipped.
 
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { isBatch, type LineParser, plainUnder, type RawEntry } from "../transcript.ts";
 import { APP_DIR, CLI_DIR } from "./discover.ts";
@@ -112,6 +114,119 @@ export async function findRecord(
     if (await plainUnder(join(geminiDir, dir), path)) return path;
   }
   return null;
+}
+
+/** File stat snapshot used to avoid re-reading unchanged transcript files. */
+export interface TranscriptStat {
+  mtimeMs: number;
+  size: number;
+}
+
+/** Current-turn prompt tokens read from an Antigravity `PLANNER_RESPONSE` step (4.7, 0033). */
+export interface AntigravityContextReading {
+  used_tokens: number;
+  source: "transcript";
+}
+
+const CONTEXT_CHUNK_BYTES = 512 * 1024;
+const CONTEXT_MAX_BACK_BYTES = 2 * 1024 * 1024;
+const READ_NO_LINK = constants.O_RDONLY | constants.O_NOFOLLOW;
+
+/**
+ * Parses the latest prompt-token count from a single `transcript.jsonl` line.
+ * Antigravity records `input_tokens` (uncached prompt tokens) separately from
+ * `cache_read_tokens` (and optional `cache_creation_tokens`), without a window size.
+ */
+export function parseAntigravityContextLine(line: string): AntigravityContextReading | null {
+  if (!line.includes("PLANNER_RESPONSE") || !line.includes("input_tokens")) return null;
+  let r: unknown;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!isObject(r) || r["type"] !== "PLANNER_RESPONSE") return null;
+  const input = r["input_tokens"];
+  if (typeof input !== "number" || !Number.isFinite(input) || input < 0) return null;
+  const cacheRead = r["cache_read_tokens"];
+  const cacheCreate = r["cache_creation_tokens"];
+  const read =
+    typeof cacheRead === "number" && Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : 0;
+  const create =
+    typeof cacheCreate === "number" && Number.isFinite(cacheCreate) && cacheCreate > 0
+      ? cacheCreate
+      : 0;
+  const usedTokens = Math.round(input + read + create);
+  if (!Number.isSafeInteger(usedTokens) || usedTokens < 0) return null;
+  return { used_tokens: usedTokens, source: "transcript" };
+}
+
+/**
+ * Reads the newest `PLANNER_RESPONSE` prompt-token count from the tail of `transcript.jsonl`
+ * (read-only, symlink-safe, bounded to at most 2 MiB from EOF). Returns `unchanged: true` with
+ * zero bytes read when `(mtimeMs, size)` matches `cached`.
+ */
+export async function readLatestContext(
+  path: string,
+  cached?: TranscriptStat,
+): Promise<{
+  stat: TranscriptStat;
+  unchanged?: true;
+  context: AntigravityContextReading | null;
+} | null> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    fh = await open(path, READ_NO_LINK);
+    const st = await fh.stat();
+    if (!st.isFile()) return null;
+    const stat: TranscriptStat = { mtimeMs: st.mtimeMs, size: st.size };
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return { stat, unchanged: true, context: null };
+    }
+    if (st.size === 0) return { stat, context: null };
+    let pos = st.size;
+    let scanned = 0;
+    let carry: Buffer = Buffer.alloc(0);
+    while (pos > 0 && scanned < CONTEXT_MAX_BACK_BYTES) {
+      const len = Math.min(CONTEXT_CHUNK_BYTES, pos, CONTEXT_MAX_BACK_BYTES - scanned);
+      const start = pos - len;
+      const chunk = Buffer.allocUnsafe(len);
+      const { bytesRead } = await fh.read(chunk, 0, len, start);
+      if (bytesRead <= 0) break;
+      const combined =
+        carry.length > 0
+          ? Buffer.concat([chunk.subarray(0, bytesRead), carry])
+          : chunk.subarray(0, bytesRead);
+      let sliceStart = 0;
+      if (start > 0) {
+        const nl = combined.indexOf(0x0a);
+        if (nl < 0) {
+          carry = combined;
+          pos = start;
+          scanned += bytesRead;
+          continue;
+        }
+        carry = Buffer.from(combined.subarray(0, nl));
+        sliceStart = nl + 1;
+      } else {
+        carry = Buffer.alloc(0);
+      }
+      const lines = combined.subarray(sliceStart).toString("utf8").split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        const parsed = parseAntigravityContextLine(line);
+        if (parsed !== null) return { stat, context: parsed };
+      }
+      pos = start;
+      scanned += bytesRead;
+    }
+    return { stat, context: null };
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

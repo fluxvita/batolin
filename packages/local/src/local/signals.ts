@@ -42,10 +42,22 @@ export type ContextSignal =
       state: "known";
       used_percent: number;
       window_tokens: number;
+      /** Current-turn prompt tokens when directly measured alongside the window size. */
+      used_tokens?: number;
       source: string;
       observed_at: string;
     }
-  | Unknown;
+  | {
+      state: "unknown";
+      reason: string;
+      /**
+       * Current-turn prompt tokens when the host reports a numerator without a window size
+       * (`reason === "no_window_size"`). Never turned into a guessed percentage (4.7, 0033).
+       */
+      used_tokens?: number;
+      source?: string;
+      observed_at?: string;
+    };
 
 export interface BackgroundByType {
   shell: number;
@@ -128,27 +140,67 @@ export function parseQuestion(
 }
 
 /**
- * The status line's context_window as the context signal: known only with a used percentage and
- * the window's size (a numerator alone is never made a percentage, 4.7).
+ * Context usage observation (`observed.context_window`, 4.7, 4.14, 0033):
+ * - Known with both `used_percentage` (0..100) and `context_window_size` (positive integer),
+ *   optionally carrying `used_tokens` (non-negative integer).
+ * - Unknown with `reason: "no_window_size"` when only `used_tokens` is reported (a numerator
+ *   alone is never turned into a guessed percentage, 4.7).
  */
 export function parseContext(value: unknown, observedAt: string): ContextSignal {
   if (!isObject(value) || tooLarge(value)) return { state: "unknown", reason: "not_valid" };
-  const used = value["used_percentage"];
-  const size = value["context_window_size"];
-  if (used === null || used === undefined) return { state: "unknown", reason: "not_reported" };
-  if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) {
+  const rawSource = value["source"];
+  if (rawSource !== undefined && rawSource !== null && typeof rawSource !== "string") {
     return { state: "unknown", reason: "not_valid" };
   }
-  if (typeof size !== "number" || !Number.isInteger(size) || size <= 0) {
-    return { state: "unknown", reason: "no_window_size" };
+  const source =
+    rawSource === undefined || rawSource === null ? "status_line" : plain(rawSource, 64);
+  if (source === null) return { state: "unknown", reason: "not_valid" };
+
+  const rawTokens = value["used_tokens"];
+  let usedTokens: number | null = null;
+  if (rawTokens !== undefined && rawTokens !== null) {
+    if (typeof rawTokens !== "number" || !Number.isSafeInteger(rawTokens) || rawTokens < 0) {
+      return { state: "unknown", reason: "not_valid" };
+    }
+    usedTokens = rawTokens;
   }
-  return {
-    state: "known",
-    used_percent: used,
-    window_tokens: size,
-    source: "status_line",
-    observed_at: observedAt,
-  };
+
+  const used = value["used_percentage"];
+  const size = value["context_window_size"];
+  if (used !== null && used !== undefined) {
+    if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) {
+      return { state: "unknown", reason: "not_valid" };
+    }
+    if (typeof size === "number" && Number.isSafeInteger(size) && size > 0) {
+      return {
+        state: "known",
+        used_percent: used,
+        window_tokens: size,
+        ...(usedTokens === null ? {} : { used_tokens: usedTokens }),
+        source,
+        observed_at: observedAt,
+      };
+    }
+    return usedTokens === null
+      ? { state: "unknown", reason: "no_window_size" }
+      : {
+          state: "unknown",
+          reason: "no_window_size",
+          used_tokens: usedTokens,
+          source,
+          observed_at: observedAt,
+        };
+  }
+  if (usedTokens !== null) {
+    return {
+      state: "unknown",
+      reason: "no_window_size",
+      used_tokens: usedTokens,
+      source,
+      observed_at: observedAt,
+    };
+  }
+  return { state: "unknown", reason: "not_reported" };
 }
 
 /** A hook's background tasks by type (4.14 `observed.background`), or null when not one. */

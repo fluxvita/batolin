@@ -13,9 +13,10 @@
 //   `local_shell_call` are `tool_call`; the two `…_output` are `tool_result`, named after the call.
 // - Everything else is skipped.
 
-import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { constants, type Dirent } from "node:fs";
+import { open, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { argsSummary } from "../dsh/transcript.ts";
 import {
   AmbiguousRecord,
@@ -161,6 +162,156 @@ async function entriesOf(dir: string): Promise<Dirent[]> {
     return await readdir(dir, { withFileTypes: true });
   } catch {
     return [];
+  }
+}
+
+/** File stat snapshot used to avoid re-reading unchanged rollout files. */
+export interface RolloutStat {
+  mtimeMs: number;
+  size: number;
+}
+
+/**
+ * Latest context reading from a Codex rollout `token_count` event (4.7, 0033).
+ * Reports `used_percentage` and `context_window_size` when Codex writes `model_context_window`,
+ * or numerator-only `used_tokens` without guessing a percentage when the window size is absent.
+ */
+export interface CodexContextReading {
+  used_percentage?: number;
+  context_window_size?: number;
+  used_tokens: number;
+  source: "rollout";
+}
+
+const CONTEXT_CHUNK_BYTES = 512 * 1024;
+const CONTEXT_MAX_BACK_BYTES = 2 * 1024 * 1024;
+const CONTEXT_MAX_ZSTD_BYTES = 16 * 1024 * 1024;
+const READ_NO_LINK = constants.O_RDONLY | constants.O_NOFOLLOW;
+
+/**
+ * Parses one Codex rollout line for a `token_count` event (`event_msg` -> `payload.info`).
+ * Uses `last_token_usage` (current turn, never cumulative `total_token_usage`).
+ */
+export function parseCodexTokenCount(line: string): CodexContextReading | null {
+  if (!line.includes("token_count")) return null;
+  let l: unknown;
+  try {
+    l = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!isObject(l) || l["type"] !== "event_msg" || !isObject(l["payload"])) return null;
+  const p = l["payload"];
+  if (p["type"] !== "token_count" || !isObject(p["info"])) return null;
+  const info = p["info"];
+  const usage = info["last_token_usage"];
+  if (!isObject(usage)) return null;
+  const input = usage["input_tokens"];
+  if (typeof input !== "number" || !Number.isFinite(input) || input < 0) return null;
+  const output =
+    typeof usage["output_tokens"] === "number" &&
+    Number.isFinite(usage["output_tokens"]) &&
+    usage["output_tokens"] >= 0
+      ? usage["output_tokens"]
+      : 0;
+  const total = usage["total_tokens"];
+  const usedTokens =
+    typeof total === "number" && Number.isFinite(total) && total >= input
+      ? Math.round(total)
+      : Math.round(input + output);
+  if (!Number.isSafeInteger(usedTokens) || usedTokens < 0) return null;
+  const win = info["model_context_window"];
+  if (typeof win === "number" && Number.isSafeInteger(win) && win > 0) {
+    return {
+      used_percentage: Math.min(100, Math.round((usedTokens / win) * 1000) / 10),
+      context_window_size: win,
+      used_tokens: usedTokens,
+      source: "rollout",
+    };
+  }
+  return { used_tokens: usedTokens, source: "rollout" };
+}
+
+/**
+ * Reads the newest `token_count` context reading from a Codex rollout (plain `.jsonl` tail read
+ * bounded to 2 MiB, or `.jsonl.zst` up to 16 MiB). Read-only and symlink-safe (`O_NOFOLLOW`).
+ * Returns `unchanged: true` with zero bytes read when `(mtimeMs, size)` matches `cached`.
+ */
+export async function readLatestContext(
+  record: CodexRecord,
+  cached?: RolloutStat,
+): Promise<{
+  stat: RolloutStat;
+  unchanged?: true;
+  context: CodexContextReading | null;
+} | null> {
+  let fh: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    fh = await open(record.path, READ_NO_LINK);
+    const st = await fh.stat();
+    if (!st.isFile()) return null;
+    const stat: RolloutStat = { mtimeMs: st.mtimeMs, size: st.size };
+    if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return { stat, unchanged: true, context: null };
+    }
+    if (st.size === 0) return { stat, context: null };
+    if (record.framing === "zstd") {
+      if (st.size > CONTEXT_MAX_ZSTD_BYTES) return { stat, context: null };
+      const raw = await fh.readFile();
+      const text = zstdDecompressSync(raw, { maxOutputLength: CONTEXT_MAX_ZSTD_BYTES }).toString(
+        "utf8",
+      );
+      const lines = text.split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        const parsed = parseCodexTokenCount(line);
+        if (parsed !== null) return { stat, context: parsed };
+      }
+      return { stat, context: null };
+    }
+    let pos = st.size;
+    let scanned = 0;
+    let carry: Buffer = Buffer.alloc(0);
+    while (pos > 0 && scanned < CONTEXT_MAX_BACK_BYTES) {
+      const len = Math.min(CONTEXT_CHUNK_BYTES, pos, CONTEXT_MAX_BACK_BYTES - scanned);
+      const start = pos - len;
+      const chunk = Buffer.allocUnsafe(len);
+      const { bytesRead } = await fh.read(chunk, 0, len, start);
+      if (bytesRead <= 0) break;
+      const combined =
+        carry.length > 0
+          ? Buffer.concat([chunk.subarray(0, bytesRead), carry])
+          : chunk.subarray(0, bytesRead);
+      let sliceStart = 0;
+      if (start > 0) {
+        const nl = combined.indexOf(0x0a);
+        if (nl < 0) {
+          carry = combined;
+          pos = start;
+          scanned += bytesRead;
+          continue;
+        }
+        carry = Buffer.from(combined.subarray(0, nl));
+        sliceStart = nl + 1;
+      } else {
+        carry = Buffer.alloc(0);
+      }
+      const lines = combined.subarray(sliceStart).toString("utf8").split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        const parsed = parseCodexTokenCount(line);
+        if (parsed !== null) return { stat, context: parsed };
+      }
+      pos = start;
+      scanned += bytesRead;
+    }
+    return { stat, context: null };
+  } catch {
+    return null;
+  } finally {
+    await fh?.close().catch(() => {});
   }
 }
 

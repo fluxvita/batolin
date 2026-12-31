@@ -347,6 +347,8 @@ export const SIGNALS_EVENT_MS = 10_000;
 /** The points of context use that count as a change, and from where on one does (4.14). */
 const CONTEXT_STEP = 5;
 const CONTEXT_FULL = 80;
+/** Token delta that counts as a change when only `used_tokens` is known (no window size). */
+const CONTEXT_TOKENS_STEP = 5_000;
 
 /**
  * Whether the signals `now` are to be told to one who was given `was` (4.14): `now`, a question
@@ -359,9 +361,19 @@ export function signalsMoved(was: SeatSignals, now: SeatSignals): "now" | "later
   const [c, d] = [was.context, now.context];
   if (c.state !== d.state) return "later";
   if (c.state === "known" && d.state === "known") {
+    if (c.window_tokens !== d.window_tokens) return "later";
     const step = Math.max(c.used_percent, d.used_percent) >= CONTEXT_FULL ? 1 : CONTEXT_STEP;
     // The percentages may be fractions: 47.1 - 42.1 is a little under 5.
     if (Math.abs(c.used_percent - d.used_percent) >= step - 1e-9) return "later";
+  } else if (c.state === "unknown" && d.state === "unknown") {
+    if ((c.used_tokens === undefined) !== (d.used_tokens === undefined)) return "later";
+    if (
+      c.used_tokens !== undefined &&
+      d.used_tokens !== undefined &&
+      Math.abs(c.used_tokens - d.used_tokens) >= CONTEXT_TOKENS_STEP
+    ) {
+      return "later";
+    }
   }
   const [b, e] = [was.background, now.background];
   if (b.state !== e.state) return "later";

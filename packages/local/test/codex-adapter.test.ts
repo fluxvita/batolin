@@ -2,6 +2,16 @@
 // batch runner: what it declares, how a launch and a turn batch run, and what it reports.
 
 import assert from "node:assert/strict";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
@@ -483,4 +493,77 @@ test("a batch that throws: failed before the session has its message, not after"
   await until(() => r.batches.length === 4);
   const acks = r.ops("inbox.ack").map((p) => [p["ids"], p["stage"], p["reason"]]);
   assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
+});
+
+test("context signals: reads rollout token_count on scan (restart backfill) and after a batch ends", async (t) => {
+  const codexHome = realpathSync(mkdtempSync(join(tmpdir(), "bl-codex-ctx-")));
+  t.after(() => rmSync(codexHome, { recursive: true, force: true }));
+  const dayDir = join(codexHome, "sessions", "2026", "12", "31");
+  mkdirSync(dayDir, { recursive: true });
+  const rolloutPath = join(dayDir, `rollout-2026-12-31T03-00-00-${S1}.jsonl`);
+  const tc = (input: number, output: number, window: number) =>
+    `${JSON.stringify({
+      timestamp: "2026-12-31T03:00:00.000Z",
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: {
+            input_tokens: input,
+            cached_input_tokens: 4_000,
+            output_tokens: output,
+            total_tokens: input + output,
+          },
+          model_context_window: window,
+        },
+      },
+    })}\n`;
+  writeFileSync(rolloutPath, tc(54_869, 5, 258_400));
+
+  const r = await rig(t);
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          ...launch({
+            env: { PATH: "/usr/bin", CODEX_HOME: codexHome, BATOLIN_SEAT: "review" },
+          }),
+          seat_socket: null,
+        },
+      },
+    ],
+    scan: [{}],
+  });
+  await r.adapter.scanOnce();
+  const ctxReports = () =>
+    r
+      .ops("seat.report")
+      .map((p) => p["observed"] as Record<string, unknown>)
+      .filter((o) => "context_window" in o);
+  assert.deepEqual(ctxReports(), [
+    {
+      context_window: {
+        used_percentage: 21.2,
+        context_window_size: 258_400,
+        used_tokens: 54_874,
+        source: "rollout",
+      },
+    },
+  ]);
+  // Unchanged rollout produces no redundant report.
+  await r.adapter.scanOnce();
+  assert.equal(ctxReports().length, 1);
+  // Newer rollout line picked up on scan/batch.
+  appendFileSync(rolloutPath, tc(129_200, 0, 258_400));
+  await r.adapter.scanOnce();
+  assert.deepEqual(ctxReports().at(-1), {
+    context_window: {
+      used_percentage: 50,
+      context_window_size: 258_400,
+      used_tokens: 129_200,
+      source: "rollout",
+    },
+  });
 });

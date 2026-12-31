@@ -2,7 +2,15 @@
 // (4.11 "Antigravity", 4.14). Ids and titles are fictional; nothing under ~/.gemini is read.
 
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,6 +23,10 @@ import {
 import type { BatchOptions, BatchResult } from "../src/adapters/antigravity/batch.ts";
 import { APP_DIR, CLI_DIR, type Listing } from "../src/adapters/antigravity/discover.ts";
 import type { Conversation } from "../src/adapters/antigravity/summaries.ts";
+import {
+  parseAntigravityContextLine,
+  readLatestContext,
+} from "../src/adapters/antigravity/transcript.ts";
 import {
   type AdapterEvent,
   type AdapterLink,
@@ -1140,4 +1152,79 @@ test("a batch that throws: failed before the session has its message, not after"
   await r.done();
   assert.deepEqual(prompts, ["before", "after", "m3"]);
   assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
+});
+
+test("context signals: reads PLANNER_RESPONSE prompt tokens from transcript.jsonl, backfills idle sessions on scan/reconnect, and rejects symlinks", async (t) => {
+  const gemini = realpathSync(mkdtempSync(join(tmpdir(), "bl-agy-ctx-")));
+  t.after(() => rmSync(gemini, { recursive: true, force: true }));
+  const logDir = join(gemini, APP_DIR, "brain", C1, ".system_generated", "logs");
+  mkdirSync(logDir, { recursive: true });
+  const transcript = join(logDir, "transcript.jsonl");
+  const step = (input: number, cacheRead: number) =>
+    `${JSON.stringify({
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-31T03:20:00Z",
+      input_tokens: input,
+      cache_read_tokens: cacheRead,
+      output_tokens: 900,
+    })}\n`;
+  writeFileSync(transcript, step(9_961, 311_054));
+
+  assert.deepEqual(parseAntigravityContextLine(step(9_961, 311_054)), {
+    used_tokens: 321_015,
+    source: "transcript",
+  });
+  // Symlink guard: readLatestContext refuses a symlink in place of transcript.jsonl.
+  const linkPath = join(gemini, "link.jsonl");
+  symlinkSync(transcript, linkPath);
+  assert.equal(await readLatestContext(linkPath), null);
+
+  let clock = 1_767_100_000_000;
+  const r = await rig(
+    () => ({ instance: "1.1" }),
+    () => {
+      clock += 10;
+      return clock;
+    },
+    { geminiDir: gemini },
+    {
+      events: [
+        {
+          event: "instances",
+          instances: [{ line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 }],
+          scan: [{}],
+        },
+      ],
+      listing: {
+        listed: true,
+        conversations: [conv(C1, "default:fe", { appDataDir: APP_DIR, workspace: "" })],
+      },
+    },
+  );
+  // Already backfilled during the attach scan; verify by triggering a fresh `instances` reconnect.
+  r.sent.length = 0;
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [{ line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 }],
+    scan: [{}],
+  });
+  await r.adapter.scanOnce();
+  const ctxReports = () =>
+    r.sent
+      .filter((s) => s.op === "seat.report")
+      .map((s) => s.params["observed"] as Record<string, unknown>)
+      .filter((o) => "context_window" in o);
+  assert.deepEqual(ctxReports(), [
+    { context_window: { used_tokens: 321_015, source: "transcript" } },
+  ]);
+  // Unchanged file on next scan emits no duplicate context_window report.
+  await r.adapter.scanOnce();
+  assert.equal(ctxReports().length, 1);
+  // Appending a newer step reports the updated prompt token count without fabricating a percentage.
+  appendFileSync(transcript, step(10_756, 320_671));
+  await r.adapter.scanOnce();
+  assert.deepEqual(ctxReports().at(-1), {
+    context_window: { used_tokens: 331_427, source: "transcript" },
+  });
+  await r.done();
 });

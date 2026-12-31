@@ -464,21 +464,52 @@ export function remoteSignals(v: unknown): SeatSignals {
     return r;
   };
   const context = known(o["context"], ["used_percent", "window_tokens"]);
+  const rawCtx =
+    typeof o["context"] === "object" && o["context"] !== null && !Array.isArray(o["context"])
+      ? (o["context"] as Record<string, unknown>)
+      : null;
+  const ctxUsedTokens = (r: Record<string, unknown> | null): number | null => {
+    const n = r?.["used_tokens"];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const remoteContext: SeatSignals["context"] = (() => {
+    if (context !== null) {
+      const ut = ctxUsedTokens(context);
+      return {
+        state: "known",
+        used_percent: Math.min(100, context["used_percent"] as number),
+        window_tokens: context["window_tokens"] as number,
+        ...(ut === null ? {} : { used_tokens: ut }),
+        source: remoteText(context["source"]) ?? "unknown",
+        observed_at: context["observed_at"] as string,
+      };
+    }
+    if (rawCtx?.["state"] === "unknown") {
+      const ut = ctxUsedTokens(rawCtx);
+      const reason = remoteText(rawCtx["reason"]) ?? "not_reported";
+      const at = rawCtx["observed_at"];
+      if (ut !== null) {
+        return {
+          state: "unknown",
+          reason,
+          used_tokens: ut,
+          ...(remoteText(rawCtx["source"]) === null
+            ? {}
+            : { source: remoteText(rawCtx["source"]) as string }),
+          ...(typeof at === "string" && at.length <= TIME_CHARS && isRfc3339(at)
+            ? { observed_at: at }
+            : {}),
+        };
+      }
+    }
+    return UNKNOWN;
+  })();
   const bg = known(o["background"], ["count"]);
   const by = bg?.["by_type"] as Record<string, unknown> | undefined;
   const level = o["quota_level"];
   return {
     question,
-    context:
-      context !== null
-        ? {
-            state: "known",
-            used_percent: Math.min(100, context["used_percent"] as number),
-            window_tokens: context["window_tokens"] as number,
-            source: remoteText(context["source"]) ?? "unknown",
-            observed_at: context["observed_at"] as string,
-          }
-        : UNKNOWN,
+    context: remoteContext,
     background:
       bg !== null &&
       by !== undefined &&

@@ -17,7 +17,12 @@ import { type TestContext, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
 import { CodexAdapter } from "../src/adapters/codex/adapter.ts";
-import { codexParser, findRecord } from "../src/adapters/codex/transcript.ts";
+import {
+  codexParser,
+  findRecord,
+  parseCodexTokenCount,
+  readLatestContext,
+} from "../src/adapters/codex/transcript.ts";
 import { AmbiguousRecord, type TranscriptEntry } from "../src/adapters/transcript.ts";
 import { until } from "./helpers.ts";
 
@@ -258,4 +263,80 @@ test("transcript.open: no record or not this instance ends gone; two newest, unr
   rollout(h, "2026-12-23T10-00-00", `${S1}_${R2}`, `${put("b")}\n`);
   await r.open("t3");
   assert.deepEqual([r.end("t3"), r.texts("t3")], ["unreadable", []]);
+});
+
+test("readLatestContext: reads token_count (full window and numerator-only), caches by stat, and supports zstd", async (t) => {
+  const h = home(t);
+  const tc = (
+    input: number,
+    output: number,
+    window?: number,
+    extra: Record<string, unknown> = {},
+  ) =>
+    JSON.stringify({
+      timestamp: "2026-12-23T10:00:00.000Z",
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          total_token_usage: { input_tokens: 999_999, output_tokens: 999, total_tokens: 1_000_998 },
+          last_token_usage: {
+            input_tokens: input,
+            cached_input_tokens: 4_000,
+            output_tokens: output,
+            total_tokens: input + output,
+          },
+          ...(window === undefined ? {} : { model_context_window: window }),
+          ...extra,
+        },
+      },
+    });
+  assert.deepEqual(parseCodexTokenCount(tc(54_869, 5, 258_400)), {
+    used_percentage: 21.2,
+    context_window_size: 258_400,
+    used_tokens: 54_874,
+    source: "rollout",
+  });
+  assert.deepEqual(parseCodexTokenCount(tc(80_000, 120)), {
+    used_tokens: 80_120,
+    source: "rollout",
+  });
+  const path = rollout(h, "2026-12-23T10-00-00", S1, `${put("hi")}\n${tc(54_869, 5, 258_400)}\n`);
+  const rec = await findRecord(h, S1);
+  assert.ok(rec !== null);
+  const first = await readLatestContext(rec);
+  assert.deepEqual(first?.context, {
+    used_percentage: 21.2,
+    context_window_size: 258_400,
+    used_tokens: 54_874,
+    source: "rollout",
+  });
+  const same = await readLatestContext(rec, first?.stat);
+  assert.equal(same?.unchanged, true);
+  appendFileSync(path, `${tc(129_200, 0, 258_400)}\n`);
+  const second = await readLatestContext(rec, first?.stat);
+  assert.deepEqual(second?.context, {
+    used_percentage: 50,
+    context_window_size: 258_400,
+    used_tokens: 129_200,
+    source: "rollout",
+  });
+  // Compressed zstd rollout.
+  rmSync(path);
+  rollout(
+    h,
+    "2026-12-23T10-00-00",
+    S1,
+    zstdCompressSync(Buffer.from(`${put("hi")}\n${tc(206_720, 0, 258_400)}\n`)),
+    ".zst",
+  );
+  const zrec = await findRecord(h, S1);
+  assert.ok(zrec !== null && zrec.framing === "zstd");
+  const zread = await readLatestContext(zrec);
+  assert.deepEqual(zread?.context, {
+    used_percentage: 80,
+    context_window_size: 258_400,
+    used_tokens: 206_720,
+    source: "rollout",
+  });
 });
