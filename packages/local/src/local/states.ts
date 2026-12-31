@@ -379,13 +379,15 @@ export class States {
    * The push path handed the seat's instance a batch. After the first, if the seat was idle, its
    * next change of state tells whether it runs in a mode that skips confirmation (4.11: blocked
    * at once). A first push to a seat not idle tells nothing: it may ask for a confirmation of
-   * the work it is doing.
+   * the work it is doing. Nor does one between turns, where what goes on in the background may ask
+   * (#1198): that one does not count, and the next to the idle seat tells.
    */
   pushed(line: string, seat: string): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance;
     if (instance === undefined || instance === null || instance.ended !== null) return;
     const t = this.track(line, seat, instance);
     if (t.firstPush !== "none") return;
+    if (t.state !== "idle" && this.noTurnOpen(line, seat)) return;
     t.firstPush = t.state === "idle" ? "pending" : "done";
     t.firstPushAt = this.now();
   }

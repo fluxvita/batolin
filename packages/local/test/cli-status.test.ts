@@ -548,6 +548,36 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     assert.equal(statusRow(remote({}), "en", true)[0], o.seat);
   });
 
+  // Fails if status, looked at by a person, does not colour the state of a seat that has a name for
+  // people, or shows that name to a session.
+  it("status: the name and the state's colour, for a person", async () => {
+    const seat = remote({ state: "failed", title: "Shop page" });
+    const run = async (session: boolean) => {
+      const out: string[] = [];
+      const client = {
+        caller: { kind: "operator", line: "team" },
+        request: async (op: string) => (op === "status.get" ? [seat] : {}),
+        close: () => {},
+      };
+      const tty = Object.assign(new PassThrough(), { isTTY: true });
+      const ctx = {
+        ...{ json: false, env: { LANG: "en_US.UTF-8", TERM: "xterm" }, stdout: tty, stderr: tty },
+        signal: new AbortController().signal,
+        ...{ language: async () => "en", connect: async () => client },
+        inHostSession: async () => session,
+        emit: (_: unknown, text: () => string, paint?: (t: string) => string) =>
+          out.push(paint === undefined ? text() : paint(text())),
+      } as never;
+      assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+      return out.join("");
+    };
+    const marked = (text: string) => text.replaceAll("\u001b", "ESC");
+    assert.match(marked(await run(false)), /^"Shop page" \(ops\) +seat +ESC\[\d+m✗/m);
+    const read = marked(await run(true));
+    assert.match(read, /^ops +seat +failed/m);
+    assert.doesNotMatch(read, /ESC/);
+  });
+
   // Fails if a session that was given its seat, and is named as another, is not said to stay, with
   // what moves it (0057); if that is said of one it does not work for (batolin started it, or it
   // follows its name); or if a name that is no seat's is made something to look at.

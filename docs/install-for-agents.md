@@ -70,7 +70,7 @@ In the JSON:
 
 1. Choose a short name from the directory and the work: `shop` or `docs`, say (lowercase letters, digits, `-` and `_`).
 2. Run `btl join <name>` and read what it says. It takes the line itself, and refuses a name some seat has: choose another. If it says that other people are on the line, ask your user first. A batolin older than 0.7.1 wants the line too: `btl join <line>:<name>`, `<line>` being the `line` of step 4.
-3. Say what the seat is for, for people and for other sessions that look for whom to ask. Nothing secret:
+3. If `btl join` asked for it, say what the seat is for, for people and for other sessions that look for whom to ask. Nothing secret. If it did not ask, skip this: what you write would go to a hub that may be somebody else's. (A batolin older than 0.7.1 never asks: skip it there too.)
 
 ```sh
 btl seat describe --name "<a name for people>" - <<'E'

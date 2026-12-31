@@ -65,16 +65,21 @@ async function setup(
       ...(options.perBatch === true ? { instances: "per_batch" as const } : {}),
     }),
   );
-  const states = new States({
-    store: w.store,
-    declarations,
-    declaredPermissionMode: () => options.declared ?? null,
-    now: () => clock,
-    online: () => online.now,
-    ...(options.signals === undefined ? {} : { signals: options.signals }),
-    ...(options.accountRefOf === undefined ? {} : { accountRefOf: options.accountRefOf }),
-  });
-  t.after(() => states.stop());
+  /** On the same store: the first, and one as after the local process started again. */
+  const anew = () => {
+    const made = new States({
+      store: w.store,
+      declarations,
+      declaredPermissionMode: () => options.declared ?? null,
+      now: () => clock,
+      online: () => online.now,
+      ...(options.signals === undefined ? {} : { signals: options.signals }),
+      ...(options.accountRefOf === undefined ? {} : { accountRefOf: options.accountRefOf }),
+    });
+    t.after(() => made.stop());
+    return made;
+  };
+  const states = anew();
   const handler = states.handlers()[0]?.[1] as (ctx: RequestContext) => unknown;
   const adapter: Caller = { kind: "adapter", host: "claude-code" };
   const own: Caller = { kind: "seat", line: "default", name: "dev", instance: instance.instance };
@@ -102,7 +107,7 @@ async function setup(
   };
   return {
     ...{ w, states, instance, report, fromAdapter, fromHook, state, adapter, own, advance },
-    online,
+    ...{ online, anew },
   };
 }
 
@@ -953,6 +958,22 @@ describe("a seat that skips confirmation (4.11)", () => {
     assert.deepEqual([i?.capabilities.push, i?.skipsConfirmation], [[], null]);
   });
 
+  // Fails if batolin, started again, goes by how the session was launched, and not by the mode its
+  // person has set in it since: push would be off until its next turn, for no reason it has now.
+  it("the mode told of last goes before the declared one, over a restart", async (t) => {
+    for (const [mode, skips] of [
+      ["auto", false],
+      ["bypassPermissions", true],
+    ] as const) {
+      const s = await setup(t, { declared: "bypassPermissions", launched: true });
+      s.fromAdapter("idle");
+      s.fromHook({ permission_mode: mode });
+      const again = s.anew();
+      again.pushed("default", "dev");
+      assert.equal(again.view("default", "dev")?.skipsConfirmation, skips, mode);
+    }
+  });
+
   // Fails if the declared start mode is not taken for an instance the launcher started, or is
   // taken for one it did not (a session someone opened, claimed by the seat later).
   it("the declared start mode, for a launched instance only", async (t) => {
@@ -1021,6 +1042,29 @@ describe("a seat that skips confirmation (4.11)", () => {
     const r = await firstPush(t, "idle", ["waiting"], BLOCKED_AFTER_PUSH_MS);
     assert.deepEqual(r.push, []);
     assert.deepEqual(r.reasons, ["skip_permission_blocked"]);
+  });
+
+  // Fails if a push between turns, what runs in the background asking for something right after, is
+  // taken for a mode that skips confirmation; or if none is looked at after it: the next one to the
+  // idle seat tells.
+  it("first pushed to between turns: the next to the idle seat tells", async (t) => {
+    const s = await setup(t);
+    const push = () => s.w.store.identities.instance(s.instance.seq)?.capabilities.push;
+    s.fromHook({ turn: "start" });
+    s.fromHook({ turn: "end", background_tasks: 1 });
+    s.fromAdapter("busy");
+    assert.deepEqual([s.state(), s.states.noTurnOpen("default", "dev")], ["working", true]);
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    assert.deepEqual(push(), ["now", "turn"], "the background's own question");
+    s.fromHook({ turn: "start" });
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle");
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    assert.deepEqual(push(), []);
+    assert.deepEqual(degraded(s.w), ["skip_permission_blocked"]);
   });
 
   // Fails if a confirmation asked for later, after work in between, or by a seat that was busy
