@@ -207,6 +207,8 @@ export const en = {
     "this computer's hub waits for your answer, and takes nothing until then: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
   hub_waits_works:
     "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
+  hub_knows_not:
+    "the hub at {hub} does not know this computer: an earlier backup was probably restored. If the hub is somebody else's, ask them first. To join it again, run batolin device reset-key --force, then batolin device join --lan {address}, and approve it on another computer of yours that is on this hub. If you have none there, ask the hub's owner for a pairing code before you run anything",
   hub_waits_there:
     "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
   // A device that is not with its hub and has found another made with its key (0052).
@@ -500,6 +502,10 @@ export const zh: Chinese<typeof en> = {
   hub_waits_works: [
     "54c2806d",
     "这台电脑上的中枢在等你回答。这期间它照常工作，但是停了以后，回答之前不会再启动：有人用它的钥匙另做了一个中枢，可能是你，也可能是别人。在你自己的终端里执行：batolin hub superseded",
+  ],
+  hub_knows_not: [
+    "6ec01f3a",
+    "中枢 {hub} 不认识这台电脑，多半是恢复过以前的备份。中枢是别人的，先问 TA 一句。重新加入：先执行 batolin device reset-key --force，再执行 batolin device join --lan {address}，在你另一台连着这个中枢的电脑上批准。你在那里没有别的电脑的，先请中枢的主人给一个配对码，再动手",
   ],
   hub_waits_there: [
     "cc810891",
