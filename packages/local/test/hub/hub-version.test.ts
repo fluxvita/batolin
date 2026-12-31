@@ -166,7 +166,10 @@ describe("a hub of another version (4.13, 5.11)", () => {
     assert.equal((await status(c)).pid, pid);
     const said = await start(t, c);
     // What this version could run is not said to be beyond it (#1145).
-    assert.match(said.text, /still runs version 99\.0\.0, and was left as it is\. To have/);
+    assert.match(
+      said.text,
+      /still runs the newer version 99\.0\.0: it was left as it is, .*To have/,
+    );
     assert.equal((await status(c)).pid, pid);
     await runAs(c, "0.0.9");
     const old = await status(c);

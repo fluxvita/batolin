@@ -32,7 +32,7 @@ version_older: an older version
 hub_restarted: hub: from an older version to 0.4.0 (pid 4242); the devices were cut for a few seconds and connect again by themselves
 hub_started: hub: was not running, started (pid 4242)
 hub_newer: this computer's hub runs version 0.3.0 and its data is newer than this batolin (0.4.0) knows: left as it is; update batolin here
-hub_newer_opens: the hub on this computer still runs version 0.3.0, and was left as it is. To have this version (0.4.0) run it: batolin hub stop, then batolin hub start
+hub_newer_opens: this computer's hub still runs the newer version 0.3.0: it was left as it is, and goes on working. To have this version (0.4.0) run it: batolin hub stop, then batolin hub start; the other computers are cut off for that while
 hub_busy: this computer's hub runs version 0.3.0 and is left as it is: it is being handed over. Run batolin start again once that is done (batolin hub status)
 busy_moving: it is being handed over
 busy_accepting: a hub is being taken over here

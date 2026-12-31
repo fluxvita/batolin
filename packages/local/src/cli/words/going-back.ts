@@ -43,7 +43,7 @@ export const en = {
   handed_over:
     "This computer's hub was handed over to {to} and goes on there, so there is nothing to go back to here, and nothing changed. To have {from} on this computer again, install it: npm install --global @fluxvita/batolin@{from}",
   points_no_more:
-    "One thing stops then: until {date} the old hub here tells computers that were off since the hand-over where the network went, and {from} cannot. Have those connect once first",
+    "One thing stops then: computers that have not connected since the hand-over find the new hub through the old one here until {date}, and {from} cannot do that. Have each of them on and connected once before you install it",
   handing_over:
     "the hub is being handed over to another computer: nothing changed. Run this again once that is done or has failed",
   no_copy:
@@ -138,8 +138,8 @@ export const zh: Chinese<typeof en> = {
     "这台电脑上的中枢已经移交给 {to}，在那边接着用，这里没有要退回的，什么都没有改。这台想用回 {from}，直接装：npm install --global @fluxvita/batolin@{from}",
   ],
   points_no_more: [
-    "6733f513",
-    "装回以后有一件事会停：到 {date} 为止，移交以后还没开过机的电脑，靠这里的旧中枢得知中枢搬去了哪里，{from} 做不到。先让那些电脑都连上一次",
+    "4f6a82dc",
+    "装回以后有一件事会停：移交以后还没连上过的电脑，在 {date} 以前靠这台上的旧中枢找到新的，{from} 做不到。先让那些电脑都开机连上一次，再装",
   ],
   handing_over: [
     "f458f01d",

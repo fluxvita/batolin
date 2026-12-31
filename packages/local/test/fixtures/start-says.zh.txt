@@ -32,7 +32,7 @@ version_older: 旧版本
 hub_restarted: 中枢：从旧版本换成 0.4.0（pid 4242）。各台电脑断开了几秒，会自己再连上
 hub_started: 中枢：原来没有在运行，已经启动（pid 4242）
 hub_newer: 这台电脑的中枢是 0.3.0 版，它的数据比这个 batolin（0.4.0）认得的新，所以没有动它。把这里的 batolin 更新一下
-hub_newer_opens: 这台电脑的中枢还是 0.3.0 版，没有动它。要让这个版本（0.4.0）来运行它：先 batolin hub stop，再 batolin hub start
+hub_newer_opens: 这台电脑的中枢还在用较新的 0.3.0 版运行，没有动它，照常能用。想换成这个版本（0.4.0）来运行：先 batolin hub stop，再 batolin hub start；停的那一会儿，别的电脑连不上
 hub_busy: 这台电脑的中枢是 0.3.0 版，没有动它：它正在移交。等那件事完了再执行 batolin start（进展看 batolin hub status）
 busy_moving: 它正在移交
 busy_accepting: 这里正在接手一个中枢

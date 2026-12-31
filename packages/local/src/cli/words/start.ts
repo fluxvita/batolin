@@ -45,7 +45,7 @@ export const en = {
   hub_newer:
     "this computer's hub runs {was} and its data is newer than this batolin ({version}) knows: left as it is; update batolin here",
   hub_newer_opens:
-    "the hub on this computer still runs {was}, and was left as it is. To have this version ({version}) run it: batolin hub stop, then batolin hub start",
+    "this computer's hub still runs the newer {was}: it was left as it is, and goes on working. To have this version ({version}) run it: batolin hub stop, then batolin hub start; the other computers are cut off for that while",
   hub_busy:
     "this computer's hub runs {was} and is left as it is: {why}. Run batolin start again once that is done (batolin hub status)",
   busy_moving: "it is being handed over",
@@ -219,8 +219,8 @@ export const zh: Chinese<typeof en> = {
     "这台电脑的中枢是 {was}，它的数据比这个 batolin（{version}）认得的新，所以没有动它。把这里的 batolin 更新一下",
   ],
   hub_newer_opens: [
-    "57f73b86",
-    "这台电脑的中枢还是 {was}，没有动它。要让这个版本（{version}）来运行它：先 batolin hub stop，再 batolin hub start",
+    "8dbbb499",
+    "这台电脑的中枢还在用较新的 {was} 运行，没有动它，照常能用。想换成这个版本（{version}）来运行：先 batolin hub stop，再 batolin hub start；停的那一会儿，别的电脑连不上",
   ],
   hub_busy: [
     "e72b8f6c",
