@@ -657,6 +657,17 @@ export class Identities {
     return row !== undefined;
   }
 
+  /** The seat batolin started this session for, the last one if several; null: it did not. */
+  startedAs(host: string, sessionId: string): { line: string; seat: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT i.line, i.seat FROM launches l JOIN instances i ON i.seq = l.instance_seq
+           WHERE i.host = ? AND i.session_id = ? AND l.state = 'started' ORDER BY i.seq DESC LIMIT 1`,
+      )
+      .get(host, sessionId) as { line: string; seat: string } | undefined;
+    return row === undefined ? null : { line: row.line, seat: row.seat };
+  }
+
   /** Records a session id an instance reports for itself (a harness, for resuming), if it has none. */
   reportSessionId(seq: number, sessionId: string): void {
     this.db
