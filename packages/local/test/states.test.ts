@@ -1067,6 +1067,21 @@ describe("a seat that skips confirmation (4.11)", () => {
     assert.deepEqual(degraded(s.w), ["skip_permission_blocked"]);
   });
 
+  // Fails if a first push into a turn leaves the matter open: one long after would be judged by.
+  it("first pushed to within a turn: a later one to the idle seat tells nothing", async (t) => {
+    const s = await setup(t);
+    s.fromHook({ turn: "start" });
+    s.fromAdapter("busy");
+    s.states.pushed("default", "dev");
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle");
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    const push = s.w.store.identities.instance(s.instance.seq)?.capabilities.push;
+    assert.deepEqual(push, ["now", "turn"]);
+  });
+
   // Fails if a confirmation asked for later, after work in between, or by a seat that was busy
   // or unknown when first pushed to, is taken for a mode that skips confirmation.
   it("a confirmation asked for in the course of work: not taken", async (t) => {
