@@ -353,11 +353,39 @@ describe("names that are not given again", () => {
       .prepare("UPDATE devices SET last_seen = 1, revoked_at = 'x' WHERE id = ?")
       .run(alice.m.device.id);
     const none = (await again(h, "alice")) as { error?: Record<string, unknown> };
-    assert.deepEqual([code(none), none.error?.["in_use"]], ["not_allowed", 0]);
+    assert.deepEqual(
+      [code(none), none.error?.["in_use"], none.error?.["lines"]],
+      ["not_allowed", 0, []],
+    );
+    assert.doesNotMatch(String(none.error?.["message"]), /deletes the lines/);
     result(await h.decide(h.admin, await h.ask(h.admin, "user.remove", { name: "alice" })));
     assert.equal(code(await again(h, "alice")), "not_allowed");
     const added = result(await h.decide(h.admin, await again(h, "alice-new")));
     assert.equal(typeof added["pair_code"], "string");
+  });
+
+  // Fails if it is not said which lines go with the account, before how to remove it; or if what is
+  // said to keep them does not.
+  it("no computer left, and lines of its own: named; another name keeps them", async (t) => {
+    const h = await hub(t, AWAY);
+    addLanUser(h.db, "bob");
+    const bob = await h.device(h.user("bob"), "b");
+    await h.done(bob, "line.create", { name: "bobs", rules: RULES });
+    h.db
+      .prepare("UPDATE devices SET last_seen = 1, revoked_at = 'x' WHERE id = ?")
+      .run(bob.m.device.id);
+    for (const refused of [
+      await again(h, "bob"),
+      await h.ask(h.admin, "user.reset", { name: "bob" }),
+    ] as { error?: Record<string, unknown> }[]) {
+      assert.deepEqual([code(refused), refused.error?.["lines"]], ["not_allowed", ["bobs"]]);
+      assert.match(
+        String(refused.error?.["message"]),
+        /deletes the lines it owns \(bobs\).*cannot be undone: batolin hub user remove bob/,
+      );
+    }
+    result(await h.decide(h.admin, await again(h, "bob-new")));
+    assert.notEqual(h.db.prepare("SELECT 1 FROM lines WHERE name = 'bobs'").get(), undefined);
   });
 
   // Fails if whoever got hold of a pairing code spoils the name for the person it was meant for; or

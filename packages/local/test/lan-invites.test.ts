@@ -308,7 +308,13 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
    */
   const refused = async (
     t: TestContext,
-    error: { code: string; message: string; sent?: boolean; in_use?: number },
+    error: {
+      code: string;
+      message: string;
+      sent?: boolean;
+      in_use?: number;
+      lines?: readonly string[];
+    },
     line?: string,
     confirming = false,
   ) => {
@@ -387,16 +393,22 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
     for (const [error, said] of [
       [{ code: "not_allowed", message: had }, `${had}. ${NOTHING}`],
       [
-        { code: "not_allowed", message: "x", in_use: 2 },
+        // The hub says what it owns: named, before the commands, and the way that deletes nothing.
+        { code: "not_allowed", message: "x", in_use: 2, lines: ["ops", "notes"] },
         new RegExp(
-          `^lan:alice is in use already, on 2 computers\\. .*user remove alice, .*under another name .*\\. ${NOTHING}$`,
+          `^lan:alice is in use already, on 2 computers\\. .*deletes the lines it owns \\(ops, notes\\).* cannot be undone: .*user remove alice, .*To keep those lines, remove nothing, .*\\. ${NOTHING}$`,
         ),
       ],
       [
-        { code: "not_allowed", message: "x", in_use: 0 },
+        { code: "not_allowed", message: "x", in_use: 0, lines: [] },
         new RegExp(
-          `^lan:alice was in use and has no computer left, .*user remove alice, .*under another name .*\\. ${NOTHING}$`,
+          `^lan:alice was in use and has no computer left, so it gets no new pairing code\\. Remove the account and add them again: batolin hub user remove alice, .*\\. ${NOTHING}$`,
         ),
+      ],
+      [
+        // One before 0.7.3 does not say.
+        { code: "not_allowed", message: "x", in_use: 0 },
+        /deletes the lines it owns, if any, .* cannot be undone: batolin hub user remove alice/,
       ],
       [{ code: "bad_request", message: "no seat of yours." }, `no seat of yours. ${NOTHING}`],
       [{ code: "name_taken", message: "x" }, new RegExp(`are taken on team: .*\\. ${NOTHING}$`)],

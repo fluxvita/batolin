@@ -96,15 +96,25 @@ export interface RemovedUser {
   left: string[];
 }
 
+/** The lines it owns, which go with it. */
+export function linesOwned(db: DatabaseSync, user: string): string[] {
+  const rows = db.prepare("SELECT name FROM lines WHERE owner = ? ORDER BY name").all(user);
+  return rows.map((r) => String(r["name"]));
+}
+
+/** What to do about an account no code is given for: what is lost by it first, then how (#1246). */
+export function removeFirst(name: string, lines: readonly string[]): string {
+  return lines.length > 0
+    ? `Removing the account deletes the lines it owns (${lines.join(", ")}), with other people's seats on them, and cannot be undone: batolin hub user remove ${name}, then batolin hub user add with another name, as this one cannot be used again. To keep those lines, remove nothing, and only add them under another name`
+    : `Remove the account and add them again: batolin hub user remove ${name}, then batolin hub user add ${name}, or another name if this one cannot be used any more`;
+}
+
 function ownedBy(db: DatabaseSync, user: string): Owned[] {
-  const lines = db.prepare("SELECT name FROM lines WHERE owner = ? ORDER BY name").all(user) as {
-    name: string;
-  }[];
   const count = db.prepare(
     `SELECT count(*) AS n FROM device_lines dl JOIN devices d ON d.id = dl.device
      WHERE dl.line = ? AND d.user = ?`,
   );
-  return lines.map(({ name: line }) => ({
+  return linesOwned(db, user).map((line) => ({
     line,
     collaborators: collaboratorsOf(db, line).map((c) => ({
       user: c.user,
