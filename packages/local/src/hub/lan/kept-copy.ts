@@ -7,7 +7,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { aboutCopies, dropAside, dropCopies } from "../../before-upgrade.ts";
+import { aboutCopies, dropAside, dropCopies, dropCopy } from "../../before-upgrade.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { lanAdmin } from "./account-rows.ts";
 
@@ -37,6 +37,17 @@ export class KeptCopy implements LanOps {
   /** The line of `owner` was removed for good. */
   lineRemoved(owner: string): void {
     this.drop("a line", owner === lanAdmin(this.o.db));
+  }
+
+  /** The hub was handed over (#1226): the copy has its key in it, and brings back nothing. */
+  handedOver(): void {
+    const { home, log } = this.o;
+    if (home === null) return;
+    try {
+      dropCopy(home, "hub");
+    } catch (err) {
+      log(`the copy from before the upgrade is NOT deleted: ${String(err)}`);
+    }
   }
 
   /** `what` was removed for good; `whole`: by the administrator. Never throws: the removal stands. */

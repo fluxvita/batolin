@@ -692,7 +692,7 @@ function hubRenewed(
       say(w("hub_restarted", { was: was(w), version, pid }));
       return true;
     case "newer":
-      warn(x("hub_newer", { was: was(x), version }));
+      warn(x(r.opens ? "hub_newer_opens" : "hub_newer", { was: was(x), version }));
       return true;
     case "busy":
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));

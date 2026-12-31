@@ -42,6 +42,7 @@ const OWN: Record<string, Record<string, string | { key: string }>> = {
   ),
   hub_restarted: { was: { key: "version_older" } },
   hub_newer: { was: { key: "version_is" } },
+  hub_newer_opens: { was: { key: "version_is" } },
   hub_busy: { was: { key: "version_is" }, why: { key: "busy_moving" } },
   hub_not_stopped: { was: { key: "version_is" } },
   account_in: { more: { key: "allowed" } },

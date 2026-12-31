@@ -71,9 +71,10 @@ export type Renewed =
   | { state: "unanswered"; pid: number }
   /**
    * Of a newer version than this one, or its data at a storage version this one does not know (it
-   * would refuse to open it, and the network be left without a hub): left.
+   * would refuse to open it, and the network be left without a hub): left. `opens`: this one could
+   * run it all the same, should its person want that (#1145).
    */
-  | { state: "newer"; version: string | null }
+  | { state: "newer"; version: string | null; opens: boolean }
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
   | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
   | { state: "restarted"; version: string | null; pid: number }
@@ -122,7 +123,8 @@ export async function renewHub(
   if (version === VERSION) return { state: "current" };
   // Whether it is being handed over is not known: left, as one that is.
   if (s.storage_unread) return { state: "busy", version: version, what: "unread" };
-  if (newerThanThis(version) || !opensStorage(dir)) return { state: "newer", version };
+  const opens = opensStorage(dir);
+  if (newerThanThis(version) || !opens) return { state: "newer", version, opens };
   if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   // Stopped now, it would not start again until a person answers.

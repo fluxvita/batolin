@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { hubRestoreHooks, notDone } from "../../src/cli/commands/hub-restore.ts";
+import { hubDir } from "../../src/hub/lan/control.ts";
+import { writeHandedOver } from "../../src/hub/lan/handed-over.ts";
 import { removedWith } from "../../src/hub/lan/removal.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
 import { CONTROL_MIGRATIONS, VERSIONS_FLOOR } from "../../src/hub/storage.ts";
@@ -26,6 +28,15 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.match((await p.run()).err, /belongs to another hub/);
     member(p, { epoch: p.backup.hub.epoch + 1 });
     assert.match((await p.run()).err, /has had another hub since this backup/);
+    // Not sent to make a second hub where it is known to whom this one went (#1226).
+    const to = { device_name: "laptop", address: null, fingerprint: null };
+    const { network_id, epoch } = p.backup.hub;
+    const dir = hubDir(p.spare);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeHandedOver(dir, { network_id, epoch: epoch + 1, to, at: 1, exp: 2 });
+    const known = (await p.run()).err;
+    assert.match(known, /handed over to .?laptop.?: it is there, not lost/);
+    assert.doesNotMatch(known, /--stale/);
     // With --stale it goes on, to the next thing to say.
     assert.match((await p.run(["--stale"])).err, /give --old-hub-gone/);
   });

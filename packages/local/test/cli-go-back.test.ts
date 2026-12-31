@@ -12,7 +12,8 @@ import { RequestError } from "../src/client.ts";
 import { addLanDevice, lanUser } from "../src/hub/lan/accounts.ts";
 import { initializeHub } from "../src/hub/lan/control.ts";
 import { commandsAfter, GoingBackError, goingBack, type Plan } from "../src/hub/lan/go-back.ts";
-import { startLanHub } from "../src/hub/lan/start.ts";
+import { type HandedOver, handingOver } from "../src/hub/lan/handed-over.ts";
+import { leaveRecord, startLanHub } from "../src/hub/lan/start.ts";
 import { runLocalProcess } from "../src/local/process.ts";
 import { Sandbox } from "./helpers.ts";
 import { confirmJwk } from "./hub/confirm-jwk.ts";
@@ -39,6 +40,16 @@ async function upgraded(t: TestContext) {
   const hub = await startLanHub(h.dir, { log: () => {}, keepIn: h.home });
   await hub.close();
   return { ...h, on };
+}
+
+/** The hand-over of the hub to `spare`, as its storage has it. */
+function handOver(db: DatabaseSync, state: "moving" | "moved", now: number): void {
+  const at = Math.floor(now / 1000);
+  const content = Buffer.from(JSON.stringify({ epoch: 2, at })).toString("base64url");
+  db.prepare(
+    `INSERT OR REPLACE INTO lan_handovers (proposal_id, target_device, target_user, state, staged_at,
+       started_at, moved_content, moved_signature, exp) VALUES ('p', ?, 'u', ?, ?, ?, ?, 's', ?)`,
+  ).run(SPARE, state, now, now, content, at + 7 * 86_400);
 }
 
 /** The command run on the data directory `home`; `answers`: what is typed, in a terminal. */
@@ -186,6 +197,53 @@ describe("batolin local go-back (4.13, 0066)", () => {
     assert.equal(copyKept(h.home, "en"), null);
     assert.equal(copyKeptOnce(h.home, "en"), null);
     assert.ok(existsSync(join(h.copy, "control.db")), "the copy stays");
+  });
+
+  // Fails if whoever handed the hub over is sent through all of this for nothing (#1226), before the
+  // hub's own end or after; if batolin start or doctor sends them there, a copy being there still; if
+  // it is done in the middle of a hand-over; or if that a computer has yet to be told is not said.
+  it("a hub handed over: said where it is, and nothing is done", async (t) => {
+    const h = await upgraded(t);
+    h.on((db) => handOver(db, "moving", Date.now()));
+    await assert.rejects(run(h.home, { yes: true }), /being handed over to another/);
+    assert.equal(copyKept(h.home, "en"), null);
+    assert.equal(copyKeptOnce(h.home, "en"), null);
+    h.on((db) => handOver(db, "moved", Date.now()));
+    assert.equal(copyKept(h.home, "en"), null);
+    const pointing = await run(h.home, { yes: true });
+    assert.equal(pointing.code, EXIT.ok);
+    assert.equal(pointing.json["state"], "handed_over");
+    assert.match(
+      pointing.text,
+      /handed over to spare and goes on there.*batolin@0\.6\.1\n.*until /s,
+    );
+    assert.match((await run(h.home, {}, [], "zh")).text, /移交给 spare.*\n.*旧中枢/s);
+    const record = handingOver(h.dir) as HandedOver;
+    leaveRecord(h.dir, record, () => assert.fail("nothing goes wrong"));
+    const over = await run(h.home);
+    assert.match(over.text, /handed over to spare/);
+    assert.doesNotMatch(over.text, /One thing stops/);
+    assert.equal(goingBack(h.home), null);
+  });
+
+  // Fails if the copy of a hub handed over is kept, with its key in it: once it starts again, the
+  // form of its storage changed or not; or one is made of it.
+  it("a hub handed over: no copy of it", async (t) => {
+    const start = async (h: { dir: string; home: string }) =>
+      (await startLanHub(h.dir, { log: () => {}, keepIn: h.home })).close();
+    const h = await upgraded(t);
+    h.on((db) => handOver(db, "moving", Date.now()));
+    await start(h);
+    assert.ok(existsSync(h.copy), "it may come to nothing");
+    h.on((db) => handOver(db, "moved", Date.now()));
+    await start(h);
+    assert.equal(existsSync(h.copy), false);
+    const before = older(t);
+    const db = new DatabaseSync(join(before.dir, "control.db"));
+    handOver(db, "moved", Date.now());
+    db.close();
+    await start(before);
+    assert.equal(existsSync(before.copy), false);
   });
 
   // Fails if one that cannot be gone through with once all is stopped does not say that it is.

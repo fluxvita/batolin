@@ -20,6 +20,7 @@ import {
   putBack,
   undoGoBack,
 } from "../../hub/lan/go-back.ts";
+import { type HandedOver, handingOver } from "../../hub/lan/handed-over.ts";
 import { stopLocalProcess } from "../../local/stop.ts";
 import { yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -106,6 +107,25 @@ export const localGoBack: Command = {
       );
       return EXIT.ok;
     }
+    const over = handed(dir);
+    if (over === "moving") {
+      throw new RequestError({ code: "not_allowed", message: say("handing_over") });
+    }
+    if (over !== null) {
+      const { device_name: name, address } = over.to;
+      const until = new Date(over.exp * 1000);
+      const points = existsSync(join(dir, "hub.json")) && until.getTime() > Date.now();
+      const from = aboutCopies(home).hub?.from ?? BEFORE_THIS;
+      ctx.emit({ state: "handed_over", to: over.to, from }, () =>
+        [
+          out("handed_over", { to: visible(name ?? address ?? "?"), from }),
+          ...(points
+            ? [out("points_no_more", { from, date: localTime(until.toISOString()) })]
+            : []),
+        ].join("\n"),
+      );
+      return EXIT.ok;
+    }
     let plan: Plan;
     try {
       plan = prepareGoBack(home);
@@ -158,6 +178,15 @@ export const localGoBack: Command = {
     return EXIT.ok;
   },
 };
+
+/** As handingOver; one that cannot be read is told of by what comes after. */
+function handed(dir: string): "moving" | HandedOver | null {
+  try {
+    return handingOver(dir);
+  } catch {
+    return null;
+  }
+}
 
 /** Asked twice where every other computer has to join again: --yes is not an answer to that. */
 async function agreed(

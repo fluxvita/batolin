@@ -19,8 +19,9 @@ import { parseListen } from "../../hub/lan/addresses.ts";
 import { type Backup, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
 import { BackupError, RestoreError } from "../../hub/lan/backup-says.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
-import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
+import { type HubStatus, hubDir, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
+import { readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Hub, type Listen, readHub } from "../../hub/lan/hub-data.ts";
 import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
@@ -604,6 +605,12 @@ function memberOf(
   }
   if ((file.epoch ?? 0) > backup.hub.epoch && !stale) {
     const [now, then] = [String(file.epoch), String(backup.hub.epoch)];
+    const over = readHandedOver(hubDir(home));
+    // Where the later one is is known (#1226): not that this is the only one left.
+    if (over?.network_id === file.network_id) {
+      const to = visible(over.to.device_name ?? over.to.address ?? "?");
+      throw refused(say("handed_over", { to }), [say("later_backup")]);
+    }
     throw refused(say("later_hub", { now, then }), [say("later_backup"), say("only_one_left")]);
   }
   return { place, cloud: file };

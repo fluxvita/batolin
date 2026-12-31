@@ -543,7 +543,7 @@ describe("hub.transfer.commit and hub.moved (5.11)", () => {
     const db = r.reopen();
     const relay = openLanStores(r.dir).relay;
     t.after(() => relay.close());
-    const pushed: unknown[] = [];
+    const [pushed, dropped]: [unknown[], string[]] = [[], []];
     const h = new Handover({
       db,
       ownSide: () => ({ device_name: "box", version: "0.2.0", hub_schema: hubSchema() }),
@@ -553,6 +553,7 @@ describe("hub.transfer.commit and hub.moved (5.11)", () => {
       epoch: 1,
       keyPem: readFileSync(join(r.dir, "key.pem"), "utf8"),
       movedAll: (e) => pushed.push(e),
+      moved: () => dropped.push("copy"),
       resume: () => {},
       retire: () => {},
     });
@@ -570,6 +571,7 @@ describe("hub.transfer.commit and hub.moved (5.11)", () => {
     assert.deepEqual(second, first);
     await new Promise((res) => setImmediate(res));
     assert.equal(pushed.length, 1, "pushed once");
+    assert.deepEqual(dropped, ["copy"], "what was kept for going back goes with it (#1226)");
   });
 });
 

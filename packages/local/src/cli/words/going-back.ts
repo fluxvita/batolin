@@ -40,6 +40,12 @@ export const en = {
     "The data from after the upgrade is in {dir}, with messages and the hub's key in it. {from} does not delete it for you: once you no longer need it, delete that directory yourself",
   not_needed:
     "This computer does not need this: install {from} again, and it goes on with the same data",
+  handed_over:
+    "This computer's hub was handed over to {to} and goes on there, so there is nothing to go back to here, and nothing changed. To have {from} on this computer again, install it: npm install --global @fluxvita/batolin@{from}",
+  points_no_more:
+    "One thing stops then: until {date} the old hub here tells computers that were off since the hand-over where the network went, and {from} cannot. Have those connect once first",
+  handing_over:
+    "the hub is being handed over to another computer: nothing changed. Run this again once that is done or has failed",
   no_copy:
     "There is no data from before an upgrade: none was kept, the {days} days are over, or it was deleted along with a line or an account that you removed",
   too_old:
@@ -127,6 +133,18 @@ export const zh: Chinese<typeof en> = {
     "升级以后的数据挪到了 {dir}，里面有消息和中枢的密钥，{from} 不会替你删。不再需要时，自己把这个目录删掉",
   ],
   not_needed: ["8360109c", "这台电脑不用这条命令：直接装回 {from} 就行，数据照旧能用"],
+  handed_over: [
+    "db46d739",
+    "这台电脑上的中枢已经移交给 {to}，在那边接着用，这里没有要退回的，什么都没有改。这台想用回 {from}，直接装：npm install --global @fluxvita/batolin@{from}",
+  ],
+  points_no_more: [
+    "6733f513",
+    "装回以后有一件事会停：到 {date} 为止，移交以后还没开过机的电脑，靠这里的旧中枢得知中枢搬去了哪里，{from} 做不到。先让那些电脑都连上一次",
+  ],
+  handing_over: [
+    "f458f01d",
+    "中枢正在移交给另一台电脑，什么都没有改。等移交完成或者失败了，再执行一次",
+  ],
   no_copy: [
     "528084ad",
     "没有升级前的数据可以退回：没有留，或者过了 {days} 天，或者你移除 line、账号的时候一起删掉了",

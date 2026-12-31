@@ -160,10 +160,13 @@ describe("a hub of another version (4.13, 5.11)", () => {
   it("newer, or its data newer: left as it is", { timeout: 60_000 }, async (t) => {
     const { c } = await hubOf(t, "99.0.0");
     const { pid } = await status(c);
-    assert.deepEqual(await renew(c, env), { state: "newer", version: "99.0.0" });
+    assert.deepEqual(await renew(c, env), {
+      ...{ state: "newer", version: "99.0.0", opens: true },
+    });
     assert.equal((await status(c)).pid, pid);
     const said = await start(t, c);
-    assert.match(said.text, /runs version 99\.0\.0 and its data is newer .*left as it is/);
+    // What this version could run is not said to be beyond it (#1145).
+    assert.match(said.text, /still runs version 99\.0\.0, and was left as it is\. To have/);
     assert.equal((await status(c)).pid, pid);
     await runAs(c, "0.0.9");
     const old = await status(c);

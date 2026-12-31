@@ -14,6 +14,7 @@ import {
 import { type Client, RequestError } from "../client.ts";
 import { hubDir } from "../hub/lan/control.ts";
 import { BEFORE_THIS, restores, typed } from "../hub/lan/go-back.ts";
+import { handingOver } from "../hub/lan/handed-over.ts";
 import type { CommandContext } from "./command.ts";
 import { localTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
@@ -21,15 +22,24 @@ import type { Language } from "./words/catalogue.ts";
 import { goingBackWords } from "./words/going-back.ts";
 
 /**
- * That the hub here is kept as it was, until when and how to go back; null: no copy is there, or it
- * is of a version that cannot restore it.
+ * That the hub here is kept as it was, until when and how to go back; null: no copy is there, it is
+ * of a version that cannot restore it, or the hub is handed over, or being so (#1226).
  */
 export function copyKept(home: string, language: Language): string | null {
   const about = aboutCopies(home).hub;
-  if (about === undefined || !restores(about.from)) return null;
+  if (about === undefined || !restores(about.from) || handed(home)) return null;
   return goingBackWords(language)("kept", {
     ...{ date: localTime(keptUntil(about.at)), from: visible(about.from ?? BEFORE_THIS) },
   });
+}
+
+function handed(home: string): boolean {
+  try {
+    return handingOver(hubDir(home)) !== null;
+  } catch {
+    // Not to be read: go-back says so itself.
+    return false;
+  }
 }
 
 /** The same, once: null when its person was told. */

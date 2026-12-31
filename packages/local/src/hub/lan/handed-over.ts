@@ -5,8 +5,11 @@
 // The machine's own device is a member of the new hub meanwhile. A hub start here later makes a
 // new network, removing the record first.
 
-import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
+import { readHub } from "./hub-data.ts";
 
 export const HANDED_OVER_FILE = "handed-over.json";
 
@@ -50,6 +53,25 @@ export function handedOverRecord(db: DatabaseSync, networkId: string): HandedOve
     at: moved.at,
     exp: row.exp,
   };
+}
+
+/**
+ * How the hub in `dir` stands with handing over: `moving`, under way; or whom it went to, its key
+ * gone since or not; null: it is this computer's still, or there never was one. Only looked at: that
+ * hub may be running, and of an earlier version. Throws when its storage cannot be read.
+ */
+export function handingOver(dir: string): "moving" | HandedOver | null {
+  const hub = readHub(dir);
+  if (hub === null || !existsSync(join(dir, "control.db"))) return readHandedOver(dir);
+  const db = new DatabaseSync(join(dir, "control.db"), { readOnly: true, timeout: 5_000 });
+  try {
+    const has = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'lan_handovers'").get();
+    if (has === undefined) return null;
+    const moving = db.prepare("SELECT 1 FROM lan_handovers WHERE state = 'moving'").get();
+    return moving === undefined ? handedOverRecord(db, hub.file.network_id) : "moving";
+  } finally {
+    db.close();
+  }
 }
 
 /** Whether this hub's hand-over is past its exp (Unix ms `now`): it is to retire. */
