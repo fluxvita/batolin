@@ -189,7 +189,7 @@ export const hubStatusCommand: Command = {
       ctx.emit({ initialized: false }, () => result("none_makes"));
       return EXIT.ok;
     }
-    ctx.emit(s, () => hubStatusLines(s, out).join("\n"));
+    ctx.emit(s, () => hubStatusLines(s, dir, out).join("\n"));
     return EXIT.ok;
   },
 };
@@ -215,10 +215,10 @@ export async function connectHere(ctx: CommandContext, say: HubWords): Promise<v
   }
 }
 
-/** What hub status says of the hub `s`, line by line. */
-export function hubStatusLines(s: HubStatus, language: Language): string[] {
+/** What hub status says of the hub `s`, in `dir`, line by line. */
+export function hubStatusLines(s: HubStatus, dir: string, language: Language): string[] {
   const say = hubWords(language);
-  const other = otherVersion(s, language);
+  const other = otherVersion(s, dir, language);
   const waiting = s.pending_joins;
   return [
     stateLine(s, say),

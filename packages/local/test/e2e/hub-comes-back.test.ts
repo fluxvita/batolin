@@ -103,12 +103,20 @@ async function rig<N extends string>(all: Devices, others: readonly N[], old?: N
   return { box, rest, ports, lan, boxName: self.name, got, sent, passesOn, accept, at };
 }
 
+/** go-back on `from` says that the hub is on `to`; on `to`, that has it, only that no copy is there. */
+async function noWayBack(from: Device, to: Device): Promise<void> {
+  assert.match((await from.ok(["local", "go-back", "--yes"])).stdout, /was handed over to /);
+  const there = await to.cli(["local", "go-back", "--yes"]);
+  assert.notEqual(there.code, 0);
+  assert.match(there.stderr, /no data from before an upgrade/);
+}
+
 describe("a hub handed over and back, every part a process of its own", {
   skip: NOT_AMONG_FEW,
 }, () => {
   // Fails if box is refused its own network back; if the epoch is not one later each time, or box
   // comes back with its first certificate; if the first hub's key, or the hub set aside, is left
-  // on box; if accept does not name tablet as yet to come; if tablet, off through both hand-overs,
+  // on box; if go-back does not say on which of the two the hub is (#1226); if accept does not name tablet as yet to come; if tablet, off through both hand-overs,
   // does not come back by itself, or a message sent to it before or between them is lost or comes
   // twice; or if one does not go from each of the three to the next afterwards.
   it("the same day, a device off all along: it comes back too, no message lost", {
@@ -131,6 +139,7 @@ describe("a hub handed over and back, every part a process of its own", {
       await r.at(box, ports[1]);
       await r.at(laptop, ports[1]);
       await r.sent(laptop, tablet, "between the two");
+      await noWayBack(box, laptop);
     });
     await all.step("and back to box, at the address it had", async () => {
       await laptop.ok(["hub", "handover", r.boxName], { answers: CONFIRMED });
@@ -149,6 +158,7 @@ describe("a hub handed over and back, every part a process of its own", {
       assert.equal(existsSync(join(box.home, "hub.handed-over")), false);
       const kept = [...files(box.home)].filter(([, b]) => b.includes(key)).map(([f]) => f);
       assert.deepEqual(kept, [], "the first hub's key");
+      await noWayBack(laptop, box);
     });
     await all.step("tablet on again: it follows by itself", async () => {
       await localsUp(all, [tablet]);
