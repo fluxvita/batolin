@@ -42,7 +42,14 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
   type Refused = { code: string; device: string | null } | null;
   const go = async (
     seat: string,
-    o: { refused?: Refused; again?: Refused; op?: string; kind?: string; wildcard?: boolean } = {},
+    o: {
+      refused?: Refused;
+      again?: Refused;
+      unanswered?: boolean;
+      op?: string;
+      kind?: string;
+      wildcard?: boolean;
+    } = {},
   ) => {
     const done: string[] = [];
     const did = (what: string) => (_: string, name: string) => void done.push(`${what} ${name}`);
@@ -53,6 +60,7 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
       config: { view: () => ({ config: { seats: [its] } }) },
       ...{ records: null, identities: null, elsewhere, refused: () => refused },
       policy: { hasAdmin: () => false },
+      unanswered: () => o.unanswered === true,
       tryNow: async (_: string, name: string) => {
         done.push(`ask ${name}`);
         if (o.again !== undefined) refused = o.again;
@@ -97,6 +105,11 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
   it("asked again at once: had now, it starts; not answered yet, too", async () => {
     const had = await go("desk", { refused: taken, again: null });
     assert.deepEqual([had.said, had.done], [null, ["ask desk", "start desk"]]);
+    // Declared just now, and not asked for yet: what the hub says then is what counts.
+    const no = await go("alice-qa", { unanswered: true, again: not });
+    assert.match(no.said ?? "", /^not_registered: alice-qa is declared here, but the name belongs/);
+    const yes = await go("desk", { unanswered: true });
+    assert.deepEqual([yes.said, yes.done], [null, ["ask desk", "start desk"]]);
     const offline = { code: "offline", device: null };
     for (const refused of [null, offline]) {
       const r = await go("desk", { refused });

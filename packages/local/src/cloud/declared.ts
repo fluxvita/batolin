@@ -90,11 +90,11 @@ export class DeclaredSeats {
     return f === undefined ? null : { code: f.code, device: f.device };
   }
 
-  /** A person starts the seat: its registration, failed before, is tried again at once (4.13). */
+  /** A person starts the seat: its registration, failed before or not tried yet, is tried at once (4.13). */
   async tryNow(line: string, seat: string): Promise<void> {
     const f = this.failures.get(key("register", line, seat));
-    if (f === undefined) return;
-    f.retryAt = 0;
+    if (f !== undefined) f.retryAt = 0;
+    else if (!this.notRegistered(line, seat)) return;
     await this.reconcile();
   }
 

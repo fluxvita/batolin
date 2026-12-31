@@ -67,8 +67,9 @@ const seesIt = (all: Devices, d: Device) =>
 
 /**
  * Fails if a person's own terminal does to `seat`, another's, what is its owner's to do; if it is
- * told that there is no such seat, and not whose it is (#1135); or if a refusal leaves a seat of that name on this computer. `own`: a new seat of theirs, for a session
- * that is there: what is refused for the other's seat is not refused for want of one.
+ * told that there is no such seat, and not whose it is (#1135); or if a refusal leaves a seat of that
+ * name on this computer. `own`: a new seat of theirs, for a session that is there: what is refused
+ * for the other's seat is not refused for want of one.
  */
 async function notTheirs(
   t: TestContext,
@@ -119,7 +120,8 @@ async function notTheirs(
     const r = await d.cli(["seat", "start", seat, "--line", "team"]);
     assert.notEqual(r.code, 0, r.stdout);
     return (
-      /not_registered: .* declared here, but the name is a seat of lan:/.test(r.stderr) || null
+      /not_registered: .* declared here, but the name belongs to a seat of lan:/.test(r.stderr) ||
+      null
     );
   });
   await d.ok(["seat", "rm", `team:${seat}`, "--yes"]);

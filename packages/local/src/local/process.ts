@@ -2016,6 +2016,9 @@ export class LocalProcess {
               cloudNames?.holds(line, "seat", seat) === true
                 ? null
                 : (extra.declaredSeats?.lastError(line, seat) ?? null),
+            unanswered: (line, seat) =>
+              extra.declaredSeats?.notRegistered(line, seat) === true &&
+              extra.declaredSeats.lastError(line, seat) === null,
             tryNow: async (line, seat) => extra.declaredSeats?.tryNow(line, seat),
           }),
           ...(this.delivery?.handlers() ?? []),

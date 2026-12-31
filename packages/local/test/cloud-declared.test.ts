@@ -305,11 +305,16 @@ describe("step 3: declared seats registered and unregistered", () => {
   });
 
   // Fails if a person who starts the seat right after its name was let go waits for the back-off
-  // (4.13, #1103); or if one that never failed is registered by it.
-  it("tryNow: registered at once, its back-off not up", async (t) => {
-    const r = rig(t, [{ line: "ops", name: "w-1" }]);
-    await r.seats.tryNow("ops", "w-1");
-    assert.equal(r.names.held.has("ops/w-1"), false);
+  // (4.13, #1103), or for the next look where it was declared just now.
+  it("tryNow: registered at once, not tried yet or its back-off not up", async (t) => {
+    const r = rig(t, [
+      { line: "ops", name: "w-1" },
+      { line: "ops", name: "w-2" },
+    ]);
+    r.names.failures.set("ops/w-2", new ProtocolError("taken", "held"));
+    await r.seats.tryNow("ops", "w-2");
+    assert.equal(r.seats.lastError("ops", "w-2")?.code, "taken");
+    r.names.held.delete("ops/w-1");
     r.names.failures.set("ops/w-1", new ProtocolError("taken", "held"));
     await r.seats.reconcile();
     r.names.failures.delete("ops/w-1");

@@ -31,6 +31,8 @@ export interface SeatControlOptions {
   elsewhere?: SeatElsewhere;
   /** Why the hub did not let this device have a declared seat's name (DeclaredSeats.lastError). */
   refused?: (line: string, seat: string) => Refused | null;
+  /** Whether the hub has not been asked for the name yet, or has not answered: just declared, say. */
+  unanswered?: (line: string, seat: string) => boolean;
   /** Asks the hub for the name again now, not waiting for the back-off (DeclaredSeats.tryNow). */
   tryNow?: (line: string, seat: string) => Promise<void>;
 }
@@ -45,8 +47,8 @@ const FOR_GOOD: ReadonlySet<string> = new Set(["name_taken", "not_allowed"]);
 
 /**
  * That a declared seat does not start here, its name refused to this device (#1103), as doctor says;
- * null when it may. The hub is asked again first: the name may have been let go since. One it has
- * only not answered for yet starts once it has.
+ * null when it may. The hub is asked again first: the name may have been let go since, or it has not
+ * been asked yet. One it cannot be asked for now starts once it has said yes.
  */
 async function noName(
   o: SeatControlOptions,
@@ -58,7 +60,7 @@ async function noName(
     const r = o.refused?.(line, seat) ?? null;
     return r !== null && FOR_GOOD.has(r.code) ? r : null;
   };
-  if (refusal() === null) return null;
+  if (refusal() === null && o.unanswered?.(line, seat) !== true) return null;
   await o.tryNow?.(line, seat);
   const refused = refusal();
   if (refused === null) return null;
