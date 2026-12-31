@@ -26,11 +26,19 @@ import {
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import {
+  BRIEF_QUEUE_DEFAULT,
+  BRIEF_RECENT_DEFAULT,
+  formatSeatBrief,
+  type SeatBrief,
+  type SeatHandoffResult,
+  sanitizePreview,
+} from "../src/local/seat-handoff.ts";
 import type { Party, SeatStats, Stats } from "../src/local/stats.ts";
 import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import { enrichNotice, noticeDismissParams, noticeListParams } from "../src/ui/notices.ts";
-import { queueDropParams, rebindParams } from "../src/ui/seats.ts";
+import { handoffParams, queueDropParams, rebindParams } from "../src/ui/seats.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
 type Obj = Record<string, unknown>;
@@ -3401,6 +3409,239 @@ const backend: UiBackend = {
           onBoard({ type: "status", line: target.name, status: { ...existing } });
         }
         return { seat: checked.seat, session_id: checked.session_id };
+      }
+      case "seat.brief": {
+        const seatName = typeof params["seat"] === "string" ? params["seat"] : "";
+        const existing = l.objects.get(seatName);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${seatName} on line ${l.name}`);
+        }
+        const dev = typeof existing["device_name"] === "string" ? existing["device_name"] : LOCAL;
+        if (dev !== LOCAL) {
+          throw reqErr("not_local", `${seatName} is on ${dev}, not this computer`);
+        }
+        const starHub = (l.rules["star"] as { hub?: unknown } | undefined)?.hub;
+        const isManager =
+          Array.isArray(l.rules["manage"]) &&
+          l.rules["manage"].some((m) => (m as { seat?: unknown } | null)?.seat === seatName);
+        const isProtected = starHub === seatName || isManager;
+        const currentInst = typeof existing["instance"] === "string" ? existing["instance"] : null;
+        const lnch = existing["launcher"] as { code?: unknown } | null | undefined;
+        const isDeclared =
+          existing["reply_blocked"] === "declared" ||
+          existing["open"] != null ||
+          (lnch != null && lnch.code !== "not_declared" && lnch.code !== "not_ours");
+        const recentLimit =
+          typeof params["recent_limit"] === "number"
+            ? Math.max(0, Math.min(20, Math.floor(params["recent_limit"])))
+            : BRIEF_RECENT_DEFAULT;
+        const queueLimit =
+          typeof params["queue_limit"] === "number"
+            ? Math.max(0, Math.min(20, Math.floor(params["queue_limit"])))
+            : BRIEF_QUEUE_DEFAULT;
+        const qItems = (l.queues.get(seatName) ?? []).slice(0, queueLimit).map((q, idx) => {
+          const qMsg = (q["message"] as Record<string, unknown> | undefined) ?? {};
+          const qId = typeof qMsg["id"] === "string" ? qMsg["id"] : `01DEMOQ${idx}`;
+          const qFrom = (qMsg["from"] as { name?: unknown } | undefined)?.name;
+          const clean = sanitizePreview(String(qMsg["body"] ?? ""), []);
+          return {
+            id: qId,
+            short_id: qId.slice(-6),
+            ts: typeof qMsg["ts"] === "string" ? qMsg["ts"] : new Date().toISOString(),
+            stage: "queued" as const,
+            subject: typeof qMsg["subject"] === "string" ? qMsg["subject"] : `seat.${seatName}`,
+            from: typeof qFrom === "string" ? qFrom : "person",
+            preview: clean.preview,
+            truncated: clean.truncated,
+          };
+        });
+        const recentMsgs = [...l.messages.values()]
+          .filter(
+            (m) =>
+              m.subject === `seat.${seatName}` ||
+              (m.from.kind === "seat" && m.from.name === seatName),
+          )
+          .slice(-recentLimit)
+          .map((m) => {
+            const clean = sanitizePreview(m.body, []);
+            return {
+              id: m.id,
+              short_id: m.id.slice(-6),
+              ts: m.ts,
+              direction:
+                m.from.kind === "seat" && m.from.name === seatName
+                  ? ("out" as const)
+                  : ("in" as const),
+              subject: m.subject,
+              from: m.from.name,
+              reply_to: m.reply_to,
+              mark: null,
+              preview: clean.preview,
+              truncated: clean.truncated,
+            };
+          });
+        const undelivered = Number(existing["undelivered"] ?? qItems.length);
+        const unconfirmed = Number(existing["unconfirmed"] ?? 0);
+        const failed = Number(existing["failed_deliveries"] ?? 0);
+        const base: Omit<SeatBrief, "brief" | "brief_truncated"> = {
+          generated_at: new Date().toISOString(),
+          line: l.name,
+          seat: seatName,
+          expect_instance: currentInst,
+          identity: {
+            title: typeof existing["title"] === "string" ? existing["title"] : null,
+            about: typeof existing["about"] === "string" ? existing["about"] : null,
+            declared: isDeclared,
+            state: (typeof existing["state"] === "string" ? existing["state"] : "idle") as never,
+          },
+          previous_session: {
+            instance: currentInst,
+            live: currentInst !== null,
+            host: typeof existing["host"] === "string" ? existing["host"] : null,
+            session_id: typeof existing["session_id"] === "string" ? existing["session_id"] : null,
+            session_name:
+              typeof existing["session_name"] === "string" ? existing["session_name"] : null,
+            cwd: "/srv/batolin",
+            started_at: null,
+            ended_at: null,
+          },
+          routing: {
+            star_hub: starHub === seatName,
+            subscriptions: [],
+            caps: [],
+            opened_to: [],
+          },
+          queue: {
+            undelivered,
+            unconfirmed,
+            failed,
+            total_unfinished: undelivered + unconfirmed + failed,
+            items: qItems,
+          },
+          recent: recentMsgs,
+          actions: {
+            protected_on_page: isProtected,
+            can_rebind: !isProtected,
+            can_fresh_start: !isProtected && isDeclared && currentInst === null,
+            fresh_start_needs_stop: !isProtected && isDeclared && currentInst !== null,
+            rebind_command: `batolin seat rebind ${seatName} SESSION_ID --line ${l.name}`,
+            fresh_start_command: isDeclared
+              ? `batolin seat start ${seatName} --line ${l.name}`
+              : null,
+          },
+        };
+        const formatted = formatSeatBrief(base, []);
+        return { ...base, ...formatted } satisfies SeatBrief;
+      }
+      case "seat.handoff": {
+        const checked = handoffParams(params);
+        const target = lineOf(checked.line);
+        const starHub = (target.rules["star"] as { hub?: unknown } | undefined)?.hub;
+        const isManager =
+          Array.isArray(target.rules["manage"]) &&
+          target.rules["manage"].some(
+            (m) => (m as { seat?: unknown } | null)?.seat === checked.seat,
+          );
+        if (starHub === checked.seat || isManager) {
+          throw reqErr(
+            "not_allowed",
+            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: its session is changed in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
+          );
+        }
+        const existing = target.objects.get(checked.seat);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${checked.seat} on line ${checked.line}`);
+        }
+        const currentInst = typeof existing["instance"] === "string" ? existing["instance"] : null;
+        if (currentInst !== checked.expect_instance) {
+          throw reqErr(
+            "instance_changed",
+            `seat ${checked.seat} has another session than the one looked at: nothing was changed, look again`,
+          );
+        }
+        const sendBrief = checked.send_brief !== false;
+        let briefText: string | null = null;
+        if (sendBrief) {
+          if (typeof checked.brief === "string") {
+            briefText = checked.brief;
+          } else {
+            const generated = (await backend.request(
+              "seat.brief",
+              { seat: checked.seat },
+              checked.line,
+              "",
+            )) as SeatBrief;
+            briefText = generated.brief;
+          }
+        }
+        if (checked.mode === "rebind") {
+          await backend.request(
+            "seat.rebind",
+            {
+              line: checked.line,
+              seat: checked.seat,
+              session_id: checked.session_id,
+              expect_instance: checked.expect_instance,
+            },
+            checked.line,
+            "",
+          );
+        } else {
+          const lnch = existing["launcher"] as { code?: unknown } | null | undefined;
+          const isDeclared =
+            existing["reply_blocked"] === "declared" ||
+            existing["open"] != null ||
+            (lnch != null && lnch.code !== "not_declared" && lnch.code !== "not_ours");
+          if (!isDeclared) {
+            throw reqErr("not_allowed", `${checked.seat} is not declared for launcher rollover`);
+          }
+          if (currentInst !== null) {
+            throw reqErr(
+              "taken",
+              `${checked.seat} has an instance: stop it first (batolin seat stop ${checked.seat} --line ${checked.line})`,
+            );
+          }
+          rebindSeq += 1;
+          existing["instance"] = `inst-${checked.seat}-fresh${rebindSeq}`;
+          existing["session_id"] = `sess-${checked.seat}-fresh${rebindSeq}`;
+          existing["state"] = "idle";
+          existing["reply_blocked"] = null;
+          for (const li of listeners.get(target.name) ?? []) {
+            if (li.kind === "status") li.onEvent({ event: "state", status: { ...existing } });
+          }
+          for (const onBoard of boardListeners) {
+            onBoard({ type: "status", line: target.name, status: { ...existing } });
+          }
+        }
+        let briefMessageId: string | null = null;
+        if (briefText !== null) {
+          const sentMsg = send(
+            target,
+            { kind: "person", name: ME },
+            `seat.${checked.seat}`,
+            briefText,
+            { mode: "turn" },
+          );
+          briefMessageId = sentMsg.id;
+        }
+        const nextInst = typeof existing["instance"] === "string" ? existing["instance"] : null;
+        const nextSess =
+          checked.mode === "rebind"
+            ? typeof existing["session_id"] === "string"
+              ? existing["session_id"]
+              : null
+            : null;
+        return {
+          line: checked.line,
+          seat: checked.seat,
+          mode: checked.mode,
+          previous_instance: currentInst,
+          instance: checked.mode === "rebind" ? nextInst : null,
+          session_id: nextSess,
+          brief_sent: briefText !== null,
+          brief_message_id: briefMessageId,
+          brief_error: null,
+        } satisfies SeatHandoffResult;
       }
       case "seat.remove": {
         const line = String(params["line"] ?? l.name);

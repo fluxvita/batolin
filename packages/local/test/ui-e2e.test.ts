@@ -9262,4 +9262,195 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("supports deterministic seat.brief preview/edit/byte-limit/refresh, seat.handoff rebind & declared fresh_start rollover, and protected hub brief copy (#1229)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"backend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      // 1. Open Change session on solo-desk:backend -> verify Handoff brief preview, 8 KiB guard, refresh preservation, and rebind with custom brief
+      await cdp.clickReal('#territory-graph [data-seat="backend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("backend")',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.getElementById("sr-handoff-box") !== null',
+      );
+
+      await cdp.click("#sr-toggle-brief-btn");
+      await cdp.waitFor('document.getElementById("sr-brief-editor").hidden === false');
+      const initialBrief = await cdp.eval<string>(
+        'document.getElementById("sr-brief-textarea")?.value ?? ""',
+      );
+      assert.ok(
+        initialBrief.includes("[Batolin Handoff Brief]") &&
+          initialBrief.includes("Seat: solo-desk:backend"),
+        `expected deterministic brief header, got: ${initialBrief}`,
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("sr-send-brief-chk").checked'),
+        false,
+        "rebind to an already-open session leaves queue-on-switch opt-in by default",
+      );
+      await cdp.eval(`(() => {
+        const chk = document.getElementById("sr-send-brief-chk");
+        chk.checked = true;
+        chk.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+
+      // Over-8KiB draft disables Review consequences and shows alert; Reset restores
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("sr-brief-textarea");
+        ta.value = "x".repeat(8300);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("sr-review-rebind-btn").disabled === true && document.getElementById("sr-brief-error").hidden === false',
+      );
+      await cdp.click("#sr-reset-brief-btn");
+      await cdp.waitFor(
+        'document.getElementById("sr-review-rebind-btn").disabled === false && document.getElementById("sr-brief-error").hidden === true',
+      );
+
+      // Append custom note, click Refresh, and verify custom edit is preserved and layout has zero horizontal overflow
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("sr-brief-textarea");
+        ta.value = ta.value + "\\nOperator note: continue migration step 2.";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sr-refresh-sessions-btn");
+      await cdp.waitFor('document.getElementById("sr-refresh-sessions-btn").disabled === false');
+      const afterRefresh = await cdp.eval<{ text: string; overflowPx: number }>(`(() => {
+        const sheet = document.getElementById("seat-rebind-sheet");
+        return {
+          text: document.getElementById("sr-brief-textarea")?.value ?? "",
+          overflowPx: Math.max(0, sheet.scrollWidth - sheet.clientWidth),
+        };
+      })()`);
+      assert.ok(afterRefresh.text.includes("Operator note: continue migration step 2."));
+      assert.equal(
+        afterRefresh.overflowPx,
+        0,
+        "Change session sheet must not overflow horizontally",
+      );
+
+      await cdp.click("#sr-review-rebind-btn");
+      await cdp.waitFor('document.getElementById("sr-confirm-rebind-btn") !== null');
+      const confirmStepText = await cdp.eval<string>(
+        'document.getElementById("seat-rebind-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmStepText.includes(
+          "Queues the handoff brief as a turn-end person message for the new session.",
+        ),
+        confirmStepText,
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-rebind-sheet").hidden && (document.getElementById("now-receipt")?.textContent ?? "").includes("queued handoff brief")',
+      );
+
+      // 2. Protected hub seat (solo-desk:lead) exposes deterministic Copy brief alongside terminal command
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="lead"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("lead")',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        'document.getElementById("sr-copy-terminal-cmd-btn") !== null && document.getElementById("sr-copy-brief-btn") !== null',
+      );
+      await cdp.click("#sr-copy-brief-btn");
+      await cdp.waitFor(
+        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Copied handoff brief.")',
+      );
+      await cdp.eval('document.querySelector("#seat-rebind-sheet .prop-head .ic-btn")?.click()');
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 3. Declared stopped seat added on solo-desk offers fresh_start rollover (auto-enabling brief), and once started offers Stop current session
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "codex";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-host").value === "codex"');
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "handoff-worker";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("handoff-worker")',
+      );
+
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.getElementById("sr-pick-fresh-start") !== null',
+      );
+      await cdp.eval(`(() => {
+        const r = document.getElementById("sr-pick-fresh-start");
+        r.checked = true;
+        r.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sr-send-brief-chk").checked === true');
+      await cdp.click("#sr-review-rebind-btn");
+      await cdp.waitFor(
+        '(document.getElementById("sr-confirm-rebind-btn")?.textContent ?? "") === "Start fresh session"',
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-rebind-sheet").hidden && (document.getElementById("now-receipt")?.textContent ?? "").includes("Starting fresh session for solo-desk:handoff-worker with handoff brief.")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-seat-state")?.textContent ?? "").trim() === "idle"',
+      );
+
+      // Re-opening Change session while running now offers inline Stop current session -> reveals fresh_start again
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.getElementById("sr-stop-for-fresh-btn") !== null',
+      );
+      await cdp.click("#sr-stop-for-fresh-btn");
+      await cdp.waitFor('document.getElementById("sr-pick-fresh-start") !== null');
+      await cdp.eval('document.querySelector("#seat-rebind-sheet .prop-head .ic-btn")?.click()');
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

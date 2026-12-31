@@ -1,12 +1,38 @@
-// Changing a seat's session from the page (spec §4.13/§4.14, decision 0057, #736).
+// Changing a seat's session or rolling over with a deterministic handoff brief from the page
+// (spec §4.13/§4.14, decision 0057, #736, #1229).
 // Pure DOM nodes only; 100% CSP safe.
 // External names (session, account, seat title) use `quoted` from `text.js` on indented lines.
 
 import { isProtectedRebindSeat, seatDisplayInfo } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
-import { quoteShellWord } from "./seat-form.js";
+import {
+  buildHandoffParams,
+  buildRebindParams,
+  buildTerminalRebindCommand,
+  describeDisabledSessionReason,
+  describeSeatRebindConsequences,
+  describeWasSeat,
+  FRESH_START_CHOICE,
+  formatWasSeatDay,
+  normalizeSeatBrief,
+  normalizeSessionListResult,
+  normalizeWasSeat,
+  renderHandoffBriefSection,
+  validateHandoffBriefDraft,
+} from "./seat-handoff.js";
 import { quoted, textElement, visible } from "./text.js";
+
+export {
+  buildRebindParams,
+  buildTerminalRebindCommand,
+  describeDisabledSessionReason,
+  describeSeatRebindConsequences,
+  describeWasSeat,
+  formatWasSeatDay,
+  normalizeSessionListResult,
+  normalizeWasSeat,
+};
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -20,343 +46,11 @@ function h(tag, cls = "") {
   return node;
 }
 
-const SEAT_NAME_RE = /^[a-z0-9_-]{1,64}$/;
-
 /**
- * @typedef {"left" | "unregistered" | "rebound" | "superseded"} WasSeatReason
- *
- * @typedef {{
- *   line: string,
- *   seat: string,
- *   reason: WasSeatReason,
- *   at: string | null,
- *   held: boolean,
- *   waiting: number | null,
- * }} WasSeatInfo
- *
- * @typedef {{
- *   host: string,
- *   session_id: string,
- *   session_name: string | null,
- *   account_label: string | null,
- *   cwd: string | null,
- *   busy: boolean | null,
- *   seat: { line: string, seat: string } | null,
- *   why_not: "is_seat" | "started_by_batolin" | "host_off" | null,
- *   was_seat: WasSeatInfo | null,
- * }} OpenSessionItem
+ * @typedef {import("./seat-handoff.js").WasSeatInfo} WasSeatInfo
+ * @typedef {import("./seat-handoff.js").OpenSessionItem} OpenSessionItem
+ * @typedef {import("./seat-handoff.js").NormalizedSeatBrief} NormalizedSeatBrief
  */
-
-/**
- * Builds the exact 4-key `seat.rebind` payload allowed from the page (`rebindParams` in `seats.ts`).
- * @param {string} line
- * @param {string} seat
- * @param {string} sessionId
- * @param {string | null} expectInstance
- * @returns {{ line: string, seat: string, session_id: string, expect_instance: string | null }}
- */
-export function buildRebindParams(line, seat, sessionId, expectInstance) {
-  return {
-    line,
-    seat,
-    session_id: sessionId,
-    expect_instance: typeof expectInstance === "string" ? expectInstance : null,
-  };
-}
-
-/**
- * Builds the copyable terminal `batolin seat rebind` command for hub / manager seats (0057 §7).
- * @param {string} line
- * @param {string} seat
- * @param {string} [sessionIdPlaceholder]
- * @returns {string}
- */
-export function buildTerminalRebindCommand(line, seat, sessionIdPlaceholder = "SESSION_ID") {
-  const cleanLine = line.trim() || "default";
-  return [
-    "batolin seat rebind",
-    quoteShellWord(seat.trim() || "SEAT"),
-    quoteShellWord(sessionIdPlaceholder),
-    "--line",
-    quoteShellWord(cleanLine),
-  ].join(" ");
-}
-
-/**
- * Explains why an open session in `session.list` cannot be chosen (`why_not !== null`).
- * @param {{
- *   host: string,
- *   seat: { line: string, seat: string } | null,
- *   why_not: "is_seat" | "started_by_batolin" | "host_off" | null,
- *   session_id?: string | undefined,
- *   session_name?: string | null | undefined,
- *   account_label?: string | null | undefined,
- *   cwd?: string | null | undefined,
- *   busy?: boolean | null | undefined,
- *   was_seat?: WasSeatInfo | null | undefined,
- * }} session
- * @param {string} targetLine
- * @param {string} targetSeat
- * @returns {string}
- */
-export function describeDisabledSessionReason(session, targetLine, targetSeat) {
-  if (session.why_not === "is_seat") {
-    const heldLine = session.seat?.line ?? "";
-    const heldSeat = session.seat?.seat ?? "";
-    if (heldLine === targetLine && heldSeat === targetSeat) {
-      return `Already the session of ${targetLine}:${targetSeat}.`;
-    }
-    if (heldLine !== "" && heldSeat !== "") {
-      return `Already seat ${heldLine}:${heldSeat} — ask that session to leave its line first.`;
-    }
-    return "Already holding another seat — ask that session to leave its line first.";
-  }
-  if (session.why_not === "started_by_batolin") {
-    return "Started by batolin for a declared seat — cannot be moved to another seat.";
-  }
-  if (session.why_not === "host_off") {
-    return `Host ${session.host} is not enabled (run batolin account add --host ${session.host}).`;
-  }
-  return String(session.why_not ?? "Not selectable.");
-}
-
-/**
- * Describes the consequences of changing a seat's session before confirming (0057 §7, spec §4.13).
- * External names are isolated into `quotedName` so they render on their own indented lines (#697).
- * @param {string} line
- * @param {string} seat
- * @param {Record<string, unknown> | null | undefined} seatObj
- * @returns {{ text: string, quotedName?: string }[]}
- */
-export function describeSeatRebindConsequences(line, seat, seatObj) {
-  /** @type {{ text: string, quotedName?: string }[]} */
-  const items = [];
-  const hasInstance =
-    seatObj !== null &&
-    seatObj !== undefined &&
-    seatObj["instance"] !== null &&
-    seatObj["instance"] !== undefined;
-  const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (seatObj?.["launcher"])
-    ?.code;
-  const isDeclaredLauncher =
-    launcherCode !== undefined &&
-    launcherCode !== null &&
-    launcherCode !== "not_declared" &&
-    launcherCode !== "not_ours";
-  const knownStartedByBatolin =
-    hasInstance && (seatObj?.["open"] != null || Boolean(isDeclaredLauncher));
-  const knownOpenedByPerson =
-    hasInstance && (launcherCode === "not_ours" || launcherCode === "not_declared");
-  const rawPrevName =
-    typeof seatObj?.["session_name"] === "string" ? seatObj["session_name"].trim() : "";
-
-  if (knownStartedByBatolin) {
-    items.push({
-      text: "The session batolin started stops once its current turn is idle. batolin only starts a declared session again after this new session closes or leaves.",
-      ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
-    });
-  } else if (knownOpenedByPerson) {
-    items.push({
-      text: `The previous session stays open and is no longer seat ${line}:${seat}.`,
-      ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
-    });
-  } else if (hasInstance) {
-    items.push({
-      text: "If batolin started the session that is there now, it stops once it is idle. If you opened it, it stays open and is no longer this seat.",
-      ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
-    });
-  } else if (isDeclaredLauncher) {
-    items.push({
-      text: `${line}:${seat} currently has no running session. While this session holds the seat, batolin will not start the declared session until this session closes or leaves.`,
-    });
-  } else {
-    items.push({
-      text: `${line}:${seat} currently has no active session; the chosen session takes it now.`,
-    });
-  }
-
-  items.push({
-    text: "The seat's queue, name, description, and rules stay unchanged.",
-  });
-
-  const unconfirmed = Number(seatObj?.["unconfirmed"] ?? 0);
-  const unconfirmedTail =
-    " It is not known whether that session read them, and they are not sent again.";
-  items.push({
-    text:
-      unconfirmed > 0
-        ? `Messages already handed to the previous session and not yet confirmed (${unconfirmed} currently unconfirmed) are marked unconfirmed.${unconfirmedTail}`
-        : `Messages already handed to the previous session and not yet confirmed are marked unconfirmed.${unconfirmedTail}`,
-  });
-
-  return items;
-}
-
-/**
- * Normalizes optional `was_seat` from a `session.list` entry (§4.14, #866, #878).
- * Returns `null` when missing (older local process) or invalid so nothing is marked.
- * @param {unknown} raw
- * @returns {WasSeatInfo | null}
- */
-export function normalizeWasSeat(raw) {
-  if (raw === null || raw === undefined || typeof raw !== "object") return null;
-  const w = /** @type {Record<string, unknown>} */ (raw);
-  const line = typeof w["line"] === "string" ? w["line"] : "";
-  const seat = typeof w["seat"] === "string" ? w["seat"] : "";
-  const reason = w["reason"];
-  if (!SEAT_NAME_RE.test(line) || !SEAT_NAME_RE.test(seat)) return null;
-  if (
-    reason !== "left" &&
-    reason !== "unregistered" &&
-    reason !== "rebound" &&
-    reason !== "superseded"
-  ) {
-    return null;
-  }
-  const rawAt = w["at"];
-  const at =
-    typeof rawAt === "string" && rawAt !== "" && !Number.isNaN(Date.parse(rawAt)) ? rawAt : null;
-  const rawWaiting = w["waiting"];
-  const waiting =
-    typeof rawWaiting === "number" && Number.isFinite(rawWaiting) && rawWaiting >= 0
-      ? Math.floor(rawWaiting)
-      : null;
-  return {
-    line,
-    seat,
-    reason,
-    at,
-    held: w["held"] === true,
-    waiting,
-  };
-}
-
-/**
- * Formats an ISO-8601 timestamp from `was_seat.at` as a short calendar day (`"26 Dec"`), or `null`.
- * @param {string | null} at
- * @returns {string | null}
- */
-export function formatWasSeatDay(at) {
-  if (typeof at !== "string" || at === "") return null;
-  const ms = Date.parse(at);
-  if (Number.isNaN(ms)) return null;
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(new Date(ms));
-}
-
-/**
- * Builds the plain-language explanation and action guidance for a session named like a seat
- * that is one no longer (`was_seat`, #878).
- *
- * @param {WasSeatInfo} was
- * @param {{ canSelect?: boolean | undefined }} [opts]
- * @returns {{
- *   address: string,
- *   summary: string,
- *   action:
- *     | { kind: "give_seat", line: string, seat: string, label: string }
- *     | { kind: "copy_join", joinText: string, guidance: string }
- *     | { kind: "held", note: string }
- *     | null,
- * }}
- */
-export function describeWasSeat(was, opts) {
-  const addr = `${was.line}:${was.seat}`;
-  const day = formatWasSeatDay(was.at);
-  const onDay = day !== null ? ` on ${day}` : "";
-  const canSelect = opts?.canSelect !== false;
-
-  const whyClause =
-    was.reason === "left"
-      ? `it left${onDay}`
-      : was.reason === "unregistered"
-        ? `the seat was removed${onDay}`
-        : was.reason === "rebound"
-          ? `the seat was given to another session${onDay}`
-          : `another session took the seat${onDay}`;
-
-  if (was.held) {
-    return {
-      address: addr,
-      summary: `Was ${addr}, and is no longer a seat (${whyClause}) — it gets no messages and can send none.`,
-      action: {
-        kind: "held",
-        note: `Another session holds ${addr} now.`,
-      },
-    };
-  }
-
-  if (was.reason === "unregistered") {
-    return {
-      address: addr,
-      summary: `Was ${addr}, and is no longer a seat (${whyClause}) — it gets no messages and can send none.`,
-      action: {
-        kind: "copy_join",
-        joinText: `join ${addr}`,
-        guidance: "The page cannot recreate seats of that kind. Tell that session:",
-      },
-    };
-  }
-
-  const waitingNote =
-    was.waiting !== null && was.waiting > 0
-      ? `; ${was.waiting} ${was.waiting === 1 ? "message waits" : "messages wait"} for it`
-      : "";
-  return {
-    address: addr,
-    summary: `Was ${addr}, and is no longer a seat (${whyClause}; no session holds ${addr} now${waitingNote}) — it gets no messages and can send none.`,
-    action: canSelect
-      ? {
-          kind: "give_seat",
-          line: was.line,
-          seat: was.seat,
-          label: `Give ${addr} to this session…`,
-        }
-      : null,
-  };
-}
-
-/**
- * Normalizes a `session.list` response payload.
- * @param {unknown} raw
- * @returns {{ sessions: OpenSessionItem[], more: number }}
- */
-export function normalizeSessionListResult(raw) {
-  const rec = /** @type {{ sessions?: unknown, more?: unknown } | null | undefined} */ (raw);
-  const list = Array.isArray(rec?.sessions) ? rec.sessions : [];
-  /** @type {OpenSessionItem[]} */
-  const sessions = [];
-  for (const item of list) {
-    if (item === null || typeof item !== "object") continue;
-    const s = /** @type {Record<string, unknown>} */ (item);
-    const host = typeof s["host"] === "string" ? s["host"] : "";
-    const sessionId = typeof s["session_id"] === "string" ? s["session_id"] : "";
-    if (host === "" || sessionId === "") continue;
-    const rawSeat = /** @type {{ line?: unknown, seat?: unknown } | null | undefined} */ (
-      s["seat"]
-    );
-    const why = s["why_not"];
-    const seat =
-      rawSeat !== null &&
-      rawSeat !== undefined &&
-      typeof rawSeat.line === "string" &&
-      typeof rawSeat.seat === "string"
-        ? { line: rawSeat.line, seat: rawSeat.seat }
-        : null;
-    sessions.push({
-      host,
-      session_id: sessionId,
-      session_name: typeof s["session_name"] === "string" ? s["session_name"] : null,
-      account_label: typeof s["account_label"] === "string" ? s["account_label"] : null,
-      cwd: typeof s["cwd"] === "string" ? s["cwd"] : null,
-      busy: typeof s["busy"] === "boolean" ? s["busy"] : null,
-      seat,
-      why_not: why === "is_seat" || why === "started_by_batolin" || why === "host_off" ? why : null,
-      was_seat: seat === null ? normalizeWasSeat(s["was_seat"]) : null,
-    });
-  }
-  const more = typeof rec?.more === "number" && rec.more > 0 ? Math.floor(rec.more) : 0;
-  return { sessions, more };
-}
 
 /**
  * @param {{
@@ -394,6 +88,12 @@ export function createSeatRebindController(deps) {
     }
     const snap = page.allLines instanceof Map ? page.allLines.get(line) : undefined;
     return snap?.objects instanceof Map ? snap.objects.get(seat) : undefined;
+  }
+
+  /** @param {string} line @param {string} seat */
+  async function fetchSeatBrief(line, seat) {
+    const r = await deps.ask("seat.brief", { seat }, line).catch(() => null);
+    return r?.ok ? normalizeSeatBrief(r.result) : null;
   }
 
   /** @param {string} eyebrow @param {string} heading */
@@ -463,8 +163,9 @@ export function createSeatRebindController(deps) {
    * @param {"hub" | "manage" | "not_allowed"} reason
    * @param {string | undefined} [detailMessage]
    * @param {(() => void) | undefined} [onBack]
+   * @param {NormalizedSeatBrief | null | undefined} [seatBrief]
    */
-  function renderTerminalOnly(line, seat, reason, detailMessage, onBack) {
+  function renderTerminalOnly(line, seat, reason, detailMessage, onBack, seatBrief = null) {
     const sheet = sheetEl();
     if (sheet === null) return;
     const body = h("div", "sf-confirm");
@@ -476,6 +177,18 @@ export function createSeatRebindController(deps) {
           : detailMessage ||
             `${line}:${seat} cannot have its session changed from the page. Run this command in a terminal instead.`;
     body.append(t("p", why, { className: "sf-warn" }));
+
+    if (seatBrief !== null) {
+      body.append(
+        renderHandoffBriefSection({
+          seatBrief,
+          allowSendToggle: false,
+          copyText: deps.copyText,
+          showReceipt: deps.showReceipt,
+        }).el,
+      );
+    }
+
     const cmd = buildTerminalRebindCommand(line, seat);
     const termBox = h("div", "sf-term-box");
     termBox.append(
@@ -493,6 +206,28 @@ export function createSeatRebindController(deps) {
     copyBtn.addEventListener("click", () => deps.copyText(cmd, copyBtn));
     termBox.append(copyBtn);
     body.append(termBox);
+
+    if (seatBrief?.actions.fresh_start_command) {
+      const freshCmd = seatBrief.actions.fresh_start_command;
+      const freshBox = h("div", "sf-term-box");
+      freshBox.append(
+        t("p", "Or start a fresh declared session in a terminal:", {
+          className: "sf-label",
+        }),
+        t("pre", freshCmd, { className: "sf-term-cmd is-fresh-cmd mono" }),
+      );
+      const copyFreshBtn = document.createElement("button");
+      copyFreshBtn.type = "button";
+      copyFreshBtn.id = "sr-copy-fresh-cmd-btn";
+      copyFreshBtn.className = "btn-subtle sm";
+      copyFreshBtn.append(
+        iconEl(document, "copy", { size: 11 }),
+        t("span", "Copy fresh-start command"),
+      );
+      copyFreshBtn.addEventListener("click", () => deps.copyText(freshCmd, copyFreshBtn));
+      freshBox.append(copyFreshBtn);
+      body.append(freshBox);
+    }
 
     const foot = h("div", "prop-foot");
     if (typeof onBack === "function") {
@@ -539,15 +274,28 @@ export function createSeatRebindController(deps) {
   }
 
   /**
-   * Step 2: Consequence confirmation before `seat.rebind` (0057 §2 & §7).
+   * Step 2: Consequence confirmation before `seat.handoff` / `seat.rebind` (0057 §2 & §7).
    * @param {{
    *   line: string,
    *   seat: string,
-   *   chosen: OpenSessionItem,
+   *   mode?: "rebind" | "fresh_start" | undefined,
+   *   chosen: OpenSessionItem | null,
    *   sessions: OpenSessionItem[],
    *   more: number,
    *   expectInstance: string | null,
-   *   returnPick?: { line: string, seat: string, selectedId: string } | undefined,
+   *   seatBrief?: NormalizedSeatBrief | null | undefined,
+   *   sendBrief?: boolean | undefined,
+   *   briefText?: string | undefined,
+   *   briefExpanded?: boolean | undefined,
+   *   returnPick?: {
+   *     line: string,
+   *     seat: string,
+   *     selectedId: string,
+   *     seatBrief?: NormalizedSeatBrief | null | undefined,
+   *     sendBrief?: boolean | undefined,
+   *     briefText?: string | undefined,
+   *     briefExpanded?: boolean | undefined,
+   *   } | undefined,
    *   instanceChangedNotice?: boolean | undefined,
    *   errorMessage?: string | null | undefined,
    * }} state
@@ -555,6 +303,13 @@ export function createSeatRebindController(deps) {
   function renderConfirmStep(state) {
     const sheet = sheetEl();
     if (sheet === null) return;
+    const mode = state.mode === "fresh_start" ? "fresh_start" : "rebind";
+    const seatBrief = state.seatBrief ?? null;
+    const sendBrief =
+      seatBrief !== null &&
+      (typeof state.sendBrief === "boolean" ? state.sendBrief : mode === "fresh_start");
+    const briefText =
+      typeof state.briefText === "string" ? state.briefText : (seatBrief?.brief ?? "");
     const seatObj = findSeatObject(state.line, state.seat);
     const info = seatDisplayInfo(seatObj, state.seat, page.localDevice);
     const body = h("div", "sf-confirm");
@@ -586,54 +341,90 @@ export function createSeatRebindController(deps) {
       );
     }
 
-    body.append(t("p", "New session to assign:", { className: "confirm-label" }));
-    const sessSummary = [
-      state.chosen.host,
-      state.chosen.session_id,
-      state.chosen.busy === true ? "busy" : state.chosen.busy === false ? "idle" : null,
-      state.chosen.cwd,
-    ]
-      .filter((x) => x !== null && x !== "")
-      .join(" · ");
-    body.append(t("p", sessSummary, { className: "confirm-quoted-name mono" }));
-    if (state.chosen.session_name !== null && state.chosen.session_name !== "") {
+    if (mode === "fresh_start") {
       body.append(
-        t("p", `Session title: ${quoted(state.chosen.session_name)}`, {
+        t("p", "New session to start:", { className: "confirm-label" }),
+        t("p", "Fresh declared launcher session (0% context)", {
           className: "confirm-quoted-name mono",
         }),
       );
-    }
-    if (state.chosen.account_label !== null && state.chosen.account_label.trim() !== "") {
-      body.append(
-        t("p", `Account: ${quoted(state.chosen.account_label)}`, {
-          className: "confirm-quoted-name mono",
-        }),
-      );
-    }
-    if (state.chosen.was_seat !== null) {
-      body.append(
-        t("p", describeWasSeat(state.chosen.was_seat, { canSelect: true }).summary, {
-          className: "sf-hint",
-        }),
-      );
+    } else if (state.chosen !== null) {
+      body.append(t("p", "New session to assign:", { className: "confirm-label" }));
+      const sessSummary = [
+        state.chosen.host,
+        state.chosen.session_id,
+        state.chosen.busy === true ? "busy" : state.chosen.busy === false ? "idle" : null,
+        state.chosen.cwd,
+      ]
+        .filter((x) => x !== null && x !== "")
+        .join(" · ");
+      body.append(t("p", sessSummary, { className: "confirm-quoted-name mono" }));
+      if (state.chosen.session_name !== null && state.chosen.session_name !== "") {
+        body.append(
+          t("p", `Session title: ${quoted(state.chosen.session_name)}`, {
+            className: "confirm-quoted-name mono",
+          }),
+        );
+      }
+      if (state.chosen.account_label !== null && state.chosen.account_label.trim() !== "") {
+        body.append(
+          t("p", `Account: ${quoted(state.chosen.account_label)}`, {
+            className: "confirm-quoted-name mono",
+          }),
+        );
+      }
+      if (state.chosen.was_seat !== null) {
+        body.append(
+          t("p", describeWasSeat(state.chosen.was_seat, { canSelect: true }).summary, {
+            className: "sf-hint",
+          }),
+        );
+      }
     }
 
     body.append(t("p", "What happens when you confirm:", { className: "confirm-label" }));
     const list = h("ul", "confirm-impact-list");
-    for (const item of describeSeatRebindConsequences(state.line, state.seat, seatObj)) {
+    const impactItems =
+      mode === "fresh_start"
+        ? [
+            {
+              text: `batolin starts a fresh declared session for ${state.line}:${state.seat} now.`,
+            },
+            {
+              text: "The seat's queue, name, description, and rules stay unchanged.",
+            },
+          ]
+        : describeSeatRebindConsequences(state.line, state.seat, seatObj);
+    for (const item of impactItems) {
       const li = h("li", "confirm-impact-item");
       li.append(t("span", item.text));
-      if (item.quotedName !== undefined) {
+      if ("quotedName" in item && item.quotedName !== undefined) {
         li.append(t("p", item.quotedName, { className: "confirm-quoted-name mono" }));
       }
       list.append(li);
+    }
+    if (seatBrief !== null) {
+      const briefLi = h("li", "confirm-impact-item");
+      briefLi.append(
+        t(
+          "span",
+          sendBrief
+            ? "Queues the handoff brief as a turn-end person message for the new session."
+            : "Does not queue a handoff brief (you can paste a copied brief directly).",
+        ),
+      );
+      list.append(briefLi);
     }
     body.append(list);
 
     const returnPick = state.returnPick ?? {
       line: state.line,
       seat: state.seat,
-      selectedId: state.chosen.session_id,
+      selectedId: mode === "fresh_start" ? FRESH_START_CHOICE : (state.chosen?.session_id ?? ""),
+      seatBrief,
+      sendBrief,
+      briefText,
+      briefExpanded: state.briefExpanded,
     };
 
     const foot = h("div", "prop-foot");
@@ -649,6 +440,10 @@ export function createSeatRebindController(deps) {
           sessions: state.sessions,
           more: state.more,
           selectedId: returnPick.selectedId,
+          seatBrief: returnPick.seatBrief ?? seatBrief,
+          sendBrief: returnPick.sendBrief,
+          briefText: returnPick.briefText,
+          briefExpanded: returnPick.briefExpanded,
         });
       }
     });
@@ -657,28 +452,48 @@ export function createSeatRebindController(deps) {
     confirmBtn.type = "button";
     confirmBtn.id = "sr-confirm-rebind-btn";
     confirmBtn.className = "btn-gold sm";
-    confirmBtn.textContent = "Change session";
+    confirmBtn.textContent = mode === "fresh_start" ? "Start fresh session" : "Change session";
     confirmBtn.addEventListener("click", async () => {
       if (writing) return;
       const mySeq = openSeq;
       writing = true;
       backBtn.disabled = true;
       confirmBtn.disabled = true;
-      confirmBtn.textContent = "Changing…";
-      const params = buildRebindParams(
-        state.line,
-        state.seat,
-        state.chosen.session_id,
-        state.expectInstance,
-      );
-      const r = await deps.ask("seat.rebind", params, state.line);
+      confirmBtn.textContent = mode === "fresh_start" ? "Starting…" : "Changing…";
+      const useHandoffRpc = seatBrief !== null;
+      const r = useHandoffRpc
+        ? await deps.ask(
+            "seat.handoff",
+            buildHandoffParams({
+              line: state.line,
+              seat: state.seat,
+              mode,
+              expectInstance: state.expectInstance,
+              sessionId: state.chosen?.session_id ?? null,
+              sendBrief,
+              briefText,
+              originalBrief: seatBrief.brief,
+            }),
+            state.line,
+          )
+        : await deps.ask(
+            "seat.rebind",
+            buildRebindParams(
+              state.line,
+              state.seat,
+              state.chosen?.session_id ?? "",
+              state.expectInstance,
+            ),
+            state.line,
+          );
       if (!open || mySeq !== openSeq) return;
       writing = false;
       if (!r?.ok) {
         if (r?.error?.code === "instance_changed") {
-          const [stRes, listRes] = await Promise.all([
+          const [stRes, listRes, nextBrief] = await Promise.all([
             deps.ask("status.get", {}, state.line),
             deps.ask("session.list", {}),
+            useHandoffRpc ? fetchSeatBrief(state.line, state.seat) : Promise.resolve(null),
           ]);
           if (!open || mySeq !== openSeq) return;
           if (stRes?.ok && Array.isArray(stRes.result)) {
@@ -698,14 +513,59 @@ export function createSeatRebindController(deps) {
             }
           }
           const nextObj = findSeatObject(state.line, state.seat);
-          const nextExpect = typeof nextObj?.["instance"] === "string" ? nextObj["instance"] : null;
+          const nextExpect =
+            nextBrief !== null
+              ? nextBrief.expect_instance
+              : typeof nextObj?.["instance"] === "string"
+                ? nextObj["instance"]
+                : null;
           const nextList = listRes?.ok
             ? normalizeSessionListResult(listRes.result)
             : { sessions: state.sessions, more: state.more };
+          const editedCustomBrief = seatBrief !== null && briefText !== seatBrief.brief;
+          const refreshedBriefText =
+            editedCustomBrief || nextBrief === null ? briefText : nextBrief.brief;
+
+          if (mode === "fresh_start") {
+            if (nextBrief === null || !nextBrief.actions.can_fresh_start) {
+              renderPickStep({
+                line: returnPick.line,
+                seat: returnPick.seat,
+                sessions: nextList.sessions,
+                more: nextList.more,
+                selectedId: "",
+                seatBrief: nextBrief,
+                sendBrief,
+                briefText: refreshedBriefText,
+                briefExpanded: state.briefExpanded,
+                warningText: `${state.line}:${state.seat} changed state before fresh start ran. Nothing was changed — review its current state again.`,
+              });
+              return;
+            }
+            renderConfirmStep({
+              line: state.line,
+              seat: state.seat,
+              mode: "fresh_start",
+              chosen: null,
+              sessions: nextList.sessions,
+              more: nextList.more,
+              expectInstance: nextExpect,
+              seatBrief: nextBrief,
+              sendBrief,
+              briefText: refreshedBriefText,
+              briefExpanded: state.briefExpanded,
+              returnPick,
+              instanceChangedNotice: true,
+            });
+            return;
+          }
+
           const updatedChosen =
-            nextList.sessions.find(
-              (s) => s.session_id === state.chosen.session_id && s.why_not === null,
-            ) ?? null;
+            state.chosen !== null
+              ? (nextList.sessions.find(
+                  (s) => s.session_id === state.chosen?.session_id && s.why_not === null,
+                ) ?? null)
+              : null;
           if (updatedChosen === null) {
             renderPickStep({
               line: returnPick.line,
@@ -713,6 +573,10 @@ export function createSeatRebindController(deps) {
               sessions: nextList.sessions,
               more: nextList.more,
               selectedId: "",
+              seatBrief: nextBrief,
+              sendBrief,
+              briefText: refreshedBriefText,
+              briefExpanded: state.briefExpanded,
               warningText: `${state.line}:${state.seat} or the chosen session changed before rebind ran. Nothing was changed — pick an available session again.`,
             });
             return;
@@ -720,10 +584,15 @@ export function createSeatRebindController(deps) {
           renderConfirmStep({
             line: state.line,
             seat: state.seat,
+            mode: "rebind",
             chosen: updatedChosen,
             sessions: nextList.sessions,
             more: nextList.more,
             expectInstance: nextExpect,
+            seatBrief: nextBrief,
+            sendBrief,
+            briefText: refreshedBriefText,
+            briefExpanded: state.briefExpanded,
             returnPick,
             instanceChangedNotice: true,
           });
@@ -736,8 +605,19 @@ export function createSeatRebindController(deps) {
               : null;
           const guard = isProtectedRebindSeat(curRules, state.seat);
           const errMsg = typeof r?.error?.message === "string" ? r.error.message : "";
-          if (guard.protected || errMsg.includes("its session is changed in a terminal")) {
-            renderTerminalOnly(state.line, state.seat, guard.reason ?? "not_allowed", errMsg);
+          if (
+            guard.protected ||
+            seatBrief?.actions.protected_on_page === true ||
+            errMsg.includes("its session is changed in a terminal")
+          ) {
+            renderTerminalOnly(
+              state.line,
+              state.seat,
+              guard.reason ?? "not_allowed",
+              errMsg,
+              undefined,
+              seatBrief,
+            );
             return;
           }
         }
@@ -747,15 +627,46 @@ export function createSeatRebindController(deps) {
         });
         return;
       }
+
+      const hoRes =
+        /** @type {{ brief_sent?: unknown, brief_error?: { code?: unknown, message?: unknown } | null } | null | undefined} */ (
+          r.result
+        );
       closeRebindSeatSheet(true);
       await deps.onSeatRebound?.(state.line, state.seat);
-      deps.showReceipt(`Changed session for ${state.line}:${state.seat}.`);
+      if (useHandoffRpc && hoRes?.brief_error !== null && hoRes?.brief_error !== undefined) {
+        const bMsg =
+          typeof hoRes.brief_error.message === "string" && hoRes.brief_error.message !== ""
+            ? hoRes.brief_error.message
+            : String(hoRes.brief_error.code ?? "brief not sent");
+        deps.showReceipt(
+          `${mode === "fresh_start" ? "Started fresh session" : "Changed session"} for ${state.line}:${state.seat}, but handoff brief could not be queued: ${bMsg}`,
+          true,
+        );
+      } else if (mode === "fresh_start") {
+        deps.showReceipt(
+          hoRes?.brief_sent === true
+            ? `Starting fresh session for ${state.line}:${state.seat} with handoff brief.`
+            : `Starting fresh session for ${state.line}:${state.seat}.`,
+        );
+      } else {
+        deps.showReceipt(
+          useHandoffRpc && hoRes?.brief_sent === true
+            ? `Changed session for ${state.line}:${state.seat} and queued handoff brief.`
+            : `Changed session for ${state.line}:${state.seat}.`,
+        );
+      }
       deps.draw();
     });
 
     foot.append(backBtn, confirmBtn);
     sheet.replaceChildren(
-      buildHeader("CONFIRM SESSION CHANGE", `Change session for ${state.line}:${state.seat}?`),
+      buildHeader(
+        "CONFIRM SESSION CHANGE",
+        mode === "fresh_start"
+          ? `Start fresh session for ${state.line}:${state.seat}?`
+          : `Change session for ${state.line}:${state.seat}?`,
+      ),
       body,
       foot,
     );
@@ -763,8 +674,7 @@ export function createSeatRebindController(deps) {
 
   /**
    * Opens the confirmation step to give a session back the seat it used to hold (`was_seat`, #878).
-   * Refreshes `status.get` and `rules.show` when `was_seat` refers to another seat or line so
-   * hub/manager guards and `expect_instance` remain exact.
+   * Refreshes `status.get`, `rules.show`, and `seat.brief` when `was_seat` refers to another seat or line.
    *
    * @param {WasSeatInfo} was
    * @param {OpenSessionItem} session
@@ -773,6 +683,10 @@ export function createSeatRebindController(deps) {
    *   seat: string,
    *   sessions: OpenSessionItem[],
    *   more: number,
+   *   seatBrief?: NormalizedSeatBrief | null | undefined,
+   *   sendBrief?: boolean | undefined,
+   *   briefText?: string | undefined,
+   *   briefExpanded?: boolean | undefined,
    * }} pickState
    * @param {string} currentSelectedId
    * @param {HTMLButtonElement} btn
@@ -783,17 +697,32 @@ export function createSeatRebindController(deps) {
       line: pickState.line,
       seat: pickState.seat,
       selectedId: currentSelectedId,
+      seatBrief: pickState.seatBrief,
+      sendBrief: pickState.sendBrief,
+      briefText: pickState.briefText,
+      briefExpanded: pickState.briefExpanded,
     };
     if (was.line === pickState.line && was.seat === pickState.seat) {
       const curObj = findSeatObject(was.line, was.seat);
-      const expectInstance = typeof curObj?.["instance"] === "string" ? curObj["instance"] : null;
+      const curBrief = pickState.seatBrief ?? null;
+      const expectInstance =
+        curBrief !== null
+          ? curBrief.expect_instance
+          : typeof curObj?.["instance"] === "string"
+            ? curObj["instance"]
+            : null;
       renderConfirmStep({
         line: was.line,
         seat: was.seat,
+        mode: "rebind",
         chosen: session,
         sessions: pickState.sessions,
         more: pickState.more,
         expectInstance,
+        seatBrief: curBrief,
+        sendBrief: pickState.sendBrief,
+        briefText: pickState.briefText,
+        briefExpanded: pickState.briefExpanded,
         returnPick,
       });
       return;
@@ -804,9 +733,10 @@ export function createSeatRebindController(deps) {
     const prevLabel = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Checking…";
-    const [stRes, rulesRes] = await Promise.all([
+    const [stRes, rulesRes, targetBrief] = await Promise.all([
       deps.ask("status.get", {}, was.line),
       deps.ask("rules.show", { line: was.line }, was.line).catch(() => null),
+      fetchSeatBrief(was.line, was.seat),
     ]);
     if (!open || mySeq !== openSeq) return;
     writing = false;
@@ -820,16 +750,30 @@ export function createSeatRebindController(deps) {
           ? /** @type {Record<string, unknown>} */ (page.rules)
           : null;
     const guard = isProtectedRebindSeat(rules, was.seat);
-    if (guard.protected && guard.reason !== null) {
-      renderTerminalOnly(was.line, was.seat, guard.reason, undefined, () => {
-        renderPickStep({
-          line: returnPick.line,
-          seat: returnPick.seat,
-          sessions: pickState.sessions,
-          more: pickState.more,
-          selectedId: returnPick.selectedId,
-        });
-      });
+    if (
+      (guard.protected && guard.reason !== null) ||
+      targetBrief?.actions.protected_on_page === true
+    ) {
+      renderTerminalOnly(
+        was.line,
+        was.seat,
+        guard.reason ?? (targetBrief?.routing.star_hub ? "hub" : "not_allowed"),
+        undefined,
+        () => {
+          renderPickStep({
+            line: returnPick.line,
+            seat: returnPick.seat,
+            sessions: pickState.sessions,
+            more: pickState.more,
+            selectedId: returnPick.selectedId,
+            seatBrief: returnPick.seatBrief,
+            sendBrief: returnPick.sendBrief,
+            briefText: returnPick.briefText,
+            briefExpanded: returnPick.briefExpanded,
+          });
+        },
+        targetBrief,
+      );
       return;
     }
 
@@ -852,14 +796,22 @@ export function createSeatRebindController(deps) {
       }
     }
     const expectInstance =
-      typeof targetObj?.["instance"] === "string" ? targetObj["instance"] : null;
+      targetBrief !== null
+        ? targetBrief.expect_instance
+        : typeof targetObj?.["instance"] === "string"
+          ? targetObj["instance"]
+          : null;
     renderConfirmStep({
       line: was.line,
       seat: was.seat,
+      mode: "rebind",
       chosen: session,
       sessions: pickState.sessions,
       more: pickState.more,
       expectInstance,
+      seatBrief: targetBrief,
+      sendBrief: targetBrief !== null,
+      briefText: targetBrief?.brief ?? "",
       returnPick,
     });
   }
@@ -872,6 +824,10 @@ export function createSeatRebindController(deps) {
    *   seat: string,
    *   sessions: OpenSessionItem[],
    *   more: number,
+   *   seatBrief?: NormalizedSeatBrief | null | undefined,
+   *   sendBrief?: boolean | undefined,
+   *   briefText?: string | undefined,
+   *   briefExpanded?: boolean | undefined,
    * }} pickState
    * @param {() => string} getChosenId
    * @returns {HTMLElement | null}
@@ -924,13 +880,18 @@ export function createSeatRebindController(deps) {
   }
 
   /**
-   * Step 1: Selectable & disabled sessions from `session.list`.
+   * Step 1: Handoff brief, declared fresh-start option, and selectable/disabled `session.list` rows.
    * @param {{
    *   line: string,
    *   seat: string,
    *   sessions: OpenSessionItem[],
    *   more: number,
    *   selectedId: string,
+   *   seatBrief?: NormalizedSeatBrief | null | undefined,
+   *   sendBrief?: boolean | undefined,
+   *   sendBriefTouched?: boolean | undefined,
+   *   briefText?: string | undefined,
+   *   briefExpanded?: boolean | undefined,
    *   warningText?: string | undefined,
    * }} state
    */
@@ -939,11 +900,30 @@ export function createSeatRebindController(deps) {
     if (sheet === null) return;
     const seatObj = findSeatObject(state.line, state.seat);
     const info = seatDisplayInfo(seatObj, state.seat, page.localDevice);
+    const seatBrief = state.seatBrief ?? null;
+    const canFreshStart = seatBrief?.actions.can_fresh_start === true;
+    const freshNeedsStop = seatBrief?.actions.fresh_start_needs_stop === true;
     const selectable = state.sessions.filter((s) => s.why_not === null);
     const disabledList = state.sessions.filter((s) => s.why_not !== null);
-    let chosenId = selectable.some((s) => s.session_id === state.selectedId)
-      ? state.selectedId
-      : (selectable[0]?.session_id ?? "");
+
+    let chosenId =
+      canFreshStart && state.selectedId === FRESH_START_CHOICE
+        ? FRESH_START_CHOICE
+        : selectable.some((s) => s.session_id === state.selectedId)
+          ? state.selectedId
+          : (selectable[0]?.session_id ?? (canFreshStart ? FRESH_START_CHOICE : ""));
+
+    let sendBriefTouched = state.sendBriefTouched === true || typeof state.sendBrief === "boolean";
+    let sendBrief =
+      seatBrief !== null
+        ? typeof state.sendBrief === "boolean"
+          ? state.sendBrief
+          : chosenId === FRESH_START_CHOICE
+        : false;
+    let briefText =
+      typeof state.briefText === "string" ? state.briefText : (seatBrief?.brief ?? "");
+    let briefExpanded = state.briefExpanded === true;
+    let briefValid = seatBrief === null || validateHandoffBriefDraft(briefText, sendBrief).ok;
 
     const body = h("div", "sf-form");
     if (state.warningText) {
@@ -961,14 +941,216 @@ export function createSeatRebindController(deps) {
     );
     body.append(targetBox);
 
-    // Spec §4.14 `session.list`: explicitly state that some hosts only report part of their open sessions.
-    body.append(
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.id = "sr-review-rebind-btn";
+    nextBtn.className = "btn-gold sm";
+    nextBtn.textContent = "Review consequences";
+    const syncNextDisabled = () => {
+      nextBtn.disabled = chosenId === "" || !briefValid;
+    };
+
+    /** @type {ReturnType<typeof renderHandoffBriefSection> | null} */
+    let briefUi = null;
+    if (seatBrief !== null) {
+      briefUi = renderHandoffBriefSection({
+        seatBrief,
+        allowSendToggle: true,
+        initialSendBrief: sendBrief,
+        initialBriefText: briefText,
+        initialExpanded: briefExpanded,
+        copyText: deps.copyText,
+        showReceipt: deps.showReceipt,
+        onDraftChange: (draft) => {
+          if (draft.userToggledSend) sendBriefTouched = true;
+          sendBrief = draft.sendBrief;
+          briefText = draft.briefText;
+          briefExpanded = draft.expanded;
+          briefValid = draft.valid;
+          syncNextDisabled();
+        },
+      });
+      body.append(briefUi.el);
+    }
+
+    /** @type {HTMLElement | null} */
+    let listWrap = null;
+    /** @type {HTMLElement | null} */
+    let freshRow = null;
+    /** @type {HTMLInputElement | null} */
+    let freshRadio = null;
+
+    const syncSelectedVisuals = () => {
+      if (!sendBriefTouched && briefUi !== null) {
+        briefUi.setSendBrief(chosenId === FRESH_START_CHOICE);
+      }
+      if (freshRow !== null) {
+        freshRow.classList.toggle("is-selected", chosenId === FRESH_START_CHOICE);
+      }
+      if (freshRadio !== null) {
+        freshRadio.checked = chosenId === FRESH_START_CHOICE;
+      }
+      if (listWrap !== null) {
+        for (const item of listWrap.querySelectorAll(".sr-session-row")) {
+          const isMatch = item.getAttribute("data-session-id") === chosenId;
+          item.classList.toggle("is-selected", isMatch);
+          const inp = item.querySelector('input[type="radio"]');
+          if (inp instanceof HTMLInputElement) inp.checked = isMatch;
+        }
+      }
+      syncNextDisabled();
+    };
+
+    if (canFreshStart || freshNeedsStop) {
+      const freshSec = h("div", "sr-fresh-sec");
+      freshSec.id = "sr-fresh-start-sec";
+      freshSec.append(t("p", "Declared launcher rollover:", { className: "confirm-label" }));
+      if (canFreshStart) {
+        const fRow = h(
+          "div",
+          `sr-session-row${chosenId === FRESH_START_CHOICE ? " is-selected" : ""}`,
+        );
+        freshRow = fRow;
+        fRow.setAttribute("data-session-id", FRESH_START_CHOICE);
+        const fRadio = document.createElement("input");
+        freshRadio = fRadio;
+        fRadio.type = "radio";
+        fRadio.id = "sr-pick-fresh-start";
+        fRadio.name = "sr-pick-session";
+        fRadio.value = FRESH_START_CHOICE;
+        fRadio.checked = chosenId === FRESH_START_CHOICE;
+        fRadio.addEventListener("change", () => {
+          if (fRadio.checked) {
+            chosenId = FRESH_START_CHOICE;
+            syncSelectedVisuals();
+          }
+        });
+        const detail = h("div", "sr-session-detail");
+        const pickLabel = /** @type {HTMLLabelElement} */ (document.createElement("label"));
+        pickLabel.className = "sr-session-pick";
+        pickLabel.setAttribute("for", "sr-pick-fresh-start");
+        const topLine = h("div", "sr-session-top");
+        topLine.append(
+          iconEl(document, "layers", { size: 13 }),
+          t("strong", "Start a fresh declared session", { className: "sr-session-host" }),
+          t("span", "0% context", { className: "badge-muted mono" }),
+        );
+        pickLabel.append(
+          topLine,
+          t("p", "Starts a new clean session from this seat's launcher configuration.", {
+            className: "sf-hint",
+          }),
+        );
+        detail.append(pickLabel);
+        fRow.append(fRadio, detail);
+        freshSec.append(fRow);
+      } else {
+        const stopBox = h("div", "sr-fresh-stop-box");
+        stopBox.append(
+          t(
+            "p",
+            "This declared seat is currently running. Stop it first to start a fresh declared session, or choose an open session below.",
+            { className: "sf-hint" },
+          ),
+        );
+        const stopBtn = document.createElement("button");
+        stopBtn.type = "button";
+        stopBtn.id = "sr-stop-for-fresh-btn";
+        stopBtn.className = "btn-subtle sm";
+        stopBtn.textContent = "Stop current session";
+        stopBtn.addEventListener("click", async () => {
+          if (writing) return;
+          const mySeq = openSeq;
+          writing = true;
+          stopBtn.disabled = true;
+          stopBtn.textContent = "Stopping…";
+          const stopRes = await deps.ask("seat.stop", { seat: state.seat }, state.line);
+          if (!open || mySeq !== openSeq) return;
+          if (!stopRes?.ok) {
+            writing = false;
+            stopBtn.disabled = false;
+            stopBtn.textContent = "Stop current session";
+            deps.showReceipt(
+              String(stopRes?.error?.message || stopRes?.error?.code || "Could not stop session."),
+              true,
+            );
+            return;
+          }
+          const [listRes, nextBrief] = await Promise.all([
+            deps.ask("session.list", {}),
+            fetchSeatBrief(state.line, state.seat),
+          ]);
+          if (!open || mySeq !== openSeq) return;
+          writing = false;
+          const nextList = listRes?.ok
+            ? normalizeSessionListResult(listRes.result)
+            : { sessions: state.sessions, more: state.more };
+          const wasEdited = seatBrief !== null && briefText !== seatBrief.brief;
+          const nextAutoSend =
+            !sendBriefTouched && nextBrief?.actions.can_fresh_start ? true : sendBrief;
+          renderPickStep({
+            line: state.line,
+            seat: state.seat,
+            sessions: nextList.sessions,
+            more: nextList.more,
+            selectedId: nextBrief?.actions.can_fresh_start ? FRESH_START_CHOICE : chosenId,
+            seatBrief: nextBrief,
+            sendBrief: nextAutoSend,
+            sendBriefTouched,
+            briefText: wasEdited || nextBrief === null ? briefText : nextBrief.brief,
+            briefExpanded,
+          });
+        });
+        stopBox.append(stopBtn);
+        freshSec.append(stopBox);
+      }
+      body.append(freshSec);
+    }
+
+    const listHead = h("div", "sr-list-head");
+    listHead.append(
       t(
         "p",
         "Choose an open session on this computer. Some hosts only report part of their open sessions (for example, Antigravity only reports conversations whose title looks like a seat name).",
         { className: "sf-hint" },
       ),
     );
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.id = "sr-refresh-sessions-btn";
+    refreshBtn.className = "btn-subtle sm";
+    refreshBtn.append(iconEl(document, "restore", { size: 11 }), t("span", "Refresh"));
+    refreshBtn.addEventListener("click", async () => {
+      if (writing) return;
+      const mySeq = openSeq;
+      writing = true;
+      refreshBtn.disabled = true;
+      const [listRes, nextBrief] = await Promise.all([
+        deps.ask("session.list", {}),
+        seatBrief !== null ? fetchSeatBrief(state.line, state.seat) : Promise.resolve(null),
+      ]);
+      if (!open || mySeq !== openSeq) return;
+      writing = false;
+      const nextList = listRes?.ok
+        ? normalizeSessionListResult(listRes.result)
+        : { sessions: state.sessions, more: state.more };
+      const wasEdited = seatBrief !== null && briefText !== seatBrief.brief;
+      renderPickStep({
+        line: state.line,
+        seat: state.seat,
+        sessions: nextList.sessions,
+        more: nextList.more,
+        selectedId: chosenId,
+        seatBrief: nextBrief ?? seatBrief,
+        sendBrief,
+        sendBriefTouched,
+        briefText: wasEdited || nextBrief === null ? briefText : nextBrief.brief,
+        briefExpanded,
+      });
+    });
+    listHead.append(refreshBtn);
+    body.append(listHead);
+
     if (state.more > 0) {
       body.append(
         t(
@@ -979,12 +1161,16 @@ export function createSeatRebindController(deps) {
       );
     }
 
-    const nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.id = "sr-review-rebind-btn";
-    nextBtn.className = "btn-gold sm";
-    nextBtn.textContent = "Review consequences";
-    nextBtn.disabled = chosenId === "";
+    const currentPickState = () => ({
+      line: state.line,
+      seat: state.seat,
+      sessions: state.sessions,
+      more: state.more,
+      seatBrief,
+      sendBrief,
+      briefText,
+      briefExpanded,
+    });
 
     if (selectable.length === 0) {
       body.append(
@@ -997,9 +1183,10 @@ export function createSeatRebindController(deps) {
         ),
       );
     } else {
-      const listWrap = h("div", "sr-session-list");
-      listWrap.setAttribute("role", "radiogroup");
-      listWrap.setAttribute("aria-label", "Available open sessions");
+      const wrap = h("div", "sr-session-list");
+      listWrap = wrap;
+      wrap.setAttribute("role", "radiogroup");
+      wrap.setAttribute("aria-label", "Available open sessions");
       for (let idx = 0; idx < selectable.length; idx++) {
         const s = selectable[idx];
         if (s === undefined) continue;
@@ -1012,16 +1199,11 @@ export function createSeatRebindController(deps) {
         radio.name = "sr-pick-session";
         radio.value = s.session_id;
         radio.checked = s.session_id === chosenId;
-        const selectThisRow = () => {
-          radio.checked = true;
-          chosenId = s.session_id;
-          nextBtn.disabled = false;
-          for (const item of listWrap.querySelectorAll(".sr-session-row")) {
-            item.classList.toggle("is-selected", item.getAttribute("data-session-id") === chosenId);
-          }
-        };
         radio.addEventListener("change", () => {
-          if (radio.checked) selectThisRow();
+          if (radio.checked) {
+            chosenId = s.session_id;
+            syncSelectedVisuals();
+          }
         });
         const detail = h("div", "sr-session-detail");
         const pickLabel = /** @type {HTMLLabelElement} */ (document.createElement("label"));
@@ -1059,12 +1241,12 @@ export function createSeatRebindController(deps) {
           pickLabel.append(t("p", metaParts.join(" · "), { className: "sf-hint mono" }));
         }
         detail.append(pickLabel);
-        const wasBox = buildWasSeatCallout(s, state, () => chosenId);
+        const wasBox = buildWasSeatCallout(s, currentPickState(), () => chosenId);
         if (wasBox !== null) detail.append(wasBox);
         row.append(radio, detail);
-        listWrap.append(row);
+        wrap.append(row);
       }
-      body.append(listWrap);
+      body.append(wrap);
     }
 
     if (disabledList.length > 0) {
@@ -1095,7 +1277,7 @@ export function createSeatRebindController(deps) {
         if (s.session_name !== null && s.session_name !== "") {
           detail.append(t("p", quoted(s.session_name), { className: "sr-session-quoted mono" }));
         }
-        const wasBox = buildWasSeatCallout(s, state, () => chosenId);
+        const wasBox = buildWasSeatCallout(s, currentPickState(), () => chosenId);
         if (wasBox !== null) detail.append(wasBox);
         detail.append(
           t("p", describeDisabledSessionReason(s, state.line, state.seat), {
@@ -1109,18 +1291,47 @@ export function createSeatRebindController(deps) {
       body.append(disSec);
     }
 
+    syncNextDisabled();
+
     nextBtn.addEventListener("click", () => {
+      if (!briefValid) return;
+      const curObj = findSeatObject(state.line, state.seat);
+      const expectInstance =
+        seatBrief !== null
+          ? seatBrief.expect_instance
+          : typeof curObj?.["instance"] === "string"
+            ? curObj["instance"]
+            : null;
+      if (chosenId === FRESH_START_CHOICE && canFreshStart) {
+        renderConfirmStep({
+          line: state.line,
+          seat: state.seat,
+          mode: "fresh_start",
+          chosen: null,
+          sessions: state.sessions,
+          more: state.more,
+          expectInstance,
+          seatBrief,
+          sendBrief,
+          briefText,
+          briefExpanded,
+        });
+        return;
+      }
       const picked = selectable.find((s) => s.session_id === chosenId);
       if (picked === undefined) return;
-      const curObj = findSeatObject(state.line, state.seat);
-      const expectInstance = typeof curObj?.["instance"] === "string" ? curObj["instance"] : null;
       renderConfirmStep({
         line: state.line,
         seat: state.seat,
+        mode: "rebind",
         chosen: picked,
         sessions: state.sessions,
         more: state.more,
         expectInstance,
+        seatBrief,
+        sendBrief,
+        briefText,
+        briefExpanded,
       });
     });
 
@@ -1162,9 +1373,10 @@ export function createSeatRebindController(deps) {
     );
     showOverlaySurface(sheet, backdrop);
 
-    const [listRes, rulesRes] = await Promise.all([
+    const [listRes, rulesRes, seatBrief] = await Promise.all([
       deps.ask("session.list", {}),
       deps.ask("rules.show", { line: targetLine }, targetLine).catch(() => null),
+      fetchSeatBrief(targetLine, seat),
     ]);
     if (!open || mySeq !== openSeq) return;
 
@@ -1175,8 +1387,18 @@ export function createSeatRebindController(deps) {
           ? /** @type {Record<string, unknown>} */ (page.rules)
           : null;
     const guard = isProtectedRebindSeat(rules, seat);
-    if (guard.protected && guard.reason !== null) {
-      renderTerminalOnly(targetLine, seat, guard.reason);
+    if (
+      (guard.protected && guard.reason !== null) ||
+      seatBrief?.actions.protected_on_page === true
+    ) {
+      renderTerminalOnly(
+        targetLine,
+        seat,
+        guard.reason ?? (seatBrief?.routing.star_hub ? "hub" : "not_allowed"),
+        undefined,
+        undefined,
+        seatBrief,
+      );
       return;
     }
 
@@ -1205,6 +1427,7 @@ export function createSeatRebindController(deps) {
       sessions: parsed.sessions,
       more: parsed.more,
       selectedId: "",
+      seatBrief,
     });
   }
 
