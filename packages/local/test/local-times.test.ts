@@ -15,11 +15,13 @@ afterEach(() => {
   else process.env["TZ"] = TZ;
 });
 
-const AT = "2026-12-31T17:05:59.900Z";
+// Fixed historical year-end timestamp so personTime never treats AT as "today" in any timezone
+// while preserving the Dec 31 -> Jan 1 year-boundary check.
+const AT = "2020-12-31T17:05:59.900Z";
 const THERE: [string, string][] = [
-  ["Asia/Shanghai", "2027-01-01 01:05"],
-  ["America/New_York", "2026-12-31 12:05"],
-  ["UTC", "2026-12-31 17:05"],
+  ["Asia/Shanghai", "2021-01-01 01:05"],
+  ["America/New_York", "2020-12-31 12:05"],
+  ["UTC", "2020-12-31 17:05"],
 ];
 
 describe("a time in a sentence", () => {
