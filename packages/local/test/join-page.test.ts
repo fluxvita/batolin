@@ -90,6 +90,13 @@ describe("the page of an invitation", () => {
     assert.doesNotMatch(all(off), /not in that list/);
     const there = joinPageOf(VIEW, "en", { failure: "kept_off", terminal: true });
     assert.match(all(there), /not in that list/);
+    // In a terminal there is no page that closes, and no session to go back to (#1216).
+    assert.match(
+      off.first[1] as string,
+      /changes nothing\. This page closes with it: go back to that session/,
+    );
+    assert.match(all(there), /Once that is done, run this command again/);
+    assert.doesNotMatch(all(there), /page closes|that session/);
     for (const f of ["hub_changed", "invite_cancelled"] as const) {
       assert.deepEqual(joinPageOf(VIEW, "en", { failure: f }).buttons, [], f);
     }

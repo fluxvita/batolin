@@ -221,7 +221,9 @@ function offered(
       ...(failure === undefined
         ? []
         : [say(failure === "kept_off" ? "no_hub" : failure, { from })]),
-      ...(failure === "kept_off" ? [say("kept_off")] : []),
+      ...(failure === "kept_off"
+        ? [say("kept_off", { after: ours(say(terminal ? "kept_off_here" : "kept_off_page")) })]
+        : []),
       // Too long for the page.
       ...(failure === "kept_off" && terminal ? [say("kept_off_unlisted")] : []),
       ...(view.changed === true ? [say("session_changed")] : []),
