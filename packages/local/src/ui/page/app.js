@@ -28,7 +28,7 @@ import {
   parseBoardThreadsWidthPref,
   syncBoardThreadsDrawerLayout,
 } from "./collab-view.js";
-import { isSupportedPlainTextFile } from "./drawer-compose.js";
+import { isSupportedPlainTextFile, shouldSendOnComposeKeydown } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
@@ -897,6 +897,65 @@ export function buildPaletteEntries(opts) {
   };
 }
 
+const MAX_DELIVERY_STATUS_ENTRIES = 900;
+const MAX_SNAP_MESSAGES = 2400;
+const TRIM_SNAP_MESSAGES_TO = 1800;
+
+/**
+ * Inserts `(key, value)` into `map` and evicts oldest FIFO entries past `maxSize`.
+ * @template K, V
+ * @param {Map<K, V>} map
+ * @param {K} key
+ * @param {V} value
+ * @param {number} [maxSize]
+ */
+function setBoundedMap(map, key, value, maxSize = MAX_DELIVERY_STATUS_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+/**
+ * Bounds `turnEndedMessages` (`Map<messageId, ...>`) to `MAX_DELIVERY_STATUS_ENTRIES` FIFO.
+ * @param {Map<string, unknown>} map
+ */
+function trimTurnEndedStore(map) {
+  while (map.size > MAX_DELIVERY_STATUS_ENTRIES) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+/**
+ * Evicts oldest completed/unreferenced messages when a line snapshot grows past `MAX_SNAP_MESSAGES`,
+ * pinning every message belonging to an `active` or `needs_you` thread so live causal chains stay intact.
+ * @param {{ messages: Map<string, import("./threads.js").Envelope>, threads: Map<string, import("./threads.js").Thread> }} snap
+ */
+function trimLineMessagesIfNeeded(snap) {
+  if (snap.messages.size <= MAX_SNAP_MESSAGES) return false;
+  /** @type {Set<string>} */
+  const pinned = new Set();
+  for (const th of snap.threads.values()) {
+    if (th.status === "active" || th.status === "needs_you") {
+      pinned.add(th.id);
+      for (const m of th.messages) pinned.add(m.id);
+    }
+  }
+  let removed = false;
+  for (const msgId of snap.messages.keys()) {
+    if (snap.messages.size <= TRIM_SNAP_MESSAGES_TO) break;
+    if (pinned.has(msgId)) continue;
+    snap.messages.delete(msgId);
+    removed = true;
+  }
+  return removed;
+}
+
 function startBrowserApp() {
   const page = {
     credential: "",
@@ -1160,9 +1219,40 @@ function startBrowserApp() {
     const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
     if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
   }
+  let occludedDirty = false;
+  const isWindowOccluded = () =>
+    !isOverlaySurface && document.documentElement.dataset["batolinOccluded"] === "1";
+
+  function syncTopNotesClasses() {
+    const topNotesEl = document.querySelector(".top-notes");
+    if (topNotesEl === null) return;
+    let hasAny = false;
+    for (const child of topNotesEl.children) {
+      if (child instanceof HTMLElement && !child.hidden) {
+        hasAny = true;
+        break;
+      }
+    }
+    topNotesEl.classList.toggle("has-notes", hasAny);
+    topNotesEl.classList.toggle("is-board-active", page.view === "now");
+  }
+
   const syncFlights = () =>
-    flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
-  document.addEventListener("visibilitychange", syncFlights);
+    flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden || isWindowOccluded()));
+  const handleVisibilityChange = () => {
+    syncFlights();
+    if (!isWindowOccluded()) {
+      if (occludedDirty) {
+        occludedDirty = false;
+        draw();
+      }
+      if (page.queueSeat !== null) {
+        void drawerCtrl.loadQueue();
+      }
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("batolin:visibility", handleVisibilityChange);
 
   function draw() {
     if (drawPending) return;
@@ -1817,15 +1907,20 @@ function startBrowserApp() {
       const events = logQueryEvents(logRes.result);
       for (const rec of events) {
         const rej = extractRejectedLogRecord(rec);
-        if (rej !== null)
-          page.rejectedMessages.set(rej.messageId, { ...rej, line: rej.line || line });
+        if (rej !== null) {
+          setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
+        }
         const handed = extractHandedLogRecord(rec);
         if (handed !== null) {
-          page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
+          setBoundedMap(page.handedMessages, handed.messageId, {
+            ...handed,
+            line: handed.line || line,
+          });
         }
         const ended = extractTurnEndedLogRecord(rec);
         if (ended !== null) {
           recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+          trimTurnEndedStore(page.turnEndedMessages);
         }
         if (
           rec["type"] === "degraded" &&
@@ -1967,6 +2062,9 @@ function startBrowserApp() {
               page.messages = snap.messages;
             }
             rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
+            if (trimLineMessagesIfNeeded(snap)) {
+              bumpLineMessagesRev(page.allLines, job.line);
+            }
             if (job.line === (page.queueLine ?? page.line)) drawerCtrl.syncComposer();
             draw();
           }
@@ -2010,16 +2108,17 @@ function startBrowserApp() {
       addLogRow: opsCtrl.addLogRow,
       queueMsgFetch,
       onRejected: (rej) => {
-        page.rejectedMessages.set(rej.messageId, rej);
+        setBoundedMap(page.rejectedMessages, rej.messageId, rej);
         drawerCtrl.syncComposer();
         draw();
       },
       onHanded: (handed) => {
-        page.handedMessages.set(handed.messageId, handed);
+        setBoundedMap(page.handedMessages, handed.messageId, handed);
         drawerCtrl.syncComposer();
       },
       onTurnEnded: (ended) => {
         recordTurnEnded(page.turnEndedMessages, ended);
+        trimTurnEndedStore(page.turnEndedMessages);
         drawerCtrl.syncComposer();
         draw();
       },
@@ -2980,14 +3079,21 @@ function startBrowserApp() {
 
     renderBackgroundPill();
     popoversCtrl.syncHistoryDot();
+    syncTopNotesClasses();
 
     if (isOverlaySurface) {
       overlayCtrl.render(false);
       return;
     }
 
-    // Line summary badges
+    if (isWindowOccluded()) {
+      occludedDirty = true;
+      return;
+    }
+
+    // Line summary badges (single-line Board renders topology chips inside `syncHudChrome` instead)
     const badgesEl = el("line-badges");
+    const badgesEmpty = (badgesEl.children?.length ?? badgesEl.childNodes?.length ?? 0) === 0;
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
       let totalWorking = 0;
@@ -2997,20 +3103,28 @@ function startBrowserApp() {
         }
       }
       const lineCount = Math.max(page.lineOrder.length, snaps.length);
-      badgesEl.replaceChildren(
-        ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
-        ...(totalWorking > 0
-          ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
-          : []),
-      );
-    } else {
+      const badgeSig = `constellation:${lineCount}:${totalWorking}`;
+      if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
+        badgesEl.dataset["badgeSig"] = badgeSig;
+        badgesEl.replaceChildren(
+          ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+          ...(totalWorking > 0
+            ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+            : []),
+        );
+      }
+    } else if (page.view !== "now" || page.entryMode) {
       const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-      badgesEl.replaceChildren(
-        t("span", `${seatCount} seats`, { className: "badge-muted" }),
-        ...(workingCount > 0
-          ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
-          : []),
-      );
+      const badgeSig = `summary:${seatCount}:${workingCount}`;
+      if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
+        badgesEl.dataset["badgeSig"] = badgeSig;
+        badgesEl.replaceChildren(
+          t("span", `${seatCount} seats`, { className: "badge-muted" }),
+          ...(workingCount > 0
+            ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+            : []),
+        );
+      }
     }
 
     // Triage dock & top-bar needs pill
@@ -3439,6 +3553,7 @@ function startBrowserApp() {
     for (const v of /** @type {const} */ (["now", "dev"])) {
       el(`view-${v}`).hidden = v !== view;
     }
+    syncTopNotesClasses();
     syncBoardThreadsVisibility();
     for (const b of document.querySelectorAll("nav.views button[data-view]")) {
       b.classList.toggle("selected", b.getAttribute("data-view") === view);
@@ -4019,7 +4134,7 @@ function startBrowserApp() {
       const ke = /** @type {KeyboardEvent} */ (e);
       if (isImeComposing(ke)) return;
       if (drawerCtrl.handleComposeKeydown(ke)) return;
-      if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
+      if (shouldSendOnComposeKeydown(ke)) {
         ke.preventDefault();
         void drawerCtrl.sendSeatMessage();
       }
@@ -4319,6 +4434,15 @@ function startBrowserApp() {
       );
     }
 
+    const topNotesEl = document.querySelector(".top-notes");
+    if (topNotesEl !== null && typeof MutationObserver !== "undefined") {
+      const topNotesObserver = new MutationObserver(() => syncTopNotesClasses());
+      for (const child of topNotesEl.children) {
+        topNotesObserver.observe(child, { attributes: true, attributeFilter: ["hidden"] });
+      }
+      syncTopNotesClasses();
+    }
+
     page.queueRefresh = refresher(
       {
         setTimeout: (fn, ms) => window.setTimeout(fn, ms),
@@ -4327,7 +4451,7 @@ function startBrowserApp() {
         clearInterval: (h) => window.clearInterval(/** @type {number} */ (h)),
       },
       () => {
-        if (page.queueSeat !== null) void drawerCtrl.loadQueue();
+        if (page.queueSeat !== null && !isWindowOccluded()) void drawerCtrl.loadQueue();
       },
     );
     if (!isOverlaySurface) {

@@ -20,7 +20,13 @@ import {
   SENDING_UNAVAILABLE_MESSAGE,
   TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
-import { normalizeAlsoTo, normalizePartsCount, renderMessageExtras } from "./drawer-compose.js";
+import {
+  COMPOSE_SEND_SHORTCUT_HINT,
+  normalizeAlsoTo,
+  normalizePartsCount,
+  renderMessageExtras,
+  shouldSendOnComposeKeydown,
+} from "./drawer-compose.js";
 import {
   formatSeatAddressFirst,
   formatSeatHeading,
@@ -1732,6 +1738,7 @@ export function createForYouController(deps) {
     const sendBtn = doc.createElement("button");
     sendBtn.type = "submit";
     sendBtn.className = "btn-gold sm fy-send-btn";
+    sendBtn.title = COMPOSE_SEND_SHORTCUT_HINT;
     sendBtn.disabled = disabled || ta.value.trim() === "";
     sendBtn.append(
       iconEl(doc, "send", { size: 11 }),
@@ -1782,9 +1789,8 @@ export function createForYouController(deps) {
     form.append(otherSeat, ta, nowNote, foot);
     shownBoxes.set(watchKey, tellOther);
     tellOther();
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (ta.value.trim() === "") return;
+    const submitComposer = async () => {
+      if (disabled || ta.value.trim() === "") return;
       // Told only at this moment that the name is another's: read first, then sent.
       const before = watched?.told;
       lookAtSeats();
@@ -1813,6 +1819,17 @@ export function createForYouController(deps) {
         limitNotice: res.limitNotice,
       });
       void refreshInbox();
+    };
+    ta.addEventListener("keydown", (e) => {
+      const ke = /** @type {KeyboardEvent} */ (e);
+      if (shouldSendOnComposeKeydown(ke)) {
+        ke.preventDefault();
+        void submitComposer();
+      }
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void submitComposer();
     });
     return form;
   }

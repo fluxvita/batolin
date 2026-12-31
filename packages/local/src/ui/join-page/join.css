@@ -131,6 +131,10 @@ body.join {
   background: var(--blue);
 }
 
+.join .join-steps.is-one-more .join-step:nth-last-child(2) .join-step-track::after {
+  background: #d97706;
+}
+
 .join .join-steps.is-complete .join-step-done:not(:last-child) .join-step-track::after {
   background: var(--ok);
 }
@@ -191,6 +195,22 @@ body.join {
   border-color: var(--ok);
 }
 
+.join .join-steps.is-one-more .join-step:last-child .join-step-node {
+  background: #ffffff;
+  border: 2px solid #d97706;
+  box-shadow: 0 0 0 3.5px rgba(217, 119, 6, 0.15);
+}
+
+.join .join-steps.is-one-more .join-step:last-child .join-step-node::after {
+  inset: 3px;
+  width: auto;
+  height: auto;
+  border: 0;
+  border-radius: 50%;
+  background: #d97706;
+  transform: none;
+}
+
 .join .join-step-label {
   font-size: 12px;
   line-height: 1.32;
@@ -209,6 +229,11 @@ body.join {
 
 .join .join-steps.is-complete .join-step:last-child .join-step-label {
   color: var(--ok);
+  font-weight: 700;
+}
+
+.join .join-steps.is-one-more .join-step:last-child .join-step-label {
+  color: #b45309;
   font-weight: 700;
 }
 
@@ -248,6 +273,12 @@ body.join {
   color: var(--ok);
   background: rgba(16, 185, 129, 0.12);
   box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.28);
+}
+
+.join-emblem.is-one-more {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.34);
 }
 
 .join-emblem.is-settled {
@@ -305,6 +336,57 @@ body.join {
 .join .join-said.is-in {
   background: rgba(236, 253, 245, 0.68);
   border-color: rgba(16, 185, 129, 0.26);
+}
+
+/* ── Pending Final-Action Handoff Card (`data-stage="one-more"`) ── */
+.join-one-more-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #fffdf6 0%, #fef8e7 100%);
+  border: 1px solid rgba(217, 119, 6, 0.34);
+  border-left: 3.5px solid #d97706;
+  box-shadow:
+    0 1px 2px rgba(180, 83, 9, 0.05),
+    0 10px 24px -14px rgba(180, 83, 9, 0.18);
+}
+
+.join-one-more-beacon {
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 3px;
+  display: grid;
+  place-items: center;
+}
+
+.join-one-more-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+.join-one-more-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid #d97706;
+  opacity: 0.45;
+  animation: joinLivePulse 2.2s ease-out infinite;
+}
+
+.join .join-one-more-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14.75px;
+  font-weight: 620;
+  line-height: 1.56;
+  color: var(--ink);
 }
 
 /* ── Disclosure Sections (Drafting-Line Specification Cards) ── */
@@ -547,13 +629,14 @@ body.join {
 
 .join-after-note {
   margin: 10px 0;
-  padding: 10px 13px;
-  border-radius: 8px;
-  background: #faf9f5;
-  border: 1px solid var(--hair);
-  font-size: 13.5px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: #faf8f2;
+  border: 1px solid rgba(17, 19, 24, 0.14);
+  font-size: 13.75px;
+  font-weight: 500;
   line-height: 1.56;
-  color: var(--ink-2);
+  color: var(--ink);
 }
 
 /* ── Collapsible Footnote (`If I close this page?`) ── */
@@ -721,7 +804,8 @@ body.join {
 /* ── Reduced Motion Compliance ── */
 @media (prefers-reduced-motion: reduce) {
   .join main.is-stage-enter,
-  .join-live-ring {
+  .join-live-ring,
+  .join-one-more-ring {
     animation: none;
   }
 
