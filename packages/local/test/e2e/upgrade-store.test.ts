@@ -32,6 +32,7 @@ const RELEASES = [
   "v0.5.1",
   "v0.6.0",
   "v0.6.1",
+  "v0.7.0",
 ];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
@@ -172,7 +173,10 @@ describe("migrations in one transaction", () => {
     for (const d of [each, once]) mkdirSync(d, { mode: 0o700 });
     Store.open(join(once, "local.db")).close();
     oneByOne(join(each, "local.db"), MIGRATIONS);
-    assert.deepEqual(contents(join(once, "local.db")), contents(join(each, "local.db")));
+    // And the one thing said of a new store: that a session's name makes no seat there (4.2).
+    const [made, steps] = [once, each].map((d) => contents(join(d, "local.db")));
+    assert.deepEqual(made?.rows["local_settings"], ['{"key":"names","value":"{\\"off\\":true}"}']);
+    assert.deepEqual({ ...made, rows: { ...made?.rows, local_settings: [] } }, steps);
 
     const hub = openLanStores(once);
     hub.control.close();

@@ -77,7 +77,7 @@ btl start
 
 ## 4. 开两个会话，让它们加入
 
-**谁来做**：会话由你打开，每个当哪个席位由你说；命令由会话里的 Agent 执行。
+**谁来做**：会话由你打开，由你叫它参加；命令由会话里的 Agent 执行。
 
 **只有一个账号的**，在两个终端里都执行 `claude`，接着往下做。
 
@@ -95,11 +95,17 @@ claude                                    # your usual account
 CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 ```
 
-在第一个会话里说：
+在一个会话里说这一句就够了：
+
+> 参加 batolin。
+
+Agent 按它手上的活给自己起名字，写明这个席位负责什么，再用一句话告诉你它选了什么。想改就跟它说。不用给会话改名：会话叫什么都行。
+
+也可以由你指定它当哪个席位。为了照着做下面几步，对第一个会话说：
 
 > 加入 batolin 的 default 这条 line，当 orch。
 
-第二个里说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。Claude Code 第一次可能要你批准这条命令（怎么事先放开见第 3 节）。然后：
+对第二个说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。Claude Code 第一次可能要你批准这条命令（怎么事先放开见第 3 节）。然后：
 
 ```sh
 batolin status
@@ -115,9 +121,7 @@ batolin status
 - **要把席位彻底删掉**，在你自己的终端里执行 `btl seat unregister <席位>`：席位没有了，在等它的消息也作废。（写在 `config.json` 里的席位用 `btl seat rm`，见第 6 节。）
 - **把席位换给另一个会话**：用 `btl session ls` 看开着哪些会话，再在你自己的终端里执行 `btl seat rebind review <会话 ID>`。席位的消息和规则不变；原来的会话照常继续，只是没有席位，batolin 启动的那种会在空闲时停掉。
 - **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
-- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
-
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位。加入过的会话，或者用 `batolin seat rebind` 指定了席位的，改成什么名字都还是原来的席位：要换就执行 `batolin join`。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
+- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。也可能是因为会话名：从 0.7.0 或更早升级上来的电脑上，名字写成 `<line>:<席位>` 的会话会按名字被认领成那个席位，改名就跟着换，加入过的除外。新装的电脑不看会话名。新装的也想按名字认领，在 `config.json` 的 `adapters` 里给那种宿主写 `"claim": "named"`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -236,7 +240,7 @@ batolin join default:dev
 - 关掉再打开，它还是那个席位，但没有人替它占着：别的会话加入同一个席位，就接走了。
 - 已经有别的会话是那个席位时，它不排队：加入时只说席位被占着，过后再让它加入。
 
-在 Antigravity 应用里把标题改成 `<line>:<席位>` 的对话占得住席位。
+在按会话名认领席位的电脑上（第 4 节），在 Antigravity 应用里把标题改成 `<line>:<席位>` 的对话占得住席位。
 
 对话在 batolin 带给它的第一条消息里得知自己是哪个席位，在它下一轮开始时。它的子代理不算这个席位：`batolin join`、`send`、`reply` 都由对话自己来执行。
 
@@ -918,7 +922,7 @@ btl hub user reset bob
 
 - 先看 `batolin doctor`。`built-in adapter: claude-code unavailable` 表示本机进程的 `PATH` 上没有 `claude`；`backoff` 表示适配器一直在退出（它的输出在 `~/.batolin/adapter-claude-code.log`）。`batolin doctor --verbose` 还会列出 Claude Code 的后台服务在环境里带着什么。
 - 升级 Claude Code 之后，`batolin doctor` 可能提示这个版本还没有为 `turn` 实测过：消息照样送到，在会话空闲时、或者它来取时。`batolin doctor --probe`（它会起一个测试会话，用掉一点额度）启用 `turn`。
-- 会话不是你以为的那个席位：batolin 知道它加入过、或者名字是某个席位的，`batolin status` 在末尾说明原因。否则让会话加入（第 4 节），或者检查它的名字正好是 `<line>:<席位>`，并且它的账号是 batolin 会去找的：`btl account ls` 列出它们，`btl account add <配置目录>` 加一个。
+- 会话不是你以为的那个席位：batolin 知道它加入过、或者名字是某个席位的，`batolin status` 在末尾说明原因。否则让会话加入（第 4 节），并检查它的账号是 batolin 会去找的：`btl account ls` 列出它们，`btl account add <配置目录>` 加一个。
 - `batolin log --seat <席位>` 显示这个席位的消息经历了什么。
 - 要暂时停掉本机进程：`batolin local stop`。batolin 拉起的会话照常跑，下一个本机进程会重新认领它们。要全部停掉，包括这些会话，并拿掉 hook：`btl uninstall`（`btl start` 会重新启用 batolin）。
 
@@ -929,7 +933,7 @@ btl hub user reset bob
 **一台电脑**（第一部分）：
 
 ```text
-请在这台电脑上替我装好 batolin。照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
+请在这台电脑上替我装好 batolin。照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md）。它第 3 步要定的，这段话已经定了，不要问我：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
 ```
 
 **当中枢的电脑**（第二部分）：

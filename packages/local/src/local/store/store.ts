@@ -190,6 +190,8 @@ export class Store {
   readonly reportedModes: ReportedModes;
   /** What each seat was when last looked at for running commands unasked (unasked.ts). */
   readonly unasked: Setting;
+  /** Whether sessions are seats by their names (4.2): `{off: true}` in a store made since. */
+  private readonly names: Setting;
   /** Which sessions have begun a turn (#1154). */
   readonly begun: Begun;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
@@ -248,6 +250,7 @@ export class Store {
     this.begun = new Begun(db, this.identities);
     this.reportedModes = new ReportedModes(db, this.identities);
     this.unasked = new Setting(db, "unasked");
+    this.names = new Setting(db, "names");
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);
@@ -311,6 +314,9 @@ export class Store {
       afterCheck: () => storeFaults.afterCheck?.(),
       withMigration: (raw, v) => {
         if (v === START_VALUES_INDEX + 1) takeOutValues(raw, isNew);
+        // Made just now: nobody here has seats by their sessions' names. An earlier one is not
+        // marked. With the last step, in its transaction: never one that is new and not marked.
+        if (isNew && v === MIGRATIONS.length) new Setting(raw, "names").write({ off: true });
       },
       midMigration: (v) => storeFaults.midMigration?.(v),
     });
@@ -321,6 +327,11 @@ export class Store {
       db.close();
       throw error;
     }
+  }
+
+  /** Whether a session is a seat by its name where config.json does not say (4.2, 4.15 `claim`). */
+  byName(): boolean {
+    return this.names.read<unknown>()["off"] !== true;
   }
 
   close(): void {

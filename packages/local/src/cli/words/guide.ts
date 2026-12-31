@@ -12,7 +12,7 @@ export const en = {
 
 Begin
   btl start                     connects your accounts; run it again after each upgrade
-  Then say in a session: Join batolin's line default as dev.
+  Then say in a session: Take part in batolin.
 
 See what they are doing
   btl status                    who is there, and what each is doing
@@ -43,12 +43,12 @@ export const zh: Chinese<typeof en> = {
   no_arguments: ["7c312e47", "不带参数"],
   no_host: ["2efe152a", "没有宿主 {host} 的说明；有的是：{hosts}"],
   page: [
-    "eec55106",
+    "903378ef",
     `batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一个席位，有自己的名字；一组席位叫一条 line。
 
 开始用
   btl start                     接入你的账号。升级以后再执行一次
-  然后在一个会话里说：加入 batolin 的 default 这条 line，当 dev。
+  然后在一个会话里说：参加 batolin。
 
 看它们在做什么
   btl status                    有哪些席位，各在做什么
