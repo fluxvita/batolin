@@ -86,7 +86,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             cloud.device_id === file.device_id
           ) {
             ctx.stderr.write(
-              `batolin: the hub at ${file.origin} does not know this computer: there is nothing to revoke there\n`,
+              "batolin: The hub does not know this computer any more, so there was nothing to revoke on it\n",
             );
             return "forced";
           }

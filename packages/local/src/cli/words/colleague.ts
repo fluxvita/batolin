@@ -70,7 +70,7 @@ export const zh: Chinese<typeof en> = {
 
   intro: [
     "6d1d7030",
-    "请帮我装好 batolin，加入同事的 line「{line}」。我的账号名是 {name}，中枢的地址是 {address}。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，要问我的我来点头；中间另有一行命令要我自己做。",
+    "请帮我装好 batolin，加入同事的 line「{line}」。我的账号名是 {name}，中枢的地址是 {address}。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，要问我的我来点头；中间另有一行命令要我自己执行。",
   ],
   keep: [
     "f79183ef",

@@ -426,7 +426,7 @@ describe("batolin device reset-key", () => {
     assert.equal(await run(r, { force: true }), 0);
     assert.notEqual(r.files().key, key);
     assert.equal(r.files().cloud, null);
-    assert.match(r.errors.join(""), /does not know this computer: there is nothing to revoke/);
+    assert.match(r.errors.join(""), /does not know this computer any more, so there was nothing to revoke on it/);
     assert.doesNotMatch(r.errors.join(""), /WARNING|can still connect/);
     assert.ok(!r.asked.some((a) => a.op === "cloud.propose"));
     for (const other of [
