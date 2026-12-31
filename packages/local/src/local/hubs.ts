@@ -179,7 +179,7 @@ export class Hubs<H extends OneHub = OneHub> {
       notRegistered: (line, seat) =>
         this.on(line)?.declaredSeats.notRegistered(line, seat) === true,
       lastError: (line, seat) => this.on(line)?.declaredSeats.lastError(line, seat) ?? null,
-      tryNow: async (line, seat) => this.on(line)?.declaredSeats.tryNow(line, seat),
+      tryNow: async (line, seat) => (await this.on(line)?.declaredSeats.tryNow(line, seat)) ?? true,
       reconcile: async () => {
         await Promise.all(this.all.map((h) => h.declaredSeats.reconcile()));
       },

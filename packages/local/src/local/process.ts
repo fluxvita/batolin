@@ -2019,7 +2019,7 @@ export class LocalProcess {
             unanswered: (line, seat) =>
               extra.declaredSeats?.notRegistered(line, seat) === true &&
               extra.declaredSeats.lastError(line, seat) === null,
-            tryNow: async (line, seat) => extra.declaredSeats?.tryNow(line, seat),
+            tryNow: async (line, seat) => (await extra.declaredSeats?.tryNow(line, seat)) ?? true,
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),

@@ -90,12 +90,18 @@ export class DeclaredSeats {
     return f === undefined ? null : { code: f.code, device: f.device };
   }
 
-  /** A person starts the seat: its registration, failed before or not tried yet, is tried at once (4.13). */
-  async tryNow(line: string, seat: string): Promise<void> {
-    const f = this.failures.get(key("register", line, seat));
-    if (f !== undefined) f.retryAt = 0;
-    else if (!this.notRegistered(line, seat)) return;
+  /**
+   * A person starts the seat: its registration, failed before or not tried yet, is tried at once
+   * (4.13). Whether the control plane answered: if not (offline), lastError is of an earlier time.
+   */
+  async tryNow(line: string, seat: string): Promise<boolean> {
+    if (!this.notRegistered(line, seat)) return true;
+    const k = key("register", line, seat);
+    const before = this.failures.get(k);
+    if (before !== undefined) before.retryAt = 0;
     await this.reconcile();
+    // Each failure is a new entry.
+    return !this.notRegistered(line, seat) || this.failures.get(k) !== before;
   }
 
   /**

@@ -46,6 +46,9 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
       refused?: Refused;
       again?: Refused;
       unanswered?: boolean;
+      answers?: boolean;
+      startsMeanwhile?: boolean;
+      fresh?: boolean;
       op?: string;
       kind?: string;
       wildcard?: boolean;
@@ -54,21 +57,37 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
     const done: string[] = [];
     const did = (what: string) => (_: string, name: string) => void done.push(`${what} ${name}`);
     let refused = o.refused ?? null;
+    const running: { line: string; seat: string }[] = [];
     const its = { line: "team", name: seat, ...(o.wildcard === true ? { wildcard: {} } : {}) };
     const options = {
-      launcher: { resumeSeat: did("start"), pauseSeat: did("stop"), clearSeat: did("clear") },
+      launcher: {
+        startAfresh: did("afresh"),
+        resumeSeat: did("start"),
+        pauseSeat: did("stop"),
+        clearSeat: did("clear"),
+      },
       config: { view: () => ({ config: { seats: [its] } }) },
-      ...{ records: null, identities: null, elsewhere, refused: () => refused },
+      ...{
+        records: { active: () => running },
+        identities: null,
+        elsewhere,
+        refused: () => refused,
+      },
       policy: { hasAdmin: () => false },
       unanswered: () => o.unanswered === true,
       tryNow: async (_: string, name: string) => {
         done.push(`ask ${name}`);
         if (o.again !== undefined) refused = o.again;
+        if (o.startsMeanwhile === true) running.push({ line: "team", seat: name });
+        return o.answers !== false;
       },
     } as unknown as SeatControlOptions;
     const handler = new Map(seatControlHandlers(options)).get(o.op ?? "seat.start");
     const caller = { kind: o.kind ?? "operator", line: "team", name: "x" };
-    const ctx = { caller, request: { frame: { seat } } } as unknown as RequestContext;
+    const ctx = {
+      caller,
+      request: { frame: { seat, ...(o.fresh === true ? { new_session: true } : {}) } },
+    } as unknown as RequestContext;
     const error = await Promise.resolve(handler?.(ctx)).then(
       () => null,
       (e: ProtocolError) => e,
@@ -115,6 +134,22 @@ describe("a declared seat whose name this computer cannot have (#1103)", () => {
       const r = await go("desk", { refused });
       assert.deepEqual([r.said, r.done], [null, ["start desk"]]);
     }
+  });
+
+  // Fails if a refusal of an earlier time is said again where the hub cannot be asked: the name may
+  // have been let go since, and the seat would not start once the hub is back.
+  it("refused before, and nobody to ask now: resumed", async () => {
+    const r = await go("desk", { refused: taken, answers: false });
+    assert.deepEqual([r.said, r.done], [null, ["ask desk", "start desk"]]);
+  });
+
+  // Fails if one that came to run while the hub was asked is given a new conversation beside it.
+  it("a new session: not where one started while the hub was asked", async () => {
+    const o = { refused: taken, again: null, fresh: true };
+    const r = await go("desk", { ...o, startsMeanwhile: true });
+    assert.match(r.said ?? "", /^taken: desk has an instance/);
+    assert.deepEqual(r.done, ["ask desk"]);
+    assert.deepEqual((await go("desk", o)).done, ["ask desk", "afresh desk"]);
   });
 
   // Fails if whoever may not ask is told of the seat; or if stop or clear of one declared here is

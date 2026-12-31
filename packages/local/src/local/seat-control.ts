@@ -33,8 +33,8 @@ export interface SeatControlOptions {
   refused?: (line: string, seat: string) => Refused | null;
   /** Whether the hub has not been asked for the name yet, or has not answered: just declared, say. */
   unanswered?: (line: string, seat: string) => boolean;
-  /** Asks the hub for the name again now, not waiting for the back-off (DeclaredSeats.tryNow). */
-  tryNow?: (line: string, seat: string) => Promise<void>;
+  /** Asks the hub for the name again now, not waiting for the back-off; whether it answered. */
+  tryNow?: (line: string, seat: string) => Promise<boolean>;
 }
 
 interface Refused {
@@ -61,7 +61,8 @@ async function noName(
     return r !== null && FOR_GOOD.has(r.code) ? r : null;
   };
   if (refusal() === null && o.unanswered?.(line, seat) !== true) return null;
-  await o.tryNow?.(line, seat);
+  // No answer: what it said earlier may be so no more. The seat starts once it has said yes.
+  if ((await o.tryNow?.(line, seat)) === false) return null;
   const refused = refusal();
   if (refused === null) return null;
   const its = await holderOf(o.elsewhere, line, seat);
@@ -127,9 +128,10 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
       const declared = its !== undefined;
       // A seat removed from the configuration whose instance batolin started still runs: it can
       // be stopped (and is anyway, once idle).
-      const ours = o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
-      if (!declared && !(op === "seat.stop" && ours)) {
-        if (o.identities?.seat(line, seat) == null && !ours) {
+      const ours = () =>
+        o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
+      if (!declared && !(op === "seat.stop" && ours())) {
+        if (o.identities?.seat(line, seat) == null && !ours()) {
           const does = op === "seat.clear" ? "clear it" : "start or stop it";
           const there = await notHere(o.elsewhere, line, seat, does);
           if (there !== null) throw there;
@@ -145,8 +147,9 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
         if (refused !== null) throw refused;
       }
       if (fresh === true) {
+        // As it is now: it may have been started while the hub was asked.
         const live = o.identities?.seat(line, seat)?.instance;
-        if (ours || (live != null && live.ended === null)) {
+        if (ours() || (live != null && live.ended === null)) {
           throw new ProtocolError(
             "taken",
             `${seat} has an instance: stop it first (batolin seat stop ${seat})`,
