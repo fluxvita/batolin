@@ -40,7 +40,7 @@ export const en = {
     'Please set up batolin for me and join the line "{line}" of my colleague {from}. batolin lets agent sessions on different computers send each other messages. Do whatever you can do yourself, and I say yes where you have to ask; besides that I only click once, in the browser.',
   keep: "Keep to this: do not click on that page for me, and do not ask me for a passphrase. If batolin refuses a command of yours, stop and tell me, and do not work around it. Do not change your own permission settings, and do not use sudo. If a step fails, stop and give me its words as they are.",
   step_check:
-    "1. Check: macOS, and Node.js 24 or later. If Node.js is missing or older, ask me once whether you may install it: say with what, and what changes for the version I have. Use a version manager or Homebrew that is here already, and make the new version the default. With neither, I install it myself from nodejs.org. Without my yes, stop.",
+    "1. Check: macOS, and Node.js 24 or later. If Node.js is missing or older, ask me once whether you may install it: say with what, and what changes for the version I have. Use a version manager or Homebrew that is here already, and make the new version the default. With neither, unpack the macOS archive from nodejs.org into my home directory, its checksum verified, and put it on my PATH. Never use sudo. Without my yes, stop.",
   step_install:
     "2. Install. If you can run commands now without asking me about each, stop first and ask me whether to go on. Then: npm install --global @fluxvita/batolin; the version has to be {version} or later.",
   step_start:
@@ -109,8 +109,8 @@ export const zh: Chinese<typeof en> = {
     "守住这几条：不要替我点那一页，不要向我要口令。batolin 拒绝你执行的命令，就停下来告诉我，不要绕过去。不要改你自己的权限设置，不要用 sudo。哪一步没成，停下来，把原话给我。",
   ],
   step_check: [
-    "57f7f76e",
-    "1. 检查：macOS；Node.js 24 或更新。Node.js 没有或者版本太旧的，问我一次可不可以替我装：说清用什么装，我现有的版本会怎样。用这台电脑上已有的版本管理工具或者 Homebrew，装好设成默认。两样都没有的，我自己到 nodejs.org 下载来装。我没有答应就停下。",
+    "fc6f3902",
+    "1. 检查：macOS；Node.js 24 或更新。Node.js 没有或者版本太旧的，问我一次可不可以替我装：说清用什么装，我现有的版本会怎样。用这台电脑上已有的版本管理工具或者 Homebrew，装好设成默认。两样都没有的，把 nodejs.org 的 macOS 压缩包解到我的用户目录，先核对校验和，再加进 PATH。不要用 sudo。我没有答应就停下。",
   ],
   step_install: [
     "9bd3b842",

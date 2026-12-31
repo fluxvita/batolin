@@ -21,8 +21,24 @@ If `claude` is missing, stop and tell your user.
 If Node.js is missing or older than 24, ask your user once whether you may install it, and install nothing without their yes: "batolin needs Node.js 24 or later, and this computer has <none, or the version>. May I install it with <what you would use>?" Where there is an older one, say in the same question what changes: the new one becomes the default, projects that need the old one have to choose it, and, with a version manager, what was installed with npm under the old one has to be installed again. Name those (`npm ls --global --depth 0`), Claude Code above all if it is one of them.
 
 - Use what is on the computer already: the Node.js version manager they use (fnm, nvm, volta, mise), or else Homebrew. With a version manager, make the new version the default: batolin belongs to the version it was installed with, and other sessions would not find it. Do not remove the old one.
-- With neither, do not install such a tool. Ask your user to run the installer from https://nodejs.org themselves, as it wants their password, and go on once they say that it is done.
+- With neither, unpack Node.js from nodejs.org into your user's home directory, as below. It needs no password and no other tool, and is removed by deleting that directory and that line. Do not use the `.pkg` installer from nodejs.org: npm cannot install globally after it without `sudo`.
 - Never use `sudo`.
+
+```sh
+set -e
+cd "$(mktemp -d)"
+case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+curl -fsSLO https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt
+file=$(awk -v end="-darwin-$arch.tar.gz" 'index($2, end) { print $2 }' SHASUMS256.txt)
+curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$file"
+grep " $file\$" SHASUMS256.txt | shasum -a 256 -c -     # must print OK: if not, stop and tell your user
+mkdir -p "$HOME/.local/share"
+mkdir "$HOME/.local/share/node-24"                     # fails if it is there already: look at it, do not overwrite it
+tar -xzf "$file" -C "$HOME/.local/share/node-24" --strip-components 1
+printf '\n%s\n' 'export PATH="$HOME/.local/share/node-24/bin:$PATH"' >> "$HOME/.zshrc"
+```
+
+(In the last line, the file your user's shell reads, if that is not zsh.) For the rest of this session, put `export PATH="$HOME/.local/share/node-24/bin:$PATH"` before a command that needs it.
 
 Then run both checks again. If this session still shows the old version, ask your user to close it, open it again and tell you to go on. If `claude` is not found any more, stop and tell them.
 
@@ -36,7 +52,7 @@ npm view @fluxvita/batolin version --prefer-online   # the version that should b
 
 If the two versions differ, npm installed from metadata it had cached: install the exact version, `npm install --global @fluxvita/batolin@<the version npm view printed>`, and check again.
 
-If npm fails with a permission error (`EACCES`), as it does where Node.js came from the nodejs.org installer, do not retry with `sudo`. Stop, and give your user this line to run in their own terminal if they want to: `sudo npm install --global @fluxvita/batolin`. Go on once they say that it is done. Updates need the same. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
+If npm fails with a permission error (`EACCES`), as it does where your user installed Node.js with the nodejs.org installer, do not retry with `sudo`. Stop, and give your user this line to run in their own terminal if they want to: `sudo npm install --global @fluxvita/batolin`. Go on once they say that it is done. Updates need the same. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
 
 **3. What to set up with.** Nothing to ask here, unless your user has said something else:
 
