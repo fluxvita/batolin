@@ -244,6 +244,18 @@ it("those that go at once: some seconds after it opened, and nobody has to write
   assert.ok(Date.now() - at < 400, "it has begun a turn");
 });
 
+// Fails if, the computer's clock set back since the session opened, what goes at once waits until the
+// clock is there again.
+it("the clock set back since it opened: not held up", async (t) => {
+  const s = await rig(t, 60_000);
+  await s.open("one", PID);
+  s.ready();
+  s.openedAgo(-3_600_000);
+  assert.equal(s.store.begun.opening("default", "dev"), 0);
+  await s.send("goes-now", "now");
+  await until(() => s.has("goes-now") === 1);
+});
+
 // Fails if one opened again is not told that some may not have reached it, or of how many; if those
 // its earlier session had not finished are missed, or one that it has read since is among them.
 it("opened again: told how many may not have reached it", async (t) => {

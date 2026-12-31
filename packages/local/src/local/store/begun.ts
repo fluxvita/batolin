@@ -40,8 +40,8 @@ export class Begun {
     if (this.has(line, seat)) return 0;
     const i = this.identities.seat(line, seat)?.instance ?? null;
     const age = i === null ? 0 : now - Date.parse(i.created);
-    // A clock set back since: from now on, and no longer than that.
-    return age < 0 ? this.openingWaitMs : Math.max(0, this.openingWaitMs - age);
+    // A clock set back since does not hold anything up.
+    return age < 0 ? 0 : Math.max(0, this.openingWaitMs - age);
   }
 
   /**
