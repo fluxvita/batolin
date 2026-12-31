@@ -27228,5 +27228,177 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         );
       }
     });
+
+    it("renders numerator-only context tokens on board cards without fabricating a percentage bar (#1227)", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const objs = new Map<string, Record<string, unknown>>([
+          [
+            "hub",
+            {
+              seat: "hub",
+              user: "alice",
+              device_name: "my-mac",
+              host: "claude-code",
+              state: "idle",
+              instance: "inst-hub",
+              signals: {
+                context: {
+                  state: "known",
+                  used_percent: 68,
+                  window_tokens: 200_000,
+                  used_tokens: 136_000,
+                  source: "statusline",
+                  observed_at: "2026-12-31T03:00:00Z",
+                },
+              },
+            },
+          ],
+          [
+            "agy-worker",
+            {
+              seat: "agy-worker",
+              user: "alice",
+              device_name: "my-mac",
+              host: "antigravity",
+              state: "working",
+              instance: "inst-agy",
+              signals: {
+                context: {
+                  state: "unknown",
+                  reason: "no_window_size",
+                  used_tokens: 142_300,
+                  source: "transcript",
+                  observed_at: "2026-12-31T03:00:00Z",
+                },
+              },
+            },
+          ],
+          [
+            "unreported",
+            {
+              seat: "unreported",
+              user: "alice",
+              device_name: "my-mac",
+              host: "opencode",
+              state: "idle",
+              instance: "inst-oc",
+              signals: {
+                context: { state: "unknown", reason: "not_read" },
+              },
+            },
+          ],
+        ]);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-ctx-tokens-1227",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        const nodeOf = (seat: string) =>
+          dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
+        const hubNode = nodeOf("hub");
+        const agyNode = nodeOf("agy-worker");
+        const unrepNode = nodeOf("unreported");
+        assert.ok(hubNode && agyNode && unrepNode);
+
+        // Known window renders progress bar + detail attribute
+        assert.equal(
+          dom.findAll(hubNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
+          1,
+        );
+        const hubCtxSub = dom.findAll(hubNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-node-ctx"),
+        )[0];
+        assert.equal(hubCtxSub?.attrs["data-ctx-detail"], "68% (136k / 200k tok)");
+
+        // Numerator-only seat renders zero progress bars and honest token count
+        assert.equal(
+          dom.findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
+          0,
+          "numerator-only seat must not render .t-ctx-fill bar",
+        );
+        assert.equal(
+          dom.findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-track")).length,
+          0,
+          "numerator-only seat must not render .t-ctx-track",
+        );
+        const agyTokenSub = dom.findAll(agyNode, (n) =>
+          (n.attrs["class"] ?? "").includes("is-tokens"),
+        )[0];
+        assert.ok(agyTokenSub, "numerator-only seat renders .t-node-ctx.is-tokens subtitle");
+        assert.equal(agyTokenSub?.attrs["data-ctx-tokens"], "142300");
+        assert.equal(agyTokenSub?.textContent, "142k tok");
+        const agyAllSubs = dom
+          .findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-node-sub"))
+          .map((n) => n.textContent);
+        assert.ok(
+          agyAllSubs.includes("working") && agyAllSubs.includes("142k tok"),
+          `card must preserve full state label alongside token count, got: ${JSON.stringify(agyAllSubs)}`,
+        );
+
+        // Unreported seat renders plain state only
+        assert.equal(
+          dom.findAll(unrepNode, (n) => (n.attrs["class"] ?? "").includes("t-node-ctx")).length,
+          0,
+        );
+      } finally {
+        dom.restore();
+      }
+    });
   });
 });

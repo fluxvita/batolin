@@ -955,8 +955,8 @@ export function seatLines(o) {
   else {
     const queued = Number(o["undelivered"] ?? 0) + Number(o["unconfirmed"] ?? 0);
     if (queued > 0) bits.push(`${queued} queued`);
-    const ctx = context(o);
-    if (ctx !== null) bits.push(`context ${floorSubHundredPercent(ctx * 100)}%`);
+    const reading = contextReading(o);
+    if (reading !== null) bits.push(`context ${reading.shortLabel}`);
     if (bits.length === 0) bits.push(o["instance"] === null ? "not running" : "ready");
   }
   return { sub, meta: bits.join(" · ") };
@@ -1034,6 +1034,153 @@ export function contextHealth(input) {
   if (pct >= 82) return { pct, ratio, tier: "critical", label: "critical" };
   if (pct >= 65) return { pct, ratio, tier: "warm", label: "warm" };
   return { pct, ratio, tier: "healthy", label: "healthy" };
+}
+
+/**
+ * Formats a non-negative token count as a compact unitless number (`"850"`, `"1.3k"`, `"128k"`, `"1M"`).
+ * @param {number} tokens
+ * @returns {string}
+ */
+export function formatCompactTokens(tokens) {
+  if (!Number.isFinite(tokens) || tokens < 0) return "0";
+  const n = Math.floor(tokens);
+  if (n < 1_000) return String(n);
+  if (n < 9_950) {
+    const tenths = Math.round(n / 100);
+    return tenths % 10 === 0 ? `${tenths / 10}k` : `${(tenths / 10).toFixed(1)}k`;
+  }
+  if (n < 999_500) {
+    return `${Math.round(n / 1_000)}k`;
+  }
+  const tenths = Math.round(n / 100_000);
+  return tenths % 10 === 0 ? `${tenths / 10}M` : `${(tenths / 10).toFixed(1)}M`;
+}
+
+/**
+ * Formats a non-negative token count with unit (`"850 tok"`, `"128k tok"`, `"1M tok"`).
+ * @param {number} tokens
+ * @returns {string}
+ */
+export function formatContextTokens(tokens) {
+  return `${formatCompactTokens(tokens)} tok`;
+}
+
+/**
+ * Measured prompt token count from `SeatSignals.context` when present (`state === "known"` with
+ * `used_tokens`, or `state === "unknown"` with `reason === "no_window_size"` and `used_tokens`).
+ * Never derives or guesses a window denominator (spec §4.7, decision 0033).
+ * @param {StateObject | null | undefined} o
+ * @returns {number | null}
+ */
+export function contextTokens(o) {
+  if (o === null || o === undefined || typeof o !== "object") return null;
+  const signals =
+    /** @type {{ context?: { state?: unknown, reason?: unknown, used_tokens?: unknown } } | undefined} */ (
+      o["signals"]
+    );
+  const ctxObj = signals?.context;
+  if (ctxObj === undefined || ctxObj === null || typeof ctxObj !== "object") return null;
+  if (
+    ctxObj.state !== "known" &&
+    !(ctxObj.state === "unknown" && ctxObj.reason === "no_window_size")
+  ) {
+    return null;
+  }
+  if (
+    typeof ctxObj.used_tokens === "number" &&
+    Number.isFinite(ctxObj.used_tokens) &&
+    ctxObj.used_tokens >= 0
+  ) {
+    return Math.floor(ctxObj.used_tokens);
+  }
+  return null;
+}
+
+/**
+ * Unified honest reading of `SeatSignals.context`:
+ * - `"known"`: host reported both percentage and `window_tokens` (optional `used_tokens`).
+ * - `"tokens_only"`: host reported measured `used_tokens` without `window_tokens`
+ *   (`state === "unknown"`, `reason === "no_window_size"`), shown as token count without a bar.
+ * - `null`: unreported or unreadable.
+ * @param {StateObject | null | undefined} o
+ * @returns {
+ *   | {
+ *       kind: "known",
+ *       pct: number,
+ *       ratio: number,
+ *       tier: "healthy" | "warm" | "critical",
+ *       label: string,
+ *       usedTokens: number | null,
+ *       windowTokens: number | null,
+ *       shortLabel: string,
+ *       detailLabel: string,
+ *     }
+ *   | {
+ *       kind: "tokens_only",
+ *       pct: null,
+ *       ratio: null,
+ *       tier: null,
+ *       label: "measured",
+ *       usedTokens: number,
+ *       windowTokens: null,
+ *       shortLabel: string,
+ *       detailLabel: string,
+ *     }
+ *   | null
+ * }
+ */
+export function contextReading(o) {
+  if (o === null || o === undefined || typeof o !== "object") return null;
+  const signals =
+    /** @type {{ context?: { state?: unknown, reason?: unknown, used_percent?: unknown, window_tokens?: unknown, used_tokens?: unknown } } | undefined} */ (
+      o["signals"]
+    );
+  const ctxObj = signals?.context;
+  if (ctxObj === undefined || ctxObj === null || typeof ctxObj !== "object") return null;
+  const health = contextHealth(o);
+  if (health !== null) {
+    const windowTokens =
+      typeof ctxObj.window_tokens === "number" &&
+      Number.isFinite(ctxObj.window_tokens) &&
+      ctxObj.window_tokens > 0
+        ? Math.floor(ctxObj.window_tokens)
+        : null;
+    const usedTokens = contextTokens(o);
+    const shortLabel = `${health.pct}%`;
+    const detailLabel =
+      usedTokens !== null && windowTokens !== null
+        ? `${health.pct}% (${formatCompactTokens(usedTokens)} / ${formatCompactTokens(windowTokens)} tok)`
+        : windowTokens !== null
+          ? `${health.pct}% of ${formatContextTokens(windowTokens)}`
+          : shortLabel;
+    return {
+      kind: "known",
+      pct: health.pct,
+      ratio: health.ratio,
+      tier: health.tier,
+      label: health.label,
+      usedTokens,
+      windowTokens,
+      shortLabel,
+      detailLabel,
+    };
+  }
+  const onlyTokens = contextTokens(o);
+  if (onlyTokens !== null) {
+    const shortLabel = formatContextTokens(onlyTokens);
+    return {
+      kind: "tokens_only",
+      pct: null,
+      ratio: null,
+      tier: null,
+      label: "measured",
+      usedTokens: onlyTokens,
+      windowTokens: null,
+      shortLabel,
+      detailLabel: `${shortLabel} (window size not reported)`,
+    };
+  }
+  return null;
 }
 
 /**

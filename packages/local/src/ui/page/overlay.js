@@ -9,6 +9,7 @@ import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities
 import {
   context,
   contextHealth,
+  contextReading,
   hostCapabilities,
   isSeat,
   normalizeTranscript,
@@ -2155,6 +2156,7 @@ export function createOverlayController(deps) {
               : null;
           const txItems = normalizeTranscript(sigObj?.["transcript"]).slice(-14);
           const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+          const sReading = contextReading(s.obj);
           const matchingBlocker = blockers.find((b) => b.line === s.line && b.seat === s.seat);
 
           const wrap = document.createElement("div");
@@ -2183,7 +2185,13 @@ export function createOverlayController(deps) {
             t("span", `@${s.seat}`, { className: "ov-insp-handle" }),
             ...(sHealth !== null
               ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
-              : []),
+              : sReading?.kind === "tokens_only"
+                ? [
+                    t("span", sReading.shortLabel, {
+                      className: "ov-ctx-pill is-tokens",
+                    }),
+                  ]
+                : []),
           );
 
           const headActs = document.createElement("div");
@@ -2665,6 +2673,7 @@ export function createOverlayController(deps) {
                 triggerJelly();
               };
               const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+              const sReading = contextReading(s.obj);
               const here = !isElsewhereUnnamed(s.obj);
               if (here && s.state === "working") {
                 const stopBtn = document.createElement("button");
@@ -2774,7 +2783,13 @@ export function createOverlayController(deps) {
                 }),
                 ...(sHealth !== null
                   ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
-                  : []),
+                  : sReading?.kind === "tokens_only"
+                    ? [
+                        t("span", sReading.shortLabel, {
+                          className: "ov-ctx-pill is-tokens",
+                        }),
+                      ]
+                    : []),
                 acts,
               );
               row.append(mainRow);

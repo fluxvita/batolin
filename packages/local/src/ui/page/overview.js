@@ -44,6 +44,7 @@ import { describeReplyBlocked, describeSeatOpenExposure } from "./capabilities.j
 import {
   clip,
   contextHealth,
+  contextReading,
   formatSeatHeading,
   seatBackground,
   seatDisplayInfo,
@@ -2929,7 +2930,8 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(sg);
       }
 
-      const health = n.isBlackbox ? null : contextHealth(n.obj);
+      const ctxRead = n.isBlackbox ? null : contextReading(n.obj);
+      const health = ctxRead?.kind === "known" ? ctxRead : contextHealth(n.obj);
       const hasReplyPill = rb !== null && st !== "blocked" && st !== "failed";
       const hasUnaskedPill =
         !hasReplyPill && unaskedOpen !== null && st !== "blocked" && st !== "failed";
@@ -2987,6 +2989,9 @@ export function renderTerritoryCanvas(ctx) {
           x: barX,
           y: barY - (hasPairRow ? 3.5 : 4),
           class: `t-node-sub t-node-ctx is-${health.tier}`,
+          ...(ctxRead?.kind === "known" && ctxRead.detailLabel !== ctxRead.shortLabel
+            ? { "data-ctx-detail": ctxRead.detailLabel }
+            : {}),
         });
         const tool = signals?.activity?.last_tool;
         const pctLabel = `${health.pct}%`;
@@ -2996,26 +3001,65 @@ export function renderTerritoryCanvas(ctx) {
         );
         ng.append(sub);
       } else {
+        const isBlockedReplyText = !n.isBlackbox && rb !== null && !hasReplyPill;
+        const showTokensOnly =
+          !n.isBlackbox && !isBlockedReplyText && ctxRead?.kind === "tokens_only";
         const subRightReserve = hasWideBottomPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
             ? 46
-            : 14;
+            : showTokensOnly
+              ? 10
+              : 14;
         const maxSubPx = Math.max(28, n.x + n.w - subRightReserve - barX);
         const rawSub = n.isBlackbox
           ? `${seatStateLabel(n.obj, st)} · §6.2 private`
-          : rb !== null && !hasReplyPill
+          : isBlockedReplyText
             ? rb.passesByItself
               ? "Pending"
               : "No reply"
             : seatStateLabel(n.obj, st);
-        const sub = svgEl(doc, "text", {
-          x: barX,
-          y: barY,
-          class: rb !== null && !hasReplyPill ? "t-node-sub is-reply-blocked" : "t-node-sub",
-        });
-        sub.textContent = visible(fitCardTextPx(rawSub, 10, maxSubPx, { mono: true }));
-        ng.append(sub);
+        if (showTokensOnly) {
+          const tokW = measureCardTextPx(ctxRead.shortLabel, 10, true);
+          const leftAvailPx = maxSubPx - tokW - 5;
+          if (leftAvailPx >= 26) {
+            const sub = svgEl(doc, "text", {
+              x: barX,
+              y: barY,
+              class: "t-node-sub",
+            });
+            sub.textContent = visible(fitCardTextPx(rawSub, 10, leftAvailPx, { mono: true }));
+            ng.append(sub);
+            const tokEl = svgEl(doc, "text", {
+              x: n.x + n.w - subRightReserve,
+              y: barY,
+              "text-anchor": "end",
+              class: "t-node-sub t-node-ctx is-tokens",
+              "data-ctx-tokens": String(ctxRead.usedTokens),
+            });
+            tokEl.textContent = visible(ctxRead.shortLabel);
+            ng.append(tokEl);
+          } else {
+            const tokEl = svgEl(doc, "text", {
+              x: barX,
+              y: barY,
+              class: "t-node-sub t-node-ctx is-tokens",
+              "data-ctx-tokens": String(ctxRead.usedTokens),
+            });
+            tokEl.textContent = visible(
+              fitCardTextPx(ctxRead.shortLabel, 10, maxSubPx, { mono: true }),
+            );
+            ng.append(tokEl);
+          }
+        } else {
+          const sub = svgEl(doc, "text", {
+            x: barX,
+            y: barY,
+            class: isBlockedReplyText ? "t-node-sub is-reply-blocked" : "t-node-sub",
+          });
+          sub.textContent = visible(fitCardTextPx(rawSub, 10, maxSubPx, { mono: true }));
+          ng.append(sub);
+        }
       }
 
       // Messages that could not be put into its session (4.14 failed_deliveries): on the avatar.

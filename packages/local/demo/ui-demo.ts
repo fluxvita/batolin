@@ -107,12 +107,23 @@ function reqErr(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
 }
 
-function knownCtx(usedPercent: number, windowTokens = 200_000): Obj {
+function knownCtx(usedPercent: number, windowTokens = 200_000, usedTokens?: number): Obj {
   return {
     state: "known",
     used_percent: usedPercent,
     window_tokens: windowTokens,
+    ...(usedTokens !== undefined ? { used_tokens: usedTokens } : {}),
     source: "statusline",
+    observed_at: new Date(Date.now() - 45_000).toISOString(),
+  };
+}
+
+function tokensOnlyCtx(usedTokens: number, source = "transcript"): Obj {
+  return {
+    state: "unknown",
+    reason: "no_window_size",
+    used_tokens: usedTokens,
+    source,
     observed_at: new Date(Date.now() - 45_000).toISOString(),
   };
 }
@@ -235,9 +246,13 @@ const def = line(
 const solo = line("solo-desk", { version: 1, star: { hub: "lead" } }, [
   seat("lead", {
     account: "~/.claude-work",
-    signals: { context: knownCtx(62), quota_level: "at" },
+    signals: { context: knownCtx(62, 200_000, 124_000), quota_level: "at" },
   }),
-  seat("frontend", { host: "antigravity", account: "antigravity" }),
+  seat("frontend", {
+    host: "antigravity",
+    account: "antigravity",
+    signals: { context: tokensOnlyCtx(128_400), quota_level: "ok" },
+  }),
   seat("backend", { account: "~/.claude" }),
   seat("tests", {
     host: "codex",

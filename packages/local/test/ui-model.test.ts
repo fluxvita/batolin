@@ -4,6 +4,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  context,
+  contextHealth,
+  contextReading,
+  contextTokens,
+  formatCompactTokens,
+  formatContextTokens,
+  seatLines,
+} from "../src/ui/page/graph.js";
+import {
   accountGroups,
   applyStatus,
   doctorGroups,
@@ -385,5 +394,130 @@ describe("fetching the queue", () => {
     assert.equal(g.current(second, shown("ops", "dev")), true);
     const other = g.begin(shown("ops", "dev"));
     assert.equal(g.current(other, shown("qa", "dev")), false, "another line now shown");
+  });
+});
+
+describe("multi-host context signals (known window vs numerator-only tokens)", () => {
+  it("formats compact token counts across sub-1k, k, and M ranges", () => {
+    assert.equal(formatCompactTokens(0), "0");
+    assert.equal(formatCompactTokens(845), "845");
+    assert.equal(formatCompactTokens(1_000), "1k");
+    assert.equal(formatCompactTokens(1_260), "1.3k");
+    assert.equal(formatCompactTokens(9_950), "10k");
+    assert.equal(formatCompactTokens(128_400), "128k");
+    assert.equal(formatCompactTokens(1_000_000), "1M");
+    assert.equal(formatCompactTokens(1_250_000), "1.3M");
+    assert.equal(formatContextTokens(128_400), "128k tok");
+  });
+
+  it("reads known window percentages and numerator-only tokens without guessing percentages", () => {
+    const knownWithTokens = {
+      seat: "lead",
+      state: "idle",
+      instance: "inst-lead",
+      host: "codex",
+      signals: {
+        context: {
+          state: "known",
+          used_percent: 62.7,
+          window_tokens: 200_000,
+          used_tokens: 125_400,
+          source: "rollout",
+          observed_at: "2026-12-31T03:00:00Z",
+        },
+      },
+    };
+    const rKnown = contextReading(knownWithTokens);
+    assert.deepEqual(rKnown, {
+      kind: "known",
+      pct: 62,
+      ratio: 0.627,
+      tier: "healthy",
+      label: "healthy",
+      usedTokens: 125_400,
+      windowTokens: 200_000,
+      shortLabel: "62%",
+      detailLabel: "62% (125k / 200k tok)",
+    });
+    assert.equal(contextTokens(knownWithTokens), 125_400);
+    assert.equal(seatLines(knownWithTokens).meta, "context 62%");
+    assert.equal(
+      Object.fromEntries(seatRow(knownWithTokens).cells)["context"],
+      "62% (125k / 200k tok)",
+    );
+
+    const knownPercentOnly = {
+      seat: "cc",
+      state: "working",
+      instance: "inst-cc",
+      host: "claude-code",
+      signals: {
+        context: {
+          state: "known",
+          used_percent: 74.2,
+          window_tokens: 200_000,
+          source: "statusline",
+          observed_at: "2026-12-31T03:00:00Z",
+        },
+      },
+    };
+    assert.equal(contextReading(knownPercentOnly)?.detailLabel, "74% of 200k tok");
+    assert.equal(Object.fromEntries(seatRow(knownPercentOnly).cells)["context"], "74% of 200k tok");
+
+    const tokensOnly = {
+      seat: "frontend",
+      state: "idle",
+      instance: "inst-fe",
+      host: "antigravity",
+      signals: {
+        context: {
+          state: "unknown",
+          reason: "no_window_size",
+          used_tokens: 128_400,
+          source: "transcript",
+          observed_at: "2026-12-31T03:00:00Z",
+        },
+      },
+    };
+    assert.equal(context(tokensOnly), null, "numerator-only host must never expose a 0..1 ratio");
+    assert.equal(
+      contextHealth(tokensOnly),
+      null,
+      "numerator-only host must never fabricate a health tier",
+    );
+    assert.equal(contextTokens(tokensOnly), 128_400);
+    assert.deepEqual(contextReading(tokensOnly), {
+      kind: "tokens_only",
+      pct: null,
+      ratio: null,
+      tier: null,
+      label: "measured",
+      usedTokens: 128_400,
+      windowTokens: null,
+      shortLabel: "128k tok",
+      detailLabel: "128k tok (window size not reported)",
+    });
+    assert.equal(seatLines(tokensOnly).meta, "context 128k tok");
+    assert.equal(
+      Object.fromEntries(seatRow(tokensOnly).cells)["context"],
+      "128k tok (window size not reported)",
+    );
+
+    const errored = {
+      seat: "broken",
+      state: "idle",
+      instance: "inst-b",
+      host: "antigravity",
+      signals: {
+        context: {
+          state: "unknown",
+          reason: "error",
+          used_tokens: 50_000,
+        },
+      },
+    };
+    assert.equal(contextTokens(errored), null);
+    assert.equal(contextReading(errored), null);
+    assert.equal("context" in Object.fromEntries(seatRow(errored).cells), false);
   });
 });
