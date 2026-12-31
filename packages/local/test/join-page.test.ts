@@ -69,7 +69,7 @@ describe("the page of an invitation", () => {
       [{ hindrance: "this_line" }, /in already.*batolin join apps:mick-desk/],
       [
         { hindrance: "not_known" },
-        /Ask them first\. If so, .* with a pairing code .* run batolin device reset-key --force/,
+        /Ask them first\. If so, .* with a pairing code .* run batolin device reset-key --force.* you need no code: .* approve it there/,
       ],
       [{ hindrance: "expired" }, /has expired/],
     ] as const) {

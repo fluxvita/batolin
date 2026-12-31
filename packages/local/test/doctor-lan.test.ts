@@ -82,6 +82,11 @@ describe("this device on a LAN hub (5.11)", () => {
     const [gone, ...more] = lanCloudChecks("en", lan({ not_known: true }), NOW);
     assert.deepEqual([gone?.code, more], ["not_known", []]);
     assert.match(gone?.message ?? "", /does not know this computer/);
+    // The way that is open to whoever has another computer there: no code is given for them.
+    assert.match(
+      gone?.message ?? "",
+      /reset-key --force, then batolin device join --lan [\d.]+:\d+, and approve it on another/,
+    );
     assert.doesNotMatch(gone?.message ?? "", /asleep/);
     assert.deepEqual(lanCloudChecks("en", lan({ mode: "cloud" }), NOW), []);
     assert.deepEqual(lanCloudChecks("en", lan({ state: "connected" }), NOW), []);

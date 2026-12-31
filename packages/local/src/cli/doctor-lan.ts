@@ -91,7 +91,7 @@ export const hubWaitsThere = (at: string, language: Language): string =>
 
 /** What status, doctor and device connect say where the hub at `at` has no such device (5.11). */
 export const hubKnowsNot = (at: string, language: Language): string =>
-  sharedWords(language)("hub_knows_not", { hub: at });
+  sharedWords(language)("hub_knows_not", { hub: at, address: at.replace(/^https:\/\//, "") });
 
 /**
  * What status and doctor say on a device that is not with its LAN hub and has found another made
