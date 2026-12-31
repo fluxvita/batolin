@@ -37,7 +37,7 @@ export function inviteText(i: Invitation, language: Language): string {
     "",
     say("keep"),
     "",
-    say("step_check"),
+    say("step_check", { version: VERSION }),
     say("step_install", { version: VERSION }),
     say("step_start"),
     say("step_ask", { invitation: writeInvite(i) }),

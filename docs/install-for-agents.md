@@ -18,28 +18,35 @@ claude --version   # Claude Code must be on PATH
 
 If `claude` is missing, stop and tell your user.
 
-If Node.js is missing or older than 24, ask your user once whether you may install it, and install nothing without their yes. Ask so that somebody who has never heard of it can answer: "batolin needs a program called Node.js, and this computer does not have it. May I install it, in your own folder, without a password?" (Leave out "in your own folder" if you would use Homebrew.) What you use and where it goes, say once they have said yes. Where there is an older one, say in the same question, as plainly, what changes: the new one becomes the default, projects that need the old one have to choose it, and, with a version manager, what was installed with npm under the old one has to be installed again. Name those (`npm ls --global --depth 0`), Claude Code above all if it is one of them.
+If Node.js is missing or older than 24, ask your user once whether you may install it, and install nothing without their yes. Ask so that somebody who has never heard of it can answer: "batolin needs a program called Node.js, and this computer does not have it. May I install it? It goes into your own folder, one line is added to the settings of your terminal, and no password is needed." (With what is there already, say what is so.) What you use and where it goes, say once they have said yes. Where there is an older one, say in the same question, as plainly, what changes: the new one becomes the default, projects that need the old one have to choose it, and, with a version manager, what was installed with npm under the old one has to be installed again. Name those (`npm ls --global --depth 0`), Claude Code above all if it is one of them.
 
 - Use what is on the computer already: the Node.js version manager they use (fnm, nvm, volta, mise), or else Homebrew. With a version manager, make the new version the default: batolin belongs to the version it was installed with, and other sessions would not find it. Do not remove the old one.
-- With neither, unpack Node.js from nodejs.org into your user's home directory, as below. It needs no password and no other tool, and is removed by deleting that directory and that line. Do not use the `.pkg` installer from nodejs.org: npm cannot install globally after it without `sudo`.
+- With neither, unpack Node.js from nodejs.org into your user's home directory, as below. It needs no password and no other tool. To remove it, delete that directory and that line; what npm installed globally, batolin too, is in there and goes with it. Do not use the `.pkg` installer from nodejs.org: npm cannot install globally after it without `sudo`.
 - Never use `sudo`.
 
 ```sh
+(
 set -e
+to="$HOME/.local/share/node-26"
+if [ -e "$to" ]; then echo "$to is there already: look at it, do not overwrite it"; exit 1; fi
 cd "$(mktemp -d)"
 case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
-curl -fsSLO https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt
+from=https://nodejs.org/dist/latest-v26.x
+curl -fsSLO "$from/SHASUMS256.txt"
 file=$(awk -v end="-darwin-$arch.tar.gz" 'index($2, end) { print $2 }' SHASUMS256.txt)
-curl -fsSLO "https://nodejs.org/dist/latest-v24.x/$file"
+curl -fsSLO "$from/$file"
 grep " $file\$" SHASUMS256.txt | shasum -a 256 -c -     # must print OK: if not, stop and tell your user
+mkdir node
+tar -xzf "$file" -C node --strip-components 1
+node/bin/node --version
 mkdir -p "$HOME/.local/share"
-mkdir "$HOME/.local/share/node-24"                     # fails if it is there already: look at it, do not overwrite it
-tar -xzf "$file" -C "$HOME/.local/share/node-24" --strip-components 1
-printf '\n%s\n' 'export PATH="$HOME/.local/share/node-24/bin:$PATH"' >> "$HOME/.zshrc"
+mv node "$to"
+printf '\n%s\n' 'export PATH="$HOME/.local/share/node-26/bin:$PATH"' >> "${ZDOTDIR:-$HOME}/.zshrc"
+)
 ```
 
 (In the last line, the file your user's shell reads, if that is not zsh.)
-Then run both checks again. This session may not see the new version by itself: put `export PATH="<the directory the new node is in>:$PATH" &&` before each command from here on, `$HOME/.local/share/node-24/bin` for the one unpacked above, and go on. Only if it is not found even so, ask your user to close this session, open it again and tell you to go on. If `claude` is not found any more, stop and tell them.
+Then run both checks again. This session may not see the new version by itself: put `export PATH="<the directory the new node is in>:$PATH" &&` before each command from here on, `$HOME/.local/share/node-26/bin` for the one unpacked above, and go on. Only if it is not found even so, ask your user to close this session, open it again and tell you to go on. If `claude` is not found any more, stop and tell them.
 
 **2. Install the package.**
 
