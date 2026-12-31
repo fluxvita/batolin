@@ -15,6 +15,7 @@ import {
 import { createConnection, createServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
@@ -28,6 +29,7 @@ import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { processTableForTests } from "../src/local/proctree.ts";
+import { Setting } from "../src/local/store/setting.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
 import { startsOf, traceOf } from "./start-trace.ts";
@@ -134,8 +136,14 @@ export const TEST_CLAUDE_CONFIG_DIR = join(TEST_HOME, ".claude-config");
 mkdirSync(TEST_CLAUDE_CONFIG_DIR, { mode: 0o700 });
 process.env["CLAUDE_CONFIG_DIR"] = TEST_CLAUDE_CONFIG_DIR;
 
-/** The config.json a Sandbox starts with: the adapter that comes with batolin off. */
-export const SANDBOX_CONFIG = { version: 1, adapters: { "claude-code": { builtin: false } } };
+/**
+ * The config.json a Sandbox starts with: the adapter that comes with batolin off, and sessions
+ * seats by their names (4.2), as on a computer that had batolin before 0.7.1.
+ */
+export const SANDBOX_CONFIG = {
+  version: 1,
+  adapters: { "claude-code": { builtin: false, claim: "named" } },
+};
 
 after(() => {
   const underTest = (home: string) => home.startsWith(`${TEST_HOME}${sep}`);
@@ -199,6 +207,11 @@ export interface Running {
 export class Sandbox {
   readonly home: string;
   readonly paths: Paths;
+  /**
+   * Leaves its store as whoever made it did: by this version, sessions are no seats by their names
+   * (4.2). Else they are, as on a computer that had batolin before.
+   */
+  storeAsMade = false;
   private readonly children = new Set<ChildProcess>();
 
   /**
@@ -364,6 +377,12 @@ export function inProcess(
   return local;
 }
 
+/** As a store from before 0.7.1 is: sessions are seats by their names (4.2). */
+export function seatsByName(store: Store): void {
+  const { db } = store as unknown as { db: DatabaseSync };
+  new Setting(db, "names").write({});
+}
+
 /** Like inProcess, with the local store open (for what needs it: registration, credentials). */
 export function inProcessWithStore(
   t: TestContext,
@@ -376,6 +395,7 @@ export function inProcessWithStore(
   // power loss only, which no test here simulates; the tests of the store's settings and of
   // what survives a crash open their stores with the default.
   const store = Store.open(sb.paths.store, { fullfsync: false });
+  if (!sb.storeAsMade) seatsByName(store);
   const parts = typeof extra === "function" ? extra(store) : extra;
   // As inProcess: the fixed hook entry only when a test asks for it.
   const local = new LocalProcess(

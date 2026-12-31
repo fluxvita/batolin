@@ -168,6 +168,8 @@ export interface AdaptersOptions {
    * `claim: launched`): nothing is claimed by its name, and a person's sessions are not seen.
    */
   launchedOnly?: (host: string) => boolean;
+  /** Whether a session of `host` is a seat by its name (4.2; 4.15 `claim`); absent: it is. */
+  byName?: (host: string) => boolean;
   /**
    * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
    * `session_start_hint: false`): an instance batolin starts is sent a claimed notice (4.6).
@@ -253,6 +255,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     const out: UnclaimedName[] = [];
     for (const [host, list] of this.listed) {
+      const byName = this.namesSeats(host);
       const byStatus = openByStatus(host, this.o.declarations.get(host));
       for (const s of list) {
         const { name, session_id } = s;
@@ -260,6 +263,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (byStatus ? s.status === null : s.pid === null && !this.perBatch(host)) continue;
         if (this.o.store.identities.liveInstanceOfSession(session_id) !== null) continue;
         const tried = this.notTaken.get(`${host}\u0000${session_id}`);
+        if (!byName) {
+          // Nothing is wrong: its person may only be used to names that made seats.
+          if (seatNamed(name) !== null && meant(name)) {
+            out.push({ host, session_id, name, reason: "not_by_name" });
+          }
+          continue;
+        }
         const reason =
           seatNamed(name) === null
             ? meant(name)
@@ -660,6 +670,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (s === undefined) return null;
     const r = this.o.store.joins.get({ host, account: this.accountOf(host, s), sessionId });
     return r?.supersededBy === null ? r : null;
+  }
+
+  /** Whether a session of `host` is a seat by its name on this computer (4.2). */
+  namesSeats(host: string): boolean {
+    return this.o.byName?.(host) !== false;
+  }
+
+  /** The seat this session joined and is to be again, or waits for (4.2 "加入记录"); null: none. */
+  joinedBefore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
+    const r = host === null || sessionId === null ? null : this.joinOf(host, sessionId);
+    return r === null ? null : { line: r.line, seat: r.seat };
   }
 
   /** Whether the seat's live instance is a session by its record, and not one batolin started. */
@@ -1727,6 +1748,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const host = instance.host;
     const s = this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)));
     if (s === undefined || s.name === null || s.name === `${line}:${seat}`) return null;
+    // Where names make no seats, any name goes with any seat.
+    if (instance.claimedName === null && !this.namesSeats(host)) return null;
     return s.name;
   }
 
@@ -2223,6 +2246,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       throw new ProtocolError(
         "not_allowed",
         `${host} takes only the instances batolin started (claim: launched)`,
+      );
+    }
+    // By its name alone, where that makes no seats: as one that is not there, not as an error.
+    const alone = its === null && identities.orphanedLaunch(line, seat) === null;
+    if (alone && !this.namesSeats(host)) {
+      throw new ProtocolError(
+        "not_allowed",
+        "a session is no seat by its name on this computer (claim, in config.json): it joins one",
       );
     }
     const take = () => {
