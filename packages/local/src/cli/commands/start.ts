@@ -36,7 +36,7 @@ import {
   writeHookEntry,
 } from "../../hook-entry.ts";
 import { hubDir, hubStatus } from "../../hub/lan/control.ts";
-import { HUB_FILE } from "../../hub/lan/hub-data.ts";
+import { HUB_FILE, readHub } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
@@ -675,6 +675,7 @@ function hubRenewed(
   { w, x }: { w: StartWords; x: StartWords },
   /** What is warned with. */
   language: Language,
+  dir: string,
 ): boolean {
   const version = VERSION;
   const was = (words: StartWords) =>
@@ -700,7 +701,7 @@ function hubRenewed(
       return true;
     case "not_stopped":
       // Told to: said by withoutHub, now and last.
-      if (!r.told) warn(x("hub_not_told", { pid, was: was(x), start: ours("batolin hub start") }));
+      if (!r.told) warn(x("hub_not_told", { pid, was: was(x), start: hubStart(dir) }));
       return false;
     case "not_started":
       if (copyFailed(r.reason)) {
@@ -727,13 +728,18 @@ function hubRenewed(
 /** That this computer's hub, seen to by this start, does not run in the end, and what to do; or null. */
 async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
   if (r.state !== "not_started" && !(r.state === "not_stopped" && r.told)) return null;
-  const s = await hubStatus(dir);
-  const start = ours(
-    s?.allow_idle_sleep ? "batolin hub start --allow-idle-sleep" : "batolin hub start",
-  );
+  const start = hubStart(dir);
   if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
-  return s?.running ? null : x("hub_gone", { start });
+  return (await hubStatus(dir))?.running ? null : x("hub_gone", { start });
 }
+
+/** The command that has this computer's hub run as it did. */
+const hubStart = (dir: string) =>
+  ours(
+    readHub(dir)?.file.allow_idle_sleep === true
+      ? "batolin hub start --allow-idle-sleep"
+      : "batolin hub start",
+  );
 
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
@@ -969,7 +975,7 @@ export function startCommand(deps: StartDeps = {}): Command {
               warn(x("hub_stopping", { n: Math.ceil((RENEW_WAIT_MS - SLOW_STOP_MS) / 1000) })),
             ),
           );
-      if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
+      if (hub !== null && !hubRenewed(hub, say, warn, both, err, hubDir(home))) failed = true;
       const without = async () => (hub === null ? null : await withoutHub(hub, hubDir(home), x));
       if (hub?.state === "not_stopped") {
         const now = await without();

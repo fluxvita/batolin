@@ -44,7 +44,7 @@ export const en = {
   hub_ended:
     "hub: the old one (pid {pid}) did not stop by itself and was ended. Nothing stored is lost, and messages on their way are sent again",
   hub_stopping:
-    "this computer's hub was told to stop and has not yet: waiting for it, {n} seconds at most",
+    "this computer's hub was told to stop and has not yet: waiting {n} more seconds at most",
   hub_started: "hub: was not running, started (pid {pid})",
   hub_newer:
     "this computer's hub runs {was} and its data is newer than this batolin ({version}) knows: left as it is; update batolin here",
@@ -224,7 +224,7 @@ export const zh: Chinese<typeof en> = {
     "a913f63b",
     "中枢：旧的那个（pid {pid}）自己没有停下来，已经把它结束了。存着的数据没有丢，路上的消息会重发",
   ],
-  hub_stopping: ["83bb768c", "已经让这台电脑的中枢停下，它还没停。最多再等 {n} 秒"],
+  hub_stopping: ["bc9561e5", "已经让这台电脑的中枢停下，它还没停。最多再等 {n} 秒"],
   hub_started: ["0588f319", "中枢：原来没有在运行，已经启动（pid {pid}）"],
   hub_newer: [
     "f518172a",

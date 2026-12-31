@@ -400,7 +400,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
     writeFileSync(lock, `${pid}\n1000\n`, { mode: 0o600 });
     const { code, text } = await start(t, c, false, { NO_COLOR: "1" }, true);
     assert.equal(code, EXIT.error, text);
-    assert.match(text, /told to stop and has not yet: waiting for it, 22 seconds at most/);
+    assert.match(text, /told to stop and has not yet: waiting 22 more seconds at most/);
     assert.match(text, /nothing done: you gave up/);
     assert.match(
       text.trimEnd().split("\n").at(-1) ?? "",
@@ -426,9 +426,13 @@ describe("a hub of another version (4.13, 5.11)", () => {
     const own = readFileSync(lock, "utf8");
     writeFileSync(lock, `${pid}\n1000\n`, { mode: 0o600 });
     writeFileSync(join(hubDir(c.home), "fade"), "", { mode: 0o600 });
+    const file = join(hubDir(c.home), "hub.json");
+    const hub = { ...JSON.parse(readFileSync(file, "utf8")), allow_idle_sleep: true };
+    writeFileSync(file, JSON.stringify(hub), { mode: 0o600 });
     const { code, text } = await start(t, c);
     assert.equal(code, EXIT.error, text);
     assert.match(text, new RegExp(`not certain that process ${pid} is this computer's hub`));
+    assert.match(text, /hub stop, then batolin hub start --allow-idle-sleep$/m);
     assert.doesNotMatch(text, /has not stopped|has not yet|was ended/);
     assert.equal(processAlive(pid), true);
     writeFileSync(lock, own, { mode: 0o600 });
