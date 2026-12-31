@@ -183,7 +183,7 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
         }
       }
       await waiting(ctx, say("connecting"), () =>
-        waitConnected(ctx, timeoutS * 1000, deps, language),
+        waitConnected(ctx, deviceId, timeoutS * 1000, deps, language),
       );
       emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
         result("registered", { cloud: origin, name: w.shown(deviceName), id: deviceId }),
@@ -230,10 +230,12 @@ async function wordsOf(ctx: CommandContext): Promise<Words> {
  * Waits until the local process says it is connected to the cloud (local.status's cloud.state,
  * 4.14), starting it if it is not running; `ms` 0 waits without a limit. Throws RequestError: a
  * state after which it never connects (revoked, not_admitted, reregister_required, replaced), a hub
- * that has no such device, or timeout.
+ * that has no such device, or timeout. Only what it says of `device`: it may not have read the
+ * registration just made, and tell of the one before.
  */
 async function waitConnected(
   ctx: CommandContext,
+  device: string,
   ms: number,
   deps: JoinDeps,
   language: Language,
@@ -246,14 +248,15 @@ async function waitConnected(
   let last = "none";
   for (;;) {
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown; origin?: unknown; not_known?: unknown };
+      cloud?: { state?: unknown; origin?: unknown; device_id?: unknown; not_known?: unknown };
     };
-    const state = typeof status.cloud?.state === "string" ? status.cloud.state : "none";
+    const cloud = status.cloud?.device_id === device ? status.cloud : undefined;
+    const state = typeof cloud?.state === "string" ? cloud.state : "none";
     if (state === "connected") return;
     const gone = GIVE_UP.find((s) => s === state);
     if (gone !== undefined) throw new RequestError({ code: state, message: say(`then_${gone}`) });
-    if (status.cloud?.not_known === true) {
-      const at = visible(String(status.cloud.origin));
+    if (cloud?.not_known === true) {
+      const at = visible(String(cloud.origin));
       throw new RequestError({ code: "not_allowed", message: hubKnowsNot(at, language) });
     }
     last = state;
@@ -529,7 +532,9 @@ async function joinLanCommand(
   if (joined.already) {
     await note(ctx, `batolin: ${say("already_hub", { hub: origin })}`);
   }
-  await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, language));
+  await waiting(ctx, say("connecting"), () =>
+    waitConnected(ctx, deviceId, timeoutS * 1000, deps, language),
+  );
   const own = pair === null || joined.already ? null : await ownDevices(ctx, language);
   const checked = own === null ? null : checkCode(deviceId);
   emit(

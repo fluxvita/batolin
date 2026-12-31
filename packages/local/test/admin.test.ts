@@ -279,6 +279,17 @@ describe("device.connect (4.14)", () => {
       joins_waiting: null,
       inbox_rev: null,
     });
+    // What its hub said of this device is its person's to know, not a session's (4.14).
+    const status = cloud.status.bind(cloud);
+    cloud.status = () => ({ ...status(), not_known: true });
+    const dev = await seat(t, joined.sb, jop, "dev");
+    for (const [who, said] of [
+      [jop, true],
+      [dev, false],
+    ] as const) {
+      const its = result(await who.request("local.status"))["cloud"] as { not_known: boolean };
+      assert.equal(its.not_known, said);
+    }
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
 

@@ -1645,6 +1645,11 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     assert.equal(f.kind, "present");
     assert.equal(m.r.link.knownNotBy(), f.kind === "present" ? f.file.fingerprint : "");
     assert.equal(m.r.link.status().not_known, true);
+    // batolin's cloud is no hub restored from a backup: not said of it.
+    const { file } = (m.r.link as unknown as { current: { file: { mode?: string } } }).current;
+    file.mode = "cloud";
+    assert.deepEqual([m.r.link.knownNotBy(), m.r.link.status().not_known], [null, false]);
+    file.mode = "lan";
     link.notKnown = () => false;
     assert.deepEqual([m.r.link.knownNotBy(), m.r.link.status().not_known], [null, false]);
   });
