@@ -515,14 +515,6 @@ export function renderTerritoryCanvas(ctx) {
    */
   const syncHudChrome = (curLay, activeCtxRef) => {
     const activeLive = () => /** @type {typeof ctx} */ (activeCtxRef.current);
-    // app.js resets `#line-badges` before each renderTerritoryCanvas call; always restore icon chips.
-    lineBadgesEl.replaceChildren();
-    const modeChip = doc.createElement("span");
-    modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
-    modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
-    modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
-    lineBadgesEl.append(modeChip);
-
     const ownDevCount = new Set(
       seats
         .filter((s) => isOwnSeat(s, ctx.me, ctx.localDevice))
@@ -532,25 +524,40 @@ export function renderTerritoryCanvas(ctx) {
             : ctx.localDevice,
         ),
     ).size;
-    if (ownDevCount > 1) {
-      const dc = doc.createElement("span");
-      dc.className = "lb-chip";
-      dc.title = `${ownDevCount} devices`;
-      dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
-      lineBadgesEl.append(dc);
-    }
-    if (curLay.team) {
-      const uCount = new Set(
-        seats.map((s) => {
-          const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
-          return u.startsWith("\0") ? "\0unknown" : u;
-        }),
-      ).size;
-      const uc = doc.createElement("span");
-      uc.className = "lb-chip";
-      uc.title = `${uCount} collaborators (isolated + open gates)`;
-      uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
-      lineBadgesEl.append(uc);
+    const uCount = curLay.team
+      ? new Set(
+          seats.map((s) => {
+            const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
+            return u.startsWith("\0") ? "\0unknown" : u;
+          }),
+        ).size
+      : 0;
+    const badgeSig = `canvas:${curLay.mode}:${ownDevCount}:${uCount}`;
+    const badgesEmpty =
+      (lineBadgesEl.children?.length ?? lineBadgesEl.childNodes?.length ?? 0) === 0;
+    if (badgesEmpty || lineBadgesEl.dataset["badgeSig"] !== badgeSig) {
+      lineBadgesEl.dataset["badgeSig"] = badgeSig;
+      lineBadgesEl.replaceChildren();
+      const modeChip = doc.createElement("span");
+      modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
+      modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
+      modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
+      lineBadgesEl.append(modeChip);
+
+      if (ownDevCount > 1) {
+        const dc = doc.createElement("span");
+        dc.className = "lb-chip";
+        dc.title = `${ownDevCount} devices`;
+        dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
+        lineBadgesEl.append(dc);
+      }
+      if (curLay.team) {
+        const uc = doc.createElement("span");
+        uc.className = "lb-chip";
+        uc.title = `${uCount} collaborators (isolated + open gates)`;
+        uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
+        lineBadgesEl.append(uc);
+      }
     }
 
     let cWork = 0;
@@ -609,11 +616,18 @@ export function renderTerritoryCanvas(ctx) {
             .join(";")}`;
     if (accountRailEl.dataset["railSig"] !== railSig) {
       accountRailEl.dataset["railSig"] = railSig;
+      const stageParent = accountRailEl.parentElement ?? accountRailEl.parentNode;
+      const stageCls =
+        stageParent !== null && stageParent !== undefined && "classList" in stageParent
+          ? /** @type {HTMLElement} */ (stageParent).classList
+          : null;
       if (acctPools.length === 0) {
         accountRailEl.hidden = true;
+        stageCls?.remove("has-account-rail");
         accountRailEl.replaceChildren();
       } else {
         accountRailEl.hidden = false;
+        stageCls?.add("has-account-rail");
         accountRailEl.replaceChildren();
         const lbl = doc.createElement("span");
         lbl.className = "ar-label";

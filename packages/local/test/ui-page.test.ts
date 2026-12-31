@@ -57,6 +57,7 @@ import {
   collectMarqueeContainedKeys,
   initCanvasPanZoom,
   pruneStaleSelectedNodes,
+  renderCanvasMiniMap,
 } from "../src/ui/page/canvas-camera.js";
 import { isSeatOffline, SEAT_STATE_TEXT, seatStateLabel } from "../src/ui/page/canvas-shared.js";
 import {
@@ -25396,6 +25397,101 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const html = Buffer.from(assets.get("")?.body ?? "").toString("utf8");
       assert.match(html, /<div id="constellation-view" class="constellation-view">/);
       assert.match(html, /<div id="territory-viewport" class="territory-viewport"[^>]*\bhidden>/);
+    });
+  });
+
+  describe("idle CPU, GPU, and DOM churn guards", () => {
+    it("replaces container :has() rules, releases resting will-change/breathing animations, and deduplicates minimap updates", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(css.includes(".top-notes:has("), false);
+      assert.equal(css.includes(".canvas-stage:has("), false);
+      assert.equal(css.includes(".board-stage-row:has("), false);
+      assert.match(css, /\.territory-viewport\.is-interacting\s+\.territory-world/);
+      assert.match(css, /html\[data-batolin-occluded="1"\]/);
+
+      const restingWorld = /\.territory-world\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(restingWorld.length > 0);
+      assert.equal(restingWorld.includes("will-change"), false);
+
+      const restingPulse = /\.c-sat-pulse\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(restingPulse.length > 0);
+      assert.equal(restingPulse.includes("animation:"), false);
+
+      const dom = installFakeDom([
+        "board-stage-row",
+        "board-threads-drawer",
+        "board-threads-expand",
+        "canvas-minimap",
+        "territory-viewport",
+      ]);
+      try {
+        const row = dom.el("board-stage-row");
+        const drawer = dom.el("board-threads-drawer");
+        const expand = dom.el("board-threads-expand");
+        row.append(drawer);
+        drawer.hidden = false;
+        syncBoardThreadsDrawerLayout(drawer as never, expand as never, 520, false);
+        assert.equal(row.classList.contains("has-threads-drawer"), true);
+        drawer.hidden = true;
+        syncBoardThreadsDrawerLayout(drawer as never, expand as never, 520, false);
+        assert.equal(row.classList.contains("has-threads-drawer"), false);
+
+        const mm = dom.el("canvas-minimap");
+        const vp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+        vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 800 });
+        const lay = {
+          width: 1000,
+          height: 700,
+          mode: "star" as const,
+          team: false,
+          hub: "hub",
+          enclosures: [],
+          nodes: [],
+          pools: [],
+          sources: [],
+          operator: { cx: 500, cy: 100, r: 24 },
+          edges: [],
+          flowPaths: [],
+          airlocks: [],
+        };
+        renderCanvasMiniMap(
+          dom.doc as never,
+          mm as never,
+          lay as never,
+          vp as never,
+          { tx: 0, ty: 0, scale: 1 },
+          () => {},
+        );
+        const vpRect = dom.findAll(mm, (n) => n.attrs["class"] === "mm-vp")[0];
+        assert.ok(vpRect !== undefined);
+        let attrWrites = 0;
+        const origSetAttr = vpRect.setAttribute.bind(vpRect);
+        vpRect.setAttribute = (k: string, v: string) => {
+          attrWrites += 1;
+          origSetAttr(k, v);
+        };
+        renderCanvasMiniMap(
+          dom.doc as never,
+          mm as never,
+          lay as never,
+          vp as never,
+          { tx: 0, ty: 0, scale: 1 },
+          () => {},
+        );
+        assert.equal(attrWrites, 0, "unchanged camera signature must skip minimap DOM writes");
+
+        renderCanvasMiniMap(
+          dom.doc as never,
+          mm as never,
+          lay as never,
+          vp as never,
+          { tx: 140, ty: 0, scale: 1 },
+          () => {},
+        );
+        assert.ok(attrWrites > 0, "changed camera position updates minimap viewport rect");
+      } finally {
+        dom.restore();
+      }
     });
   });
 

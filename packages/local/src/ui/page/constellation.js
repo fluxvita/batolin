@@ -112,7 +112,7 @@ function buildGrainPatternDefs(doc) {
     svgEl(doc, "feTurbulence", {
       type: "fractalNoise",
       baseFrequency: "0.92",
-      numOctaves: "3",
+      numOctaves: "2",
       seed: "7",
       stitchTiles: "stitch",
       result: "noise",
