@@ -35,7 +35,7 @@ import {
   unsafeText,
   writeHookEntry,
 } from "../../hook-entry.ts";
-import { hubDir } from "../../hub/lan/control.ts";
+import { hubDir, hubStatus } from "../../hub/lan/control.ts";
 import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
@@ -69,7 +69,7 @@ import {
 import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
-import { type Renewed, renewHub } from "../hub-renew.ts";
+import { RENEW_WAIT_MS, type Renewed, renewHub, SLOW_STOP_MS } from "../hub-renew.ts";
 import { asideLeftOnce, copyKeptOnce, noCopyMade } from "../kept-copy.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
@@ -689,6 +689,7 @@ function hubRenewed(
     case "current":
       return true;
     case "restarted":
+      if (r.ended !== undefined) say(w("hub_ended", { pid: String(r.ended) }));
       say(w("hub_restarted", { was: was(w), version, pid }));
       return true;
     case "newer":
@@ -698,7 +699,7 @@ function hubRenewed(
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));
       return true;
     case "not_stopped":
-      warn(x("hub_not_stopped", { pid, was: was(x) }));
+      // Said last of all (withoutHub).
       return false;
     case "not_started":
       if (copyFailed(r.reason)) {
@@ -720,6 +721,15 @@ function hubRenewed(
       warn(x("hub_unanswered", { pid }));
       return true;
   }
+}
+
+/** That this computer's hub, seen to by this start, does not run in the end, and what to do; or null. */
+async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
+  if (r.state !== "not_stopped" && r.state !== "not_started") return null;
+  const s = await hubStatus(dir);
+  const start = ours(`batolin hub start${s?.allow_idle_sleep ? " --allow-idle-sleep" : ""}`);
+  if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
+  return s?.running ? null : x("hub_gone", { start });
 }
 
 /**
@@ -949,7 +959,11 @@ export function startCommand(deps: StartDeps = {}): Command {
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
       const hub = session
         ? null
-        : await during(x("after_hub"), () => renewHub(home, ctx.env, undefined, noCopy));
+        : await during(x("after_hub"), () =>
+            renewHub(home, ctx.env, undefined, noCopy, () =>
+              warn(x("hub_stopping", { n: Math.ceil((RENEW_WAIT_MS - SLOW_STOP_MS) / 1000) })),
+            ),
+          );
       if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
       // After an upgrade, once (0066).
       const kept = session ? null : copyKeptOnce(home, out);
@@ -1480,6 +1494,9 @@ export function startCommand(deps: StartDeps = {}): Command {
         }
         for (const text of last) say(text);
       }
+      // After everything: every other computer is without a hub, and one line far above said so.
+      const without = hub === null ? null : await withoutHub(hub, hubDir(home), x);
+      if (without !== null) warn(without);
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
         ...(hub === null || hub.state === "none" ? {} : { hub }),

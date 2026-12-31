@@ -30,13 +30,16 @@ gave_up: 什么都没有做：你放弃了
 version_is: 0.3.0 版
 version_older: 旧版本
 hub_restarted: 中枢：从旧版本换成 0.4.0（pid 4242）。各台电脑断开了几秒，会自己再连上
+hub_ended: 中枢：旧的那个（pid 4242）自己没有停下来，已经把它结束了。存着的数据没有丢，路上的消息会重发
+hub_stopping: 已经让这台电脑的中枢停下，它还没停。最多再等 3 秒，到时还没停就结束它
 hub_started: 中枢：原来没有在运行，已经启动（pid 4242）
 hub_newer: 这台电脑的中枢是 0.3.0 版，它的数据比这个 batolin（0.4.0）认得的新，所以没有动它。把这里的 batolin 更新一下
 hub_busy: 这台电脑的中枢是 0.3.0 版，没有动它：它正在移交。等那件事完了再执行 batolin start（进展看 batolin hub status）
 busy_moving: 它正在移交
 busy_accepting: 这里正在接手一个中枢
 busy_unread: 它的数据锁着，不清楚是不是正在移交
-hub_not_stopped: 已经让这台电脑的中枢（pid 4242，0.3.0 版）停下，它还在收尾。等它停了再执行 batolin start
+hub_gone: 这台电脑的中枢现在没在运行，别的电脑都连不上。请执行：batolin hub start
+hub_not_stopped: 这台电脑的中枢（pid 4242）还没停下来，也不接受连接，别的电脑都连不上。请先执行 batolin hub stop，再执行 batolin hub start
 hub_not_started: 这台电脑的中枢现在停着：用 0.4.0 没有启动起来（EACCES）。试试 batolin hub start
 hub_not_answering: 这台电脑的中枢已经用 0.4.0 启动（pid 4242），还没有回应。看 batolin hub status
 hub_unanswered: 这台电脑的中枢（pid 4242）没有说自己是哪个版本，没有动它。看 batolin hub status；还是没有回应的话，先 batolin hub stop，再 batolin hub start

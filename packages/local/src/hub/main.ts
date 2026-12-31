@@ -18,6 +18,8 @@ const home = resolveHome();
 const dir = hubDir(home);
 const log = new LocalLog(join(dir, HUB_LOG));
 let stopping = false;
+/** How long a hub told to stop may take in all (5.11, initial value). */
+const STOP_DEADLINE_MS = 10_000;
 const say = (line: string) => log.write(line);
 const start = (answered = false): Promise<Pick<LanHub, "close">> =>
   startLanHub(dir, {
@@ -55,6 +57,12 @@ let hub = await start().catch(refuse);
 const stop = () => {
   stopping = true;
   log.write("stopping");
+  // Whatever it still waits for: an update waits for this process, and the network with it (#1249).
+  // Its storage is written in transactions, and the lock of a process that is gone is no lock.
+  setTimeout(() => {
+    log.write(`not all closed after ${STOP_DEADLINE_MS / 1000} s: ends as it is`);
+    process.exit(0);
+  }, STOP_DEADLINE_MS);
   void hub.close().then(() => process.exit(0));
 };
 process.once("SIGTERM", stop);

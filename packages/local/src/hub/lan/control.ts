@@ -217,12 +217,18 @@ export async function stopHubProcess(
 /**
  * Ends the hub's process `pid` that SIGTERM did not (SIGKILL): only while it is still the one that
  * holds the lock. Its storage is written in transactions; what was on its way is sent again by the
- * devices. False when it is there still, or is not the hub's any more.
+ * devices. `asked`: a person said to; else only one that is certainly this hub's (holder.ts `sure`).
+ * False when it is there still, or is not the hub's any more.
  */
-export async function killHubProcess(dir: string, pid: number, waitMs = 5_000): Promise<boolean> {
+export async function killHubProcess(
+  dir: string,
+  pid: number,
+  asked: boolean,
+  waitMs = 5_000,
+): Promise<boolean> {
   const holder = await lockHolder(dir);
   if (holder?.pid !== pid) return !processAlive(pid);
-  if (holder.is !== "hub") return false;
+  if (holder.is !== "hub" || !(holder.sure || asked)) return false;
   signal(pid, "SIGKILL");
   return gone(pid, waitMs);
 }

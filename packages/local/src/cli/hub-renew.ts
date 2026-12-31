@@ -10,6 +10,7 @@ import {
   type HubStatus,
   hubDir,
   hubStatus,
+  killHubProcess,
   spawnHub,
   stopHubProcess,
 } from "../hub/lan/control.ts";
@@ -21,6 +22,9 @@ import { VERSION } from "../version.ts";
 
 /** How long an update waits for the hub's process to exit (4.13; as the local process's). */
 export const RENEW_WAIT_MS = 25_000;
+
+/** How long the wait for it goes on before what is waited for is said. */
+export const SLOW_STOP_MS = 3_000;
 
 /** Whether `version`, a hub's, is above this batolin's; one it does not say is older. */
 export function newerThanThis(version: string | null): boolean {
@@ -76,7 +80,13 @@ export type Renewed =
   | { state: "newer"; version: string | null }
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
   | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
-  | { state: "restarted"; version: string | null; pid: number }
+  | {
+      state: "restarted";
+      version: string | null;
+      pid: number;
+      /** The pid of the old one, where it did not stop in time and was ended. */
+      ended?: number;
+    }
   /**
    * It has seen another made with its key, and nobody has answered: it takes nothing until then, or
    * (`works`) goes on as it is, an older version too.
@@ -102,6 +112,8 @@ export async function renewHub(
   waitMs = RENEW_WAIT_MS,
   /** Its data takes its new form with no copy kept (start --no-copy). */
   noCopy = false,
+  /** Told once it is waited for longer than a stop takes. */
+  slow: () => void = () => {},
 ): Promise<Renewed> {
   const dir = hubDir(home);
   const s = await hubStatus(dir);
@@ -127,9 +139,15 @@ export async function renewHub(
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   // Stopped now, it would not start again until a person answers.
   if (unansweredIn(s)) return { state: "waits", works: true };
-  const stopped = await stopHubProcess(dir, waitMs);
-  if (stopped.state === "timeout" || stopped.state === "unsure")
-    return { state: "not_stopped", version, pid: stopped.pid };
+  const late = setTimeout(slow, SLOW_STOP_MS);
+  const stopped = await stopHubProcess(dir, waitMs).finally(() => clearTimeout(late));
+  if (stopped.state === "timeout" || stopped.state === "unsure") {
+    // It listens no more, and would leave every computer without a hub: those before 0.7.2 wait for
+    // good for a device that is gone (#1249). Ended unasked, once it is certain that it is the hub's.
+    const { pid } = stopped;
+    if (!(await killHubProcess(dir, pid, false))) return { state: "not_stopped", version, pid };
+    return started(home, env, dir, { version, ended: pid }, noCopy);
+  }
   return started(home, env, dir, { version }, noCopy);
 }
 
@@ -138,11 +156,11 @@ async function started(
   home: string,
   env: NodeJS.ProcessEnv,
   dir: string,
-  was: { version: string | null } | null,
+  was: { version: string | null; ended?: number } | null,
   noCopy: boolean,
 ): Promise<Renewed> {
   const up = (pid: number): Renewed =>
-    was === null ? { state: "started", pid } : { state: "restarted", version: was.version, pid };
+    was === null ? { state: "started", pid } : { state: "restarted", ...was, pid };
   const r = await spawnHub(home, env, undefined, noCopy);
   if (r.ok) return (await hubStatus(dir))?.waiting === true ? WAITS : up(r.pid);
   // Another may have started it meanwhile (a hook, along with the local process).

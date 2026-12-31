@@ -1,6 +1,7 @@
 // Loaded into a hub's process by the tests (NODE_OPTIONS --import): the same hub, saying it is of
 // the version BL_TEST_VERSION, or, for "unsaid", saying none on its status (as before 0.2.1), or,
-// for "silent", not answering for its status at all.
+// for "silent", not answering for its status at all. BL_TEST_STOP: "never", told to stop it goes on,
+// as one before 0.7.2 that waits for a device (#1249); "stuck", what it closes is never closed.
 import { registerHooks } from "node:module";
 
 const version = process.env.BL_TEST_VERSION ?? "unsaid";
@@ -8,9 +9,17 @@ const swap = (text, from, to) => {
   if (!from.test(text)) throw new Error(`other-version: ${from} is not there`);
   return text.replace(from, to);
 };
+const stop = process.env.BL_TEST_STOP;
 registerHooks({
   load(url, context, next) {
     const r = next(url, context);
+    if (stop !== undefined && url.endsWith("/src/hub/main.ts")) {
+      const source =
+        stop === "never"
+          ? swap(String(r.source), /const stop = \(\) => \{/, "const stop = () => {\n  return;")
+          : swap(String(r.source), /void hub\.close\(\)\.then/, "void new Promise(() => {}).then");
+      return { ...r, source };
+    }
     const own = url.endsWith("/src/version.ts") && version !== "unsaid" && version !== "silent";
     const said = url.endsWith("/src/hub/lan/start.ts") && !own && version.startsWith("un");
     const silent = url.endsWith("/src/hub/lan/start.ts") && version === "silent";
