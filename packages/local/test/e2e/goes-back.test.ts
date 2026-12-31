@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { LATEST, released, withoutTag } from "./release.ts";
+import { OLDER_DATA, released, withoutTag } from "./release.ts";
 import {
   CONFIRMED,
   cloud,
@@ -48,7 +48,7 @@ interface Listed {
 /** box, the hub's computer, and the others, all with the release before. */
 async function before(t: TestContext, names: string[]) {
   const all = devices(t);
-  const old = released(all.root, LATEST);
+  const old = released(all.root, OLDER_DATA);
   const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
   const port = await freePort("127.0.0.1", on);
   const network = { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) };
@@ -81,7 +81,7 @@ async function before(t: TestContext, names: string[]) {
     follow: (commands: string[]) =>
       all.step("the commands run in turn", async () => {
         const [install, start, restore, more] = commands;
-        assert.equal(install, `npm install --global @fluxvita/batolin@${LATEST.slice(1)}`);
+        assert.equal(install, `npm install --global @fluxvita/batolin@${OLDER_DATA.slice(1)}`);
         assert.equal(start, "batolin start");
         assert.equal(more, undefined);
         box.runs(old);
@@ -90,7 +90,7 @@ async function before(t: TestContext, names: string[]) {
         const argv = (restore as string).split(" ").slice(1);
         assert.deepEqual(argv.slice(0, 2), ["hub", "restore"]);
         const back = await box.ok([...argv, "--same-user"], { answers: [], ms: 90_000 });
-        assert.equal(await version(), LATEST.slice(1));
+        assert.equal(await version(), OLDER_DATA.slice(1));
         await connected(all, box);
         return { started, back };
       }),
@@ -130,7 +130,7 @@ const goBack = async (box: Device, answers = [GO_BACK]) => {
 };
 
 describe("back to the release before, which restores the hub itself", {
-  skip: NOT_AMONG_FEW || withoutTag(LATEST),
+  skip: NOT_AMONG_FEW || withoutTag(OLDER_DATA),
 }, () => {
   // Fails if the release before cannot start on the data, or restore the hub it is given; if laptop
   // does not come back by itself; or if anybody put out since the upgrade is in again: spare, a
@@ -204,7 +204,7 @@ describe("back to the release before, which restores the hub itself", {
     });
 
     const { said, going } = await goBack(box);
-    assert.equal(going.from, LATEST.slice(1));
+    assert.equal(going.from, OLDER_DATA.slice(1));
     assert.match(said, /computers you revoked: "?spare"?/);
     assert.match(said, /people taken off a line: bob \(team\)/);
     assert.match(said, /lines that were removed: own/);
