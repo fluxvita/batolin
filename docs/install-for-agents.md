@@ -80,7 +80,7 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directory>. I am <seat> on <line>; tell me if you want that changed. Your other Claude accounts were not taken in; to take one in: `batolin account add <directory>`." Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything. Name every account that `btl start` says it took in, also one from before.
+**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directory>. I am <seat> on <line>; tell me if you want that changed. No other Claude account was taken in; to take one in: `batolin account add <directory>`." Go by what `btl start` printed: where it lists more accounts, also ones from before, name them all instead of the last sentence. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 

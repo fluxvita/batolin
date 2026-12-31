@@ -109,8 +109,8 @@ export function sessionHint(caller: unknown, command = "batolin"): string {
 }
 
 /**
- * The hint for a session the hook cannot name a seat for (4.13 as of !270): the host gives no
- * session name at its start), so it says how the session tells, and how it takes part.
+ * The hint for a session the hook cannot name a seat for (4.13): the host gives no
+ * session name at its start, so it says how the session tells, and how it takes part.
  */
 export function genericHint(command = "batolin"): string {
   return (
