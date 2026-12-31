@@ -11,7 +11,7 @@ import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
-import { newerThanThis } from "./hub-renew.ts";
+import { mayStop, newerThanThis, opensStorage, startAgain } from "./hub-renew.ts";
 import { copyKept } from "./kept-copy.ts";
 import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
@@ -22,16 +22,21 @@ import { sharedWords } from "./words/shared.ts";
 type Finding = Check & { host: string };
 
 /**
- * What to say of a hub that runs another version than this command line's (5.11), and what to do;
- * null when it runs this one, or none runs.
+ * What to say of a hub, in `dir`, that runs another version than this command line's (5.11), and
+ * what to do; null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus, language: Language): string | null {
+export function otherVersion(s: HubStatus, dir: string, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
   const say = sharedWords(language);
   if (s.version === null) return say("hub_older", { ours: VERSION });
   const its = { its: visible(s.version), ours: VERSION };
-  return say(newerThanThis(s.version) ? "hub_newer" : "hub_other", its);
+  if (!newerThanThis(s.version)) return say("hub_other", its);
+  // As batolin start says it (hub-renew.ts).
+  if (!opensStorage(dir)) return say("hub_newer", its);
+  return mayStop(s)
+    ? say("hub_newer_opens", { ...its, start: ours(startAgain(s)) })
+    : say("hub_newer_busy", { its: its.its });
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
@@ -59,6 +64,7 @@ export interface LanCloud {
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
   hub_waiting?: boolean;
+  not_known?: boolean;
   other_hubs?: OtherHub[];
   hub_followed?: HubFollowed | null;
   not_followed?: { origin: string; why: string } | null;
@@ -87,6 +93,10 @@ export const hubWaits = (works: boolean, language: Language): string =>
 /** What status and doctor say on a device whose LAN hub, at `at`, waits for its person (0052). */
 export const hubWaitsThere = (at: string, language: Language): string =>
   sharedWords(language)("hub_waits_there", { hub: at });
+
+/** What status, doctor and device connect say where the hub at `at` has no such device (5.11). */
+export const hubKnowsNot = (at: string, language: Language): string =>
+  sharedWords(language)("hub_knows_not", { hub: at, address: at.replace(/^https:\/\//, "") });
 
 /**
  * What status and doctor say on a device that is not with its LAN hub and has found another made
@@ -158,6 +168,9 @@ export function lanCloudChecks(
   if (c.hub_waiting === true) {
     const message = hubWaitsThere(visible(c.origin ?? "?"), language);
     out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
+  } else if (c.not_known === true) {
+    const message = hubKnowsNot(visible(c.origin ?? "?"), language);
+    out.push({ level: "warning", code: "not_known", host: "cloud", message });
   } else if (c.state === "offline" || (c.state === "connecting" && c.last_failure != null)) {
     const other = otherHubs(c.other_hubs, visible(c.origin ?? "?"), language);
     const refused = other === null ? (c.not_followed ?? null) : null;
@@ -287,7 +300,7 @@ export async function hubMachineChecks(
       ),
     });
   }
-  const other = otherVersion(s, language);
+  const other = otherVersion(s, hubDir(home), language);
   if (other !== null) {
     out.push({
       level: "warning",

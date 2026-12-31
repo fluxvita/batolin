@@ -4,7 +4,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type Server } from "node:https";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { hostForUrl } from "../process.ts";
 import { pemOf } from "./certificate.ts";
@@ -14,6 +14,9 @@ import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts"
 
 /** The LAN hub cannot start: a refusal, with the reason. */
 export class LanHubStartError extends Error {}
+
+/** How long the connections left have once the hub stops, before they are cut off (initial value). */
+export const CLOSE_GRACE_MS = 3_000;
 
 export interface ListeningOptions {
   dir: string;
@@ -31,6 +34,8 @@ export interface ListeningOptions {
 export class Listening {
   /** 127.0.0.1's first, then the LAN address's (none while it is gone, 5.11). */
   readonly servers: Server[] = [];
+  /** Every connection there is, before its handshake and after an upgrade too. */
+  private readonly sockets = new Set<Socket>();
   /** The port listened on (hub.json's, or the one picked for 0). */
   port: number;
   /** What is listened on now, as hub.json has it. */
@@ -100,8 +105,15 @@ export class Listening {
     await this.advertiser.stop();
   }
 
-  /** Stops every server and drops its connections (device connections are closed before). */
-  async closeServers(): Promise<void> {
+  /**
+   * Stops every server and drops its connections (device connections are closed before). One still
+   * there after `graceMs`, upgraded or not through its handshake, which closeAllConnections does not
+   * drop, is cut off: no device decides when the hub is gone (#1249).
+   */
+  async closeServers(graceMs = CLOSE_GRACE_MS): Promise<void> {
+    const cut = setTimeout(() => {
+      for (const s of this.sockets) s.destroy();
+    }, graceMs);
     await Promise.all(
       this.servers.map(
         (s) =>
@@ -111,6 +123,7 @@ export class Listening {
           }),
       ),
     );
+    clearTimeout(cut);
   }
 
   /** A server on `host` at the port (the first picks it for 0), in `servers`. Throws. */
@@ -121,6 +134,12 @@ export class Listening {
       { cert: pemOf(hub.der), key: hub.keyPem, minVersion: "TLSv1.3" },
       (req, res) => this.o.answer(host, req, res),
     );
+    const held = (s: Socket) => {
+      this.sockets.add(s);
+      s.once("close", () => this.sockets.delete(s));
+    };
+    server.on("connection", held);
+    server.on("secureConnection", held);
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);

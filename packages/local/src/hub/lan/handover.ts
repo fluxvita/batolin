@@ -159,6 +159,8 @@ export interface HandoverOptions {
   keyPem: string;
   /** Pushes hub.moved to every connection, which then ends (DeviceServer.movedAll). */
   movedAll: (event: Record<string, unknown>) => void;
+  /** It is handed over: what was kept of this hub for going back goes. Never throws. */
+  moved?: () => void;
   /** The relay pushes again (unfrozen). */
   resume: () => void;
   /** The hand-over expired: the hub removes its key and its state, and stops (start.ts). */
@@ -560,6 +562,7 @@ export class Handover {
     }
     if (fresh) {
       this.log(`hand-over ${id}: moved`);
+      this.o.moved?.();
       // After this reply is out: every device told, its connection ended (the target's too).
       const event = { event: "hub.moved", moved };
       setImmediate(() => this.o.movedAll(event));

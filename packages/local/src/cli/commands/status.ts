@@ -17,7 +17,13 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { hubWaits, hubWaitsThere, otherHubs, waitingProposals } from "../doctor-lan.ts";
+import {
+  hubKnowsNot,
+  hubWaits,
+  hubWaitsThere,
+  otherHubs,
+  waitingProposals,
+} from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
@@ -443,6 +449,7 @@ async function localLines(
       state?: unknown;
       lines?: unknown;
       hub_waiting?: unknown;
+      not_known?: unknown;
       origin?: unknown;
       given?: unknown;
       other_hubs?: OtherHub[];
@@ -486,7 +493,11 @@ async function localLines(
       : await noSeatLines(client, line, seats, s, signal, language);
   tail.push(...(await givenLines(client, s.cloud, signal, language, read)));
   const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
-  const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);
+  const there = visible(String(s.cloud?.origin));
+  const other =
+    s.cloud?.not_known === true
+      ? hubKnowsNot(there, language)
+      : otherHubs(s.cloud?.other_hubs, there, language);
   return {
     head,
     // On another computer than the hub's: that its hub waits for its person.
