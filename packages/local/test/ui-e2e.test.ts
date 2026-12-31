@@ -1485,6 +1485,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         tailFoldLabel: string;
         foldInitiallyOpen: boolean;
         hasFinalReply: boolean;
+        finalReplyText: string;
+        hasFinalCopyBtn: boolean;
       }>(`(() => {
         const pane = document.getElementById("drawer-transcript-pane");
         const list = document.getElementById("drawer-tx-list");
@@ -1492,6 +1494,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const folds = Array.from(list.querySelectorAll("details.tx-fold"));
         const tailFold = folds[folds.length - 1];
         const batolinRow = list.querySelector(".tx-row.tx-batolin");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
         return {
           activeFilter: activeBtn?.getAttribute("data-tx-filter") ?? "",
           resultHidden: Boolean(document.getElementById("drawer-result-sec")?.hidden),
@@ -1506,7 +1509,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           hasLiveDot: list.querySelector(".tx-live-dot") !== null,
           tailFoldLabel: tailFold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
           foldInitiallyOpen: Boolean(tailFold?.open),
-          hasFinalReply: list.querySelector(".tx-row.is-agent.is-final") !== null,
+          hasFinalReply: finalRow !== null,
+          finalReplyText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasFinalCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
         };
       })()`);
       assert.equal(workingTx.activeFilter, "chat", "default transcript filter must be chat");
@@ -1521,9 +1526,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(workingTx.isLiveTailFold, true, "working seat shows live progress fold");
       assert.equal(workingTx.hasLiveDot, true, "working fold renders live indicator dot");
       assert.ok(
-        workingTx.tailFoldLabel.includes("2 messages") &&
+        workingTx.tailFoldLabel.includes("Working") &&
+          workingTx.tailFoldLabel.includes("1 message") &&
           workingTx.tailFoldLabel.includes("1 tool call"),
-        `fold label must expose both messages and tool calls: ${workingTx.tailFoldLabel}`,
+        `fold label must keep prior steps under Working while surfacing the latest reply: ${workingTx.tailFoldLabel}`,
       );
       assert.equal(
         workingTx.foldInitiallyOpen,
@@ -1532,8 +1538,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(
         workingTx.hasFinalReply,
-        false,
-        "working seat must not promote trailing assistant message as final reply",
+        true,
+        "working seat must surface its trailing assistant reply visibly below the Working fold",
+      );
+      assert.ok(
+        workingTx.finalReplyText.includes("已替换 structuredClone transfer 选项"),
+        `visible working reply must show the latest assistant message: ${workingTx.finalReplyText}`,
+      );
+      assert.equal(
+        workingTx.hasFinalCopyBtn,
+        true,
+        "visible latest reply on a working seat exposes copy button",
       );
 
       // Expanding the progress fold reveals nested tool/progress rows; switching filters keeps unknown gaps visible
@@ -9255,6 +9270,209 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(noTxAudit.text.includes("Ping headless seat"), noTxAudit.text);
 
       await cdp.screenshot("drawer-sent-no-tx-fallback");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows the latest reply visibly while a working seat runs background tasks, folds it back when a new tool starts, and renders a non-interactive Working indicator when step-free", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const bgToolEntries: Array<Record<string, unknown>> = [
+        {
+          at: "2026-12-31T03:30:00Z",
+          kind: "user",
+          text: "Review the latest inbox batch and stay listening.",
+        },
+      ];
+      for (let i = 0; i < 12; i++) {
+        bgToolEntries.push(
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 1).padStart(2, "0")}Z`,
+            kind: "tool_call",
+            tool: "run_command",
+            text: `check-item-${i + 1}`,
+          },
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 2).padStart(2, "0")}Z`,
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
+          },
+        );
+      }
+      bgToolEntries.push({
+        at: "2026-12-31T03:30:40Z",
+        kind: "assistant",
+        text: "Finished checking all 12 items. Background inbox watcher remains active.",
+      });
+
+      const stepFreeEntries = [
+        { at: "2026-12-31T03:35:00Z", kind: "user", text: "Status check?" },
+        {
+          at: "2026-12-31T03:35:02Z",
+          kind: "assistant",
+          text: "Ready and waiting on the background watcher.",
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const modes = {
+            bg_reply: ${JSON.stringify(bgToolEntries)},
+            step_free: ${JSON.stringify(stepFreeEntries)},
+          };
+          window.__workingTxMode = "bg_reply";
+          window.__pushWorkingTxEntry = null;
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "ui") {
+                  const ws = this;
+                  const subId = m.id;
+                  const entries = modes[window.__workingTxMode] ?? [];
+                  window.__pushWorkingTxEntry = (entry) => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                    }));
+                  };
+                  setTimeout(() => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: subId, result: { line_breaks: true } }),
+                    }));
+                    for (const entry of entries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+
+      // 1. Working seat with 12 tool calls + latest reply surfaces reply below collapsed Working fold
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Finished checking all 12 items")',
+      );
+
+      const bgAudit = await cdp.eval<{
+        foldTag: string;
+        foldOpen: boolean;
+        foldLabel: string;
+        hasLiveDot: boolean;
+        finalVisible: boolean;
+        finalText: string;
+        hasCopyBtn: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const fold = list.querySelector(".tx-fold");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
+        const rect = finalRow?.getBoundingClientRect();
+        return {
+          foldTag: fold?.tagName.toLowerCase() ?? "",
+          foldOpen: Boolean(fold?.open),
+          foldLabel: fold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: fold?.querySelector(".tx-live-dot") !== null,
+          finalVisible: Boolean(rect && rect.height > 16 && rect.width > 100),
+          finalText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
+        };
+      })()`);
+      assert.equal(bgAudit.foldTag, "details");
+      assert.equal(bgAudit.foldOpen, false);
+      assert.equal(bgAudit.foldLabel, "Working · 12 tool calls");
+      assert.equal(bgAudit.hasLiveDot, true);
+      assert.equal(bgAudit.finalVisible, true);
+      assert.ok(bgAudit.finalText.includes("Finished checking all 12 items"));
+      assert.equal(bgAudit.hasCopyBtn, true);
+      await cdp.screenshot("working-seat-latest-reply");
+
+      // 2. Streaming a new tool_call folds the previous reply back into Working
+      await cdp.eval(`window.__pushWorkingTxEntry({
+        at: "2026-12-31T03:31:00Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "check-item-13",
+      })`);
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final") === null && (document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? "").includes("13 tool calls")',
+      );
+      const midToolLabel = await cdp.eval<string>(
+        'document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? ""',
+      );
+      assert.equal(midToolLabel, "Working · 1 message · 13 tool calls");
+
+      // 3. Step-free working seat reply renders non-interactive div indicator + visible reply
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval('window.__workingTxMode = "step_free"');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Ready and waiting")',
+      );
+
+      const stepFreeAudit = await cdp.eval<{
+        detailsCount: number;
+        indicatorTag: string;
+        indicatorClass: string;
+        label: string;
+        hasLiveDot: boolean;
+        beforeDisplay: string;
+        finalText: string;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const ind = list.querySelector(".tx-fold");
+        const sum = ind?.querySelector(".tx-fold-sum");
+        return {
+          detailsCount: list.querySelectorAll("details.tx-fold").length,
+          indicatorTag: ind?.tagName.toLowerCase() ?? "",
+          indicatorClass: ind?.className ?? "",
+          label: ind?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: ind?.querySelector(".tx-live-dot") !== null,
+          beforeDisplay: sum ? getComputedStyle(sum, "::before").display : "",
+          finalText: list.querySelector(".tx-row.is-agent.is-final .tx-body")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(stepFreeAudit.detailsCount, 0);
+      assert.equal(stepFreeAudit.indicatorTag, "div");
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-live"));
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-empty"));
+      assert.equal(stepFreeAudit.label, "Working");
+      assert.equal(stepFreeAudit.hasLiveDot, true);
+      assert.equal(stepFreeAudit.beforeDisplay, "none");
+      assert.ok(stepFreeAudit.finalText.includes("Ready and waiting"));
+      await cdp.screenshot("working-seat-step-free-reply");
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

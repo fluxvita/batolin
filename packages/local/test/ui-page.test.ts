@@ -3959,6 +3959,155 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("surfaces the latest assistant reply below a live Working fold while working, uses a non-interactive empty Working indicator when step-free, and folds the reply back when a new tool call starts", async () => {
+    const dom = installFakeDom([
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-scope",
+      "drawer-tx-badge",
+    ]);
+    try {
+      const { createSeatDrawerController } = await import("../src/ui/page/seat-drawer.js");
+      const copied: string[] = [];
+      const liveEntries: Array<{ at: string; kind: string; tool: string | null; text: string }> = [
+        { at: "2026-12-31T03:10:00Z", kind: "user", tool: null, text: "Run checks and stay up" },
+        { at: "2026-12-31T03:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-31T03:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        { at: "2026-12-31T03:10:03Z", kind: "tool_call", tool: "run_command", text: "pnpm test" },
+        { at: "2026-12-31T03:10:04Z", kind: "tool_result", tool: "run_command", text: "pass" },
+        {
+          at: "2026-12-31T03:10:05Z",
+          kind: "assistant",
+          tool: null,
+          text: "All checks passed; background watcher stays active.",
+        },
+      ];
+      const seatObj = {
+        seat: "router",
+        state: "working",
+        device_name: "mac",
+        user: "alice",
+        signals: {},
+      };
+      const page = {
+        line: "line-a",
+        queueLine: "line-a",
+        queueSeat: "router",
+        localDevice: "mac",
+        me: "alice",
+        transcriptFilter: "chat",
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptId: null,
+        transcriptSeat: "router",
+        nextId: 1,
+        connected: true,
+        status: { objects: new Map([["router", seatObj]]) },
+        allLines: new Map(),
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: (txt: string) => copied.push(txt),
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      const list = dom.el("drawer-tx-list");
+
+      // 1. Working seat with prior tool calls + trailing assistant reply
+      drawerCtrl.renderSeatTranscript();
+      const detailsFolds = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(detailsFolds.length, 1);
+      const firstFold = detailsFolds[0];
+      assert.ok(firstFold !== undefined);
+      assert.equal(firstFold.className.includes("is-live"), true);
+      assert.equal(firstFold.className.includes("is-empty"), false);
+      assert.equal(
+        dom.findAll(firstFold, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working · 2 tool calls",
+      );
+      const finalRows = dom.findAll(list, (n) => n.className.includes("is-final"));
+      assert.equal(finalRows.length, 1, "latest reply must render outside the Working fold");
+      const firstFinal = finalRows[0];
+      assert.ok(firstFinal !== undefined);
+      assert.ok(
+        dom.findAll(firstFinal, (n) =>
+          n.textContent.includes("All checks passed; background watcher stays active."),
+        ).length > 0,
+      );
+      const copyBtn = dom.findAll(firstFinal, (n) => n.className === "tx-copy-btn")[0];
+      assert.ok(copyBtn !== undefined, "visible working reply must expose copy button");
+      copyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["All checks passed; background watcher stays active."]);
+
+      // 2. New tool call arrives while still working -> previous reply folds back into Working
+      liveEntries.push({
+        at: "2026-12-31T03:10:10Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "git status",
+      });
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("is-final")).length,
+        0,
+        "earlier reply must fold back once a newer tool call starts",
+      );
+      const activeFoldAfterTool = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(activeFoldAfterTool !== undefined);
+      assert.equal(
+        dom.findAll(activeFoldAfterTool, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working · 1 message · 3 tool calls",
+      );
+
+      // 3. Step-free working turn with trailing reply renders non-interactive div indicator + visible reply
+      liveEntries.length = 0;
+      liveEntries.push(
+        { at: "2026-12-31T03:12:00Z", kind: "user", tool: null, text: "Ping" },
+        { at: "2026-12-31T03:12:01Z", kind: "assistant", tool: null, text: "Listening." },
+      );
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.tag === "details" && n.className.includes("tx-fold")).length,
+        0,
+        "step-free Working indicator must not render an empty expandable <details>",
+      );
+      const emptyIndicators = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "div" && n.className.includes("tx-fold") && n.className.includes("is-empty"),
+      );
+      assert.equal(emptyIndicators.length, 1);
+      const emptyIndicator = emptyIndicators[0];
+      assert.ok(emptyIndicator !== undefined);
+      assert.equal(emptyIndicator.className.includes("is-live"), true);
+      assert.equal(
+        dom.findAll(emptyIndicator, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working",
+      );
+      const stepFreeFinals = dom.findAll(list, (n) => n.className.includes("is-final"));
+      assert.equal(stepFreeFinals.length, 1);
+      const stepFreeFinal = stepFreeFinals[0];
+      assert.ok(stepFreeFinal !== undefined);
+      assert.ok(dom.findAll(stepFreeFinal, (n) => n.textContent.includes("Listening.")).length > 0);
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("renders CSP-safe pure-DOM Markdown: WYSIWYG file/session copy chips rejecting control chars, punycode hosts beside external link labels, preserved unopenable addresses, and table cell DoS guard", () => {
     const dom = installFakeDom(["md-host"]);
     try {

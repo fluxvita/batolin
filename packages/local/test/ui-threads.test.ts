@@ -1638,20 +1638,141 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.deepEqual(secondFold.toolNames, ["run_command"]);
     assert.equal(t0.active, false);
 
-    // While the last turn is still running, trailing assistant stays folded and gap stays inline
+    // While the last turn is still running, a trailing assistant reply after the last tool
+    // surfaces visibly below the live Working fold (earlier steps stay folded, gap stays inline,
+    // and retroactive mid-turn promotion waits until the turn stops working).
     const liveTurns = groupTranscriptTurns(entries, { isWorking: true });
-    assert.equal(liveTurns[0]?.finalReply, null);
+    assert.equal(liveTurns[0]?.finalReply?.text, "Done.");
     assert.equal(liveTurns[0]?.promotedReply, null);
     assert.equal(liveTurns[0]?.active, true);
     assert.deepEqual(
       liveTurns[0]?.segments.map((s) => s.type),
-      ["fold", "gap", "fold"],
+      ["fold", "gap", "fold", "final"],
     );
     const liveTailFold = liveTurns[0]?.segments[2];
     assert.ok(liveTailFold?.type === "fold");
     assert.equal(liveTailFold.active, true);
-    assert.equal(liveTailFold.messageCount, 2);
+    assert.equal(liveTailFold.messageCount, 1);
     assert.equal(liveTailFold.toolCount, 1);
+
+    // When a tool call/result is still the newest activity on a working turn, everything stays
+    // folded under Working with no surfaced final reply yet.
+    const midToolTurns = groupTranscriptTurns(entries.slice(0, -1), { isWorking: true });
+    assert.equal(midToolTurns[0]?.finalReply, null);
+    assert.equal(midToolTurns[0]?.promotedReply, null);
+    assert.equal(midToolTurns[0]?.active, true);
+    assert.deepEqual(
+      midToolTurns[0]?.segments.map((s) => s.type),
+      ["fold", "gap", "fold"],
+    );
+    const midToolTailFold = midToolTurns[0]?.segments[2];
+    assert.ok(midToolTailFold?.type === "fold");
+    assert.equal(midToolTailFold.active, true);
+    assert.equal(midToolTailFold.messageCount, 1);
+    assert.equal(midToolTailFold.toolCount, 1);
+  });
+
+  it("surfaces the latest assistant reply while a seat remains working (background task, step-free reply, trailing tool, and pending ask_question)", () => {
+    // 1. Seat stays working (e.g. background listener) after 12 tool calls + final reply
+    const bgRaw: Array<Record<string, unknown>> = [
+      { at: "2026-12-31T03:00:00Z", kind: "user", text: "Check inbox and report status." },
+    ];
+    for (let i = 0; i < 12; i++) {
+      bgRaw.push(
+        {
+          at: `2026-12-31T03:00:${String(i * 2 + 1).padStart(2, "0")}Z`,
+          kind: "tool_call",
+          tool: "run_command",
+          text: `step-${i}`,
+        },
+        {
+          at: `2026-12-31T03:00:${String(i * 2 + 2).padStart(2, "0")}Z`,
+          kind: "tool_result",
+          tool: "run_command",
+          text: "ok",
+        },
+      );
+    }
+    bgRaw.push({
+      at: "2026-12-31T03:00:40Z",
+      kind: "assistant",
+      text: "Checked all 12 items; waiting on background inbox watcher.",
+    });
+    const bgTurns = groupTranscriptTurns(normalizeTranscript(bgRaw), { isWorking: true });
+    assert.equal(bgTurns.length, 1);
+    assert.equal(bgTurns[0]?.active, true);
+    assert.equal(
+      bgTurns[0]?.finalReply?.text,
+      "Checked all 12 items; waiting on background inbox watcher.",
+    );
+    assert.deepEqual(
+      bgTurns[0]?.segments.map((s) => s.type),
+      ["fold", "final"],
+    );
+    const bgFold = bgTurns[0]?.segments[0];
+    assert.ok(bgFold?.type === "fold");
+    assert.equal(bgFold.active, true);
+    assert.equal(bgFold.messageCount, 0);
+    assert.equal(bgFold.toolCount, 12);
+
+    // 2. Step-free working reply: emits an empty live Working indicator above the visible reply
+    const stepFree = normalizeTranscript([
+      { at: "2026-12-31T03:05:00Z", kind: "user", text: "Ping" },
+      { at: "2026-12-31T03:05:02Z", kind: "assistant", text: "Pong — still listening." },
+    ]);
+    const stepFreeTurns = groupTranscriptTurns(stepFree, { isWorking: true });
+    assert.equal(stepFreeTurns.length, 1);
+    assert.equal(stepFreeTurns[0]?.active, true);
+    assert.equal(stepFreeTurns[0]?.finalReply?.text, "Pong — still listening.");
+    assert.deepEqual(
+      stepFreeTurns[0]?.segments.map((s) => s.type),
+      ["fold", "final"],
+    );
+    const emptyFold = stepFreeTurns[0]?.segments[0];
+    assert.ok(emptyFold?.type === "fold");
+    assert.equal(emptyFold.active, true);
+    assert.equal(emptyFold.steps.length, 0);
+    assert.equal(emptyFold.messageCount, 0);
+    assert.equal(emptyFold.toolCount, 0);
+
+    // 3. When a new tool call starts after an earlier assistant message, everything folds back in
+    const activeTool = normalizeTranscript([
+      { at: "2026-12-31T03:06:00Z", kind: "user", text: "Run checks" },
+      { at: "2026-12-31T03:06:01Z", kind: "assistant", text: "Starting lint and build now." },
+      { at: "2026-12-31T03:06:02Z", kind: "tool_call", tool: "run_command", text: "pnpm lint" },
+    ]);
+    const activeToolTurns = groupTranscriptTurns(activeTool, { isWorking: true });
+    assert.equal(activeToolTurns[0]?.finalReply, null);
+    assert.equal(activeToolTurns[0]?.active, true);
+    assert.deepEqual(
+      activeToolTurns[0]?.segments.map((s) => s.type),
+      ["fold"],
+    );
+    const activeToolFold = activeToolTurns[0]?.segments[0];
+    assert.ok(activeToolFold?.type === "fold");
+    assert.equal(activeToolFold.active, true);
+    assert.equal(activeToolFold.messageCount, 1);
+    assert.equal(activeToolFold.toolCount, 1);
+
+    // 4. Pending ask_question followed by an assistant note while working does not add a live Working fold
+    const pendingAsk = normalizeTranscript([
+      { at: "2026-12-31T03:07:00Z", kind: "user", text: "Deploy" },
+      {
+        at: "2026-12-31T03:07:01Z",
+        kind: "tool_call",
+        tool: "ask_question",
+        text: JSON.stringify({
+          questions: [{ question: "Target environment?", options: ["staging", "prod"] }],
+        }),
+      },
+      { at: "2026-12-31T03:07:02Z", kind: "assistant", text: "Pick a target to continue." },
+    ]);
+    const pendingAskTurns = groupTranscriptTurns(pendingAsk, { isWorking: true });
+    assert.equal(pendingAskTurns[0]?.finalReply?.text, "Pick a target to continue.");
+    assert.deepEqual(
+      pendingAskTurns[0]?.segments.map((s) => s.type),
+      ["ask_question", "final"],
+    );
   });
 
   it("keeps intermediate assistant paragraphs folded when the turn already has a substantive final reply", () => {

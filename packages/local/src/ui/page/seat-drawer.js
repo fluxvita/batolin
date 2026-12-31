@@ -4226,6 +4226,21 @@ export function createSeatDrawerController(deps) {
 
     /** @param {import("./graph.js").TranscriptFoldSegment} seg */
     const buildActivityFold = (seg) => {
+      if (seg.steps.length === 0) {
+        const indicator = document.createElement("div");
+        indicator.className = `tx-fold${seg.active ? " is-live" : ""} is-empty`;
+        indicator.setAttribute("data-fold-id", seg.id);
+        const sum = document.createElement("div");
+        sum.className = "tx-fold-sum";
+        if (seg.active) {
+          const dot = document.createElement("span");
+          dot.className = "tx-live-dot";
+          sum.append(dot);
+        }
+        sum.append(t("span", formatFoldLabel(seg), { className: "tx-fold-lbl" }));
+        indicator.append(sum);
+        return indicator;
+      }
       const det = document.createElement("details");
       det.className = `tx-fold${seg.active ? " is-live" : ""}`;
       det.setAttribute("data-fold-id", seg.id);

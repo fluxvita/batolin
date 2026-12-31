@@ -7798,6 +7798,13 @@ p.tx-body {
 .tx-fold.is-live > .tx-fold-sum {
   color: var(--ink-2);
 }
+.tx-fold.is-empty > .tx-fold-sum {
+  cursor: default;
+  pointer-events: none;
+}
+.tx-fold.is-empty > .tx-fold-sum::before {
+  display: none;
+}
 .tx-live-dot {
   width: 5.5px;
   height: 5.5px;
