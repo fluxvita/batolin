@@ -22,7 +22,7 @@ import { keepHubBefore, stepsTaken } from "../../src/hub/lan/before-upgrade.ts";
 import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { KeptCopy } from "../../src/hub/lan/kept-copy.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
-import { LATEST, released, withoutTag } from "../e2e/release.ts";
+import { OLDER_DATA, released, withoutTag } from "../e2e/release.ts";
 import { removeTree } from "../helpers.ts";
 import { NETWORK } from "./lan-rig.ts";
 import { LAN_THEN, older } from "./older-hub.ts";
@@ -185,12 +185,14 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
   });
 
   // Fails if the version before cannot read what is kept for it: what the copy is there for.
-  it(`${LATEST} reads the copy as a hub put aside`, { skip: withoutTag(LATEST) }, async (t) => {
+  it(`${OLDER_DATA} reads the copy as a hub put aside`, {
+    skip: withoutTag(OLDER_DATA),
+  }, async (t) => {
     const h = older(t);
     await h.keep();
     const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-then-")));
     t.after(() => removeTree(root));
-    const src = released(root, LATEST);
+    const src = released(root, OLDER_DATA);
     await import(`${src}hub/lan/start.ts`);
     const { hubPutAside } = await import(`${src}hub/lan/backup.ts`);
     const read = hubPutAside(h.copy) as { hub: { network_id: string }; schema: { lan: number } };
