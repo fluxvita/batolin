@@ -188,7 +188,7 @@ seats is a line.                                            |
 Begin                                                       |
   btl start                     connects your accounts; run |
                                 it again after each upgrade |
-  Then say in a session: Join batolin's line default as dev.|
+  Then say in a session: Take part in batolin.              |
                                                             |
 See what they are doing                                     |
   btl status                    who is there, and what each |
@@ -234,7 +234,7 @@ Take it in                                                  |
   btl account add <its configuration directory>             |
                                 another account             |
 Say to a session                                            |
-  Join batolin's line default as dev.                       |
+  Take part in batolin.                                     |
   From then on messages reach it by themselves. Closed and  |
   opened again, it is still that seat.                      |
 What you will be asked                                      |
@@ -420,7 +420,7 @@ part is a seat, with a name; a group of seats is a line.                        
 Begin                                                                           |
   btl start                     connects your accounts; run it again after each |
                                 upgrade                                         |
-  Then say in a session: Join batolin's line default as dev.                    |
+  Then say in a session: Take part in batolin.                                  |
                                                                                 |
 See what they are doing                                                         |
   btl status                    who is there, and what each is doing            |
@@ -458,7 +458,7 @@ Take it in                                                                      
   btl account add <its configuration directory>                                 |
                                 another account                                 |
 Say to a session                                                                |
-  Join batolin's line default as dev.                                           |
+  Take part in batolin.                                                         |
   From then on messages reach it by themselves. Closed and opened again, it is  |
   still that seat.                                                              |
 What you will be asked                                                          |

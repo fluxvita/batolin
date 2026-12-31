@@ -1181,8 +1181,8 @@ export function notice(
         subject: inbox,
         body:
           `line ${n.line} is on ${upstream} now, which refused the name ${n.seat} (${n.code}${by}); ` +
-          `this session is no longer seat ${n.seat}. To take part under another name, rename the ` +
-          `session to ${n.line}:<name>, or run: batolin join ${n.line}:<name>\n`,
+          `this session is no longer seat ${n.seat}. To take part under another ` +
+          `name, run: batolin join ${n.line}:<name>\n`,
       };
     }
     case "claimed":

@@ -11,12 +11,14 @@ import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import {
   followPrinter,
+  SEAT_CELL,
   showSeat,
   status,
   row as statusRow,
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
+import { paint } from "../src/cli/waiting.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -531,6 +533,19 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     device_name: "laptop",
     remote_reason: null,
     ...over,
+  });
+
+  // Fails if a person is not shown the name for people first, with the seat's; if a session, which
+  // sends to what it reads there, is; or if a name passes for a state, to be painted as one.
+  it("a seat's name for people first, for a person only", () => {
+    const o = remote({ title: 'a" (x) seat ✗ failed' });
+    assert.equal(statusRow(o, "en")[0], o.seat);
+    const cell = statusRow(o, "en", true)[0] as string;
+    assert.equal(cell, `"a\\" (x) seat ✗ failed" (${o.seat})`);
+    const line = `${cell}  seat  ✗ failed`;
+    const painted = paint({}, `${SEAT_CELL} +seat +`)(line);
+    assert.equal(painted.indexOf("\u001b"), line.lastIndexOf("✗"));
+    assert.equal(statusRow(remote({}), "en", true)[0], o.seat);
   });
 
   // Fails if a session that was given its seat, and is named as another, is not said to stay, with

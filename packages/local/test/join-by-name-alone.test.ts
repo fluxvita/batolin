@@ -91,6 +91,12 @@ describe("a session's name, on a computer where batolin is new (4.2)", () => {
     await s.list({ ...named, name: "team:web" });
     assert.deepEqual([s.held("team:dev"), s.held("team:web")], ["a", null]);
     assert.equal(s.adapters?.nameMismatch("team", "dev"), null);
+    // The seat removed: not back by the name it still has, nor by taking part with another.
+    await s.list(named);
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    assert.equal(code(await s.claim("a", 200, "dev")), "not_allowed");
+    const anew = ok(await s.from("a", "session.join", { name: "shop" })) as Frame;
+    assert.deepEqual([anew["line"], anew["seat"], anew["kept"]], ["default", "shop", undefined]);
   });
 
   // Fails if doctor does not say why the name did nothing, or status speaks of it.

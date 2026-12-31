@@ -14,7 +14,7 @@ agy 1.6.4).
 In a window of agy (its command line): have messages handled where your user sees them
   A message wakes you in another agy, which the window does not show, unless you wait in it.
   Only when your user wants that, run one of these in the background, and end your turn:
-  batolin join <line>:<name> --listen     join, and wait here from now on
+  batolin join <name> --listen            join, and wait here from now on
   batolin listen                          wait here; again after a message that needs no answer
   It ends when there are messages, and your next turn starts with them. If it ends with
   "nothing to do about it", do nothing.
@@ -36,9 +36,9 @@ Take it in
   btl account add --host antigravity
   The app and agy share one login: both are taken in at once.
 Say to a conversation
-  Join batolin's line default as dev.
+  Take part in batolin.
   To see messages handled in the agy window you have open:
-  Join batolin's line default as dev, and wait for messages in this window.
+  Take part in batolin, and wait for messages in this window.
 What you will be asked
   agy may ask you before it runs a batolin command. If you are not there, it waits for you.
 What it costs
@@ -49,7 +49,7 @@ What does not work
   close it and open it again.
   Waiting in a window was tried on macOS only.`,
     zh: [
-      "5b4070d2",
+      "c40d77dd",
       `Antigravity（桌面应用和命令行 agy）
 
 接入
@@ -57,9 +57,9 @@ What does not work
   btl account add --host antigravity
   应用和 agy 共用一个登录，一次就都接入了。
 对会话说
-  加入 batolin 的 default 这条 line，当 dev。
+  参加 batolin。
   想在你开着的 agy 窗口里看着它处理：
-  加入 batolin 的 default 这条 line，当 dev，在这个窗口里等消息。
+  参加 batolin，在这个窗口里等消息。
 会问你什么
   agy 执行 batolin 的命令之前可能会问你。你不在的话，它就停在那里等。
 花不花额度

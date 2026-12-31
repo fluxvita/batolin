@@ -199,12 +199,24 @@ function sameCell(o: StateObject): string {
   return same.length === 0 ? "-" : same.map((s) => seen(s.name)).join(", ");
 }
 
-/** A row of the table `status` prints (exported for tests). */
-export function row(o: StateObject, language: Language): string[] {
+/**
+ * A seat's cell for a person: its name for people first, quoted as others' words are, and always
+ * the one commands take after it (0057).
+ */
+const forPeople = (o: StateObject, language: Language): string =>
+  typeof o["title"] === "string"
+    ? `${short(o["title"], language)} (${shown(o.seat)})`
+    : shown(o.seat);
+
+/** That cell, for paint: no name ends its quotes early (names.ts), so none passes for a state (exported for tests). */
+export const SEAT_CELL = String.raw`(?:"(?:[^"\\\n]|\\.)*"(?:（共 \d+ 个字符）| \(\d+ characters\))? \(\S+\)|\S+)`;
+
+/** A row of the table `status` prints (exported for tests); `person`: one looks at it. */
+export function row(o: StateObject, language: Language, person = false): string[] {
   const say = statusWords(language);
   const seat = !isSource(o);
   return [
-    shown(o.seat),
+    person ? forPeople(o, language) : shown(o.seat),
     say(seat ? "seat" : "source"),
     shown(o.state),
     o.since === null ? "-" : shown(o.since),
@@ -327,7 +339,7 @@ export const status: Command = {
     const state = COLUMNS.indexOf("state");
     const rows = () =>
       objects.map((o) => {
-        const cells = row(o, out);
+        const cells = row(o, out, person);
         const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
         if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
         return cells;
@@ -354,7 +366,7 @@ export const status: Command = {
           ...tail,
         ].join("\n"),
       // The state's column: a seat's name and kind before it, others' words only after.
-      person ? paint(ctx.env, `\\S+ +(?:${say("seat")}|${say("source")}) +`) : undefined,
+      person ? paint(ctx.env, `${SEAT_CELL} +(?:${say("seat")}|${say("source")}) +`) : undefined,
     );
     return EXIT.ok;
   },

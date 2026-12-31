@@ -75,7 +75,7 @@ or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools"
 
 ## 4. Open two sessions and have them join
 
-**Who:** you open the sessions and say what each is to be; the agent in it runs the command.
+**Who:** you open the sessions and tell each to take part; the agent in it runs the command.
 
 **With one account**, run `claude` in two terminals, and go on below.
 
@@ -93,11 +93,17 @@ claude                                    # your usual account
 CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 ```
 
-In the first session, ask:
+In a session, this is enough:
+
+> Take part in batolin.
+
+The agent chooses a name for itself from what it works on, says what the seat is for, and tells you in one sentence what it chose. To have it changed, say so. You need not rename the session: what it is called does not matter.
+
+You can also say which seat it is to be. For the steps below, tell the first session:
 
 > Join batolin's line default as orch.
 
-In the second, the same with `review`. The agent runs `batolin join default:orch`, and tells you which seat it is and who else is on the line. Claude Code may ask you to approve the command the first time (section 3 says how to allow it beforehand). Then:
+and the second the same with `review`. The agent runs `batolin join default:orch`, and tells you which seat it is and who else is on the line. Claude Code may ask you to approve the command the first time (section 3 says how to allow it beforehand). Then:
 
 ```sh
 batolin status
@@ -113,9 +119,7 @@ lists `orch` and `review` with their state (`idle` while waiting for you). `UNDE
 - **To remove a seat for good,** run `btl seat unregister <seat>` in your own terminal: the seat is gone, and the messages that waited for it are dropped. (One declared in `config.json`: `btl seat rm`, section 6.)
 - **To give a seat to another session,** see which are open with `btl session ls`, then run `btl seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat; if batolin started it, it is stopped once it is idle.
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
-- **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
-
-A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat. A session that joined, or was given its seat with `batolin seat rebind`, stays that seat whatever it is renamed to: `batolin join` moves it. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
+- **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`. It may also be named for a seat: on a computer upgraded from 0.7.0 or earlier, a session named `<line>:<seat>` is taken for that seat by its name, and goes to another when it is renamed, unless it joined. Where batolin was installed new, names make no seats; to have them make seats there too, write `"claim": "named"` for the host under `adapters` in `config.json`.
 
 A session is told which seat it is at the start of the turn its first message begins (with the hook installed, section 2).
 
@@ -234,7 +238,7 @@ A conversation of the desktop app, or one that is not recognized, differs in thr
 - Closed and opened again it is still that seat, but nothing keeps the seat for it: another session that joins the seat takes it.
 - When another session is that seat, it does not wait for it: joining says that the seat is taken, and you ask again later.
 
-Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat.
+On a computer that takes seats by a session's name (section 4), a conversation titled `<line>:<seat>` in the Antigravity app keeps its seat.
 
 A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin join`, `send` or `reply` is for the conversation itself to run.
 
@@ -916,7 +920,7 @@ It shows a **reset code**, once, for an hour. Give it to them as you gave the pa
 
 - `batolin doctor` first. `built-in adapter: claude-code unavailable` means `claude` is not on the local process's `PATH`; `backoff` means the adapter keeps exiting (its output is in `~/.batolin/adapter-claude-code.log`). `batolin doctor --verbose` also lists what Claude Code's background service carries in its environment.
 - After upgrading Claude Code, `batolin doctor` may note that this version has not been probed for `turn`: messages still arrive, when the session is idle or when it takes them. `batolin doctor --probe` (it starts a test session and uses a little of your quota) enables `turn`.
-- A session that is not the seat you expect: `batolin status` says why at its end when it knows the session joined or is named for a seat. Otherwise ask the session to join (section 4), or check that its name is exactly `<line>:<seat>`, and that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
+- A session that is not the seat you expect: `batolin status` says why at its end when it knows the session joined or is named for a seat. Otherwise ask the session to join (section 4), and check that its account is one batolin looks in: `btl account ls` lists them, `btl account add <config directory>` adds one.
 - `batolin log --seat <seat>` shows what happened to that seat's messages.
 - To stop the local process for a while: `batolin local stop`. Sessions batolin started keep running and are taken up again by the next local process. To stop everything, including those sessions, and take the hooks out: `btl uninstall` (`btl start` enables batolin again).
 
@@ -927,7 +931,7 @@ Give one of these to your own agent (a Claude Code session, say) on the computer
 **One computer** (Part 1):
 
 ```text
-Please set up batolin on this computer for me. Follow batolin's steps for agents (https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md). This prompt answers its step 3, so do not ask those questions again: the line is <line>, and the Claude accounts to take in besides the default one are <config directories, or none>. Pass each of those accounts with --account. Running Claude Code sessions' accounts may be taken in too, so tell me which accounts btl start took in. Antigravity on this computer: <yes/no>. If yes, run btl account add --host antigravity --yes; if it says to open Antigravity first, tell me and wait. dsh on this computer: <no, or the profile I open dsh's web with>. If a profile is given, run btl account add --host dsh --profile <that profile> --yes; if it says dsh is not 0.3 or the profile is missing, tell me and wait. When you check the result, name the line: btl status <line>. Do only the steps batolin lets a session do. When a step is mine (accepting a trust prompt, anything batolin refuses from a session), stop, tell me the exact command, and wait. Never look for a way around a command batolin refuses.
+Please set up batolin on this computer for me. Follow batolin's steps for agents (https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md). This prompt settles its step 3, so do not ask me: the line is <line>, and the Claude accounts to take in besides the default one are <config directories, or none>. Pass each of those accounts with --account. Running Claude Code sessions' accounts may be taken in too, so tell me which accounts btl start took in. Antigravity on this computer: <yes/no>. If yes, run btl account add --host antigravity --yes; if it says to open Antigravity first, tell me and wait. dsh on this computer: <no, or the profile I open dsh's web with>. If a profile is given, run btl account add --host dsh --profile <that profile> --yes; if it says dsh is not 0.3 or the profile is missing, tell me and wait. When you check the result, name the line: btl status <line>. Do only the steps batolin lets a session do. When a step is mine (accepting a trust prompt, anything batolin refuses from a session), stop, tell me the exact command, and wait. Never look for a way around a command batolin refuses.
 ```
 
 **The hub computer** (Part 2):

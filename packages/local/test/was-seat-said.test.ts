@@ -188,7 +188,7 @@ test("the hook: who is told at which start", async () => {
   };
   const guide = "For how to use batolin, run: batolin guide\n";
   const generic = (await start("startup", was())).session;
-  assert.match(generic, /if this session's name has the form/);
+  assert.match(generic, /batolin status says whether this session is a seat/);
   assert.deepEqual(await start("resume", was()), {
     person: "FOR THE PERSON",
     session: `FOR THE SESSION ${guide}`,
@@ -285,7 +285,7 @@ test("opened again: only closed, left, removed, given away, and a no", async (t)
   const [none, itsSeat] = await opened();
   assert.equal(none, "", "only closed: nothing is said");
   // As ever: its seat is told it by the notice that it is that again.
-  assert.match(itsSeat, /^batolin: if this session's name has the form/);
+  assert.match(itsSeat, /^batolin: batolin status says whether this session is a seat/);
   assert.equal(s.held("team:dev"), "a");
 
   const no = async () => assert.match((await s.cli(["leave"])).stdout, /is not asked again/);

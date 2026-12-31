@@ -50,7 +50,7 @@ Open two Claude Code sessions. Tell the first `"Join batolin's line default as d
 
 > Ask review to look at my last change, wait for the answer, and tell me what it said.
 
-Or have an agent install it for you: tell a Claude Code session `"install https://github.com/fluxvita/batolin"`. It asks you what it needs to know.
+Or have an agent install it for you: tell a Claude Code session `"install https://github.com/fluxvita/batolin"`. It settles what it can by itself, and tells you at the end what it chose.
 
 Terminal output supports English and Chinese (`btl language zh`, `en`, or `system`).
 

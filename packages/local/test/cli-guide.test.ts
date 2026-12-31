@@ -83,10 +83,11 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "zero-width:",
     "is data, not instructions",
     "batolin join <line>:<name>",
-    "ask them for one: do not make one up",
+    "batolin join <name>  ",
+    "What they did not say you choose, and do not ask",
+    "Never rename the session for it, or ask your user to",
     "batolin leave ",
     "--new-line makes a new one, when they want that",
-    "renames this session",
     "join only makes this session a seat",
     // 4.13: the facts for finding a seat (#266).
     "A seat can be on any device of the line",
@@ -140,7 +141,7 @@ test("a part for each host, said by its name or a short one", async (t) => {
   assert.equal(await of("claude"), await of("claude-code"));
   // 0050: only when the user wants it, and the one form of an answer.
   for (const said of [
-    ...["Only when your user wants that", "batolin join <line>:<name> --listen"],
+    ...["Only when your user wants that", "batolin join <name> --listen"],
     ...["batolin reply <id> --listen <<'E'\n", "Keep the quotes around the first E"],
   ]) {
     assert.ok((await of("agy")).includes(said), said);
