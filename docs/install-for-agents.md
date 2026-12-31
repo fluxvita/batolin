@@ -16,7 +16,15 @@ node --version     # must print v24 or later
 claude --version   # Claude Code must be on PATH
 ```
 
-If either fails, stop and tell your user what is missing. Do not install Node.js or Claude Code yourself unless they ask you to.
+If `claude` is missing, stop and tell your user.
+
+If Node.js is missing or older than 24, ask your user once whether you may install it, and install nothing without their yes: "batolin needs Node.js 24 or later, and this computer has <none, or the version>. May I install it with <what you would use>?" Where there is an older one, say in the same question what changes: the new one becomes the default, projects that need the old one have to choose it, and, with a version manager, what was installed with npm under the old one has to be installed again. Name those (`npm ls --global --depth 0`), Claude Code above all if it is one of them.
+
+- Use what is on the computer already: the Node.js version manager they use (fnm, nvm, volta, mise), or else Homebrew. With a version manager, make the new version the default: batolin belongs to the version it was installed with, and other sessions would not find it. Do not remove the old one.
+- With neither, do not install such a tool. Ask your user to run the installer from https://nodejs.org themselves, as it wants their password, and go on once they say that it is done.
+- Never use `sudo`.
+
+Then run both checks again. If this session still shows the old version, ask your user to close it, open it again and tell you to go on. If `claude` is not found any more, stop and tell them.
 
 **2. Install the package.**
 

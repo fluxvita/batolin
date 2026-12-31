@@ -22,7 +22,7 @@ export const en = {
     'Please install batolin for me and join a colleague\'s line, "{line}". My account there is {name}, and the hub is at {address}. batolin lets agent sessions on different computers send each other messages. Do yourself whatever you can, and I say yes where you have to ask; one command in the middle is for me alone.',
   keep: "Keep to this: do not ask me for the pairing code or the batolin passphrase, and if I send you one, do not use or repeat it. When batolin refuses a command of yours, stop and tell me; do not look for a way around it. Do not change your own permission settings, and do not use sudo. When a step fails, stop and give me what it said, word for word.",
   step_check:
-    "1. Check: this is macOS; Node.js is 24 or later; port {port} of {host} can be reached (if not, I may be on another network than my colleague, or their computer may be asleep); ~/.batolin/lines/{line} does not exist (if it does, stop, and have me ask my colleague first).",
+    "1. Check: this is macOS; Node.js is 24 or later; port {port} of {host} can be reached (if not, I may be on another network than my colleague, or their computer may be asleep); ~/.batolin/lines/{line} does not exist (if it does, stop, and have me ask my colleague first). If Node.js is missing or older, ask me once whether you may install it: say with what, and what changes for the version I have. Use a version manager or Homebrew that is here already, and make the new version the default. With neither, I install it myself from nodejs.org. Without my yes, stop.",
   step_install:
     "2. Install. If you run commands without asking me each time, stop first and ask me whether to go on. Then: npm install --global @fluxvita/batolin. Its version has to be {version} or later.",
   step_start:
@@ -77,8 +77,8 @@ export const zh: Chinese<typeof en> = {
     "守住这几条：配对码和 batolin 口令不要向我要，我发给你了也不要用、不要重复。batolin 拒绝你执行的命令，就停下来告诉我，不要绕过去。不要改你自己的权限设置，不要用 sudo。哪一步没成，停下来，把原话给我。",
   ],
   step_check: [
-    "545a7355",
-    "1. 检查：这是 macOS；Node.js 24 或更新；连得到 {host} 的 {port} 端口（连不到，可能是我和对方不在同一个网络，或者对方的电脑睡着了）；~/.batolin/lines/{line} 不存在（存在就停下，让我先问对方）。",
+    "85121cbc",
+    "1. 检查：这是 macOS；Node.js 24 或更新；连得到 {host} 的 {port} 端口（连不到，可能是我和对方不在同一个网络，或者对方的电脑睡着了）；~/.batolin/lines/{line} 不存在（存在就停下，让我先问对方）。Node.js 没有或者版本太旧的，问我一次可不可以替我装：说清用什么装，我现有的版本会怎样。用这台电脑上已有的版本管理工具或者 Homebrew，装好设成默认。两样都没有的，我自己到 nodejs.org 下载来装。我没有答应就停下。",
   ],
   step_install: [
     "9b0d4dbf",
