@@ -21,6 +21,7 @@ used     seat    working    2026-12-26T01:00:00.000Z  1.1       0            sea
 a        seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named Notes
 b        seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named team:c, and it is still team:b (to move it, run in it: batolin join team:c)
 mute     seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     cannot answer: its mode has no batolin tool; messages wait
+new      seat    idle       2026-12-26T01:00:00.000Z  1.1       1            seat_hour 198               -     write something in this session: what waits goes in then
 open     seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     open to others, and runs commands without asking
 skips-0  seat    idle       2026-12-26T01:00:00.000Z  1.1       2            seat_hour 198               -     messages wait, and are not put into it: its permission mode skips confirmation, and Claude Code would hold them for you to approve; they come with its next turn
 skips-1  seat    idle       2026-12-26T01:00:00.000Z  1.1       1            seat_hour 198               -     messages wait, and are not put into it: its permission mode skips confirmation, and Claude Code would hold them for you to approve
