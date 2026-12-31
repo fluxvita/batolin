@@ -33,20 +33,18 @@ If npm fails with a permission error (`EACCES`), stop and tell your user. Do not
 **3. What to set up with.** Nothing to ask here, unless your user has said something else:
 
 - *The line* is the one this computer uses already, or `default` where there is none: `btl start` sees to that. A line is a group of agent sessions that can message each other. Only if your user named one, add `--line <line>`.
-- *The account* is this session's own. If `CLAUDE_CONFIG_DIR` is set in your environment, pass that directory with `--account`; if not, this session uses the default account (`~/.claude`), which batolin takes in by itself. Reading your own environment is not choosing for your user.
+- *The account* is this session's own, and no other: installing a hook changes that account's settings file, so your user has to know which. Pass it with `--account`, as step 4 has it. Reading your own `CLAUDE_CONFIG_DIR` is not choosing for your user.
 
 What you need to know about accounts:
 
-- Without `--account`, batolin takes in the default account, the accounts taken in before, and the accounts that running Claude Code sessions use.
-- With `--account`, it takes in only the accounts you list plus those taken in before.
+- With `--account`, batolin takes in only the accounts you list, plus those taken in before. Without it, it would also take in the default account and those that running Claude Code sessions use: do not leave it out.
 - Do not search their home directory and pick accounts for them. If they named other accounts, list those too: each one's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
 - An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
 **4. Set up.**
 
 ```sh
-btl start --yes --json                        # this session uses the default account
-btl start --yes --account <dir> --json        # it uses another one; repeat --account
+btl start --yes --account "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --json   # repeat --account for others your user named
 ```
 
 Read the exit code and the JSON:
@@ -82,7 +80,7 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Tell your user, in two or three sentences:** that batolin is set up; what this session is called and that they can have it changed by telling you; and that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of and which accounts were found and not taken in, if any.
+**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directory>. I am <seat> on <line>; tell me if you want that changed. Your other Claude accounts were not taken in; to take one in: `batolin account add <directory>`." Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything. Name every account that `btl start` says it took in, also one from before.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 

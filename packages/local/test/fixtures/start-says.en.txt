@@ -114,10 +114,10 @@ check_none: check: no problems
 notes: 1 more note: batolin doctor shows it
 notes: 3 more notes: batolin doctor shows them
 ready: batolin is ready.
-next: Next: in each session, say
+next: Next, in each session that is to work with the others, say:
 join: take part in batolin
 more: More: batolin guide
-next_plain: Next: in each session (other accounts' too), say "take part in batolin": it chooses a name and tells you. In a session, batolin guide shows how to use batolin.
+next_plain: Next, in each session that is to work with the others (other accounts' too), say: take part in batolin. It chooses a name and tells you. In a session, batolin guide shows how to use batolin.
 unasked: batolin's commands: sessions of 1 account run them without asking (take it back: batolin account allow-batolin --undo)
 unasked: batolin's commands: sessions of 3 accounts run them without asking (take it back: batolin account allow-batolin --undo)
 several: Several computers used together: batolin start --several
