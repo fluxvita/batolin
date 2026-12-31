@@ -55,6 +55,12 @@ const SEATS = [
     mode: "full",
     opened_to: [{ user: "lan:ann", name: "Ann" }],
   }),
+  // Nothing waits for the last: nothing is said.
+  ...[
+    { undelivered: 2, capabilities: { push: [], take: ["passive"], confirms: false } },
+    { undelivered: 1, capabilities: { push: [], take: [], confirms: false } },
+    { undelivered: 0 },
+  ].map((o, i) => seat(`skips-${i}`, "idle", { push_off: "skips_confirmation", ...o })),
   seat("lost", "idle", { session_not_found: true, undelivered: 1 }),
   seat("odd", "idle", { reply_blocked: "newer", launcher: { code: "odd", n: 1 } }),
   seat("again", "working", { host_note: { note: "retrying", batches: 0 } }),

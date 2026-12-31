@@ -263,10 +263,11 @@ it("for this computer's person alone: no session, and nothing sent to a hub", as
   const { s, says, status, hint } = await rig(t);
   await says("bypassPermissions");
   assert.equal(found(await status())["asks"], "never");
+  assert.equal(found(await status())["push_off"], "skips_confirmation");
   const unclaimed = { session_hint: { host: "claude-code", session_id: "another" } };
   for (const as of [{ session_hint: hint }, unclaimed]) {
     const o = found(await status(as));
-    const has = ["asks", "mode", "opened_to"].filter((k) => k in o);
+    const has = ["asks", "mode", "push_off", "opened_to"].filter((k) => k in o);
     assert.deepEqual(has, [], JSON.stringify(as));
   }
   const reported = await s.local.status?.reportedSeat("default", "dev");
@@ -275,7 +276,8 @@ it("for this computer's person alone: no session, and nothing sent to a hub", as
     ...{ lines: { of: () => null } as never, deviceId: () => null, log: () => {} },
     send: async () => ({ ok: true, result: {} }),
   }).report(reported as SeatStatus);
-  for (const o of [reported, sent]) assert.doesNotMatch(JSON.stringify(o), /asks|bypass|opened_to/);
+  for (const o of [reported, sent])
+    assert.doesNotMatch(JSON.stringify(o), /asks|bypass|push_off|skips|opened_to/);
 });
 
 // Fails if somebody it is open to is missed or named by the identifier where a name is known; if the
@@ -425,7 +427,8 @@ const INVITE = (() => {
 })();
 
 // Fails if a session that is a seat already is shown as not known, by its own word or by batolin
-// having found that what is pushed to it waits for a person.
+// having found that what is pushed to it waits for a person; or if that holds after its host has
+// told of a mode that asks since (#1218).
 it("the page of an invitation: a session that is a seat already", async (t) => {
   const { s, connect, says, restart, hint } = await rig(t);
   const asks = async () => {
@@ -440,8 +443,11 @@ it("the page of an invitation: a session that is a seat already", async (t) => {
   const seq = identities.seat("default", "dev")?.instance?.seq as number;
   identities.setSkipsConfirmation(seq, "skip_permission_hook");
   await restart();
-  await says("default");
   assert.equal(await asks(), false, "it was found to wait");
+  await says("default");
+  // What asked once is shown as it was then, while that process runs.
+  await restart();
+  assert.equal(await asks(), null, "set to ask since");
 });
 
 // Of a host where nothing pushed waits for a person: by the mode alone.

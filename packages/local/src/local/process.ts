@@ -3086,6 +3086,7 @@ export function localParts(
         ?.permission_mode ?? null,
     signals,
     accountRefOf: refOf,
+    online: (host) => adapters.online(host),
   });
   // 4.10: the usage limits, counted, by the rules of each line.
   const usage = new CountedUsage({ store, rules: stores.rules });

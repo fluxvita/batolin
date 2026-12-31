@@ -128,7 +128,7 @@ interface Tracked {
   /** take expiry: the adapter's raw cycle so far, and whether the hook said turn:start in it. */
   cycle: "none" | "idle" | "busy";
   hookTurnInCycle: boolean;
-  /** Judged to run in a mode that skips confirmation (4.11): push stays off. */
+  /** Judged to run in a mode that skips confirmation (4.11): no push until its hook says otherwise. */
   skipsConfirmation: boolean;
   /**
    * The first push to this instance (4.11): "pending" when it went to the seat idle, until its
@@ -216,6 +216,8 @@ export interface StatesOptions {
       seat?: { line: string; seat: string },
     ): void;
   };
+  /** Whether the adapter of `host` is connected: without it no push comes back (4.14). */
+  online?: (host: string) => boolean;
   /** The account_ref of the account of `host` with `hostEnv`, or null (accounts.json, 4.13). */
   accountRefOf?: (host: string, hostEnv: Record<string, string>) => string | null;
 }
@@ -820,16 +822,18 @@ export class States {
   }
 
   /**
-   * Whether it is known that no turn of the seat's session is open: idle, or the host idle and its
-   * hook has told the end of the last turn (only background tasks go on). Not known while running
-   * otherwise: a turn may be, as after one that was cut short.
+   * Whether it is known that no turn of the seat's session is open: idle, or its hook has told the
+   * end of the last turn and the host is idle, or is busy with what that end said goes on in the
+   * background (#1198). Not known otherwise: a turn may be, as after one that was cut short.
    */
   noTurnOpen(line: string, seat: string): boolean {
     const state = this.deliveryState(line, seat);
-    if (state !== "running") return state === "idle";
+    if (state !== "running" && state !== "working") return state === "idle";
     const seq = this.o.store.identities.seat(line, seat)?.instance?.seq;
     const t = seq === undefined ? undefined : this.tracked.get(seq);
     if (t === undefined || t.lastTurnEnd === null) return false;
+    // Null again from the start of a turn on. With none the host is yet to say that it is idle.
+    if (state === "working" && (t.tasksAtTurnEnd ?? 0) === 0) return false;
     return t.lastTurnStart === null || t.lastTurnEnd > t.lastTurnStart;
   }
 
@@ -867,12 +871,36 @@ export class States {
         ? []
         : (this.o.declarations.get(instance.host)?.skip_permission_modes ?? []);
     if (skip.includes(mode)) this.skipConfirmation(t, "skip_permission_hook");
+    else if (t.skipsConfirmation && !this.heldIn(t, mode)) this.asksAgain(t, instance);
+  }
+
+  /** Whether the host held what was pushed in this very mode: then the mode says nothing new. */
+  private heldIn(t: Tracked, mode: string): boolean {
+    const { identities, reportedModes } = this.o.store;
+    const why = identities.instance(t.seq)?.skipsConfirmation;
+    return why === "skip_permission_blocked" && reportedModes.of(t.seq) === mode;
   }
 
   /**
-   * Once judged to skip confirmation, push is dropped and stays off (4.11, 4.14); the run log
-   * says on what grounds (a `degraded` reason of 4.14). Not of a host whose batches each go to a
-   * process of their own: nothing holds those for a person to approve.
+   * Its person changed the mode of the running session (#1218): push is what its adapter reported
+   * for it again. Should the host still hold what is pushed, the next push tells, as the first did.
+   */
+  private asksAgain(t: Tracked, instance: InstanceRecord): void {
+    const { identities } = this.o.store;
+    t.skipsConfirmation = false;
+    t.firstPush = "none";
+    identities.clearSkipsConfirmation(t.seq);
+    this.record({ type: "degraded", line: t.line, seat: t.seat, reason: "skip_permission_over" });
+    // With its adapter away there is none; it comes back with that (adapters.ts).
+    if (instance.host !== null && this.o.online?.(instance.host) === true) {
+      identities.updateCapabilities(t.seq, { push: instance.reported?.push ?? [] });
+    }
+  }
+
+  /**
+   * Once judged to skip confirmation, push is dropped until its hook tells of a mode that asks
+   * (4.11, 4.14); the run log says on what grounds (a `degraded` reason of 4.14). Not of a host
+   * whose batches each go to a process of their own: nothing holds those for a person to approve.
    */
   private skipConfirmation(t: Tracked, reason: SkipReason): void {
     if (t.skipsConfirmation || this.perBatch(t.seq)) return;
@@ -954,7 +982,9 @@ export class States {
       this.o.store.identities.launched(instance.seq)
     ) {
       const skip = this.o.declarations.get(instance.host)?.skip_permission_modes ?? [];
-      if (skip.includes(declared)) this.skipConfirmation(t, "skip_permission_declared");
+      // What its hook told of since goes before how it was started, over a restart too.
+      const mode = this.o.store.reportedModes.of(instance.seq) ?? declared;
+      if (skip.includes(mode)) this.skipConfirmation(t, "skip_permission_declared");
     }
     return t;
   }

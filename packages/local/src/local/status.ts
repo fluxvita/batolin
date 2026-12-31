@@ -152,6 +152,11 @@ export interface SeatStatus {
    */
   asks?: Asks | null;
   mode?: string | null;
+  /**
+   * The same: why nothing is pushed to its session, which waits for a turn of its own then:
+   * `skips_confirmation` (4.11); null when that is not so.
+   */
+  push_off?: "skips_confirmation" | null;
   /** The same: which other users it is open to; null when that is not known. */
   opened_to?: OpenedTo[] | null;
   /**
@@ -1148,6 +1153,7 @@ export class Status {
           attach: _e,
           asks: _q,
           mode: _m,
+          push_off: _p,
           opened_to: _o,
           account_ref: _r,
           account_label: _l,
@@ -1169,6 +1175,10 @@ export class Status {
       const here = this.seatNames(o.line).includes(o.seat);
       const asked = {
         ...((here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null }),
+        push_off:
+          here && this.o.states.view(o.line, o.seat)?.skipsConfirmation === true
+            ? ("skips_confirmation" as const)
+            : null,
         opened_to: here ? (this.o.openedTo?.(o.line, o.seat) ?? null) : null,
       };
       if (instance === null) {
@@ -1214,7 +1224,7 @@ export class Status {
   private asReported(object: StatusObject): StatusObject {
     const o = this.shownTo({ kind: "operator", line: object.line })(object);
     if (!("instance" in o)) return o;
-    const { asks: _q, mode: _m, opened_to: _o, ...rest } = o as SeatStatus;
+    const { asks: _q, mode: _m, push_off: _p, opened_to: _o, ...rest } = o as SeatStatus;
     return rest;
   }
 

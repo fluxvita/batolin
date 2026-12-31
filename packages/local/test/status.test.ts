@@ -151,6 +151,7 @@ describe("the state object (4.14)", () => {
         attach: null,
         asks: null,
         mode: null,
+        push_off: null,
         opened_to: [],
         // No account taken in that the instance runs in (4.13).
         account_ref: null,
