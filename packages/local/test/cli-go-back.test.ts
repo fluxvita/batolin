@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
@@ -93,6 +93,27 @@ describe("batolin local go-back (4.13, 0066)", () => {
       r.text.startsWith(`This computer does not need this: install ${RELEASE_BEFORE} again`),
     );
     assert.equal(existsSync(join(sb.home, "before-upgrade")), false);
+  });
+
+  // Fails if a hub's computer is told that it is too late where the version before reads the data as
+  // it is (#1254), or not told so where that version cannot.
+  it("a hub here and no copy kept: not needed, where the version before reads its data", async (t) => {
+    const h = await upgraded(t);
+    rmSync(join(h.home, "before-upgrade"), { recursive: true });
+    t.after(() => Object.assign(goBackHooks, { before: RELEASE_BEFORE }));
+    Object.assign(goBackHooks, { before: "0.7.1" });
+    const file = join(h.dir, "hub.json");
+    const hub = { ...JSON.parse(readFileSync(file, "utf8")), allow_idle_sleep: true };
+    writeFileSync(file, JSON.stringify(hub), { mode: 0o600 });
+    const r = await run(h.home, { yes: true });
+    assert.deepEqual([r.code, r.json], [EXIT.ok, { state: "not_needed", from: "0.7.1" }]);
+    assert.match(r.text, /^This computer does not need this: install 0\.7\.1 again/);
+    assert.match(
+      r.text,
+      /hub stop, then batolin hub start --allow-idle-sleep\. 0\.6\.1 or earlier/,
+    );
+    Object.assign(goBackHooks, { before: "0.6.1" });
+    await assert.rejects(run(h.home, { yes: true }), /There is no data from before an upgrade/);
   });
 
   // Fails if "no", which Enter alone is, changes anything; or it goes on out of a terminal unasked.
