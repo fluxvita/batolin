@@ -13,7 +13,7 @@
 // 3. The current line: asked for, its default rules file written when it is a line here without
 //    one (line init), set as the current line (line use).
 // 4. doctor.
-// 5. What next: each session joins the line, or is renamed to <line>:<name>.
+// 5. What next: each session takes part when it is told to.
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
@@ -1397,7 +1397,6 @@ export function startCommand(deps: StartDeps = {}): Command {
       } else for (const f of found) say(w("check_says", { finding: ours(f) }));
 
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
-      let lineNow = line;
       let hint = false;
       // Invitations accepted here: what is next is on those lines, not on the current one (#1114).
       let accepted: string[] = [];
@@ -1416,11 +1415,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             at.steps.close(r.stopped);
             throw new AbortedError("batolin start", ctx.signal.reason);
           }
-          const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-            current_line?: string | null;
-          };
           stopped = r.stopped;
-          lineNow = r.line ?? now.current_line ?? line;
           if (r.accepted.length > 0) {
             const any = await noClaudeCode(client, ctx.signal);
             const to = nextWords(out);
@@ -1475,13 +1470,13 @@ export function startCommand(deps: StartDeps = {}): Command {
               ? null
               : {
                   how: w("next"),
-                  what: w("join", { line: lineNow }),
+                  what: w("join"),
                   more: w("more"),
                 },
         });
       } else {
         if (stopped === null && accepted.length === 0) {
-          last.push(w("next_plain", { line: lineNow }));
+          last.push(w("next_plain"));
         }
         for (const text of last) say(text);
       }

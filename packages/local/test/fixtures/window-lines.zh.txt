@@ -164,8 +164,7 @@ batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一�
 开始用                                                      |
   btl start                     接入你的账号。升级以后再执行|
                                 一次                        |
-  然后在一个会话里说：加入 batolin 的 default 这条 line，当 |
-  dev。                                                     |
+  然后在一个会话里说：参加 batolin。                        |
                                                             |
 看它们在做什么                                              |
   btl status                    有哪些席位，各在做什么      |
@@ -369,7 +368,7 @@ batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一�
                                                                                 |
 开始用                                                                          |
   btl start                     接入你的账号。升级以后再执行一次                |
-  然后在一个会话里说：加入 batolin 的 default 这条 line，当 dev。               |
+  然后在一个会话里说：参加 batolin。                                            |
                                                                                 |
 看它们在做什么                                                                  |
   btl status                    有哪些席位，各在做什么                          |

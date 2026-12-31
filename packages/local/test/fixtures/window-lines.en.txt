@@ -188,7 +188,7 @@ seats is a line.                                            |
 Begin                                                       |
   btl start                     connects your accounts; run |
                                 it again after each upgrade |
-  Then say in a session: Join batolin's line default as dev.|
+  Then say in a session: Take part in batolin.              |
                                                             |
 See what they are doing                                     |
   btl status                    who is there, and what each |
@@ -420,7 +420,7 @@ part is a seat, with a name; a group of seats is a line.                        
 Begin                                                                           |
   btl start                     connects your accounts; run it again after each |
                                 upgrade                                         |
-  Then say in a session: Join batolin's line default as dev.                    |
+  Then say in a session: Take part in batolin.                                  |
                                                                                 |
 See what they are doing                                                         |
   btl status                    who is there, and what each is doing            |

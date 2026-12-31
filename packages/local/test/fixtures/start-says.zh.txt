@@ -115,9 +115,9 @@ notes: 另有 1 条说明：看 batolin doctor
 notes: 另有 3 条说明：看 batolin doctor
 ready: batolin 可以用了。
 next: 接下来，在每个会话里说：
-join: 加入 batolin 的 team 这条 line，当 <名字>
+join: 参加 batolin
 more: 更多：batolin guide
-next_plain: 接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 team 这条 line，当 <名字>」，或者把它改名为 team:<名字>（Claude Code 里是 /rename team:<名字>）。在会话里执行 batolin guide，可以看怎么用 batolin。
+next_plain: 接下来，在每个会话里（别的账号的也一样）说「参加 batolin」：它自己起名字，起完告诉你。在会话里执行 batolin guide，可以看怎么用 batolin。
 unasked: 不会再问你：1 个账号的会话会直接执行 batolin 的命令（收回：batolin account allow-batolin --undo）
 unasked: 不会再问你：3 个账号的会话会直接执行 batolin 的命令（收回：batolin account allow-batolin --undo）
 several: 几台电脑一起用：batolin start --several
