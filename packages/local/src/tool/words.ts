@@ -7,7 +7,7 @@ export const TOOL_TIMEOUT_MS = 30_000;
 
 /** What each parameter is, by its name; those a tool does not have are left out of it. */
 export const PARAMETERS = {
-  seat: "join: the seat to be, <line>:<name>.",
+  seat: "join: a short name you choose yourself, or <line>:<name> when your user named both.",
   new_line: "join: make the line when it is not there; only when your user wants a new one.",
   to: "send: a seat name, a subject, or me: your user, who reads it later, on batolin's page. When they are not at this session (they said they are going, or a message began this turn), send to me before your turn ends, without being asked to: you need something only they know or decide (mark question), the work they asked for is done (mark done), or something went wrong. One message, no progress. Not when they have just typed here, and not for work another seat gave you: answer that seat. For what cannot be undone, spends money or gives something out, ask in the session and send only that a question waits there.",
   id: "reply: the id of the message answered: in its first line, after batolin reply. Never the marker after <<<.",

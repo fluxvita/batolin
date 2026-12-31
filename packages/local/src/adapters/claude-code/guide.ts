@@ -14,7 +14,7 @@ Take it in
   btl account add <its configuration directory>
                                 another account
 Say to a session
-  Join batolin's line default as dev.
+  Take part in batolin.
   From then on messages reach it by themselves. Closed and opened again, it is still that seat.
 What you will be asked
   Claude Code asks you before a session runs a batolin command. To be asked no more:
@@ -24,7 +24,7 @@ What you will be asked
 What it costs
   Each batch of messages a session works on is a turn on that account, as if you had typed.`,
     zh: [
-      "9e7b0e76",
+      "4a6b10fd",
       `Claude Code
 
 接入
@@ -32,7 +32,7 @@ What it costs
   btl account add <它的配置目录>
                                 接入另一个账号
 对会话说
-  加入 batolin 的 default 这条 line，当 dev。
+  参加 batolin。
   之后发给它的消息会自己送到，关掉再打开还是这个席位。
 会问你什么
   会话执行 batolin 的命令之前，Claude Code 会问你。不想每次都问：

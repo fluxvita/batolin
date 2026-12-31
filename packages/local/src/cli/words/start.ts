@@ -152,11 +152,11 @@ export const en = {
     other: "{n} more notes: batolin doctor shows them",
   },
   ready: "batolin is ready.",
-  next: "Next: in each session, say",
-  join: "join batolin's line {line} as <name>",
+  next: "Next, in each session that is to work with the others, say:",
+  join: "take part in batolin",
   more: "More: batolin guide",
   next_plain:
-    "Next: in each session (other accounts' too), say \"join batolin's line {line} as <name>\", or rename it to {line}:<name> (in Claude Code, /rename {line}:<name>); in a session, batolin guide shows how to use batolin.",
+    "Next, in each session that is to work with the others (other accounts' too), say: take part in batolin. It chooses a name and tells you. In a session, batolin guide shows how to use batolin.",
   unasked: {
     one: "batolin's commands: sessions of {n} account run them without asking (take it back: batolin account allow-batolin --undo)",
     other:
@@ -346,12 +346,12 @@ export const zh: Chinese<typeof en> = {
   check_none: ["50185a6f", "检查：没有问题"],
   notes: ["24f8b1e0", "另有 {n} 条说明：看 batolin doctor"],
   ready: ["168da231", "batolin 可以用了。"],
-  next: ["8572d54e", "接下来，在每个会话里说："],
-  join: ["07d23f43", "加入 batolin 的 {line} 这条 line，当 <名字>"],
+  next: ["4cf987ee", "接下来，在要一起干活的每个会话里说："],
+  join: ["76a49802", "参加 batolin"],
   more: ["24fd1c50", "更多：batolin guide"],
   next_plain: [
-    "7e4182cc",
-    "接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 {line} 这条 line，当 <名字>」，或者把它改名为 {line}:<名字>（Claude Code 里是 /rename {line}:<名字>）。在会话里执行 batolin guide，可以看怎么用 batolin。",
+    "36848369",
+    "接下来，在要一起干活的每个会话里（别的账号的也一样）说：参加 batolin。它自己起名字，起完告诉你。在会话里执行 batolin guide，可以看怎么用 batolin。",
   ],
   unasked: [
     "57f77ba4",

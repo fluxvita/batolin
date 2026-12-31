@@ -50,7 +50,7 @@ btl ui             # 打开本地网页工作台
 
 > 让 review 看一下我刚才的改动，等它回复，再告诉我它怎么说。
 
-也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，要你决定的它会逐项询问。
+也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，能定的它自己定，做完告诉你选了什么。
 
 终端文字支持中英文切换：`btl language zh`、`en` 或 `system`。
 

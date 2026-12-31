@@ -23,7 +23,7 @@ export const en = {
   not_on_line:
     "This computer does not take part in the line {line}. If you were invited: batolin invite ls",
   in_conversation:
-    'This is done in a conversation, not in the terminal: tell a session of Claude Code "join batolin\'s line {line} as {name}", or type /rename {line}:{name} in it',
+    'This is done in a conversation, not in the terminal: tell a session of Claude Code "join batolin\'s line {line} as {name}"',
   in_conversation_any:
     'This is done in a conversation, not in the terminal: tell a session "join batolin\'s line {line} as {name}"',
 } as const;
@@ -63,8 +63,8 @@ export const zh: Chinese<typeof en> = {
   ],
   not_on_line: ["024f653c", "这台电脑没有参加 line {line}。有邀请的话：batolin invite ls"],
   in_conversation: [
-    "f73692b4",
-    "这一步在对话里做，不是在终端里：在 Claude Code 的会话里说「加入 batolin 的 {line} 这条 line，当 {name}」，或者在对话框里输入 /rename {line}:{name}",
+    "22dff295",
+    "这一步在对话里做，不是在终端里：在 Claude Code 的会话里说「加入 batolin 的 {line} 这条 line，当 {name}」",
   ],
   in_conversation_any: [
     "c2cdf099",

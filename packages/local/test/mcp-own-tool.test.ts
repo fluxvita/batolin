@@ -106,7 +106,8 @@ test("the tool has join and leave, and says when", async (t) => {
   assert.deepEqual(tools, [definition(true)]);
   const { text } = await s.call({ action: "guide" });
   assert.match(text, /\n {2}action: join, seat: <line>:<name> /);
-  assert.match(text, /do not make one up\./);
+  assert.match(text, /\n {2}action: join, seat: <name> /);
+  assert.match(text, /What they did not say you choose, and do not ask/);
   assert.doesNotMatch(text, /batolin started this session|^ +batolin [a-z]+ [<-]/m);
 });
 
@@ -121,7 +122,10 @@ test("no seat yet, joined, sending, and gone again", async (t) => {
   ]) {
     const { text, isError } = await s.call(args);
     assert.equal(isError, true);
-    assert.match(text, /^Not done: this session is no seat yet\..* do not make up a name\.$/);
+    assert.match(
+      text,
+      /^Not done: this session is no seat yet\..* with a short name you choose yourself where they gave none\.$/,
+    );
   }
   const before = await s.call({ action: "status" });
   assert.deepEqual([before.isError, before.text.includes("no seat yet")], [false, true]);
