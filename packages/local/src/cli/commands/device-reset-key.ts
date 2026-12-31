@@ -78,6 +78,18 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
         home,
         cloud,
         revoke: async (file) => {
+          // Its hub has no such device (#1197): nothing to revoke, and nobody connects as it.
+          if (
+            force &&
+            cloud?.not_known === true &&
+            cloud.origin === file.origin &&
+            cloud.device_id === file.device_id
+          ) {
+            ctx.stderr.write(
+              `batolin: the hub at ${file.origin} does not know this computer: there is nothing to revoke there\n`,
+            );
+            return "forced";
+          }
           let submitted: Submitted;
           try {
             if (client === null) throw new Error(`the local process: ${unreachable}`);

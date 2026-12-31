@@ -568,7 +568,9 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.notEqual(again.code, 0);
       assert.match(again.all, said, "at once, not after a minute of waiting");
       // The way out that was named, and in again.
-      await later.ok(["device", "reset-key", "--force"]);
+      const reset = await later.ok(["device", "reset-key", "--force"]);
+      assert.match(reset.all, /there is nothing to revoke/);
+      assert.doesNotMatch(reset.all, /WARNING/);
       await joined(all, box, later, port, LAN);
       assert.equal(((await cloud(later)) as { not_known?: boolean }).not_known, false);
     });
