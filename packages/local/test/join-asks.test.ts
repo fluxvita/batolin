@@ -12,11 +12,13 @@ import {
   JoinAsks,
   type JoinAsksOptions,
   type JoinView,
+  LINE_WAIT_MS,
   PAGE_AGAIN_MS,
   PAGE_CLOSED_MS,
   PAGE_IDLE_MS,
   PAGE_WAIT_MS,
 } from "../src/local/join-asks.ts";
+import type { LinePlace } from "../src/local/join-desk.ts";
 import {
   ADMISSION_PAGE_MS,
   type Invitation,
@@ -82,6 +84,7 @@ function rig(t: TestContext, o: Partial<JoinAsksOptions> = {}) {
     },
     lines: () => ["default"],
     takesPart: () => false,
+    place: () => "here",
     registered: () => null,
     deviceName: () => "bogon",
     assets: () => new Map(),
@@ -356,6 +359,7 @@ describe("the page", () => {
       ["temporarily_unavailable", "full"],
       ["invalid_grant", "invite_cancelled"],
       ["unavailable", "no_hub"],
+      ["kept_off", "kept_off"],
       ["server_error", "failed"],
     ] as const) {
       r.fail(new LanJoinError({ code, message: "<b>click here</b>" }));
@@ -470,11 +474,68 @@ describe("the page", () => {
     assert.equal(r.asks.look(text()).carries, true);
     r.pass(1);
     assert.equal(r.asks.look(text()).carries, false);
-    await r.asks.ask(text(), { ...SESSION, key: "claude s2" });
+    r.asks.heard(await r.asks.ask(text(), { ...SESSION, key: "claude s2" }));
     assert.equal(r.asks.look(text()).carries, false);
+    // Asked, but the answer did not get to it.
     await r.asks.ask(text(), SESSION);
     r.pass(3600_000);
+    assert.equal(r.asks.look(text()).carries, false);
+    r.asks.heard(await r.asks.ask(text(), SESSION));
+    r.pass(3600_000);
     assert.equal(r.asks.look(text()).carries, true);
+  });
+
+  // Fails if a session is told that it can take the seat, or taken to know, before the line it was
+  // let in to is here (#1219); or if the line is not the one agreed to the second time.
+  it("let in: the line not here yet", async (t) => {
+    let place: LinePlace = "coming";
+    const asked: string[] = [];
+    const r = rig(t, {
+      place: (line) => {
+        asked.push(line);
+        return place;
+      },
+    });
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    assert.equal((await r.asks.ask(text(), SESSION)).place, undefined);
+    r.set({ state: "admitted", now: { line: "infra" } as NonNullable<Ask["now"]> });
+    for (const p of ["coming", "off", "here"] as const) {
+      place = p;
+      const reply = await r.asks.ask(text(), SESSION);
+      assert.deepEqual([reply.state, reply.seat, reply.place], ["admitted", true, p]);
+      r.asks.heard(reply);
+      r.pass(ASKED_LATELY_MS);
+      assert.equal(r.asks.look(text()).carries, p === "here", p);
+    }
+    assert.deepEqual([...new Set(asked)], ["infra"]);
+    assert.equal((await r.asks.ask(text(), { ...SESSION, key: "claude s2" })).place, undefined);
+  });
+
+  // Fails if the page goes on saying that the session is being told, while the hub is out of reach;
+  // or says so of one that has just been let in, or that is all done (#1219).
+  it("let in, and the line does not come: the person is told that too", async (t) => {
+    let place: LinePlace = "coming";
+    const r = rig(t, { place: () => place });
+    const away = () => {
+      const { ask, carries } = r.asks.look(text());
+      return [ask?.away === true, carries];
+    };
+    await r.asks.ask(text(), SESSION);
+    await r.answer(text(), "session");
+    r.set({ state: "admitted", ended: T0 });
+    r.pass(LINE_WAIT_MS - 1);
+    assert.deepEqual(away(), [false, false]);
+    r.pass(1);
+    await r.asks.ask(text(), SESSION);
+    assert.deepEqual(away(), [true, false], "though its command asks");
+    for (const p of ["here", "off"] as const) {
+      place = p;
+      assert.equal(away()[0], false, p);
+    }
+    place = "coming";
+    r.set({ desk: { how: "not" } });
+    assert.equal(away()[0], false);
   });
 
   // Fails if any session that runs the same command is told that it may take the seat.

@@ -13,6 +13,7 @@ import {
   constellationLayout,
   cosmosTetherPath,
   fitPebbleLabel,
+  hasOverlappingCosmosPebbles,
   isForeignSeat,
   MORANDI_HUE_KEYS,
   MORANDI_HUES,
@@ -111,7 +112,7 @@ function buildGrainPatternDefs(doc) {
     svgEl(doc, "feTurbulence", {
       type: "fractalNoise",
       baseFrequency: "0.92",
-      numOctaves: "3",
+      numOctaves: "2",
       seed: "7",
       stitchTiles: "stitch",
       result: "noise",
@@ -1416,12 +1417,20 @@ export function renderConstellationCosmos(ctx) {
     const nodeIdx = pebbleNodes.length;
     const restoredPinned =
       prevNd !== undefined ? prevNd.pinned : (ctx.savedPositions?.has(isl.line) ?? false);
+    const bSpanX = Math.max(1, lay.bounds.right - lay.bounds.left);
+    const bSpanY = Math.max(1, lay.bounds.bottom - lay.bounds.top);
+    const nPadX = Math.min(isl.r + 4, bSpanX * 0.45);
+    const nPadY = Math.min(isl.r + 4, bSpanY * 0.45);
+    const clampNodeX = (/** @type {number} */ v) =>
+      Math.max(lay.bounds.left + nPadX, Math.min(lay.bounds.right - nPadX, v));
+    const clampNodeY = (/** @type {number} */ v) =>
+      Math.max(lay.bounds.top + nPadY, Math.min(lay.bounds.bottom - nPadY, v));
     /** @type {PebbleNodeRuntime} */
     const nd = {
       id: isl.line,
       isGhost: false,
-      x: prevNd !== undefined ? prevNd.x : isl.cx,
-      y: prevNd !== undefined ? prevNd.y : isl.cy,
+      x: prevNd !== undefined ? clampNodeX(prevNd.x) : isl.cx,
+      y: prevNd !== undefined ? clampNodeY(prevNd.y) : isl.cy,
       vx: prevNd !== undefined ? prevNd.vx : 0,
       vy: prevNd !== undefined ? prevNd.vy : 0,
       r: isl.r,
@@ -1730,11 +1739,21 @@ export function renderConstellationCosmos(ctx) {
 
     const dummyGroup = svgEl(doc, "g", {});
     const dummyEl = svgEl(doc, "path", {});
+    const gSpanX = Math.max(1, lay.bounds.right - lay.bounds.left);
+    const gSpanY = Math.max(1, lay.bounds.bottom - lay.bounds.top);
+    const gPadX = Math.min(gh.r + 4, gSpanX * 0.45);
+    const gPadY = Math.min(gh.r + 4, gSpanY * 0.45);
     const ghostNd = {
       id: "__add_ghost__",
       isGhost: true,
-      x: prevGhost !== undefined ? prevGhost.x : gh.cx,
-      y: prevGhost !== undefined ? prevGhost.y : gh.cy,
+      x:
+        prevGhost !== undefined
+          ? Math.max(lay.bounds.left + gPadX, Math.min(lay.bounds.right - gPadX, prevGhost.x))
+          : gh.cx,
+      y:
+        prevGhost !== undefined
+          ? Math.max(lay.bounds.top + gPadY, Math.min(lay.bounds.bottom - gPadY, prevGhost.y))
+          : gh.cy,
       vx: prevGhost !== undefined ? prevGhost.vx : 0,
       vy: prevGhost !== undefined ? prevGhost.vy : 0,
       r: gh.r,
@@ -1819,11 +1838,13 @@ export function renderConstellationCosmos(ctx) {
     }
   });
 
-  // Pre-settle initial un-persisted mount synchronously (full settle under prefers-reduced-motion)
+  // Pre-settle initial un-persisted mount OR any compressed/overlapping edge pair (e.g. after resize)
+  const needsOverlapRelax = hasOverlappingCosmosPebbles(pebbleNodes, lay.bounds);
   if (
-    prevRuntime === undefined &&
-    (ctx.savedPositions?.size ?? 0) === 0 &&
-    pebbleNodes.length > 1
+    (prevRuntime === undefined &&
+      (ctx.savedPositions?.size ?? 0) === 0 &&
+      pebbleNodes.length > 1) ||
+    needsOverlapRelax
   ) {
     const preSteps = reducedMotion ? 120 : 24;
     for (let s = 0; s < preSteps; s++) {
@@ -1837,6 +1858,8 @@ export function renderConstellationCosmos(ctx) {
     }
     if (reducedMotion) {
       stopPhysicsLoop();
+    } else if (needsOverlapRelax) {
+      pendingPersist = true;
     }
   }
 

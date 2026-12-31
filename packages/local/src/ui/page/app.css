@@ -539,15 +539,15 @@ textarea {
   }
 }
 .sd-avatar .cr-peek-body.is-working {
-  animation: cr-work-bob 2.2s ease-in-out infinite;
+  animation: cr-work-bob 2.2s ease-in-out 4;
 }
 .sd-avatar .cr-pupil-scan {
-  animation: cr-pupil-scan 2.4s ease-in-out infinite;
+  animation: cr-pupil-scan 2.4s ease-in-out 4;
 }
 .sd-avatar .cr-key-wiggle {
   transform-box: fill-box;
   transform-origin: 50% 90%;
-  animation: cr-key-wiggle 2s ease-in-out infinite;
+  animation: cr-key-wiggle 2s ease-in-out 4;
 }
 .cr-svg {
   display: block;
@@ -1862,7 +1862,6 @@ main {
     transform 0.36s var(--ease),
     filter 0.32s var(--ease),
     border-radius 0.32s var(--ease);
-  will-change: transform;
 }
 body.has-depth-layer main {
   transform: scale(0.986);
@@ -2867,6 +2866,9 @@ button.skydive-pill:not(:disabled):active {
   align-items: center;
   justify-content: center;
   transform-origin: 50% 50%;
+}
+.territory-viewport.is-panning .territory-world,
+.territory-viewport.is-interacting .territory-world {
   will-change: transform;
 }
 .territory-stage-stack {
@@ -3442,6 +3444,28 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-reply-pill-txt.is-pending {
   fill: #075985;
+}
+.t-node.is-open-unasked .t-node-box {
+  stroke: rgba(185, 48, 32, 0.36);
+}
+.t-unasked-pill-bg {
+  fill: rgba(217, 72, 50, 0.13);
+  stroke: rgba(185, 48, 32, 0.35);
+  stroke-width: 0.9;
+}
+.t-unasked-pill-txt {
+  font: 600 8.5px var(--sans);
+  fill: #8f2418;
+  letter-spacing: 0.01em;
+}
+.t-unasked-pip-bg {
+  fill: rgba(217, 72, 50, 0.16);
+  stroke: rgba(185, 48, 32, 0.42);
+  stroke-width: 0.9;
+}
+.t-unasked-pip-txt {
+  font: 700 8.5px var(--sans);
+  fill: #8f2418;
 }
 .t-node-ic {
   color: var(--ink-3);
@@ -4714,8 +4738,12 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   opacity: 0.96;
 }
 .c-sat-pulse {
-  animation: c-sat-breathe 2.4s ease-in-out infinite;
+  opacity: 0.26;
   pointer-events: none;
+}
+.c-island:hover .c-sat-pulse,
+.c-island.is-focused .c-sat-pulse {
+  animation: c-sat-breathe 2.4s ease-in-out infinite;
 }
 .c-isl-name {
   font: 700 12px var(--sans);
@@ -4871,12 +4899,12 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
     max-width: 100%;
   }
 }
-.canvas-stage:has(> #account-rail[hidden]) .canvas-left-dock,
-.canvas-stage:has(> #account-rail[hidden]) .skydive-pill,
-.canvas-stage:has(> #account-rail[hidden]) .zoom-hud {
+.canvas-stage:not(.has-account-rail) .canvas-left-dock,
+.canvas-stage:not(.has-account-rail) .skydive-pill,
+.canvas-stage:not(.has-account-rail) .zoom-hud {
   bottom: 14px;
 }
-.canvas-stage:has(> #account-rail[hidden]) .canvas-minimap {
+.canvas-stage:not(.has-account-rail) .canvas-minimap {
   bottom: 54px;
 }
 
@@ -5737,8 +5765,7 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   position: fixed;
   inset: 0;
   z-index: 44;
-  background: rgba(14, 74, 118, 0.1);
-  backdrop-filter: blur(4px);
+  background: rgba(14, 74, 118, 0.12);
 }
 .cmd-palette {
   position: fixed;
@@ -5748,9 +5775,7 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   width: min(640px, calc(100vw - 28px));
   z-index: 45;
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, 0.98);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  background: rgba(255, 255, 255, 0.99);
   box-shadow:
     var(--el-3),
     inset 0 0 0 1px rgba(17, 19, 24, 0.08);
@@ -6224,9 +6249,7 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   position: fixed;
   inset: 0;
   z-index: 30;
-  background: rgba(17, 19, 24, 0.08);
-  backdrop-filter: blur(2.5px);
-  -webkit-backdrop-filter: blur(2.5px);
+  background: rgba(17, 19, 24, 0.1);
 }
 #proposal-backdrop {
   z-index: 68;
@@ -6239,9 +6262,7 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
   height: min(86vh, 780px);
   max-height: calc(100vh - 48px);
   z-index: 36;
-  background: rgba(252, 251, 248, 0.94);
-  backdrop-filter: blur(30px) saturate(170%);
-  -webkit-backdrop-filter: blur(30px) saturate(170%);
+  background: rgba(252, 251, 248, 0.99);
   border-radius: 14px;
   box-shadow:
     0 28px 68px -18px rgba(17, 19, 24, 0.26),
@@ -6647,6 +6668,44 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
 }
 .drawer-reply-blocked p {
   margin: 0;
+}
+.drawer-open-exposure {
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font: 500 11.5px / 1.45 var(--sans);
+}
+.drawer-open-exposure.is-unasked {
+  background: rgba(217, 72, 50, 0.11);
+  border-left: 2.5px solid rgba(185, 48, 32, 0.72);
+  color: #8f2418;
+}
+.drawer-open-exposure.is-host-decides {
+  background: rgba(245, 184, 46, 0.14);
+  border-left: 2.5px solid rgba(217, 119, 6, 0.62);
+  color: #7c4d03;
+}
+.drawer-open-exposure.is-unknown {
+  background: rgba(120, 113, 108, 0.12);
+  border-left: 2.5px solid rgba(120, 113, 108, 0.56);
+  color: var(--ink-1);
+}
+.drawer-open-exposure.is-reported {
+  background: rgba(15, 23, 42, 0.045);
+  border-left: 2.5px solid rgba(100, 116, 139, 0.45);
+  color: var(--ink-1);
+}
+.drawer-open-exposure .drawer-subhead {
+  color: inherit;
+  margin-bottom: 2px;
+}
+.drawer-open-exposure p {
+  margin: 0;
+}
+.ctx-health-pill.is-neutral {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--ink-1);
 }
 .sandbox-pill {
   font-family: var(--mono);
@@ -7844,9 +7903,7 @@ p.tx-body {
   overflow-y: auto;
   z-index: 70;
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, 0.93);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  background: rgba(255, 255, 255, 0.985);
   box-shadow: var(--el-3);
   padding: 20px 22px;
   display: flex;
@@ -8424,8 +8481,6 @@ button.prio-tag:hover {
   z-index: 82;
   border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow: var(--el-3);
   padding: 20px 22px;
   display: flex;
@@ -8464,8 +8519,6 @@ button.prio-tag:hover {
   z-index: 83;
   border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow: var(--el-3);
   border: 1px solid rgba(17, 19, 24, 0.08);
   padding: 20px 22px;
@@ -11734,7 +11787,6 @@ body.is-entry-mode #timeline-dock {
 #canvas-tooltip {
   left: 0;
   top: 0;
-  will-change: transform;
   animation: tipFadeIn 0.12s var(--ease);
 }
 @keyframes tipFadeIn {
@@ -11932,7 +11984,7 @@ body.is-entry-mode #timeline-dock {
   box-shadow:
     0 0 22px rgba(14, 165, 233, 0.55),
     0 0 36px rgba(245, 184, 46, 0.38);
-  will-change: transform, width, height, border-radius, opacity, background-position;
+  will-change: transform, opacity;
 }
 .morph-orb.is-gold {
   background-position: 90% 50%;
@@ -11946,7 +11998,7 @@ body.is-entry-mode #timeline-dock {
   left: 0;
   background: rgba(255, 255, 255, 0.94);
   box-shadow: var(--el-3);
-  will-change: transform, width, height, border-radius, opacity;
+  will-change: transform, opacity;
 }
 
 /* =====================================================================
@@ -12055,7 +12107,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
     0 24px 56px -18px rgba(17, 19, 24, 0.18);
   overflow: hidden;
   transform-origin: top center;
-  will-change: transform, width, opacity;
+  will-change: transform, opacity;
   transition:
     width 0.46s cubic-bezier(0.22, 1.28, 0.36, 1),
     border-radius 0.42s cubic-bezier(0.22, 1.28, 0.36, 1),
@@ -13595,7 +13647,7 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   gap: 6px;
   margin: 0 14px;
 }
-.top-notes:has(> :not([hidden])) {
+.top-notes.has-notes {
   margin: 60px 14px -52px;
 }
 .top-note-list {
@@ -13691,15 +13743,15 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   gap: 6px;
   flex-wrap: wrap;
 }
-.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell)) {
+.top-notes.has-notes {
   z-index: 20;
   max-height: 34vh;
   overflow-y: auto;
 }
-.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell:not([hidden]))) {
+.top-notes.has-notes.is-board-active {
   margin-bottom: 8px;
 }
-.top-notes:has(> :not([hidden])) + .workspace-shell {
+.top-notes.has-notes + .workspace-shell {
   --board-top-offset: 8px;
 }
 .live-nudge-bar {
@@ -15187,6 +15239,33 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .drawer-pane-right .tx-list::-webkit-scrollbar {
   display: none;
 }
+.drawer-pane-right > .drawer-sent-list.is-in-chat {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 38%;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--hair);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.drawer-pane-right.has-sent-only > .tx-list,
+.drawer-pane-right.has-sent-only > .tx-stage {
+  display: none;
+}
+.drawer-pane-right.has-sent-only > .drawer-sent-list.is-in-chat {
+  flex: 1 1 0;
+  max-height: none;
+  margin-top: 4px;
+  padding-top: 2px;
+  border-top: 0;
+}
+.seat-drawer > .drawer-sent-list.is-above-composer {
+  flex: none;
+  max-height: 152px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .drawer-meta-fold[open] .detail {
   margin-top: 8px;
   padding: 6px 0 2px;
@@ -16089,11 +16168,11 @@ button.who-pill.is-seat:hover {
 }
 
 @media (max-width: 1380px) {
-  .board-stage-row:has(> #board-threads-drawer:not([hidden])) .canvas-top-bar {
+  .board-stage-row.has-threads-drawer .canvas-top-bar {
     flex-direction: column;
     justify-content: flex-start;
   }
-  .board-stage-row:has(> #board-threads-drawer:not([hidden])) .canvas-float-tr {
+  .board-stage-row.has-threads-drawer .canvas-float-tr {
     order: -1;
     width: 100%;
   }
@@ -17150,4 +17229,12 @@ button.who-pill.is-seat:hover {
   .hn-not-you {
     flex-basis: 100%;
   }
+}
+
+/* Global occlusion freeze: zero GPU/CPU animation wakeups while window is hidden or occluded */
+html[data-batolin-occluded="1"][data-batolin-occluded="1"] *,
+html[data-batolin-occluded="1"][data-batolin-occluded="1"] *::before,
+html[data-batolin-occluded="1"][data-batolin-occluded="1"] *::after {
+  animation-play-state: paused;
+  transition: none;
 }

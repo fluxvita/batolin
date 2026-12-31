@@ -1220,6 +1220,21 @@ describe("whether what is kept of a line is as the hub has it", () => {
     });
   }
 
+  // Fails if a line the hub does not have this device on looks as if it were still to come; or one is
+  // said to be off before the hub has said which there are (#1219).
+  it("off a line: by the hub's word on this connection only", async (t) => {
+    const r = rig(t);
+    r.cloud.lines.set("ops", ops(1, { version: 1 }, true) as never);
+    const off = () => [r.sync.isOff("ops"), r.sync.isOff("other")];
+    assert.deepEqual(off(), [false, false], "not connected yet");
+    await r.sync.connected(r.cloud, HELLO);
+    assert.deepEqual(off(), [false, true]);
+    r.sync.event({ event: "lines.changed", lines: [] });
+    assert.deepEqual(off(), [true, true]);
+    r.sync.disconnected();
+    assert.deepEqual(off(), [false, false], "away");
+  });
+
   // Fails if a line is taken for current while a change the hub told of is not pulled, or its pull
   // failed; or is not again, once pulled, with the version it had.
   it("not while a change told of is still to come, or could not be had", async (t) => {

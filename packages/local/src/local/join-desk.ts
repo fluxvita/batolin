@@ -10,7 +10,33 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { AdmissionWait, Ask, AskingProcess, Desk } from "../cloud/admission-wait.ts";
 import type { NoticeSeated } from "./store/cloud-notices.ts";
 
-/** For the hub to be connected to and the line's rules to be here (initial value). */
+/**
+ * How a line stands on a computer that was let in to it: `here`, a seat can be taken; `coming`, the
+ * hub has not been got through to yet, or the line's rules are not here; `off`, it is not on that
+ * hub, or not on that line, any more.
+ */
+export type LinePlace = "here" | "coming" | "off";
+
+/** States of its connection that a person has to end: until then nothing comes from that hub. */
+const OFF_THE_HUB: ReadonlySet<string> = new Set(["replaced", "revoked", "reregister_required"]);
+
+export function linePlace(o: {
+  joined: boolean;
+  rules: boolean;
+  /** Whether there is a cloud.json, readable or not. */
+  registered: boolean;
+  /** The hub said on this connection which lines this device is on, without this one. */
+  unlisted: boolean;
+  /** Of its connection (CloudLink.status); null: none. */
+  state: string | null;
+}): LinePlace {
+  if (!o.registered || o.unlisted) return "off";
+  // As given on the hub: the rules come with it.
+  if (o.joined && o.rules) return "here";
+  return o.state !== null && OFF_THE_HUB.has(o.state) ? "off" : "coming";
+}
+
+/** For a session's seat to be given, once the line is here (initial value). */
 export const DESK_WAIT_MS = 2 * 60_000;
 export const DESK_AGAIN_MS = 2000;
 
@@ -24,8 +50,7 @@ export interface JoinDeskOptions {
   wait: Pick<AdmissionWait, "current" | "carried" | "seated">;
   /** Its command asked a moment ago: it goes on by itself. */
   askedLately: (session: string) => boolean;
-  /** The line is taken part in here, and its rules are known. */
-  ready: (line: string) => boolean;
+  place: (line: string) => LinePlace;
   /** Whether that session is known to run commands without asking. */
   skips: (host: string, sessionId: string) => boolean;
   /** Callers.seatChosen. */
@@ -56,6 +81,8 @@ export class JoinDesk {
   private readonly timers: NonNullable<JoinDeskOptions["timers"]>;
   private timer: unknown = null;
   private since: number | null = null;
+  /** What its host called the session that waits for the line. */
+  private name: { of: string; is: string | null } | null = null;
   private working = false;
   private stopped = false;
 
@@ -74,9 +101,28 @@ export class JoinDesk {
     this.later(0);
   }
 
+  /** What became of `ask` is about to be deleted: a seat that never came of it is told of. */
+  lapsed(ask: Ask): void {
+    if (ask.state !== "admitted" || !ask.seat || ask.session === null) return;
+    if (ask.carried === true || ask.desk !== undefined) return;
+    const { line, prefix } = ask.now ?? ask.invitation;
+    this.o.log(
+      "the session that was chosen was not given its seat: the line did not come in a day",
+    );
+    // By the name it had, not asked for now: this is kept before that is deleted.
+    const name = this.name?.of === ask.session ? this.name.is : null;
+    const session = name ?? ask.session.slice(ask.session.indexOf(" ") + 1);
+    this.o.tellPerson({ line, seat: `${prefix}desk`, session, why: "other" });
+  }
+
   close(): void {
     this.stopped = true;
     this.timers.clearTimeout(this.timer);
+  }
+
+  private nameOf(key: string): Promise<string | null> {
+    const at = key.indexOf(" ");
+    return this.o.nameOf(key.slice(0, at), key.slice(at + 1)).catch(() => null);
   }
 
   private due(): (Ask & { session: string }) | null {
@@ -109,9 +155,16 @@ export class JoinDesk {
     const ask = this.due();
     if (ask === null) return false;
     if (this.o.askedLately(ask.session)) return true;
+    const { line, prefix } = ask.now ?? ask.invitation;
+    const place = this.o.place(line);
+    // However long the hub is out of reach: the session may have been told that this is done for it.
+    if (place === "coming") {
+      // While it is likely open still: asked for once only.
+      this.name ??= { of: ask.session, is: await this.nameOf(ask.session) };
+      return true;
+    }
     this.since ??= this.now();
     const late = this.now() - this.since >= DESK_WAIT_MS;
-    const { line, prefix } = ask.now ?? ask.invitation;
     const seat = `${prefix}desk`;
     const at = ask.session.indexOf(" ");
     const [host, sessionId] = [ask.session.slice(0, at), ask.session.slice(at + 1)];
@@ -120,11 +173,11 @@ export class JoinDesk {
       if (!over) return true;
       this.o.log(`the session that was chosen was not given its seat: ${why}`);
       this.o.wait.seated({ how: never ? "skips" : "not" });
-      const session = await this.o.nameOf(host, sessionId).catch(() => null);
+      const session = await this.nameOf(ask.session);
       this.o.tellPerson({ line, seat, session, why: never ? "never" : "other" });
       return false;
     };
-    if (!this.o.ready(line)) return not(late, "the line's rules are not here");
+    if (place === "off") return not(true, "this computer is not on the line any more");
     // They were not told of that when they agreed, perhaps a day ago.
     if (ask.sure !== true && this.o.skips(host, sessionId)) {
       return not(true, "it runs commands without asking now", true);

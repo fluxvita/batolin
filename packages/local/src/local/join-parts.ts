@@ -14,7 +14,7 @@ import { joinAssets } from "../ui/join-page/assets.ts";
 import { browserCommand, type Runner, runProgram, writeLauncher } from "../ui/open.ts";
 import type { OpenSession } from "./adapters.ts";
 import { operatorOnly } from "./cloud-proposals.ts";
-import type { RequestContext } from "./connections.ts";
+import { type RequestContext, Written } from "./connections.ts";
 import { type AskingSession, JoinAsks, type JoinAsksOptions } from "./join-asks.ts";
 import { JoinDesk, type JoinDeskOptions } from "./join-desk.ts";
 import type { RecordedSession } from "./store/identities.ts";
@@ -27,10 +27,10 @@ export interface JoinPartsOptions {
   sessionOf: (ctx: RequestContext) => RecordedSession | null;
   /** session.list's: names and directories as the hosts give them. */
   openSessions: () => Promise<OpenSession[]>;
-  /** Whether that seat's session is known to run commands without asking. */
-  skips: (line: string, seat: string) => boolean;
+  /** Whether that session, a seat or not, is known to run commands without asking. */
+  skips: JoinDeskOptions["skips"];
   /** How the session that was chosen is given its seat (join-desk.ts). */
-  desk: Pick<JoinDeskOptions, "ready" | "skips" | "seat" | "tellSession" | "tellPerson">;
+  desk: Pick<JoinDeskOptions, "place" | "seat" | "tellSession" | "tellPerson">;
   log: (line: string) => void;
   /** Tests only. */
   hub?: AdmissionWaitOptions["hub"];
@@ -48,12 +48,14 @@ export class JoinParts {
     this.wait = new AdmissionWait({
       ...{ home: o.home, lines: o.lines, log: o.log },
       changed: () => this.desk.look(),
+      lapsed: (ask) => this.desk.lapsed(ask),
       ...(o.hub === undefined ? {} : { hub: o.hub }),
     });
     this.asks = new JoinAsks({
       wait: this.wait,
       lines: o.lines,
       takesPart: o.takesPart,
+      place: o.desk.place,
       registered: () => {
         const { cloud } = theRegistration(o.home);
         if (cloud.kind === "absent") return null;
@@ -74,6 +76,7 @@ export class JoinParts {
     });
     this.desk = new JoinDesk({
       ...o.desk,
+      skips: o.skips,
       wait: this.wait,
       nameOf: async (host, id) =>
         (await o.openSessions()).find((s) => s.host === host && s.session_id === id)
@@ -105,7 +108,11 @@ export class JoinParts {
     const { invite, show = false } = ctx.request.frame;
     if (typeof show !== "boolean") throw new ProtocolError("bad_request", "show is true or false");
     if (ctx.caller.kind === "operator") return this.asks.ask(invite, "person");
-    return this.asks.ask(invite, await this.asking(ctx), show);
+    const reply = await this.asks.ask(invite, await this.asking(ctx), show);
+    // Not before it is written out: a command that is gone by then has heard nothing.
+    return new Written(reply, (ok) => {
+      if (ok) this.asks.heard(reply);
+    });
   }
 
   private async answer(ctx: RequestContext): Promise<unknown> {
@@ -129,14 +136,12 @@ export class JoinParts {
     const listed = (await this.o.openSessions()).find(
       (s) => s.host === host && s.session_id === sessionId,
     );
-    const { caller } = ctx;
-    // Not known to skip is not known to ask.
-    const skips = caller.kind === "seat" && this.o.skips(caller.line, caller.name);
     return {
       key: `${host} ${sessionId}`,
       name: listed?.session_name ?? null,
       directory: listed?.cwd ?? null,
-      asks: skips ? false : null,
+      // Not known to skip is not known to ask.
+      asks: this.o.skips(host, sessionId) ? false : null,
       process: pid === null || start === null ? null : { pid, start },
     };
   }

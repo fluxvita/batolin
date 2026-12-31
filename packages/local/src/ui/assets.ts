@@ -361,6 +361,7 @@ const SHELL = `<!doctype html>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
 </details>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 </div>
 <div id="drawer-transcript-pane" class="drawer-pane drawer-pane-right" hidden>
 <section id="drawer-result-sec" class="drawer-result-sec" hidden></section>
@@ -383,7 +384,6 @@ const SHELL = `<!doctype html>
 <form id="drawer-composer" class="drawer-composer">
 <div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
 <p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
-<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 <div id="drawer-fanout-bar" class="drawer-compose-tray drawer-fanout-bar" aria-label="Additional recipients" hidden></div>
 <div id="drawer-attach-tray" class="drawer-compose-tray" aria-label="Attached plain-text files" hidden></div>
 <div id="drawer-ref-popover" class="drawer-ref-popover" role="listbox" aria-label="Seat and message references" hidden></div>

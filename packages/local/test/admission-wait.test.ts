@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { AdmissionWait, type HubSide, JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
+import {
+  AdmissionWait,
+  type Ask,
+  type HubSide,
+  JOIN_ASK_FILE,
+} from "../src/cloud/admission-wait.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { OAuthReply } from "../src/cloud/token-client.ts";
 import { noConfirmKeyYet } from "../src/confirm-key-none.ts";
@@ -64,6 +69,8 @@ function rig(t: TestContext) {
   const withdrawn: string[] = [];
   const logs: string[] = [];
   let seenPin = pin;
+  /** No hub to be looked at: what the system says, and how long it takes. */
+  let gone: { code: string; after: number } | null = null;
   let nD = 0;
   /** What the token endpoint answers next; the last one goes on. */
   let answers: OAuthReply[] = [pending];
@@ -75,7 +82,11 @@ function rig(t: TestContext) {
   let onToken = () => {};
   const nH = Buffer.alloc(32, 9).toString("base64url");
   const hub: HubSide = {
-    look: async () => seenPin,
+    look: async () => {
+      if (gone === null) return seenPin;
+      now += gone.after;
+      throw Object.assign(new Error("connect"), { code: gone.code });
+    },
     client: () => ({
       post: async (url, form) => {
         const { pathname } = new URL(url);
@@ -102,9 +113,12 @@ function rig(t: TestContext) {
       return { kind: "withdrawn" };
     },
   };
+  const lapsed: [Ask, boolean][] = [];
   const make = () =>
     new AdmissionWait({
+      lapsed: (ask) => lapsed.push([ask, existsSync(join(home, JOIN_ASK_FILE))]),
       ...{ home, hub, lines: () => lines, now: () => now, log: (l) => logs.push(l) },
+      on: { platform: "darwin", release: "25.6.0" },
       timers: {
         setTimeout: (fn, ms) => {
           const one = { at: now + ms, fn };
@@ -122,7 +136,7 @@ function rig(t: TestContext) {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   return {
-    ...{ home, key, lines, posts, withdrawn, logs, settle },
+    ...{ home, key, lines, posts, withdrawn, logs, lapsed, settle },
     get wait() {
       return wait;
     },
@@ -133,6 +147,9 @@ function rig(t: TestContext) {
     /** Run as the hub is asked for the token. */
     onToken: (fn: () => void) => {
       onToken = fn;
+    },
+    gone: (g: typeof gone) => {
+      gone = g;
     },
     sees: (p: typeof pin) => {
       seenPin = p;
@@ -293,9 +310,16 @@ describe("waiting", () => {
     assert.equal(r.asks(), 2);
     // Kept for the session to see; not for ever.
     assert.equal(r.wait.current()?.state, "admitted");
+    assert.equal(r.lapsed.length, 0);
     await r.pass(ADMISSION_MS);
     assert.equal(r.wait.current(), null);
+    assert.equal(r.wait.current(), null);
     assert.equal(existsSync(join(r.home, JOIN_ASK_FILE)), false);
+    assert.deepEqual(
+      r.lapsed.map(([a, there]) => [a.state, a.invitation.line, there]),
+      [["admitted", "apps", true]],
+      "said once, before the file goes (#1219)",
+    );
   });
 
   // Fails if a stop between cloud.json and saying so leaves it waiting, or asking again.
@@ -344,6 +368,23 @@ describe("waiting", () => {
       await r.pass(60_000);
       assert.equal(r.wait.current()?.state, "expired");
     }
+  });
+
+  // Fails if a hub that is only off is taken for this Mac keeping batolin away, or the other way
+  // round; or if anything is sent or kept of a request that was not made.
+  it("no hub to be reached: why, as far as it can be known", async (t) => {
+    const r = rig(t);
+    for (const [code, after, said] of [
+      ["EHOSTUNREACH", 3, "kept_off"],
+      ["EHOSTUNREACH", 3000, "unavailable"],
+      ["ECONNREFUSED", 3, "unavailable"],
+    ] as const) {
+      r.gone({ code, after });
+      await assert.rejects(r.agree(), { code: said }, `${code} ${after}`);
+    }
+    assert.deepEqual([r.posts, r.wait.current()], [[], null]);
+    r.gone(null);
+    assert.equal((await r.agree()).state, "waiting");
   });
 
   // Fails if another certificate at the address ends it at once: at home, the office's address may

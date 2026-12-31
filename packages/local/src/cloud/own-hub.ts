@@ -41,6 +41,21 @@ export function listensAt(hub: Hub, origin: string): boolean {
   return port === hub.file.port && (isLoopback(host) || host === hub.file.listen.address);
 }
 
+/**
+ * The hub's address for another computer, its port always there; null: it listens on this one only.
+ * On the hub's own computer cloud.json has 127.0.0.1, which is nobody else's way to it.
+ */
+export function hubOrigin(home: string, file: CloudFile): string | null {
+  const own = ownHub(home, file);
+  if (own === null) {
+    const { hostname, port } = new URL(file.origin);
+    return `https://${hostname}:${port === "" ? 443 : port}`;
+  }
+  const { address } = own.file.listen;
+  if (address === null || isLoopback(address)) return null;
+  return `https://${address.includes(":") ? `[${address}]` : address}:${own.file.port}`;
+}
+
 /** `origin` as a person gives it to device join --lan: the hub's own port left out. */
 export function shownAddress(origin: string): string {
   return new URL(origin).host.replace(new RegExp(`:${DEFAULT_PORT}$`), "");

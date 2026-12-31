@@ -4,7 +4,7 @@ import { describe, it, type TestContext } from "node:test";
 import { putAwayOfLate, worthTelling } from "../src/cli/notices.ts";
 import { Client } from "../src/client.ts";
 import type { CloudLink } from "../src/cloud/cloud-link.ts";
-import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
+import { givenNotice, helloNotices, parseNotice } from "../src/cloud/notices.ts";
 import { createConfirmKey } from "../src/confirm-key.ts";
 import { thumbprint } from "../src/hub/jws.ts";
 import { DISMISS_MAX, type ListedNotice, NOTICES_MAX } from "../src/local/person-notices.ts";
@@ -491,5 +491,20 @@ describe("the store that has them", () => {
       all.map((x) => [x.seq, x.shown_at]),
       [4, 3, 2, 1, 4, 3, 2, 1].map((s) => [s, s % 2 === 0 ? now : null]),
     );
+  });
+
+  // Fails if one that waits for the owner is given without how it is now, or another is with it.
+  it("an invitation accepted: how its opening is now, when it waited for the owner", () => {
+    const given = (opens: string) =>
+      givenNotice(
+        n(1, "invite.accepted", {
+          ...{ line: "ops", account: "lan:bob", opens, match: ["api"], devices: [], until: 9 },
+        }),
+        (invite) => (invite.line === "ops" ? "opened" : null),
+      );
+    assert.equal(given("waiting").opens, "waiting");
+    assert.equal(given("waiting").opening, "opened");
+    assert.equal(given("now").opens, "now");
+    assert.ok(!("opening" in given("now")));
   });
 });
