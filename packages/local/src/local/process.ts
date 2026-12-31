@@ -157,6 +157,7 @@ import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import type { SeatElsewhere } from "./seat-elsewhere.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
 import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { SessionModes } from "./session-modes.ts";
@@ -568,7 +569,18 @@ export class LocalProcess {
     if (this.states !== null && windows !== null) {
       this.states.listens = (line, seat) => windows.waits(line, seat);
     }
+    const { remote } = extra;
+    const elsewhere: SeatElsewhere | undefined =
+      store === null || remote === undefined
+        ? undefined
+        : {
+            isRemote: (line, seat) => remote.seats.isRemote(line, seat),
+            user: (line, seat) => store.cloudLines.userOf(line, seat),
+            self: (line) => store.cloudLines.selfUserOn(line),
+            device: async (line, seat) => (await remote.seats.get(line, seat)).device_name ?? null,
+          };
     this.callers = new Callers({
+      ...(elsewhere === undefined ? {} : { elsewhere }),
       ownEndpointOnly: (line, seat) => this.launcher?.ownEndpointOnly(line, seat) === true,
       lineGone: (session) => this.lineGone?.take(session) ?? null,
       ...(windows === null || store === null
@@ -1924,6 +1936,7 @@ export class LocalProcess {
                 },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 seatNow: (line, name) => this.seatNow(line, name),
+                ...(elsewhere === undefined ? {} : { elsewhere }),
                 seatReleased: (line, name) => this.undeclared?.release(line, name),
                 ...(this.accountRefs === null
                   ? {}
@@ -1996,6 +2009,11 @@ export class LocalProcess {
             identities: store?.identities ?? null,
             policy,
             clearError: (line, seat) => this.states?.clearHostError(line, seat),
+            ...(elsewhere === undefined ? {} : { elsewhere }),
+            refused: (line, seat) =>
+              cloudNames?.holds(line, "seat", seat) === true
+                ? null
+                : (extra.declaredSeats?.lastError(line, seat) ?? null),
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),

@@ -66,27 +66,36 @@ const seesIt = (all: Devices, d: Device) =>
   });
 
 /**
- * Fails if a person's own terminal does to `seat`, another's, what is its owner's to do; or if a
- * refusal leaves a seat of that name on this computer. `own`: a new seat of theirs, for a session
+ * Fails if a person's own terminal does to `seat`, another's, what is its owner's to do; if it is
+ * told that there is no such seat, and not whose it is (#1135); or if a refusal leaves a seat of that name on this computer. `own`: a new seat of theirs, for a session
  * that is there: what is refused for the other's seat is not refused for want of one.
  */
-async function notTheirs(t: TestContext, d: Device, seat: string, own: string): Promise<void> {
+async function notTheirs(
+  t: TestContext,
+  all: Devices,
+  d: Device,
+  seat: string,
+  own: string,
+): Promise<void> {
   const session = `s-${own}`;
   await (await host(t, d)).open(session, "any other work");
-  const [none, there] = [/not_found: no seat /, /not_local: .* is on another device/];
+  const theirs = /not_local: .* is a seat of lan:[a-z]+, on their computer: only they /;
   const rebind = (to: string, ...more: string[]) => [
     ...["seat", "rebind", to, session, "--line", "team"],
     ...more,
   ];
   for (const [args, why] of [
-    [["seat", "start", seat, "--line", "team"], none],
-    [["seat", "stop", seat, "--line", "team"], none],
-    [["seat", "clear", seat, "--line", "team"], none],
-    [rebind(seat), none],
-    [rebind(seat, "--create"), /not_allowed: .* cannot be registered from this device/],
-    [["seat", "rm", `team:${seat}`, "--yes"], /not_found: .* is not declared/],
-    [["seat", "unregister", seat, "--line", "team"], none],
-    [["seat", "describe", `team:${seat}`, "--name", "mine now"], there],
+    [["seat", "start", seat, "--line", "team"], theirs],
+    [["seat", "stop", seat, "--line", "team"], theirs],
+    [["seat", "clear", seat, "--line", "team"], theirs],
+    [rebind(seat), theirs],
+    [rebind(seat, "--create"), theirs],
+    [["seat", "rm", `team:${seat}`, "--yes"], theirs],
+    [["seat", "unregister", seat, "--line", "team"], theirs],
+    [
+      ["seat", "describe", `team:${seat}`, "--name", "mine now"],
+      /not_local: .* is on another device/,
+    ],
   ] as [string[], RegExp][]) {
     const r = await d.cli(args);
     assert.notEqual(r.code, 0, `${args.join(" ")}: ${r.stdout}`);
@@ -99,6 +108,21 @@ async function notTheirs(t: TestContext, d: Device, seat: string, own: string): 
   } finally {
     db.close();
   }
+  // Declared here all the same (#1103): not said to have been started, and taken out again.
+  const config = join(d.home, "config.json");
+  const before = JSON.parse(readFileSync(config, "utf8")) as { seats?: object[] };
+  const start = { argv: ["claude"], cwd: d.home };
+  const declared = { line: "team", name: seat, kind: "claude-code", run: "on_message", start };
+  const doc = { ...before, seats: [...(before.seats ?? []), declared] };
+  writeFileSync(config, JSON.stringify(doc), { mode: 0o600 });
+  await all.wait(`${seat} declared on ${d.name}, and not started`, async () => {
+    const r = await d.cli(["seat", "start", seat, "--line", "team"]);
+    assert.notEqual(r.code, 0, r.stdout);
+    return (
+      /not_registered: .* declared here, but the name is a seat of lan:/.test(r.stderr) || null
+    );
+  });
+  await d.ok(["seat", "rm", `team:${seat}`, "--yes"]);
   await d.ok(rebind(own, "--create"));
 }
 
@@ -526,8 +550,8 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const everyones = { ...alices, ...his, other: "lan:joseph" };
     assert.deepEqual(await whose(box), ["lan:joseph", everyones]);
     assert.deepEqual(await whose(laptop), ["lan:alice", { ...alices, ...his }]);
-    await notTheirs(t, box, "alice-qa", "spare");
-    await notTheirs(t, laptop, "dev", "alice-spare");
+    await notTheirs(t, all, box, "alice-qa", "spare");
+    await notTheirs(t, all, laptop, "dev", "alice-spare");
     // Theirs as before; each one's new seat, not opened to the other, only the owner sees both of.
     const spare = { spare: "lan:joseph", "alice-spare": "lan:alice" };
     await all.wait("the owner sees her new seat, and whose it is", async () => {

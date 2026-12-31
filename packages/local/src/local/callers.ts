@@ -58,6 +58,7 @@ import {
   type ProcessTable,
   startsTheTool,
 } from "./proctree.ts";
+import { notHere, type SeatElsewhere } from "./seat-elsewhere.ts";
 import type {
   Identities,
   InstanceRecord,
@@ -210,6 +211,8 @@ export interface CallersOptions {
    * unclaimed session's (it stays on `default`). Absent: `default`.
    */
   currentLine?: () => string;
+  /** The seats other devices have, for what a person is told of one (#1135). */
+  elsewhere?: SeatElsewhere;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
   cloudNames?: Pick<NamesPort, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
@@ -1949,6 +1952,10 @@ export class Callers {
         if (seat === null) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
         return seat;
       };
+      if (identities.seat(line, name) === null && !this.o.policy.isDeclared(line, name)) {
+        const there = await notHere(this.o.elsewhere, line, name, "unregister it");
+        if (there !== null) throw there;
+      }
       check();
       const cloud = this.o.cloudNames;
       if (cloud?.isJoined(line) && cloud.holds(line, "seat", name)) {
@@ -2293,6 +2300,8 @@ export class Callers {
       throw new ProtocolError("bad_request", "create must be true or false");
     }
     if (existing === null && !declared) {
+      const there = await notHere(this.o.elsewhere, line, name, "give it to a session");
+      if (there !== null) throw there;
       if (!create) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
       // As a seat registered for the moment (4.1): a name the rules allow.
       if (isReservedSeatName(name)) {
