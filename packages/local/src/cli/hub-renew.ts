@@ -33,8 +33,16 @@ const WAITS: Renewed = { state: "waits", works: false };
 const unansweredIn = (s: HubStatus): boolean =>
   s.moved_away === null && s.others.some((o) => !o.not_mine);
 
+/** Whether it may be stopped to run another version: not being handed over, nor one unanswered in. */
+export const mayStop = (s: HubStatus): boolean =>
+  !s.storage_unread && s.moved_away?.state !== "moving" && s.handover === null && !unansweredIn(s);
+
+/** What starts it as it runs now: the start that does not say so has it hold off idle sleep. */
+export const startAgain = (s: HubStatus): string =>
+  `batolin hub start${s.allow_idle_sleep ? " --allow-idle-sleep" : ""}`;
+
 /** Whether this batolin can open the hub's databases: none at a version above its own. */
-function opensStorage(dir: string): boolean {
+export function opensStorage(dir: string): boolean {
   const ours = hubSchema();
   const of = (file: string, read: (db: DatabaseSync) => boolean): boolean => {
     const db = new DatabaseSync(join(dir, file), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
@@ -74,7 +82,7 @@ export type Renewed =
    * would refuse to open it, and the network be left without a hub): left. `opens`: this one could
    * run it all the same, should its person want that (#1145).
    */
-  | { state: "newer"; version: string | null; opens: boolean }
+  | { state: "newer"; version: string | null; opens: boolean; start: string }
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
   | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
   | { state: "restarted"; version: string | null; pid: number }
@@ -124,11 +132,14 @@ export async function renewHub(
   // Whether it is being handed over is not known: left, as one that is.
   if (s.storage_unread) return { state: "busy", version: version, what: "unread" };
   const opens = opensStorage(dir);
-  if (newerThanThis(version) || !opens) return { state: "newer", version, opens };
+  const newer: Renewed = { state: "newer", version, opens, start: startAgain(s) };
+  if (!opens) return newer;
   if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   // Stopped now, it would not start again until a person answers.
   if (unansweredIn(s)) return { state: "waits", works: true };
+  // Last: how to have it run this version is said, which none of the above may be stopped for.
+  if (newerThanThis(version)) return newer;
   const stopped = await stopHubProcess(dir, waitMs);
   if (stopped.state === "timeout" || stopped.state === "unsure")
     return { state: "not_stopped", version, pid: stopped.pid };

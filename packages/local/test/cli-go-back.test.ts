@@ -15,6 +15,7 @@ import { commandsAfter, GoingBackError, goingBack, type Plan } from "../src/hub/
 import { type HandedOver, handingOver } from "../src/hub/lan/handed-over.ts";
 import { leaveRecord, startLanHub } from "../src/hub/lan/start.ts";
 import { runLocalProcess } from "../src/local/process.ts";
+import { RELEASE_BEFORE } from "../src/version.ts";
 import { Sandbox } from "./helpers.ts";
 import { confirmJwk } from "./hub/confirm-jwk.ts";
 import { older } from "./hub/older-hub.ts";
@@ -210,6 +211,13 @@ describe("batolin local go-back (4.13, 0066)", () => {
     assert.equal(copyKeptOnce(h.home, "en"), null);
     h.on((db) => handOver(db, "moved", Date.now()));
     assert.equal(copyKept(h.home, "en"), null);
+    t.after(() => Object.assign(goBackHooks, { before: RELEASE_BEFORE }));
+    // The release before this one, whichever the copy was of; one that reads the data points on.
+    Object.assign(goBackHooks, { before: "0.7.1" });
+    const reads = await run(h.home, { yes: true });
+    assert.match(reads.text, /handed over to spare and goes on there.*batolin@0\.7\.1$/m);
+    assert.doesNotMatch(reads.text, /One thing stops/);
+    Object.assign(goBackHooks, { before: "0.6.1" });
     const pointing = await run(h.home, { yes: true });
     assert.equal(pointing.code, EXIT.ok);
     assert.equal(pointing.json["state"], "handed_over");

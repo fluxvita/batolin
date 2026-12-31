@@ -13,7 +13,7 @@ import {
 } from "../before-upgrade.ts";
 import { type Client, RequestError } from "../client.ts";
 import { hubDir } from "../hub/lan/control.ts";
-import { BEFORE_THIS, restores, typed } from "../hub/lan/go-back.ts";
+import { OLDER_DATA, restores, typed } from "../hub/lan/go-back.ts";
 import { handingOver } from "../hub/lan/handed-over.ts";
 import type { CommandContext } from "./command.ts";
 import { localTime } from "./person-time.ts";
@@ -29,7 +29,7 @@ export function copyKept(home: string, language: Language): string | null {
   const about = aboutCopies(home).hub;
   if (about === undefined || !restores(about.from) || handed(home)) return null;
   return goingBackWords(language)("kept", {
-    ...{ date: localTime(keptUntil(about.at)), from: visible(about.from ?? BEFORE_THIS) },
+    ...{ date: localTime(keptUntil(about.at)), from: visible(about.from ?? OLDER_DATA) },
   });
 }
 
@@ -62,7 +62,7 @@ export function asideLeftOnce(home: string, language: Language): string | null {
   if (!existsSync(path) || existsSync(join(hubDir(home), "hub.json"))) return null;
   recordCopy(home, "hub", { ...about, told: true }, AFTER_UPGRADE);
   const say = goingBackWords(language);
-  const given = { from: visible(about.to || BEFORE_THIS), dir: visible(typed(path)) };
+  const given = { from: visible(about.to || OLDER_DATA), dir: visible(typed(path)) };
   if (about.left === "unfinished") return say("unfinished", given);
   const where = say("left_aside", given);
   return about.left === "elsewhere" ? where : `${where}${say("left_go_on", { dir: given.dir })}`;
@@ -98,6 +98,6 @@ export async function copyGoesToo(
     throw err;
   }
   if (r.copy == null) return null;
-  const from = typeof r.copy.from === "string" ? r.copy.from : BEFORE_THIS;
+  const from = typeof r.copy.from === "string" ? r.copy.from : OLDER_DATA;
   return restores(from) ? goingBackWords(language)("goes_too", { from: visible(from) }) : null;
 }

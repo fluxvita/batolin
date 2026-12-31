@@ -692,7 +692,11 @@ function hubRenewed(
       say(w("hub_restarted", { was: was(w), version, pid }));
       return true;
     case "newer":
-      warn(x(r.opens ? "hub_newer_opens" : "hub_newer", { was: was(x), version }));
+      warn(
+        r.opens
+          ? x("hub_newer_opens", { was: was(x), version, start: ours(r.start) })
+          : x("hub_newer", { was: was(x), version }),
+      );
       return true;
     case "busy":
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));
@@ -1382,7 +1386,9 @@ export function startCommand(deps: StartDeps = {}): Command {
       const marks = drawn !== null && (await personLooks(ctx));
       const report = await during(x("checking"), () => doctorReport(out, ctx, false));
       const check = { code: report.problems ? EXIT.problems : EXIT.ok, result: report.json };
-      const found = doctorFindings(check.result, out);
+      // What was just said of the hub's version is not said again by doctor's words for it.
+      const told = hub?.state === "newer" ? "hub_version" : null;
+      const found = doctorFindings(check.result, out, told);
       drawn?.pause();
       if (found.length === 0 && drawn !== null) drawn.step(w("check"), [w("no_problems")]);
       else if (found.length === 0) say(w("check_none"));
@@ -1521,15 +1527,19 @@ export const start: Command = startCommand();
 
 /**
  * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
- * for batolin doctor).
+ * for batolin doctor). `told`: the code of one that was said already.
  */
-export function doctorFindings(result: unknown, language: Language): string[] {
+export function doctorFindings(
+  result: unknown,
+  language: Language,
+  told: string | null = null,
+): string[] {
   if (result === null || typeof result !== "object") return [];
   const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
     (c) => c !== null && typeof c === "object",
   );
   const shown = checks
-    .filter((c) => c.level === "error" || c.level === "warning")
+    .filter((c) => (c.level === "error" || c.level === "warning") && c.code !== told)
     .map((c) => findingLine(language, c));
   const info = countLevels(checks).info;
   if (info > 0) {

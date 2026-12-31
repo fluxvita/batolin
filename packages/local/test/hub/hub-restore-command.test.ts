@@ -33,6 +33,9 @@ describe("batolin hub restore, before anything is changed", () => {
     const { network_id, epoch } = p.backup.hub;
     const dir = hubDir(p.spare);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // One left of another network's says nothing of this one.
+    writeHandedOver(dir, { network_id: "other", epoch: epoch + 1, to, at: 1, exp: 2 });
+    assert.match((await p.run()).err, /has had another hub since this backup/);
     writeHandedOver(dir, { network_id, epoch: epoch + 1, to, at: 1, exp: 2 });
     const known = (await p.run()).err;
     assert.match(known, /handed over to .?laptop.?: it is there, not lost/);

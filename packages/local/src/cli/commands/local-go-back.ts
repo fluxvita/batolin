@@ -11,10 +11,10 @@ import { RequestError } from "../../client.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { stopHubProcess } from "../../hub/lan/control.ts";
 import {
-  BEFORE_THIS,
   commandsAfter,
   goingBack,
   NoWayBack,
+  OLDER_DATA,
   type Plan,
   prepareGoBack,
   putBack,
@@ -22,6 +22,8 @@ import {
 } from "../../hub/lan/go-back.ts";
 import { type HandedOver, handingOver } from "../../hub/lan/handed-over.ts";
 import { stopLocalProcess } from "../../local/stop.ts";
+import { compareVersions } from "../../semver.ts";
+import { RELEASE_BEFORE } from "../../version.ts";
 import { yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
@@ -36,7 +38,7 @@ import { operatorHubDir } from "./hub.ts";
 const DAY_MS = 24 * 3600_000;
 
 /** Replaced by tests. */
-export const goBackHooks = { stopHubProcess, stopLocalProcess };
+export const goBackHooks = { stopHubProcess, stopLocalProcess, before: RELEASE_BEFORE };
 
 /** What a person is told before they are asked; what does not apply is not said. */
 export function goesBack(plan: Plan, language: Language): string[] {
@@ -64,7 +66,7 @@ export function goesBack(plan: Plan, language: Language): string[] {
   ];
   const { accounts, devices: came } = since.since;
   return [
-    say("goes", { from: about.from ?? BEFORE_THIS, time: localTime(about.at) }),
+    say("goes", { from: about.from ?? OLDER_DATA, time: localTime(about.at) }),
     say("hub_messages"),
     ...(accounts.length === 0 ? [] : [say("again", { people: names(accounts) })]),
     ...(came.length === 0 ? [] : [say("computers", { devices: devices(came) })]),
@@ -101,7 +103,7 @@ export const localGoBack: Command = {
     }
     const going = goingBack(home);
     if (going !== null) {
-      const from = going.from ?? BEFORE_THIS;
+      const from = going.from ?? OLDER_DATA;
       ctx.emit({ state: "under_way", from, commands: going.commands }, () =>
         [out("under_way", { from }), ...going.commands.map((c) => `  ${c}`)].join("\n"),
       );
@@ -114,12 +116,14 @@ export const localGoBack: Command = {
     if (over !== null) {
       const { device_name: name, address } = over.to;
       const until = new Date(over.exp * 1000);
+      const from = goBackHooks.before;
       const points = existsSync(join(dir, "hub.json")) && until.getTime() > Date.now();
-      const from = aboutCopies(home).hub?.from ?? BEFORE_THIS;
+      // One that reads this hub's data goes on pointing the way.
+      const cannot = points && (compareVersions(from, OLDER_DATA) ?? 0) <= 0;
       ctx.emit({ state: "handed_over", to: over.to, from }, () =>
         [
           out("handed_over", { to: visible(name ?? address ?? "?"), from }),
-          ...(points
+          ...(cannot
             ? [out("points_no_more", { from, date: localTime(until.toISOString()) })]
             : []),
         ].join("\n"),
@@ -135,12 +139,12 @@ export const localGoBack: Command = {
         throw new RequestError({ code: "internal", message: say("unreadable") });
       }
       if (err.why === "too_old") {
-        const from = visible(aboutCopies(home).hub?.from ?? BEFORE_THIS);
+        const from = visible(aboutCopies(home).hub?.from ?? OLDER_DATA);
         throw new RequestError({ code: "not_found", message: say("too_old", { from }) });
       }
       // With no hub here nothing has changed its form (0.7.0): the version before reads it.
       if (!existsSync(join(dir, "hub.json"))) {
-        const from = BEFORE_THIS;
+        const from = goBackHooks.before;
         ctx.emit({ state: "not_needed", from }, () => out("not_needed", { from }));
         return EXIT.ok;
       }
@@ -164,7 +168,7 @@ export const localGoBack: Command = {
     const commands = commandsAfter(plan);
     const at = new Date();
     putBack(home, commands, at);
-    const from = plan.about.from ?? BEFORE_THIS;
+    const from = plan.about.from ?? OLDER_DATA;
     const until = new Date(at.getTime() + COPY_KEPT_MS).toISOString();
     const aside = join(home, AFTER_UPGRADE);
     ctx.emit({ state: "going_back", from, commands, until, aside }, () =>

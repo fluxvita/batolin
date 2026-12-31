@@ -385,7 +385,6 @@ describe("back to the release before, which restores the hub itself", {
     await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
     const r = await box.ok(["local", "go-back", "--yes"]);
     assert.match(r.stdout, /handed over to laptop and goes on there.*npm install --global/);
-    assert.match(r.stdout, /until /, "it still points the way");
     assert.doesNotMatch(r.all, /hub restore|--stale/);
     for (const command of [["start", "--yes"], ["doctor"]]) {
       assert.doesNotMatch((await box.cli(command, { ms: 90_000 })).all, /go-back/);
