@@ -198,6 +198,7 @@ import {
   validateLineDescriptionField,
 } from "../src/ui/page/line-describe.js";
 import {
+  applyStatus,
   beginStatusFetch,
   createStatusLiveTracker,
   evictRemovedSeat,
@@ -205,6 +206,7 @@ import {
   markSeatLiveTouched,
   reconcileStatusObjects,
   seatRow,
+  statusView,
 } from "../src/ui/page/model.js";
 import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
@@ -26139,6 +26141,231 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(sheet.hidden, true, "confirmation dialog closes after armed click at 400 ms");
       } finally {
         dom.restore();
+      }
+    });
+
+    it("ignores an older status.get answer that arrives after a newer one (#1212)", () => {
+      const tracker = createStatusLiveTracker();
+      const objects = new Map<string, Record<string, unknown>>([
+        ["alpha", { seat: "alpha", state: "idle" }],
+        ["retired", { seat: "retired", state: "stopped" }],
+      ]);
+      const older = beginStatusFetch(tracker);
+      const newer = beginStatusFetch(tracker);
+
+      reconcileStatusObjects(
+        objects,
+        [
+          { seat: "alpha", state: "blocked" },
+          { seat: "beta", state: "working" },
+        ],
+        newer,
+      );
+      assert.equal(objects.get("alpha")?.["state"], "blocked");
+      assert.equal(objects.get("beta")?.["state"], "working");
+      assert.equal(objects.has("retired"), false);
+
+      // Late answer from the earlier request must not revert alpha, drop beta, or put retired back.
+      reconcileStatusObjects(
+        objects,
+        [
+          { seat: "alpha", state: "idle" },
+          { seat: "retired", state: "stopped" },
+        ],
+        older,
+      );
+      assert.equal(objects.get("alpha")?.["state"], "blocked");
+      assert.equal(objects.get("beta")?.["state"], "working");
+      assert.equal(objects.has("retired"), false);
+    });
+
+    it("lets subsequent status.get calls update and remove a seat after an earlier live touch (#1212)", () => {
+      const tracker = createStatusLiveTracker();
+      const objects = new Map<string, Record<string, unknown>>([
+        ["alpha", { seat: "alpha", state: "idle" }],
+      ]);
+
+      objects.set("alpha", { seat: "alpha", state: "working" });
+      markSeatLiveTouched(tracker, "alpha");
+
+      const afterUpdate = beginStatusFetch(tracker);
+      reconcileStatusObjects(objects, [{ seat: "alpha", state: "blocked" }], afterUpdate);
+      assert.equal(
+        objects.get("alpha")?.["state"],
+        "blocked",
+        "a status.get asked after a live touch updates the seat",
+      );
+
+      const afterRemoval = beginStatusFetch(tracker);
+      reconcileStatusObjects(objects, [], afterRemoval);
+      assert.equal(
+        objects.has("alpha"),
+        false,
+        "a status.get asked after a live touch removes the seat when absent",
+      );
+    });
+
+    it("notes confirmed seat removal so an earlier in-flight status.get cannot put the seat back (#1212)", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const allLines = new Map<string, LineSnapshot>();
+        const snap = ensureLineSnapshot(allLines, "my-fleet");
+        snap.objects.set("orch", { seat: "orch", state: "idle", instance: "1" });
+        snap.objects.set("e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null });
+        const activeObjects = new Map<string, Record<string, unknown>>([
+          ["orch", { seat: "orch", state: "idle", instance: "1" }],
+          ["e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null }],
+        ]);
+        const pageState = {
+          line: "my-fleet" as string | null,
+          lineOrder: ["my-fleet"],
+          queueSeat: null as string | null,
+          queueLine: null as string | null,
+          backfillDone: false,
+          messages: snap.messages,
+          status: { objects: activeObjects },
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          allLines,
+          selectedNodes: new Set<string>(["e2e-qa"]),
+          activeThreadCacheKey: "",
+        };
+
+        let resolveInFlightStatus!: (val: unknown) => void;
+        const ask = async (op: string) => {
+          if (op === "status.get") {
+            return new Promise((r) => {
+              resolveInFlightStatus = r;
+            });
+          }
+          if (op === "seat.remove") {
+            return {
+              ok: true,
+              result: {
+                changed: true,
+                running: null,
+                queued: 0,
+                stays: false,
+                session: null,
+                drops_at: null,
+                sha256: "rm-1212",
+              },
+            };
+          }
+          return { ok: true, result: { events: [], next: null } };
+        };
+
+        const backfill = backfillLineState(
+          {
+            page: pageState,
+            ask: ask as never,
+            ingestLogRecord: () => {},
+            draw: () => {},
+          },
+          "my-fleet",
+        );
+
+        const ctrl = createSeatFormController(
+          createAppSeatFormOptions({
+            page: pageState,
+            ask: ask as never,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            copyText: () => {},
+            showReceipt: () => {},
+            loadLines: async () => {},
+            selectLine: () => {},
+            backfillLine: async () => {},
+            openSeatDrawer: () => {},
+            closeDrawer: () => {},
+            draw: () => {},
+          }) as never,
+        );
+
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(snap.objects.has("e2e-qa"), false);
+        assert.equal(activeObjects.has("e2e-qa"), false);
+
+        resolveInFlightStatus({
+          ok: true,
+          result: [
+            { seat: "orch", state: "working", instance: "1" },
+            { seat: "e2e-qa", state: "stopped", instance: null },
+          ],
+        });
+        await backfill;
+        assert.equal(
+          snap.objects.has("e2e-qa"),
+          false,
+          "confirmed seat removal stays removed in allLines when an earlier status.get answers",
+        );
+        assert.equal(
+          activeObjects.has("e2e-qa"),
+          false,
+          "confirmed seat removal stays removed on active line when an earlier status.get answers",
+        );
+        assert.equal(activeObjects.get("orch")?.["state"], "working");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("notes status.follow gone and lost-to-synced removals so an earlier in-flight status.get cannot put the seat back (#1212)", () => {
+      {
+        const tracker = createStatusLiveTracker();
+        const view = statusView();
+        applyStatus(view, { event: "state", status: { seat: "alpha", state: "working" } }, tracker);
+        applyStatus(view, { event: "state", status: { seat: "beta", state: "idle" } }, tracker);
+
+        const inFlight = beginStatusFetch(tracker);
+        assert.equal(applyStatus(view, { event: "gone", seat: "alpha" }, tracker), true);
+        assert.equal(view.objects.has("alpha"), false);
+
+        reconcileStatusObjects(
+          view.objects,
+          [
+            { seat: "alpha", state: "working" },
+            { seat: "beta", state: "blocked" },
+          ],
+          inFlight,
+        );
+        assert.equal(
+          view.objects.has("alpha"),
+          false,
+          "status.follow gone prevents an earlier status.get from putting alpha back",
+        );
+        assert.equal(view.objects.get("beta")?.["state"], "blocked");
+      }
+
+      {
+        const tracker = createStatusLiveTracker();
+        const view = statusView();
+        applyStatus(view, { event: "state", status: { seat: "alpha", state: "working" } }, tracker);
+        applyStatus(view, { event: "state", status: { seat: "beta", state: "idle" } }, tracker);
+
+        const inFlight = beginStatusFetch(tracker);
+        applyStatus(view, { event: "lost" }, tracker);
+        applyStatus(view, { event: "state", status: { seat: "beta", state: "idle" } }, tracker);
+        assert.equal(applyStatus(view, { event: "synced" }, tracker), true);
+        assert.equal(view.objects.has("alpha"), false);
+
+        reconcileStatusObjects(
+          view.objects,
+          [
+            { seat: "alpha", state: "working" },
+            { seat: "beta", state: "idle" },
+          ],
+          inFlight,
+        );
+        assert.equal(
+          view.objects.has("alpha"),
+          false,
+          "status.follow lost->synced removal prevents an earlier status.get from putting alpha back",
+        );
       }
     });
   });
