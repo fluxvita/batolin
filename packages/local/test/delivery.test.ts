@@ -1350,6 +1350,16 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
   });
 });
 
+/** Whether dev was taken to be in a turn as the message was handed to it. */
+const busyAt = (w: Awaited<ReturnType<typeof world>>, id: string) =>
+  (
+    raw(w.store)
+      .prepare("SELECT handed_busy AS b FROM deliveries WHERE message_id = ?")
+      .get(id) as {
+      b: number;
+    }
+  ).b;
+
 describe("gathering what is pushed (4.6)", () => {
   const LONG = 60_000;
 
@@ -1440,6 +1450,28 @@ describe("gathering what is pushed (4.6)", () => {
       );
       r.become("working");
     }
+  });
+
+  // Fails if a seat between turns, a command still running in the background, gets its messages as in
+  // a turn (#1198): held until its host is idle;
+  // if what waited for the turn does not go at its end, the state being the same; or if they go into
+  // the turn before.
+  it("between turns with something in the background: as when idle", async (t) => {
+    const between = { now: false };
+    const r = await rig(t, { idle: 0, busy: LONG });
+    const d = r.make({ noTurnOpen: () => between.now });
+    r.at.state = "working";
+    const held = await r.send("a", "now", d);
+    await sleep(50);
+    assert.equal(r.pushed.length, 0, "in the turn: kept");
+    between.now = true;
+    d.reported("default", "dev");
+    await until(() => r.pushed.length === 1);
+    assert.deepEqual(r.pushed[0]?.ids, [held]);
+    assert.equal(busyAt(r.w, held), 0, "it starts a turn, and is not put into one");
+    const next = await r.send("b", "now", d);
+    await until(() => r.pushed.length === 2);
+    assert.deepEqual(r.pushed[1]?.ids, [next]);
   });
 
   // Fails if a turn that does not end (someone is waited for) keeps the messages for good, or
