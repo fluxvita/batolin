@@ -70,6 +70,7 @@ import {
   DELIVER_NOW_NOTE,
   describeQueueDropReply,
   describeReplyBlocked,
+  describeSeatOpenExposure,
   extractHandedLogRecord,
   extractRejectedLogRecord,
   extractTurnEndedLogRecord,
@@ -87,6 +88,7 @@ import {
   hasVersionChanged,
   isCanonicalMessageUlid,
   isDroppedByPersonRecord,
+  isSeatOpenUnasked,
   isSendingUnavailableError,
   isSingleAccountHost,
   PERMISSION_WAIT_NOTE,
@@ -176,6 +178,7 @@ import {
   resumeTranscript,
   seatDisplayInfo,
   splitIslandMetaBits,
+  territoryLayout,
   validateDescriptionField,
 } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
@@ -22920,6 +22923,474 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
         drawer.closeDrawer();
         for (let i = 0; i < 6; i++) await Promise.resolve();
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("seats open to others and command-asking posture (decision 0065, #1171)", () => {
+    const PEERS = [
+      { user: "lan:ann", name: "Ann", deliver: "passive" },
+      { user: "lan:bob", name: "Bob", deliver: "turn" },
+    ];
+
+    it("distinguishes never, host_decides, reported, and null (not known) without ever calling a mode safe, ignores unopened/remote/legacy seats, pops open-unasked seats out of pools, and keeps notice.list text untouched", async () => {
+      const { normalizeHubNotice } = await import("../src/ui/page/hub-notices.js");
+
+      // 1. `asks: "never"` + non-empty `opened_to` -> marked `opensUnasked`
+      const neverObj = {
+        seat: "dev",
+        instance: "1.1",
+        state: "idle",
+        host: "claude-code",
+        asks: "never",
+        mode: "bypassPermissions",
+        opened_to: PEERS,
+      };
+      assert.equal(isSeatOpenUnasked(neverObj), true);
+      const neverExp = describeSeatOpenExposure(neverObj);
+      assert.ok(neverExp !== null);
+      assert.equal(neverExp.asks, "never");
+      assert.equal(neverExp.opensUnasked, true);
+      assert.equal(neverExp.badge, "No ask");
+      assert.equal(neverExp.namesText, "Ann, Bob");
+      assert.match(neverExp.fullText, /Open to Ann \(passive\), Bob \(turn\)/);
+      assert.match(neverExp.fullText, /bypassPermissions/);
+      assert.match(neverExp.fullText, /Commands run without asking you/);
+      const row = seatRow(neverObj);
+      assert.deepEqual(
+        row.cells.find(([k]) => k === "exposure"),
+        ["exposure", "open to others, and runs commands without asking"],
+      );
+      assert.equal(resolveSeatSandbox(neverObj)?.mode, "bypassPermissions");
+
+      // 2. `asks: "host_decides"` -> not marked `opensUnasked`, explains host decides, never "safe"
+      const hostDecidesExp = describeSeatOpenExposure({
+        ...neverObj,
+        asks: "host_decides",
+        mode: "auto",
+      });
+      assert.ok(hostDecidesExp !== null);
+      assert.equal(hostDecidesExp.asks, "host_decides");
+      assert.equal(hostDecidesExp.opensUnasked, false);
+      assert.equal(hostDecidesExp.badge, null);
+      assert.match(hostDecidesExp.fullText, /host decides whether to ask/i);
+      assert.doesNotMatch(hostDecidesExp.fullText, /\bsafe\b/i);
+
+      // 3. `asks: "reported"` -> states reported mode, never says "safe", "limited", or "always asks"
+      const reportedExp = describeSeatOpenExposure({
+        ...neverObj,
+        asks: "reported",
+        mode: "default",
+      });
+      assert.ok(reportedExp !== null);
+      assert.equal(reportedExp.asks, "reported");
+      assert.equal(reportedExp.opensUnasked, false);
+      assert.match(reportedExp.fullText, /Host reports mode "default"/);
+      assert.doesNotMatch(reportedExp.fullText, /\b(safe|limited|always asks)\b/i);
+
+      // 4. `asks: null` (or unrecognized enum) -> "unknown" ("not known"), NEVER "safe" or "asks"
+      for (const unknownAsks of [null, undefined, "future_enum"]) {
+        const unkExp = describeSeatOpenExposure({
+          ...neverObj,
+          asks: unknownAsks,
+          mode: null,
+        });
+        assert.ok(unkExp !== null);
+        assert.equal(unkExp.asks, "unknown");
+        assert.equal(unkExp.opensUnasked, false);
+        assert.match(unkExp.heading, /not known/i);
+        assert.match(
+          unkExp.fullText,
+          /Whether this session asks before running commands is not known/,
+        );
+        assert.doesNotMatch(unkExp.fullText, /\b(safe|limited|always asks)\b/i);
+      }
+
+      // 5. `opened_to: []`, `opened_to: null`, older daemon omitting fields, or off-computer seats -> null
+      assert.equal(describeSeatOpenExposure({ ...neverObj, opened_to: [] }), null);
+      assert.equal(describeSeatOpenExposure({ ...neverObj, opened_to: null }), null);
+      assert.equal(
+        describeSeatOpenExposure({ seat: "legacy", instance: "1.1", state: "idle" }),
+        null,
+      );
+      assert.equal(
+        describeSeatOpenExposure({ ...neverObj, remote_reason: null, device_name: null }),
+        null,
+      );
+      assert.equal(
+        describeSeatOpenExposure(
+          { ...neverObj, device_name: "other-mac" },
+          { localDevice: "this-mac" },
+        ),
+        null,
+      );
+
+      // 6. Wildcard pool folding pops out an open-and-unasked seat so it never hides in a collapsed hive
+      const poolSeats = [
+        ...[1, 2, 3, 4, 5].map((i) => ({
+          seat: `worker-${i}`,
+          instance: `1.${i}`,
+          state: "idle",
+          user: "lan:joseph",
+          ...(i === 2 ? { asks: "never", mode: "danger-full-access", opened_to: PEERS } : {}),
+        })),
+        {
+          seat: "ann-desk",
+          instance: "9.1",
+          state: "idle",
+          user: "lan:ann",
+          remote_reason: "user",
+        },
+      ];
+      const lay = territoryLayout({
+        objects: poolSeats,
+        rules: { version: 3 },
+        localDevice: "this-mac",
+        me: "lan:joseph",
+        width: 1100,
+      });
+      assert.equal(
+        lay.nodes.some((n) => n.name === "worker-2"),
+        true,
+        "open-unasked wildcard seat must pop out of collapsed pool",
+      );
+      assert.equal(lay.pools[0]?.seats.length, 4);
+
+      // 7. `seat_stopped_asking` notice from `notice.list` keeps its exact local-process security wording
+      const settledSentence =
+        "dev now runs commands without asking, and it is open to Ann, Bob: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line ops shows which rule opens it, and the rules file is where to change it";
+      const normalized = normalizeHubNotice({
+        id: "local:seat_stopped_asking:1",
+        action: "seat_stopped_asking",
+        at: 1_798_500_000,
+        text: settledSentence,
+        of_own_account: false,
+        not_you: null,
+      });
+      assert.equal(normalized?.text, settledSentence);
+      assert.equal(normalized?.ofOwnAccount, false);
+      assert.equal(normalized?.notYou, null);
+    });
+
+    it("renders board marks (bottom pill + top pip fallback) and Seat Drawer disclosures across all 0065 states", async () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+        "seat-drawer",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-seat-avatar",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-host-ic",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-bg-summary",
+        "drawer-bg-list",
+        "drawer-stats-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-queue-drop-note",
+        "drawer-enter-btn",
+        "drawer-start-btn",
+        "drawer-stop-btn",
+        "drawer-clear-btn",
+        "drawer-rm-btn",
+        "drawer-cmd-box",
+        "drawer-cmd-shell",
+        "drawer-copy-btn",
+        "drawer-compose-form",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-compose-now-note",
+        "drawer-compose-status",
+        "drawer-tx-list",
+        "drawer-tx-status",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-jump-rail",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "open-never",
+            {
+              seat: "open-never",
+              user: "lan:joseph",
+              host: "claude-code",
+              state: "idle",
+              instance: "1.1",
+              asks: "never",
+              mode: "bypassPermissions",
+              opened_to: PEERS,
+            },
+          ],
+          [
+            "open-never-blocked",
+            {
+              seat: "open-never-blocked",
+              user: "lan:joseph",
+              host: "codex",
+              state: "idle",
+              instance: "1.2",
+              reply_blocked: "collaborators",
+              asks: "never",
+              mode: "danger-full-access",
+              opened_to: PEERS,
+            },
+          ],
+          [
+            "open-unknown",
+            {
+              seat: "open-unknown",
+              user: "lan:joseph",
+              host: "claude-code",
+              state: "idle",
+              instance: "1.3",
+              asks: null,
+              mode: "default",
+              opened_to: PEERS,
+            },
+          ],
+          [
+            "open-host-decides",
+            {
+              seat: "open-host-decides",
+              user: "lan:joseph",
+              host: "claude-code",
+              state: "idle",
+              instance: "1.4",
+              asks: "host_decides",
+              mode: "auto",
+              opened_to: PEERS,
+            },
+          ],
+          [
+            "open-reported",
+            {
+              seat: "open-reported",
+              user: "lan:joseph",
+              host: "codex",
+              state: "idle",
+              instance: "1.5",
+              asks: "reported",
+              mode: "read-only",
+              opened_to: PEERS,
+            },
+          ],
+          [
+            "closed-never",
+            {
+              seat: "closed-never",
+              user: "lan:joseph",
+              host: "claude-code",
+              state: "idle",
+              instance: "1.6",
+              asks: "never",
+              mode: "bypassPermissions",
+              opened_to: [],
+            },
+          ],
+        ]);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects,
+          line: "team-line",
+          rules: { version: 3 },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "this-mac",
+          me: "lan:joseph",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-0065",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const host = dom.el("territory-graph");
+        // Only `open-never` (bottom pill) and `open-never-blocked` (top `!` pip alongside reply pill) get board marks
+        const markedPills = dom.findAll(
+          host,
+          (n) => typeof n.attrs["data-unasked-pill"] === "string",
+        );
+        assert.deepEqual(markedPills.map((n) => n.attrs["data-unasked-pill"]).sort(), [
+          "open-never",
+          "open-never-blocked",
+        ]);
+        assert.equal(
+          markedPills.find((n) => n.attrs["data-unasked-pill"] === "open-never")?.attrs["class"],
+          "t-unasked-pill",
+        );
+        assert.equal(
+          markedPills.find((n) => n.attrs["data-unasked-pill"] === "open-never-blocked")?.attrs[
+            "class"
+          ],
+          "t-unasked-pip",
+        );
+
+        // Seat Drawer disclosures across all 4 `asks` states + unopened seat
+        const page: Record<string, unknown> = {
+          line: "team-line",
+          me: "lan:joseph",
+          localDevice: "this-mac",
+          status: { objects },
+          allLines: new Map([["team-line", { objects }]]),
+          localRawStatus: { adapters: [] },
+          capabilities: { supportsApiV1: true },
+          sendingSupported: true,
+          sendingUnavailableReason: null,
+          sessionListSupported: true,
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          seatDeviceNames: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "overview",
+          transcriptId: null,
+          transcriptEntries: [],
+          transcriptSynced: false,
+          transcriptError: null,
+          transcriptBroken: null,
+          queueTickets: { begin: () => 1, current: () => true },
+        };
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          ask: (async (op: string) =>
+            op === "queue.list"
+              ? { ok: true as const, result: [] }
+              : { ok: true as const, result: {} }) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        const readHealth = () =>
+          dom
+            .findAll(dom.el("drawer-health-sec"), () => true)
+            .map((n) => n.textContent)
+            .join(" ");
+
+        drawer.openSeatDrawer("open-never");
+        assert.equal(
+          dom.findAll(dom.el("drawer-health-sec"), (n) => n.attrs["data-seat-asks"] === "never")
+            .length,
+          1,
+        );
+        assert.match(readHealth(), /runs commands without asking/);
+        assert.match(readHealth(), /Ann \(passive\), Bob \(turn\)/);
+
+        drawer.openSeatDrawer("open-unknown");
+        const unkBoxes = dom.findAll(
+          dom.el("drawer-health-sec"),
+          (n) => n.attrs["data-seat-asks"] === "unknown",
+        );
+        assert.equal(unkBoxes.length, 1);
+        assert.match(readHealth(), /command asking not known/i);
+        assert.doesNotMatch(readHealth(), /\bsafe\b/i);
+        assert.equal(
+          dom.findAll(dom.el("drawer-health-sec"), (n) => n.className.includes("is-healthy"))
+            .length,
+          0,
+          "open seat with unknown asks must never show a green is-healthy mode pill",
+        );
+
+        drawer.openSeatDrawer("open-host-decides");
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-health-sec"),
+            (n) => n.attrs["data-seat-asks"] === "host_decides",
+          ).length,
+          1,
+        );
+        assert.match(readHealth(), /host decides whether to ask/i);
+
+        drawer.openSeatDrawer("open-reported");
+        assert.equal(
+          dom.findAll(dom.el("drawer-health-sec"), (n) => n.attrs["data-seat-asks"] === "reported")
+            .length,
+          1,
+        );
+        assert.match(readHealth(), /Host reports mode "read-only"/);
+        assert.doesNotMatch(readHealth(), /\bsafe\b/i);
+        assert.equal(
+          dom.findAll(dom.el("drawer-health-sec"), (n) => n.className.includes("is-healthy"))
+            .length,
+          0,
+          "open seat with reported mode must use neutral styling rather than green is-healthy",
+        );
+
+        drawer.openSeatDrawer("closed-never");
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-health-sec"),
+            (n) => typeof n.attrs["data-seat-asks"] === "string",
+          ).length,
+          0,
+          "seat with empty opened_to shows no cross-user exposure banner",
+        );
+        drawer.closeDrawer();
+        await new Promise<void>((r) => setImmediate(r));
       } finally {
         dom.restore();
       }

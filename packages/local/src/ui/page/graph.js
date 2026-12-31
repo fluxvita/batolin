@@ -11,6 +11,7 @@
 //
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
+import { isSeatOpenUnasked } from "./capabilities.js";
 import { quoted, visible } from "./text.js";
 
 /** Seat node size and gaps (px, in SVG units). */
@@ -2135,7 +2136,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   for (const s of seats) {
     const st = String(s["state"] ?? "");
     const abnormal = st === "blocked" || st === "failed" || st === "start_failed";
-    if (abnormal) {
+    if (abnormal || isSeatOpenUnasked(s)) {
       standalone.push(s);
       continue;
     }
@@ -2174,7 +2175,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   const prio = (/** @type {StateObject} */ s) => {
     const st = s["state"];
     if (st === "blocked") return 0;
-    if (st === "failed" || st === "start_failed") return 1;
+    if (st === "failed" || st === "start_failed" || isSeatOpenUnasked(s)) return 1;
     if (st === "working" || st === "running") return 2;
     return 3;
   };
