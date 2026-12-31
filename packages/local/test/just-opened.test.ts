@@ -6,6 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { it, type TestContext } from "node:test";
+import { queuePage } from "../src/cli/commands/queue.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { OPENING_MS } from "../src/local/store/begun.ts";
@@ -27,6 +28,7 @@ import { ok } from "./world.ts";
 
 assertNotRoot();
 
+type Entry = Parameters<typeof queuePage>[0][number];
 const ENV = { CLAUDE_CONFIG_DIR: "" };
 const CAPS: Capabilities = { push: ["now"], take: [], confirms: false };
 
@@ -34,16 +36,17 @@ const CAPS: Capabilities = { push: ["now"], take: [], confirms: false };
  * A host of a version that takes only `now`, with one seat in a session of it. What is pushed
  * before the session's first prompt is lost, as it was seen to be.
  */
-async function rig(t: TestContext) {
+async function rig(t: TestContext, openingWaitMs = 0) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
   const start = async () => {
     const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    (local.store as Store).begun.openingWaitMs = openingWaitMs;
     await local.start(identity(sb.home));
     return { local, store: local.store as Store };
   };
   const s = { entered: [] as string[], lost: [] as string[], ...(await start()) };
-  const connect = async (fields: Record<string, unknown>) => {
+  const connect = async (fields: Record<string, unknown> = {}) => {
     const c = await sb.raw();
     t.after(() => c.close());
     await c.hello(fields);
@@ -119,9 +122,18 @@ async function rig(t: TestContext) {
     }
     await report("busy");
   };
-  const send = async (body: string, deliver = "turn") => {
+  /** From now on the host puts what it takes into the conversation, though nobody wrote there. */
+  const ready = () => {
+    takes = true;
+  };
+  const send = async (body: string, deliver = "turn", urgent = false) => {
     const orch = await connect({ credential });
-    const r = ok(await orch.request("msg.publish", { subject: "seat.dev", body, deliver }));
+    const r = ok(
+      await orch.request("msg.publish", {
+        ...{ subject: "seat.dev", body, deliver },
+        ...(urgent ? { urgent } : {}),
+      }),
+    );
     orch.close();
     return r["id"] as string;
   };
@@ -138,7 +150,18 @@ async function rig(t: TestContext) {
     await list();
     await report("idle");
   };
-  return Object.assign(s, { open, close, prompt, report, send, has, restart, openedAgo });
+  return Object.assign(s, {
+    open,
+    close,
+    prompt,
+    report,
+    send,
+    has,
+    ready,
+    connect,
+    restart,
+    openedAgo,
+  });
 }
 const [PID, NEXT] = [STAND_IN_PID, STAND_IN_PID + 1];
 
@@ -191,10 +214,52 @@ it("open all the while batolin starts again: woken as before", async (t) => {
   await until(() => s.has("after-the-restart") === 1);
 });
 
+// Fails if one that goes at once, or is urgent, is pushed the moment the session opens, where it was
+// lost; if it then waits for somebody to write there; if one that only may wake the seat goes in
+// without that; or if a session that has begun a turn is made to wait.
+it("those that go at once: some seconds after it opened, and nobody has to write", async (t) => {
+  const s = await rig(t, 600);
+  await s.open("one", PID);
+  await s.send("goes-now", "now");
+  await s.send("urgent-one", "now", true);
+  await s.send("may-wake", "turn");
+  await sleep(300);
+  assert.deepEqual([s.lost, s.entered], [[], []], "nothing pushed yet");
+  s.ready();
+  await until(() => s.has("goes-now") + s.has("urgent-one") > 0);
+  await s.report("busy");
+  await s.report("idle");
+  await until(() => s.has("goes-now") === 1 && s.has("urgent-one") === 1);
+  await s.report("busy");
+  await s.report("idle");
+  await sleep(300);
+  assert.equal(s.has("may-wake"), 0, "with the first thing written there");
+  await s.prompt();
+  await until(() => s.has("may-wake") === 1);
+  await s.report("idle");
+  assert.deepEqual(s.lost, []);
+  const at = Date.now();
+  await s.send("later", "now");
+  await until(() => s.has("later") === 1);
+  assert.ok(Date.now() - at < 400, "it has begun a turn");
+});
+
+// Fails if, the computer's clock set back since the session opened, what goes at once waits until the
+// clock is there again.
+it("the clock set back since it opened: not held up", async (t) => {
+  const s = await rig(t, 60_000);
+  await s.open("one", PID);
+  s.ready();
+  s.openedAgo(-3_600_000);
+  assert.equal(s.store.begun.opening("default", "dev"), 0);
+  await s.send("goes-now", "now");
+  await until(() => s.has("goes-now") === 1);
+});
+
 // Fails if one opened again is not told that some may not have reached it, or of how many; if those
 // its earlier session had not finished are missed, or one that it has read since is among them.
 it("opened again: told how many may not have reached it", async (t) => {
-  const s = await rig(t);
+  const s = await rig(t); // pushed at once, and lost
   const told = () =>
     s.entered.join("").match(/(?:\d+ messages?) may not have reached this session[^"\\]*/g) ?? [];
   await s.open("one", PID);
@@ -224,6 +289,9 @@ it("joined in a turn, and cleared: begun; opened again: not yet", async (t) => {
   const begun = () => s.store.begun.has("team", "dev");
   ok(await s.join("a", "team:dev"));
   assert.equal(begun(), true);
+  // In a turn, it takes what it is pushed: no wait, though it came to the seat just now.
+  s.store.begun.openingWaitMs = 60_000;
+  assert.equal(s.store.begun.opening("team", "dev"), 0);
   const hello = { client: { kind: "hook", version: "1" }, pid: 300 };
   const hook = await s.conn.open({
     ...{ ...hello, session_hint: { host: "claude-code", session_id: "a2" } },
@@ -238,4 +306,52 @@ it("joined in a turn, and cleared: begun; opened again: not yet", async (t) => {
   await s.list(cleared);
   assert.equal(s.held("team:dev"), "a2");
   assert.equal(begun(), false);
+});
+
+// Fails if a message that does not go is only said to wait, and not for what: some seconds, or
+// somebody's words; if one that would not wake the seat is said to wait for either; or if it is
+// still said once it holds no more.
+it("what waits says for what", async (t) => {
+  const s = await rig(t, 60_000);
+  const op = await s.connect();
+  const queue = async () => {
+    const r = ok(await op.request("queue.list", { seat: "dev" })) as unknown as Entry[];
+    // Not batolin's own, which says which seat it is.
+    return r.filter((e) => e.message.from?.kind !== "system");
+  };
+  const waits = async () => (await queue()).map((e) => e.waits_for);
+  const status = async () =>
+    JSON.stringify(ok(await op.request("status.get", { seat: "dev" }))).includes(
+      '"waits_for":"first_words"',
+    );
+  await s.open("one", PID);
+  await s.send("goes-along", "passive");
+  await s.send("goes-now", "now");
+  assert.deepEqual(await waits(), [undefined, "opening"]);
+  assert.equal(await status(), false, "some seconds alone are not told of");
+  await s.send("may-wake", "turn");
+  assert.deepEqual(await waits(), [undefined, "opening", "first_words"]);
+  assert.equal(await status(), true);
+  const r = await queue();
+  const said = {
+    en: ["the session has just been opened: it goes in a moment", "nobody has written in the "],
+    zh: ["会话刚打开，马上就送", "还没有人说过话，跟第一句话一起进去"],
+  };
+  for (const language of ["en", "zh"] as const)
+    for (const text of said[language])
+      assert.equal(queuePage([...r, ...r], "dev", language).split(text).length, 2, `once: ${text}`);
+  // Open for that long: what goes at once is not said to wait for it any more.
+  s.openedAgo(60_000);
+  assert.deepEqual(await waits(), [undefined, undefined, "first_words"]);
+  await s.prompt();
+  assert.deepEqual(
+    (await waits()).filter((w) => w !== undefined),
+    [],
+  );
+  assert.equal(await status(), false);
+  // It has begun one, though it came a moment ago: in a turn, what may wake it waits for its end.
+  await s.send("while-busy", "turn");
+  assert.deepEqual([await waits(), await status()], [[undefined], false]);
+  await s.report("idle");
+  await until(() => s.has("while-busy") === 1);
 });

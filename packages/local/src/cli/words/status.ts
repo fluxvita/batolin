@@ -47,6 +47,7 @@ export const en = {
   launcher: "launcher: {text}",
   not_found:
     "batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)",
+  first_words: "write something in this session: what waits goes in then",
   open_unasked: "open to others, and runs commands without asking",
   push_off:
     "messages wait, and are not put into it: its permission mode skips confirmation, and Claude Code would hold them for you to approve",
@@ -111,6 +112,7 @@ export const zh: Chinese<typeof en> = {
     "c6facfe2",
     "batolin 找不到它的会话，消息先等着：它的账号可能没有接入（看 batolin doctor）",
   ],
+  first_words: ["56f53820", "在这个会话里说一句话，等着的才进去"],
   open_unasked: ["20e4e27d", "放开给了别人，而且不问你就执行"],
   push_off: [
     "7f73fca4",

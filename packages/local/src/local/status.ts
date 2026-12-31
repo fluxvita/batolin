@@ -24,6 +24,7 @@ import type { Asks, AsksOf } from "./asks.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
+import { waitsFor } from "./messages.ts";
 import type { OpenedTo } from "./opened-to.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
@@ -108,6 +109,8 @@ export interface SeatStatus {
    * seats only: not sent to a cloud or a hub, and null for another device's seat.
    */
   attention: Attention | null;
+  /** 4.14 `waits_for`: messages wait here until somebody writes in the session; absent: none do. */
+  waits_for?: "first_words";
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
@@ -867,6 +870,7 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
+      ...(this.waitsForWords(line, seat, instance) ? { waits_for: "first_words" as const } : {}),
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       user: this.userOf(line, seat),
@@ -883,6 +887,15 @@ export class Status {
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
+  }
+
+  /** Something waits that would wake the seat, until somebody writes in its session (#1154). */
+  private waitsForWords(line: string, seat: string, instance: InstanceRecord | null): boolean {
+    const { store } = this.o;
+    if (instance === null || store.begun.has(line, seat)) return false;
+    return store.messaging
+      .queueOf(line, seat, ["queued"])
+      .some((d) => waitsFor(instance.capabilities, d.ceiling, false, 0) === "first_words");
   }
 
   /**

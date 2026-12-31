@@ -61,6 +61,7 @@ import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
 import { wholeParts } from "./quoted.ts";
 import type { SeatState } from "./states.ts";
+import type { WaitsFor } from "./store/begun.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
@@ -2062,6 +2063,22 @@ export function waitingMode(
   begun: boolean,
 ): DeliveryMode {
   return idleMode(caps, top, begun) === "now" && top === "turn" ? "turn" : currentMode(caps, top);
+}
+
+/**
+ * What a queued message for a session that has not begun a turn waits for (4.14 `waits_for`; #1154):
+ * `opening`, that a push goes at all; `first_words`, its first turn, where only that takes it and it
+ * would else wake the session. Null: for neither. `opening`: Begun.opening.
+ */
+export function waitsFor(
+  caps: Capabilities | undefined,
+  top: DeliveryMode,
+  begun: boolean,
+  opening: number,
+): WaitsFor | null {
+  if (begun) return null;
+  if (wakes(waitingMode(caps, top, false))) return opening > 0 ? "opening" : null;
+  return wakes(waitingMode(caps, top, true)) ? "first_words" : null;
 }
 
 /**

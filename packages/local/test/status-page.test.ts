@@ -50,6 +50,7 @@ const SEATS = [
   seat("a", "idle", { name_mismatch: "Notes" }),
   seat("b", "idle", { name_mismatch: "team:c", follows_name: false }),
   seat("mute", "idle", { reply_blocked: "no_tool" }),
+  seat("new", "idle", { waits_for: "first_words", undelivered: 1 }),
   seat("open", "idle", {
     asks: "never",
     mode: "full",

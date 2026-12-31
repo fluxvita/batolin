@@ -11,14 +11,37 @@ import type { Identities } from "./identities.ts";
 const KEY = "begun";
 /** A host may be busy with itself as it opens: a turn seen from outside counts after this. */
 export const OPENING_MS = 15_000;
+/**
+ * How long after a session came to its seat nothing is pushed to it, unless it has begun a turn
+ * (4.6, initial value): fewer messages are lost so, and it is not said that none are. Those that were
+ * reported lost were pushed within 0.1 s; another version, with a short conversation, lost none.
+ */
+export const OPENING_WAIT_MS = 5_000;
+
+/** What a queued message waits for (4.14 `waits_for`): some seconds, or somebody writing there. */
+export type WaitsFor = "opening" | "first_words";
 
 export class Begun {
   private readonly db: DatabaseSync;
   private readonly identities: Identities;
+  /** OPENING_WAIT_MS; tests that are not about it say 0. */
+  openingWaitMs = OPENING_WAIT_MS;
 
   constructor(db: DatabaseSync, identities: Identities) {
     this.db = db;
     this.identities = identities;
+  }
+
+  /**
+   * How long still nothing is pushed to the seat's session; 0: it may be now. Counted from when it
+   * came to the seat: when its process began is not known of one taken by its name, and is earlier.
+   */
+  opening(line: string, seat: string, now: number = Date.now()): number {
+    if (this.has(line, seat)) return 0;
+    const i = this.identities.seat(line, seat)?.instance ?? null;
+    const age = i === null ? 0 : now - Date.parse(i.created);
+    // A clock set back since does not hold anything up.
+    return age < 0 ? 0 : Math.max(0, this.openingWaitMs - age);
   }
 
   /**
