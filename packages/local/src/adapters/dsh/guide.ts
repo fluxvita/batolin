@@ -15,7 +15,7 @@ Take it in
   btl account add --host dsh --profile web
   For web, name the profile you usually open dsh with. Without --profile, batolin does not see the sessions you open yourself.
 Say to a session
-  Join batolin's line default as dev.
+  Take part in batolin.
   In dsh's Standard mode: in Chat mode there is no tool of batolin's, and it cannot join.
 A seat that starts when a message comes
   btl seat add coder --host dsh --provider <provider> --model <model>
@@ -29,14 +29,14 @@ What does not work
   No command enters a dsh session: open it in dsh's web.
   After batolin was upgraded, a dsh that is open has the old plugin until you restart it.`,
     zh: [
-      "d43e5c60",
+      "05a12de4",
       `dsh（0.3）
 
 接入
   btl account add --host dsh --profile web
   web 换成你平常打开 dsh 用的那个 profile。不写 --profile，你自己开的会话 batolin 就看不到。
 对会话说
-  加入 batolin 的 default 这条 line，当 dev。
+  参加 batolin。
   要用 dsh 的 Standard 模式：Chat 模式里没有 batolin 的工具，加入不了。
 让席位有消息才启动
   btl seat add coder --host dsh --provider <提供方> --model <模型>

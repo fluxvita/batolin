@@ -234,7 +234,7 @@ Take it in                                                  |
   btl account add <its configuration directory>             |
                                 another account             |
 Say to a session                                            |
-  Join batolin's line default as dev.                       |
+  Take part in batolin.                                     |
   From then on messages reach it by themselves. Closed and  |
   opened again, it is still that seat.                      |
 What you will be asked                                      |
@@ -458,7 +458,7 @@ Take it in                                                                      
   btl account add <its configuration directory>                                 |
                                 another account                                 |
 Say to a session                                                                |
-  Join batolin's line default as dev.                                           |
+  Take part in batolin.                                                         |
   From then on messages reach it by themselves. Closed and opened again, it is  |
   still that seat.                                                              |
 What you will be asked                                                          |

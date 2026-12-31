@@ -205,7 +205,7 @@ Claude Code                                                 |
   btl account add <它的配置目录>                            |
                                 接入另一个账号              |
 对会话说                                                    |
-  加入 batolin 的 default 这条 line，当 dev。               |
+  参加 batolin。                                            |
   之后发给它的消息会自己送到，关掉再打开还是这个席位。      |
 会问你什么                                                  |
   会话执行 batolin 的命令之前，Claude Code 会问你。不想每次 |
@@ -405,7 +405,7 @@ Claude Code                                                                     
   btl account add <它的配置目录>                                                |
                                 接入另一个账号                                  |
 对会话说                                                                        |
-  加入 batolin 的 default 这条 line，当 dev。                                   |
+  参加 batolin。                                                                |
   之后发给它的消息会自己送到，关掉再打开还是这个席位。                          |
 会问你什么                                                                      |
   会话执行 batolin 的命令之前，Claude Code 会问你。不想每次都问：               |

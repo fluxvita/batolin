@@ -141,7 +141,7 @@ test("a part for each host, said by its name or a short one", async (t) => {
   assert.equal(await of("claude"), await of("claude-code"));
   // 0050: only when the user wants it, and the one form of an answer.
   for (const said of [
-    ...["Only when your user wants that", "batolin join <line>:<name> --listen"],
+    ...["Only when your user wants that", "batolin join <name> --listen"],
     ...["batolin reply <id> --listen <<'E'\n", "Keep the quotes around the first E"],
   ]) {
     assert.ok((await of("agy")).includes(said), said);
