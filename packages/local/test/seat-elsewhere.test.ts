@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { type SeatControlOptions, seatControlHandlers } from "../src/local/seat-control.ts";
 import { notHere, type SeatElsewhere } from "../src/local/seat-elsewhere.ts";
@@ -27,7 +28,7 @@ describe("a seat that is on another computer (#1135)", () => {
       return e === null ? null : `${e.code}: ${e.message}`;
     };
     assert.deepEqual(await Promise.all(["alice-qa", "mine", "away", "odd", "none"].map(said)), [
-      "not_local: alice-qa is a seat of lan:alice, on their computer: only they start or stop it",
+      "not_local: alice-qa is a seat of lan:alice, on their computer: only they can start or stop it",
       'not_local: mine is on your computer "laptop": start or stop it there',
       "not_local: away is on another computer: start or stop it there",
       "not_local: odd is on another computer: start or stop it there",
@@ -37,48 +38,81 @@ describe("a seat that is on another computer (#1135)", () => {
   });
 });
 
-describe("seat start, the name not this computer's (#1103)", () => {
-  const start = async (
+describe("a declared seat whose name this computer cannot have (#1103)", () => {
+  type Refused = { code: string; device: string | null } | null;
+  const go = async (
     seat: string,
-    refused: { code: string; device: string | null } | null = null,
-    op = "seat.start",
+    o: { refused?: Refused; again?: Refused; op?: string; kind?: string; wildcard?: boolean } = {},
   ) => {
     const done: string[] = [];
     const did = (what: string) => (_: string, name: string) => void done.push(`${what} ${name}`);
-    const o = {
+    let refused = o.refused ?? null;
+    const its = { line: "team", name: seat, ...(o.wildcard === true ? { wildcard: {} } : {}) };
+    const options = {
       launcher: { resumeSeat: did("start"), pauseSeat: did("stop"), clearSeat: did("clear") },
-      config: { view: () => ({ config: { seats: [{ line: "team", name: seat }] } }) },
-      ...{ records: null, identities: null, policy: {}, elsewhere, refused: () => refused },
+      config: { view: () => ({ config: { seats: [its] } }) },
+      ...{ records: null, identities: null, elsewhere, refused: () => refused },
+      policy: { hasAdmin: () => false },
+      tryNow: async (_: string, name: string) => {
+        done.push(`ask ${name}`);
+        if (o.again !== undefined) refused = o.again;
+      },
     } as unknown as SeatControlOptions;
-    const handler = new Map(seatControlHandlers(o)).get(op);
-    const ctx = { caller: { kind: "operator", line: "team" }, request: { frame: { seat } } };
-    const error = await Promise.resolve(handler?.(ctx as unknown as RequestContext)).then(
+    const handler = new Map(seatControlHandlers(options)).get(o.op ?? "seat.start");
+    const caller = { kind: o.kind ?? "operator", line: "team", name: "x" };
+    const ctx = { caller, request: { frame: { seat } } } as unknown as RequestContext;
+    const error = await Promise.resolve(handler?.(ctx)).then(
       () => null,
-      (e: Error & { code: string }) => `${e.code}: ${e.message}`,
+      (e: ProtocolError) => e,
     );
-    return { error, done };
+    return { said: error === null ? null : `${error.code}: ${error.message}`, error, done };
   };
+  const [taken, not] = [
+    { code: "name_taken", device: null },
+    { code: "not_allowed", device: null },
+  ];
 
   // Fails if a seat that cannot start here is said to have been started; if why, or the way out, is
-  // not said; if one the hub only has not answered for, or with its name, is not started; or if
-  // stop is refused with it.
+  // not said, or the way out is one that does not work, for a seat made by a wildcard; or if it is
+  // said to whom a name belongs that this device's user does not see.
   it("said at once, and nothing is resumed", async () => {
-    const out = (seat: string) =>
-      `: it does not start here. To take the declaration out: batolin seat rm team:${seat}`;
     for (const [seat, refused, why] of [
-      ["alice-qa", null, "the name is a seat of lan:alice, on their computer"],
-      ["desk", { code: "name_taken", device: "laptop" }, 'your device "laptop" holds the name'],
-      ["desk", { code: "name_taken", device: null }, "another device holds the name"],
-      ["desk", { code: "not_allowed", device: null }, "this computer may not register the name"],
+      ["alice-qa", not, "the name belongs to a seat of lan:alice, on their computer"],
+      ["desk", { code: "name_taken", device: "laptop" }, 'your computer "laptop" holds the name'],
+      ["desk", taken, "another computer holds the name"],
+      ["desk", not, "this computer may not register the name"],
     ] as const) {
-      const r = await start(seat, refused);
-      assert.equal(r.error, `not_registered: ${seat} is declared here, but ${why}${out(seat)}`);
-      assert.deepEqual(r.done, []);
+      const r = await go(seat, { refused });
+      const out = `. To take the declaration out: batolin seat rm team:${seat}`;
+      const said = `not_registered: ${seat} is declared here, but ${why}: it does not start here`;
+      assert.equal(r.said, said + out);
+      assert.deepEqual(r.done, [`ask ${seat}`]);
+      assert.deepEqual(r.error?.extra, { last_error: refused.code, device: refused.device });
+      assert.equal((await go(seat, { refused, wildcard: true })).said, said);
     }
-    for (const refused of [null, { code: "offline", device: null }]) {
-      assert.deepEqual(await start("desk", refused), { error: null, done: ["start desk"] });
+  });
+
+  // Fails if what the hub said a while ago stands though the name was let go since; or if one it only
+  // has not answered for is not started, or is asked for once more each time.
+  it("asked again at once: had now, it starts; not answered yet, too", async () => {
+    const had = await go("desk", { refused: taken, again: null });
+    assert.deepEqual([had.said, had.done], [null, ["ask desk", "start desk"]]);
+    const offline = { code: "offline", device: null };
+    for (const refused of [null, offline]) {
+      const r = await go("desk", { refused });
+      assert.deepEqual([r.said, r.done], [null, ["start desk"]]);
     }
-    const stop = await start("desk", { code: "not_allowed", device: null }, "seat.stop");
-    assert.deepEqual(stop, { error: null, done: ["stop desk"] });
+  });
+
+  // Fails if whoever may not ask is told of the seat; or if stop or clear of one declared here is
+  // refused as another computer's.
+  it("who may comes first; declared here, it is this computer's to stop and clear", async () => {
+    const seat = await go("alice-qa", { refused: not, kind: "seat" });
+    assert.match(seat.said ?? "", /^not_allowed: seat\.start is for operators/);
+    assert.deepEqual(seat.done, []);
+    for (const op of ["stop", "clear"]) {
+      const r = await go("alice-qa", { refused: not, op: `seat.${op}` });
+      assert.deepEqual([r.said, r.done], [null, [`${op} alice-qa`]]);
+    }
   });
 });

@@ -30,24 +30,54 @@ export interface SeatControlOptions {
   clearError?: (line: string, seat: string) => void;
   elsewhere?: SeatElsewhere;
   /** Why the hub did not let this device have a declared seat's name (DeclaredSeats.lastError). */
-  refused?: (line: string, seat: string) => { code: string; device: string | null } | null;
+  refused?: (line: string, seat: string) => Refused | null;
+  /** Asks the hub for the name again now, not waiting for the back-off (DeclaredSeats.tryNow). */
+  tryNow?: (line: string, seat: string) => Promise<void>;
 }
 
+interface Refused {
+  code: string;
+  device: string | null;
+}
+
+/** The hub's word that the name is not this device's to have: trying again changes nothing. */
+const FOR_GOOD: ReadonlySet<string> = new Set(["name_taken", "not_allowed"]);
+
 /**
- * That a declared seat does not start here, its name not this device's (#1103), as doctor says; null
- * when it may. One the hub has only not answered for yet starts once it has.
+ * That a declared seat does not start here, its name refused to this device (#1103), as doctor says;
+ * null when it may. The hub is asked again first: the name may have been let go since. One it has
+ * only not answered for yet starts once it has.
  */
-async function noName(o: SeatControlOptions, line: string, seat: string): Promise<string | null> {
+async function noName(
+  o: SeatControlOptions,
+  line: string,
+  seat: string,
+  derived: boolean,
+): Promise<ProtocolError | null> {
+  const refusal = () => {
+    const r = o.refused?.(line, seat) ?? null;
+    return r !== null && FOR_GOOD.has(r.code) ? r : null;
+  };
+  if (refusal() === null) return null;
+  await o.tryNow?.(line, seat);
+  const refused = refusal();
+  if (refused === null) return null;
   const its = await holderOf(o.elsewhere, line, seat);
-  const refused = o.refused?.(line, seat) ?? null;
-  let why: string;
-  if (its !== null) why = `the name is ${its.who}`;
-  else if (refused?.code === "name_taken") {
-    const { device } = refused;
-    why = `${device === null ? "another device" : `your device ${quoted(device)}`} holds the name`;
-  } else if (refused?.code === "not_allowed") why = "this computer may not register the name";
-  else return null;
-  return `${seat} is declared here, but ${why}: it does not start here. To take the declaration out: batolin seat rm ${line}:${seat}`;
+  const holds = (device: string | null) =>
+    `${device === null ? "another computer" : `your computer ${quoted(device)}`} holds the name`;
+  // Whose it is only where this device's user sees that seat (6.2).
+  const why =
+    its !== null && "user" in its
+      ? `the name belongs to a seat of ${its.user}, on their computer`
+      : refused.code === "name_taken" || its !== null
+        ? holds(refused.device ?? its?.device ?? null)
+        : "this computer may not register the name";
+  const out = derived ? "" : `. To take the declaration out: batolin seat rm ${line}:${seat}`;
+  return new ProtocolError(
+    "not_registered",
+    `${seat} is declared here, but ${why}: it does not start here${out}`,
+    { last_error: refused.code, device: refused.device },
+  );
 }
 
 /**
@@ -91,13 +121,12 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
       const launcher = o.launcher;
       if (launcher === null) throw new ProtocolError("internal", "no launcher running");
       const line = caller.line;
-      const declared = o.config
-        ?.view()
-        .config?.seats.some((s) => s.line === line && s.name === seat);
+      const its = o.config?.view().config?.seats.find((s) => s.line === line && s.name === seat);
+      const declared = its !== undefined;
       // A seat removed from the configuration whose instance batolin started still runs: it can
       // be stopped (and is anyway, once idle).
       const ours = o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
-      if (declared !== true && !(op === "seat.stop" && ours)) {
+      if (!declared && !(op === "seat.stop" && ours)) {
         if (o.identities?.seat(line, seat) == null && !ours) {
           const does = op === "seat.clear" ? "clear it" : "start or stop it";
           const there = await notHere(o.elsewhere, line, seat, does);
@@ -110,8 +139,8 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
         );
       }
       if (op === "seat.start") {
-        const why = await noName(o, line, seat);
-        if (why !== null) throw new ProtocolError("not_registered", why);
+        const refused = await noName(o, line, seat, its?.wildcard !== undefined);
+        if (refused !== null) throw refused;
       }
       if (fresh === true) {
         const live = o.identities?.seat(line, seat)?.instance;

@@ -2300,7 +2300,7 @@ export class Callers {
       throw new ProtocolError("bad_request", "create must be true or false");
     }
     if (existing === null && !declared) {
-      const there = await notHere(this.o.elsewhere, line, name, "give it to a session");
+      const there = await notHere(this.o.elsewhere, line, name, "give it to another session");
       if (there !== null) throw there;
       if (!create) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
       // As a seat registered for the moment (4.1): a name the rules allow.

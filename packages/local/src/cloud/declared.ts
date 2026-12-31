@@ -90,6 +90,14 @@ export class DeclaredSeats {
     return f === undefined ? null : { code: f.code, device: f.device };
   }
 
+  /** A person starts the seat: its registration, failed before, is tried again at once (4.13). */
+  async tryNow(line: string, seat: string): Promise<void> {
+    const f = this.failures.get(key("register", line, seat));
+    if (f === undefined) return;
+    f.retryAt = 0;
+    await this.reconcile();
+  }
+
   /**
    * A new hello: every seat that failed is tried again (after the pulls). The failures are kept
    * (due now), so the same failure on a connection that keeps coming back is not recorded again,

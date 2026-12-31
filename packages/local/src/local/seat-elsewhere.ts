@@ -16,22 +16,18 @@ export interface SeatElsewhere {
   device: (line: string, seat: string) => Promise<string | null>;
 }
 
-/** Who has the seat: "a seat of lan:alice, on their computer"; null: no other device has. */
+/** Another person's (whose), or this one's on `device` (null: not known); null: no other device's. */
+export type Holder = { user: string } | { device: string | null };
+
 export async function holderOf(
   o: SeatElsewhere | undefined,
   line: string,
   seat: string,
-): Promise<{ who: string; theirs: boolean } | null> {
+): Promise<Holder | null> {
   if (o?.isRemote(line, seat) !== true) return null;
   const user = o.user(line, seat);
-  if (user !== null && user !== o.self(line)) {
-    return { who: `a seat of ${user}, on their computer`, theirs: true };
-  }
-  const device = await o.device(line, seat).catch(() => null);
-  return {
-    who: device === null ? "on another computer" : `on your computer ${quoted(device)}`,
-    theirs: false,
-  };
+  if (user !== null && user !== o.self(line)) return { user };
+  return { device: await o.device(line, seat).catch(() => null) };
 }
 
 /** The refusal to `does` ("start or stop it") the seat here; null when no other device has it. */
@@ -43,10 +39,9 @@ export async function notHere(
 ): Promise<ProtocolError | null> {
   const its = await holderOf(o, line, seat);
   if (its === null) return null;
-  return new ProtocolError(
-    "not_local",
-    its.theirs
-      ? `${seat} is ${its.who}: only they ${does}`
-      : `${seat} is ${its.who}: ${does} there`,
-  );
+  const said =
+    "user" in its
+      ? `a seat of ${its.user}, on their computer: only they can ${does}`
+      : `on ${its.device === null ? "another computer" : `your computer ${quoted(its.device)}`}: ${does} there`;
+  return new ProtocolError("not_local", `${seat} is ${said}`);
 }

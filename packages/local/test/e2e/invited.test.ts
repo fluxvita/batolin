@@ -79,7 +79,7 @@ async function notTheirs(
 ): Promise<void> {
   const session = `s-${own}`;
   await (await host(t, d)).open(session, "any other work");
-  const theirs = /not_local: .* is a seat of lan:[a-z]+, on their computer: only they /;
+  const theirs = /not_local: .* is a seat of lan:[a-z]+, on their computer: only they can /;
   const rebind = (to: string, ...more: string[]) => [
     ...["seat", "rebind", to, session, "--line", "team"],
     ...more,

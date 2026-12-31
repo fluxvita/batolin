@@ -304,6 +304,22 @@ describe("step 3: declared seats registered and unregistered", () => {
     assert.equal(r.seats.lastError("ops", "w-1"), null);
   });
 
+  // Fails if a person who starts the seat right after its name was let go waits for the back-off
+  // (4.13, #1103); or if one that never failed is registered by it.
+  it("tryNow: registered at once, its back-off not up", async (t) => {
+    const r = rig(t, [{ line: "ops", name: "w-1" }]);
+    await r.seats.tryNow("ops", "w-1");
+    assert.equal(r.names.held.has("ops/w-1"), false);
+    r.names.failures.set("ops/w-1", new ProtocolError("taken", "held"));
+    await r.seats.reconcile();
+    r.names.failures.delete("ops/w-1");
+    await r.seats.reconcile();
+    assert.equal(r.names.held.has("ops/w-1"), false, "backed off");
+    await r.seats.tryNow("ops", "w-1");
+    assert.equal(r.names.held.has("ops/w-1"), true);
+    assert.equal(r.seats.lastError("ops", "w-1"), null);
+  });
+
   // Fails if an unregistration that fails is retried at every look, or recorded without its
   // action and the cloud's own code.
   it("a failing unregistration: once, action unregister, the cloud's code", async (t) => {
