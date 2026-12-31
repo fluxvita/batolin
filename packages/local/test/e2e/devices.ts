@@ -99,7 +99,11 @@ export interface Device {
   runs(src: string | null): void;
   /** What its commands have in their environment, for one run by something else (a host's). */
   environment(): Record<string, string>;
-  /** config.json written: `o` beside the adapters, all off but those `adapters` names. */
+  /**
+   * config.json written: `o` beside the adapters, all off but those `adapters` names. A session's
+   * name makes it a seat unless one says otherwise: how these tests seat theirs, and what a new
+   * data directory does not do by itself (4.2).
+   */
   configure(o: Record<string, unknown> & { adapters?: Record<string, unknown> }): void;
   /** Its data directory made anew, after `uninstall --purge` deleted it. */
   renew(): void;
@@ -322,11 +326,15 @@ export function devices(t: TestContext): Devices {
       const userHome = join(root, name, "h");
       mkdirSync(userHome, { recursive: true, mode: 0o700 });
       const off = { builtin: false };
-      const adapters = { "claude-code": off, antigravity: off, dsh: off };
+      const adapters = { "claude-code": off, antigravity: off, dsh: off, testhost: off };
+      const named = (of: Record<string, unknown>) =>
+        Object.fromEntries(
+          Object.entries(of).map(([host, its]) => [host, { claim: "named", ...(its as object) }]),
+        );
       const configure: Device["configure"] = (o) =>
         writeFileSync(
           join(home, "config.json"),
-          `${JSON.stringify({ version: 1, ...o, adapters: { ...adapters, ...o.adapters } })}\n`,
+          `${JSON.stringify({ version: 1, ...o, adapters: named({ ...adapters, ...o.adapters }) })}\n`,
           { mode: 0o600 },
         );
       const renew = () => {

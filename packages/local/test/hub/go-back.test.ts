@@ -35,7 +35,7 @@ import { initHub, readHub, writeHubFile } from "../../src/hub/lan/hub-data.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { RELAY_MIGRATIONS } from "../../src/hub/storage.ts";
 import { openDatabase } from "../../src/sqlite.ts";
-import { LATEST, released, withoutTag } from "../e2e/release.ts";
+import { OLDER_DATA, released, withoutTag } from "../e2e/release.ts";
 import { removeTree } from "../helpers.ts";
 import { LAN_THEN, older } from "./older-hub.ts";
 
@@ -336,12 +336,12 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
   });
 
   // Fails if the version before does not take the hub made ready for it.
-  it(`${LATEST} reads it as a hub put aside`, { skip: withoutTag(LATEST) }, async (t) => {
+  it(`${OLDER_DATA} reads it as a hub put aside`, { skip: withoutTag(OLDER_DATA) }, async (t) => {
     const h = await upgraded(t, revoked);
     const { path } = prepareGoBack(h.home).restore;
     const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-then-")));
     t.after(() => removeTree(root));
-    const src = released(root, LATEST);
+    const src = released(root, OLDER_DATA);
     await import(`${src}hub/lan/start.ts`);
     const { hubPutAside } = await import(`${src}hub/lan/backup.ts`);
     assert.equal((hubPutAside(path) as { schema: { lan: number } }).schema.lan, LAN_THEN);
