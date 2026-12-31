@@ -1,5 +1,20 @@
 # @fluxvita/batolin
 
+## 0.7.1
+
+### Patch Changes
+
+- f2ed7a5: A session takes part without being renamed: `batolin join <name>` takes the line for it (the current one, or `default`), refuses a name that some seat has already and a line other people are on, and says what the session is to write of its seat. Where batolin is new, a session is no seat by its name any more; a computer that had batolin before goes on as it was. To have it the other way, write `"claim": "named"` for the host under `adapters` in `config.json`.
+- f2ed7a5: A message that goes at once (`now`, or urgent) is no longer pushed in the first 5 seconds after a Claude Code session came to its seat, unless somebody has written there: some hosts take it then and it does not get into the conversation. That makes a loss less likely; it is not ruled out. `batolin queue` says when a message waits for that, or for the first thing written in the session, and `batolin status` when something waits for the latter (#1154).
+- f2ed7a5: Nobody is told to rename a session any more: say "take part in batolin", and the agent chooses its seat's name, says what the seat is for, and tells you in one sentence. The guide, the installation page for agents and both getting-started guides say so, and installing asks nothing about the line or the account. In a terminal, `batolin status` shows a seat's name for people first.
+- f2ed7a5: On the page, the first time a seat needs you while desktop notifications are turned off, a one-time prompt appears with a button to turn them on and ask the browser for permission, or dismiss it for as long as that browser tab is open. The Notifications popover now also shows when the browser has blocked notifications for the site instead of letting the desktop checkboxes appear enabled.
+- f2ed7a5: On the All lines overview canvas, neighboring line pebbles no longer crush or overlap each other along viewport edges: Power-Voronoi cuts preserve a non-overlapping water channel at every distance, wall-pressed pebbles glide tangentially around pinned neighbors (with corner recoil when trapped), and narrowing the viewport automatically relaxes edge-clamped islands apart.
+- f2ed7a5: Messages sent from a seat's details now appear directly in the right-hand Chat conversation pane with their delivery status (hiding the empty-transcript placeholder while shown, and falling back above the message box for hosts without a transcript), and pressing Enter sends immediately while Shift+Enter inserts a new line.
+- f2ed7a5: The page takes less of the processor, the graphics and the memory while nothing happens. It does so by replacing container `:has()` selectors with explicit classes, pausing resting animations and occluded redraws, releasing permanent `will-change` and stacked `backdrop-filter` layers, deduplicating HUD badge and minimap updates, and bounding long-lived delivery status caches.
+- f2ed7a5: On the page, a seat on your computer that is open to other people and runs commands without asking is marked on the board and in its details. Its details also say whom the seat is open to and what its host reports about asking before running commands—including when its host decides or when that is not known, without calling any mode safe.
+- f2ed7a5: Messages reach a Claude Code session that is between turns at once, even with a command still running in the background; they waited up to two minutes. A session whose person changes it out of a permission mode that skips confirmation gets its messages pushed again from its next turn on, without being closed and opened. While messages wait because of the mode, `batolin status` says so.
+- @fluxvita/batolin-protocol@0.7.1
+
 ## 0.7.0
 
 ### Minor Changes

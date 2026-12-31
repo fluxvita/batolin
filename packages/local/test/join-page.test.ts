@@ -67,10 +67,16 @@ describe("the page of an invitation", () => {
       [{ hindrance: "other_hub", joined: "https://10.0.0.9:7443" }, /https:\/\/10\.0\.0\.9:7443/],
       [{ hindrance: "this_hub" }, /on lin's hub already/],
       [{ hindrance: "this_line" }, /in already.*batolin join apps:mick-desk/],
+      [
+        { hindrance: "not_known" },
+        /Ask them first\. If so, .* with a pairing code .* run batolin device reset-key --force.* you need no code: .* approve it there/,
+      ],
       [{ hindrance: "expired" }, /has expired/],
     ] as const) {
       const p = joinPageOf({ ...VIEW, ...o }, "en");
       assert.match(all(p), said);
+      // The way out of the hub it is on, where that hub has no such device, and nowhere else.
+      assert.equal(/reset-key/.test(all(p)), o.hindrance === "not_known");
       assert.deepEqual(p.buttons, []);
     }
   });
@@ -90,6 +96,13 @@ describe("the page of an invitation", () => {
     assert.doesNotMatch(all(off), /not in that list/);
     const there = joinPageOf(VIEW, "en", { failure: "kept_off", terminal: true });
     assert.match(all(there), /not in that list/);
+    // In a terminal there is no page that closes, and no session to go back to (#1216).
+    assert.match(
+      off.first[1] as string,
+      /changes nothing\. This page closes with it: go back to that session/,
+    );
+    assert.match(all(there), /Once that is done, run this command again/);
+    assert.doesNotMatch(all(there), /page closes|that session/);
     for (const f of ["hub_changed", "invite_cancelled"] as const) {
       assert.deepEqual(joinPageOf(VIEW, "en", { failure: f }).buttons, [], f);
     }

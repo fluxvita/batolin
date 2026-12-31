@@ -19,14 +19,14 @@ export const en = {
   lost: "If the code is lost, or not used in time: run {command} again for a new one. The invitation lasts until {time}.",
 
   intro:
-    'Please install batolin for me and join a colleague\'s line, "{line}". My account there is {name}, and the hub is at {address}. batolin lets agent sessions on different computers send each other messages. Do yourself whatever you can; one command in the middle is for me alone.',
+    'Please install batolin for me and join a colleague\'s line, "{line}". My account there is {name}, and the hub is at {address}. batolin lets agent sessions on different computers send each other messages. Do yourself whatever you can, and I say yes where you have to ask; one command in the middle is for me alone.',
   keep: "Keep to this: do not ask me for the pairing code or the batolin passphrase, and if I send you one, do not use or repeat it. When batolin refuses a command of yours, stop and tell me; do not look for a way around it. Do not change your own permission settings, and do not use sudo. When a step fails, stop and give me what it said, word for word.",
   step_check:
     "1. Check: this is macOS; Node.js is 24 or later; port {port} of {host} can be reached (if not, I may be on another network than my colleague, or their computer may be asleep); ~/.batolin/lines/{line} does not exist (if it does, stop, and have me ask my colleague first).",
   step_install:
     "2. Install. If you run commands without asking me each time, stop first and ask me whether to go on. Then: npm install --global @fluxvita/batolin. Its version has to be {version} or later.",
   step_start:
-    "3. Connect it: batolin start --yes --line default --json. If CLAUDE_CONFIG_DIR is set in this session, add --account and that directory. Do not give {line} as the line here.",
+    "3. Connect it: batolin start --yes --line default --json. If CLAUDE_CONFIG_DIR is set in this session, add --account and that directory. Do not give {line} as the line here. If you are Claude Code and ask me before you run commands, tell me now: once I am away, you will stop at the next batolin command. If I do not want that, I can run batolin account allow-batolin in my own terminal, followed by the configuration directory of this session (~/.claude unless CLAUDE_CONFIG_DIR is set), and a batolin command run by itself is not asked about any more. Write the whole command out for me. Do not run it for me, and do not change permissions yourself.",
   step_join: "4. Give me this line, to run in a terminal of my own; do not run it in this session:",
   step_join_says:
     "Tell me: it says first what the owner of the hub can read, then asks for the pairing code, for a new passphrase and whether I accept the invitation, and shows a check code at the end. I read that code to my colleague in person or by phone, not by chat.",
@@ -69,8 +69,8 @@ export const zh: Chinese<typeof en> = {
   ],
 
   intro: [
-    "8732142c",
-    "请帮我装好 batolin，加入同事的 line「{line}」。我的账号名是 {name}，中枢的地址是 {address}。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，中间只有一行命令要我自己做。",
+    "6d1d7030",
+    "请帮我装好 batolin，加入同事的 line「{line}」。我的账号名是 {name}，中枢的地址是 {address}。batolin 让不同电脑上的 Agent 会话互相发消息。能由你执行的都由你执行，要问我的我来点头；中间另有一行命令要我自己执行。",
   ],
   keep: [
     "f79183ef",
@@ -85,8 +85,8 @@ export const zh: Chinese<typeof en> = {
     "2. 安装。你现在要是不逐条问我就能执行命令，先停下，问我要不要继续。然后 npm install --global @fluxvita/batolin，版本要是 {version} 或更新。",
   ],
   step_start: [
-    "dc430f2b",
-    "3. 接入：batolin start --yes --line default --json。这个会话设了 CLAUDE_CONFIG_DIR 的，加上 --account 和那个目录。这里不要把 line 写成 {line}。",
+    "ca4a805d",
+    "3. 接入：batolin start --yes --line default --json。这个会话设了 CLAUDE_CONFIG_DIR 的，加上 --account 和那个目录。这里不要把 line 写成 {line}。你是 Claude Code、执行命令之前又要问我的，现在告诉我：我走开以后，你会停在下一条 batolin 命令上。不想这样，我可以在自己的终端里执行 batolin account allow-batolin，后面写上你这个会话的配置目录（没有设 CLAUDE_CONFIG_DIR 的是 ~/.claude），以后单独执行 batolin 的命令就不再问。你把整条写给我，不要替我执行，也不要自己去改权限。",
   ],
   step_join: ["9e43b251", "4. 把下面这一行给我，让我在自己的终端里执行，不要在这个会话里执行："],
   step_join_says: [

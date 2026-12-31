@@ -80,7 +80,8 @@ export async function answeredBy(
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, or to the person who sent it, from standard input",
-  usage: "batolin reply <id> [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
+  usage:
+    "batolin reply <id> [-] [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
   options: {
     "as-person": { type: "boolean" },
     urgent: { type: "boolean" },
@@ -90,7 +91,8 @@ export const reply: Command = {
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined) throw new UsageError("give one message id");
-    if (rest.length > 0) throw asInput(ctx, "reply", id, values);
+    // A dash is what send takes for the same: standard input (#1239).
+    if (rest.length > 1 || (rest[0] ?? "-") !== "-") throw asInput(ctx, "reply", id, values);
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const mark = markOf(values);
     const client = await ctx.connect();

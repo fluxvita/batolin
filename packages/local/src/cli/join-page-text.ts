@@ -221,7 +221,9 @@ function offered(
       ...(failure === undefined
         ? []
         : [say(failure === "kept_off" ? "no_hub" : failure, { from })]),
-      ...(failure === "kept_off" ? [say("kept_off")] : []),
+      ...(failure === "kept_off"
+        ? [say("kept_off", { after: ours(say(terminal ? "kept_off_here" : "kept_off_page")) })]
+        : []),
       // Too long for the page.
       ...(failure === "kept_off" && terminal ? [say("kept_off_unlisted")] : []),
       ...(view.changed === true ? [say("session_changed")] : []),
@@ -273,6 +275,8 @@ function stands({ hindrance, from, line, prefix, joined }: JoinView, say: JoinPa
       return say("other_hub", { address: joined ?? "?", from });
     case "this_hub":
       return say("this_hub", { from, line });
+    case "not_known":
+      return say("not_known", { from });
     case "this_line":
       return say("this_line", { line, prefix });
     default:
