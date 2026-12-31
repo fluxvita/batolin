@@ -8492,6 +8492,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       lines: () => ["default"],
       takesPart: () => false,
       place: () => "here",
+      knownNotBy: () => null,
       registered: () => null,
       deviceName: () => "bogon",
       assets: joinAssets,

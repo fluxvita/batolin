@@ -16,6 +16,7 @@ import {
   hubDir,
   hubEnabled,
   hubStatus,
+  killHubProcess,
   spawnHub,
   stopHubProcess,
 } from "../../src/hub/lan/control.ts";
@@ -23,6 +24,7 @@ import { type Hub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
 import { lookForOthers } from "../../src/hub/lan/superseded.ts";
+import { LOCK_FILE } from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { VERSION } from "../../src/version.ts";
 import { assertNotRoot, writeFileSync } from "../helpers.ts";
@@ -58,6 +60,15 @@ async function runAs(c: Computer, version: string): Promise<void> {
   await c.noteHub();
 }
 
+/** `c`'s hub, stopped, run as 0.0.9; `stop`: how it does not end (other-version.mjs). */
+async function runOld(c: Computer, stop?: "never" | "stuck" | "fades"): Promise<void> {
+  const more = stop === undefined ? {} : { BL_TEST_STOP: stop };
+  const e = { NODE_OPTIONS: `--import ${OTHER}`, BL_TEST_VERSION: "0.0.9", ...more };
+  const r = await spawnHub(c.home, { ...process.env, ...e });
+  assert.ok(r.ok, JSON.stringify(r));
+  await c.noteHub();
+}
+
 /** renewHub, the hub it leaves running noted, to be stopped whatever becomes of the test. */
 async function renew(c: Computer, e: NodeJS.ProcessEnv, waitMs?: number) {
   const r = await renewHub(c.home, e, waitMs);
@@ -72,24 +83,40 @@ const status = async (c: Computer) => (await hubStatus(hubDir(c.home))) as HubSt
 const same = (s: HubStatus) => [s.port, s.fingerprint, s.network_id, s.epoch, s.enabled];
 
 /** batolin start --yes on `c`, with a home directory of its own; what it said. */
-async function start(t: TestContext, c: Computer, session = false) {
+async function start(
+  t: TestContext,
+  c: Computer,
+  session = false,
+  more: NodeJS.ProcessEnv = {},
+  /** At a terminal instead, given up (Ctrl-C) at its first question, about an account. */
+  givesUp = false,
+) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubver-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+  const terminal = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
   let text = "";
+  if (givesUp) {
+    mkdirSync(join(home, ".claude", "projects"), { recursive: true });
+    Object.assign(stdout, { isTTY: true });
+    const look = setInterval(() => {
+      if (text.includes("Add a path")) terminal.write("\u0003");
+    }, 200);
+    t.after(() => clearInterval(look));
+  }
   for (const s of [stdout, stderr]) {
     s.on("data", (d: Buffer) => {
       text += d.toString();
     });
   }
   const io = {
-    env: { BATOLIN_HOME: c.home, HOME: home, PATH },
-    stdin: Readable.from([]),
+    env: { BATOLIN_HOME: c.home, HOME: home, PATH, ...more },
+    stdin: givesUp ? terminal : Readable.from([]),
     stdout,
     stderr,
     inHostSession: async () => session,
   };
-  const code = await main(["start", "--yes"], io, TEST_COMMANDS);
+  const code = await main(givesUp ? ["start"] : ["start", "--yes"], io, TEST_COMMANDS);
   await c.noteHub();
   return { code, text };
 }
@@ -332,9 +359,8 @@ describe("a hub of another version (4.13, 5.11)", () => {
     });
 
   // Fails if a hub that cannot be started again is not said to be stopped, with why and what to
-  // do, is taken off what is started along (its enabled mark), or start ends as if all were well;
-  // or if one that does not exit in time is killed, or a second one started beside it.
-  it("does not start again, or does not stop: said, still enabled", {
+  // do, is taken off what is started along (its enabled mark), or start ends as if all were well.
+  it("does not start again: said, still enabled", {
     timeout: 90_000,
   }, async (t) => {
     const { c } = await hubOf(t, "0.0.9");
@@ -343,30 +369,115 @@ describe("a hub of another version (4.13, 5.11)", () => {
     assert.equal(r.state, "not_started", JSON.stringify(r));
     assert.equal((await status(c)).running, false);
     assert.equal(hubEnabled(hubDir(c.home)), true);
-    await spawnHub(c.home, {
-      ...process.env,
-      NODE_OPTIONS: `--import ${OTHER}`,
-      BL_TEST_VERSION: "0.0.9",
-    });
-    await c.noteHub();
-    // Told to stop and not gone in time: not killed, and no second one beside it.
-    const { pid } = await status(c);
-    assert.deepEqual(await renew(c, env, 0), {
-      state: "not_stopped",
-      version: "0.0.9",
-      pid: pid as number,
-    });
-    assert.ok(await until(async () => !(await status(c)).running, 20_000));
+    await runOld(c);
+    // From batolin start: the last thing said is that no hub runs, and what to do (#1249).
+    const left = await start(t, c, false, broken);
+    assert.equal(left.code, EXIT.error);
+    assert.match(
+      left.text.trimEnd().split("\n").at(-1) ?? "",
+      /hub is not running now, so the other computers cannot connect\. Run: batolin hub start$/,
+    );
     assert.equal(hubEnabled(hubDir(c.home)), true);
-    // Gone since: the next start brings it back, though nothing else would before the computer is
-    // started again.
+    // Not running since: the next start brings it back, though nothing else would before the
+    // computer is started again.
     const back = await start(t, c);
     assert.match(back.text, /^hub: was not running, started \(pid \d+\)$/m);
-    assert.doesNotMatch(back.text, /is not online/);
+    assert.doesNotMatch(back.text, /is not online|cannot connect/);
     assert.equal((await status(c)).version, VERSION);
     // Stopped by the person: left so.
     assert.equal((await c.cli(["hub", "stop"])).code, EXIT.ok);
     assert.deepEqual(await renew(c, env), { state: "none" });
+    assert.doesNotMatch((await start(t, c)).text, /cannot connect/);
+  });
+
+  // Fails if an old hub that never ends (#1249) keeps the new one from starting, or its person is
+  // not told what was done; or if this computer is not back on the network, or a message is lost.
+  it("told to stop and does not: ended, the new one started", { timeout: 90_000 }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+    await runOld(c, "never");
+    await c.request("device.connect");
+    assert.ok(await c.connected(30_000), c.cloudState());
+    const old = await status(c);
+    const { text } = await start(t, c);
+    assert.match(
+      text,
+      new RegExp(
+        `^hub: the old one \\(pid ${old.pid}\\) did not stop by itself and was ended`,
+        "m",
+      ),
+    );
+    assert.match(text, /^hub: from version 0\.0\.9 to /m);
+    assert.doesNotMatch(text, /cannot connect/);
+    assert.equal(processAlive(old.pid as number), false);
+    const now = await status(c);
+    assert.deepEqual([now.version, ...same(now)], [VERSION, ...same(old)]);
+    assert.ok(await c.connected(30_000), c.cloudState());
+  });
+
+  // Fails if a process that is not certainly the hub's is ended with nobody asked (its lock says that
+  // it started at another time); or if its person, who gives up at a question after that, is not told,
+  // last, that no other computer connects, or the exit code says that all is well.
+  it("does not stop, and may be another's process: not ended, said last, also given up", {
+    timeout: 90_000,
+  }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+    await runOld(c, "never");
+    const pid = (await status(c)).pid as number;
+    const lock = join(hubDir(c.home), LOCK_FILE);
+    const own = readFileSync(lock, "utf8");
+    writeFileSync(lock, `${pid}\n1000\n`, { mode: 0o600 });
+    const { code, text } = await start(t, c, false, { NO_COLOR: "1" }, true);
+    assert.equal(code, EXIT.error, text);
+    assert.match(text, /told to stop and has not yet: waiting 22 more seconds at most/);
+    assert.match(text, /nothing done: you gave up/);
+    assert.match(
+      text.trimEnd().split("\n").at(-1) ?? "",
+      new RegExp(
+        `hub \\(pid ${pid}\\) has not stopped .* Run: batolin hub stop, then batolin hub start$`,
+      ),
+    );
+    assert.equal(processAlive(pid), true);
+    writeFileSync(lock, own, { mode: 0o600 });
+    assert.equal(await killHubProcess(hubDir(c.home), pid, false), true);
+  });
+
+  // Fails if a hub that was never told to stop (it could not be made sure of just then) is ended, or
+  // is said to take no connections.
+  it("not certain to be the hub when it is to stop: left, and said", {
+    timeout: 60_000,
+  }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+    await runOld(c, "fades");
+    const pid = (await status(c)).pid as number;
+    const lock = join(hubDir(c.home), LOCK_FILE);
+    const own = readFileSync(lock, "utf8");
+    writeFileSync(lock, `${pid}\n1000\n`, { mode: 0o600 });
+    writeFileSync(join(hubDir(c.home), "fade"), "", { mode: 0o600 });
+    const file = join(hubDir(c.home), "hub.json");
+    const hub = { ...JSON.parse(readFileSync(file, "utf8")), allow_idle_sleep: true };
+    writeFileSync(file, JSON.stringify(hub), { mode: 0o600 });
+    const { code, text } = await start(t, c);
+    assert.equal(code, EXIT.error, text);
+    assert.match(text, new RegExp(`not certain that process ${pid} is this computer's hub`));
+    assert.match(text, /hub stop, then batolin hub start --allow-idle-sleep$/m);
+    assert.doesNotMatch(text, /has not stopped|has not yet|was ended/);
+    // Nor is it said to have been told.
+    const told = () => assert.fail("nothing was sent to it");
+    assert.equal((await stopHubProcess(hubDir(c.home), 0, undefined, told)).state, "unsure");
+    assert.equal(processAlive(pid), true);
+    writeFileSync(lock, own, { mode: 0o600 });
+    assert.equal(await killHubProcess(hubDir(c.home), pid, false), true);
+  });
+
+  // Fails if a hub waits for good on something it closes, whatever that is, and an update with it.
+  it("something it closes never closes: gone all the same", { timeout: 60_000 }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    assert.equal((await stopHubProcess(hubDir(c.home))).state, "stopped");
+    await runOld(c, "stuck");
+    assert.equal((await stopHubProcess(hubDir(c.home), 15_000)).state, "stopped");
   });
 
   // Fails if a hub that runs and does not say how it stands is taken for an older one (restarted

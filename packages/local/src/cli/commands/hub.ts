@@ -141,7 +141,7 @@ export const hubStop: Command = {
         const end =
           (sure && values["force"] === true) ||
           (!ctx.json && inTerminal(ctx) && (await ask(ctx, say("force_ask", its))));
-        if (end && (await killHubProcess(dir, pid))) {
+        if (end && (await killHubProcess(dir, pid, true))) {
           ctx.emit({ state: "killed", pid }, () => result("forced", pidOf(pid)));
           return EXIT.ok;
         }
