@@ -36,7 +36,7 @@ npm view @fluxvita/batolin version --prefer-online   # the version that should b
 
 If the two versions differ, npm installed from metadata it had cached: install the exact version, `npm install --global @fluxvita/batolin@<the version npm view printed>`, and check again.
 
-If npm fails with a permission error (`EACCES`), stop and tell your user. Do not retry with `sudo`. A Node.js version manager (fnm, nvm) avoids the problem. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
+If npm fails with a permission error (`EACCES`), as it does where Node.js came from the nodejs.org installer, do not retry with `sudo`. Stop, and give your user this line to run in their own terminal if they want to: `sudo npm install --global @fluxvita/batolin`. Go on once they say that it is done. Updates need the same. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
 
 **3. What to set up with.** Nothing to ask here, unless your user has said something else:
 
