@@ -341,6 +341,25 @@ describe("names that are not given again", () => {
     assert.equal(nameKept(h.db, "bob"), true);
   });
 
+  // Fails if what the command says to an owner whose person has no computer left does not lead to a
+  // code (#1246): no code as the account is, none under its name once removed, one under another.
+  it("no computer left: removed, and in again under another name", async (t) => {
+    const h = await hub(t, AWAY);
+    addLanUser(h.db, "alice");
+    const alice = await h.device(h.user("alice"), "laptop");
+    await h.done(h.admin, "invite.create", h.invite());
+    await h.done(alice, "invite.accept", { line: "team", join: true });
+    h.db
+      .prepare("UPDATE devices SET last_seen = 1, revoked_at = 'x' WHERE id = ?")
+      .run(alice.m.device.id);
+    const none = (await again(h, "alice")) as { error?: Record<string, unknown> };
+    assert.deepEqual([code(none), none.error?.["in_use"]], ["not_allowed", 0]);
+    result(await h.decide(h.admin, await h.ask(h.admin, "user.remove", { name: "alice" })));
+    assert.equal(code(await again(h, "alice")), "not_allowed");
+    const added = result(await h.decide(h.admin, await again(h, "alice-new")));
+    assert.equal(typeof added["pair_code"], "string");
+  });
+
   // Fails if whoever got hold of a pairing code spoils the name for the person it was meant for; or
   // the new one inherits a seat, or a message, of the one before.
   it("any other is, and gets nothing of the one before", async (t) => {

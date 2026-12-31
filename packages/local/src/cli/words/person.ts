@@ -37,12 +37,12 @@ export const en = {
   lost_reset:
     "the account may have been reset, but its code did not arrive: batolin hub user reset {name} gives a new one",
   in_use: {
-    one: "{account} is in use already, on {n} device. Another computer of theirs joins with the check code, approved on that one. If somebody else used the pairing code: batolin hub user remove {name}, then add them again. If that device is not left to them, a new pairing code is not possible yet",
+    one: "{account} is in use already, on {n} computer. Another computer of theirs joins with the check code, approved on that one. If that computer is not left to them, or somebody else used the pairing code: batolin hub user remove {name}, then add them again, under another name if this one cannot be used any more. Removing the account takes the lines it owns with it, and other people's seats on them, and cannot be undone. All of that is listed before you confirm",
     other:
-      "{account} is in use already, on {n} devices. Another computer of theirs joins with the check code, approved on one of those. If somebody else used the pairing code: batolin hub user remove {name}, then add them again. If none of those devices is left to them, a new pairing code is not possible yet",
+      "{account} is in use already, on {n} computers. Another computer of theirs joins with the check code, approved on one of those. If none of those is left to them, or somebody else used the pairing code: batolin hub user remove {name}, then add them again, under another name if this one cannot be used any more. Removing the account takes the lines it owns with it, and other people's seats on them, and cannot be undone. All of that is listed before you confirm",
   },
   in_use_none:
-    "{account} was in use, and has no device left: a new pairing code for it is not possible yet. If somebody else used the pairing code: batolin hub user remove {name}, then add them again",
+    "{account} was in use and has no computer left, so it gets no new pairing code. To let them in again, or if somebody else used the pairing code: batolin hub user remove {name}, then add them again, under another name if this one cannot be used any more. Removing the account takes the lines it owns with it, and other people's seats on them, and cannot be undone. All of that is listed before you confirm",
   // The hub's own refusals, by the word for each it gives beside its English (`why`).
   add_admin: "lan:{name} is this hub's administrator",
   add_kept:
@@ -260,12 +260,12 @@ export const zh: Chinese<typeof en> = {
     "账号可能已经重设，但是重设码没有收到。要一个新的：batolin hub user reset {name}",
   ],
   in_use: [
-    "f53e3db6",
-    "{account} 已经在用，有 {n} 台电脑。对方的另一台电脑用核对码加入，在其中一台上批准。要是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加。对方一台电脑都不剩的，现在还给不了新的配对码",
+    "0e12645b",
+    "{account} 已经在用，有 {n} 台电脑。对方的另一台电脑用核对码加入，在其中一台上批准。对方一台都不剩了，或者是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加，这个名字不能再用的就换一个。删除账号会带走它名下的 line，连同别人在上面的席位，撤不回；确认之前会逐条列出来",
   ],
   in_use_none: [
-    "361558e9",
-    "{account} 用过，现在一台电脑都不剩：现在还给不了新的配对码。要是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加",
+    "d19f2128",
+    "{account} 用过，现在一台电脑都不剩，给不了新的配对码。要让对方回来，或者是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加，这个名字不能再用的就换一个。删除账号会带走它名下的 line，连同别人在上面的席位，撤不回；确认之前会逐条列出来",
   ],
   add_admin: ["07f903ab", "lan:{name} 是这个中枢的管理员"],
   add_kept: [

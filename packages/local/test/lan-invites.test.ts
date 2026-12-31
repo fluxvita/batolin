@@ -389,7 +389,13 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
       [
         { code: "not_allowed", message: "x", in_use: 2 },
         new RegExp(
-          `^lan:alice is in use already, on 2 devices\\. .*user remove alice, .*\\. ${NOTHING}$`,
+          `^lan:alice is in use already, on 2 computers\\. .*user remove alice, .*under another name .*\\. ${NOTHING}$`,
+        ),
+      ],
+      [
+        { code: "not_allowed", message: "x", in_use: 0 },
+        new RegExp(
+          `^lan:alice was in use and has no computer left, .*user remove alice, .*under another name .*\\. ${NOTHING}$`,
         ),
       ],
       [{ code: "bad_request", message: "no seat of yours." }, `no seat of yours. ${NOTHING}`],
