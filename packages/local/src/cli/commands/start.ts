@@ -728,7 +728,9 @@ function hubRenewed(
 async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
   if (r.state !== "not_started" && !(r.state === "not_stopped" && r.told)) return null;
   const s = await hubStatus(dir);
-  const start = ours(`batolin hub start${s?.allow_idle_sleep ? " --allow-idle-sleep" : ""}`);
+  const start = ours(
+    s?.allow_idle_sleep ? "batolin hub start --allow-idle-sleep" : "batolin hub start",
+  );
   if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
   return s?.running ? null : x("hub_gone", { start });
 }
