@@ -196,7 +196,7 @@ export const en = {
     "it runs version {its}, and its data is newer than this batolin ({ours}) knows: update batolin here",
   hub_newer_opens:
     "it runs the newer version {its}, and goes on working. To have this version ({ours}) run it: batolin hub stop, then {start}; the other computers are cut off for that while",
-  hub_newer_works: "it runs the newer version {its}, and goes on working",
+  hub_newer_busy: "it runs the newer version {its}",
   hub_other:
     "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
   hub_older:
@@ -491,7 +491,7 @@ export const zh: Chinese<typeof en> = {
     "26bf795f",
     "它在用较新的 {its} 版运行，照常能用。想换成这个版本（{ours}）来运行：先 batolin hub stop，再 {start}；停的那一会儿，别的电脑连不上",
   ],
-  hub_newer_works: ["0f15a803", "它在用较新的 {its} 版运行，照常能用"],
+  hub_newer_busy: ["68ca3fcc", "它在用较新的 {its} 版运行"],
   hub_other: [
     "fa1d090d",
     "它是 {its} 版，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",

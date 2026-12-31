@@ -94,6 +94,13 @@ async function start(t: TestContext, c: Computer, session = false) {
   return { code, text };
 }
 
+/** One that may not be stopped now is not said to be to stop, nor to work as ever (#1145). */
+async function notToStop(t: TestContext, c: Computer): Promise<void> {
+  const said = [(await start(t, c)).text];
+  for (const command of [["hub", "status"], ["doctor"]]) said.push((await c.cli(command)).stdout);
+  for (const text of said) assert.doesNotMatch(text, /batolin hub stop|goes on working/);
+}
+
 describe("a hub of another version (4.13, 5.11)", () => {
   // Fails if batolin start leaves an older hub running, or changes its address, certificate,
   // network, epoch or enabled mark; if another device does not come back by itself; if a message
@@ -242,7 +249,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
         said.text,
         /waits for your answer, it goes on meanwhile.*batolin hub superseded/,
       );
-      assert.doesNotMatch(said.text, /batolin hub stop/);
+      await notToStop(t, c);
       assert.equal((await status(c)).pid, pid);
       // Started anew it waits, and is there; answered, the same process goes on, its device with it.
       await runAs(c, VERSION);
@@ -297,10 +304,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
         version,
         what: "moving",
       });
-      for (const command of ["status", "doctor"]) {
-        const said = await c.cli(command === "doctor" ? ["doctor"] : ["hub", "status"]);
-        assert.doesNotMatch(said.stdout, /batolin hub stop/, command);
-      }
+      await notToStop(t, c);
       assert.equal((await status(c)).pid, pid);
       const db = new DatabaseSync(join(hubDir(c.home), "control.db"));
       db.exec("DELETE FROM lan_handovers");
@@ -319,6 +323,7 @@ describe("a hub of another version (4.13, 5.11)", () => {
         assert.deepEqual(await renew(c, env), { state: "busy", version, what: "accepting" }, stage);
       }
       assert.equal((await status(c)).pid, pid);
+      await notToStop(t, c);
       rmSync(join(hubDir(c.home), HANDOVER_FILE));
       state("moved");
       const r = await renew(c, env);

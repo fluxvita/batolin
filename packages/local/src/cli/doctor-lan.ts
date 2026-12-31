@@ -36,7 +36,7 @@ export function otherVersion(s: HubStatus, dir: string, language: Language): str
   if (!opensStorage(dir)) return say("hub_newer", its);
   return mayStop(s)
     ? say("hub_newer_opens", { ...its, start: ours(startAgain(s)) })
-    : say("hub_newer_works", { its: its.its });
+    : say("hub_newer_busy", { its: its.its });
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
