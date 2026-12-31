@@ -699,7 +699,8 @@ function hubRenewed(
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));
       return true;
     case "not_stopped":
-      // Said last of all (withoutHub).
+      // Told to: said by withoutHub, now and last.
+      if (!r.told) warn(x("hub_not_told", { pid, was: was(x), start: ours("batolin hub start") }));
       return false;
     case "not_started":
       if (copyFailed(r.reason)) {
@@ -725,7 +726,7 @@ function hubRenewed(
 
 /** That this computer's hub, seen to by this start, does not run in the end, and what to do; or null. */
 async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
-  if (r.state !== "not_stopped" && r.state !== "not_started") return null;
+  if (r.state !== "not_started" && !(r.state === "not_stopped" && r.told)) return null;
   const s = await hubStatus(dir);
   const start = ours(`batolin hub start${s?.allow_idle_sleep ? " --allow-idle-sleep" : ""}`);
   if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
@@ -767,7 +768,9 @@ export async function onCloud(
 }
 
 export function startCommand(deps: StartDeps = {}): Command {
-  return {
+  const steps: Omit<Command, "run"> & {
+    run(ctx: CommandContext, args: Parameters<Command["run"]>[1], end: AtEnd): Promise<number>;
+  } = {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
@@ -785,7 +788,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       "no-copy": { type: "boolean" },
     },
     chinese: true,
-    async run(ctx, { values, positionals }) {
+    async run(ctx, { values, positionals }, end) {
       const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
       const both = { w: startWords(out), x: startWords(err), out };
       const { w, x } = both;
@@ -965,6 +968,16 @@ export function startCommand(deps: StartDeps = {}): Command {
             ),
           );
       if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
+      const without = async () => (hub === null ? null : await withoutHub(hub, hubDir(home), x));
+      if (hub?.state === "not_stopped") {
+        const now = await without();
+        if (now !== null) warn(now);
+      }
+      end.hub = async () => {
+        const last = await without();
+        if (last !== null) warn(last);
+        return last !== null;
+      };
       // After an upgrade, once (0066).
       const kept = session ? null : copyKeptOnce(home, out);
       if (kept !== null) say(kept);
@@ -1494,9 +1507,6 @@ export function startCommand(deps: StartDeps = {}): Command {
         }
         for (const text of last) say(text);
       }
-      // After everything: every other computer is without a hub, and one line far above said so.
-      const without = hub === null ? null : await withoutHub(hub, hubDir(home), x);
-      if (without !== null) warn(without);
       const json = {
         local: { pid: status.pid, version: status.version, replaced },
         ...(hub === null || hub.state === "none" ? {} : { hub }),
@@ -1532,6 +1542,28 @@ export function startCommand(deps: StartDeps = {}): Command {
       return check.code === EXIT.problems ? EXIT.problems : EXIT.ok;
     },
   };
+  return {
+    ...steps,
+    async run(ctx, args) {
+      const end: AtEnd = { hub: async () => false };
+      let code: number;
+      try {
+        code = await steps.run(ctx, args, end);
+      } catch (err) {
+        await end.hub().catch(() => {});
+        throw err;
+      }
+      return (await end.hub()) && code === EXIT.ok ? EXIT.error : code;
+    },
+  };
+}
+
+/**
+ * What is said last, however start ends (given up, interrupted, failed): `hub`, that no hub runs
+ * where this start had to do with it, and so no other computer connects (#1249). Whether it did.
+ */
+interface AtEnd {
+  hub: () => Promise<boolean>;
 }
 
 export const start: Command = startCommand();

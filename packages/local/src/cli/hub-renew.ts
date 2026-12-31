@@ -93,7 +93,7 @@ export type Renewed =
    */
   | { state: "waits"; works: boolean }
   /** Not stopped in time: it runs on as it was. */
-  | { state: "not_stopped"; version: string | null; pid: number }
+  | { state: "not_stopped"; version: string | null; pid: number; told: boolean }
   /** Stopped before or now, and it did not start. */
   | { state: "not_started"; reason: string }
   /** Started, and no answer from it yet. */
@@ -141,11 +141,17 @@ export async function renewHub(
   if (unansweredIn(s)) return { state: "waits", works: true };
   const late = setTimeout(slow, SLOW_STOP_MS);
   const stopped = await stopHubProcess(dir, waitMs).finally(() => clearTimeout(late));
-  if (stopped.state === "timeout" || stopped.state === "unsure") {
+  // Nothing was sent to it: it may work as it did.
+  if (stopped.state === "unsure") {
+    return { state: "not_stopped", version, pid: stopped.pid, told: false };
+  }
+  if (stopped.state === "timeout") {
     // It listens no more, and would leave every computer without a hub: those before 0.7.2 wait for
     // good for a device that is gone (#1249). Ended unasked, once it is certain that it is the hub's.
     const { pid } = stopped;
-    if (!(await killHubProcess(dir, pid, false))) return { state: "not_stopped", version, pid };
+    if (!(await killHubProcess(dir, pid, false))) {
+      return { state: "not_stopped", version, pid, told: true };
+    }
     return started(home, env, dir, { version, ended: pid }, noCopy);
   }
   return started(home, env, dir, { version }, noCopy);

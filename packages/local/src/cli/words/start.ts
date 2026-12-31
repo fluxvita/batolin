@@ -44,7 +44,7 @@ export const en = {
   hub_ended:
     "hub: the old one (pid {pid}) did not stop by itself and was ended. Nothing stored is lost, and messages on their way are sent again",
   hub_stopping:
-    "this computer's hub was told to stop and has not yet: waiting for it, {n} seconds at most, and then it is ended",
+    "this computer's hub was told to stop and has not yet: waiting for it, {n} seconds at most",
   hub_started: "hub: was not running, started (pid {pid})",
   hub_newer:
     "this computer's hub runs {was} and its data is newer than this batolin ({version}) knows: left as it is; update batolin here",
@@ -58,6 +58,8 @@ export const en = {
     "This computer's hub is not running now, so the other computers cannot connect. Run: {start}",
   hub_not_stopped:
     "This computer's hub (pid {pid}) has not stopped and takes no connections, so the other computers cannot connect. Run: batolin hub stop, then {start}",
+  hub_not_told:
+    "it is not certain that process {pid} is this computer's hub ({was}), so it was left as it is. If the other computers cannot connect, run: batolin hub stop, then {start}",
   hub_not_started:
     "this computer's hub is stopped now: it did not start with {version}: {why}; try batolin hub start",
   hub_not_answering:
@@ -222,10 +224,7 @@ export const zh: Chinese<typeof en> = {
     "a913f63b",
     "中枢：旧的那个（pid {pid}）自己没有停下来，已经把它结束了。存着的数据没有丢，路上的消息会重发",
   ],
-  hub_stopping: [
-    "9a6c37e2",
-    "已经让这台电脑的中枢停下，它还没停。最多再等 {n} 秒，到时还没停就结束它",
-  ],
+  hub_stopping: ["83bb768c", "已经让这台电脑的中枢停下，它还没停。最多再等 {n} 秒"],
   hub_started: ["0588f319", "中枢：原来没有在运行，已经启动（pid {pid}）"],
   hub_newer: [
     "f518172a",
@@ -242,6 +241,10 @@ export const zh: Chinese<typeof en> = {
   hub_not_stopped: [
     "44f2b1cd",
     "这台电脑的中枢（pid {pid}）还没停下来，也不接受连接，别的电脑都连不上。请先执行 batolin hub stop，再执行 {start}",
+  ],
+  hub_not_told: [
+    "b0e33045",
+    "确认不了进程 {pid} 就是这台电脑的中枢（{was}），所以没有动它。要是别的电脑连不上，请先执行 batolin hub stop，再执行 {start}",
   ],
   hub_not_started: [
     "7dba2011",
