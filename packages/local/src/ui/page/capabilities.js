@@ -928,6 +928,8 @@ export function resolveSeatSandbox(o, opts = {}) {
     fromExplicitSandbox = true;
   } else if (typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== "") {
     mode = o["permission_mode"].trim();
+  } else if (typeof o["mode"] === "string" && o["mode"].trim() !== "") {
+    mode = o["mode"].trim();
   } else if (
     seat !== "" &&
     host !== "" &&
@@ -1100,6 +1102,202 @@ export function describeReplyBlocked(reason, opts = {}) {
     summary,
     action,
     fullText: `${summary} ${action}`,
+  };
+}
+
+/**
+ * @typedef {"never" | "host_decides" | "reported" | "unknown"} SeatAsksKind
+ * @typedef {{
+ *   user: string,
+ *   name: string,
+ *   deliver: "now" | "turn" | "passive" | "hold",
+ * }} SeatOpenedToPeer
+ * @typedef {{
+ *   asks: SeatAsksKind,
+ *   rawAsks: "never" | "host_decides" | "reported" | null,
+ *   mode: string | null,
+ *   openedTo: SeatOpenedToPeer[],
+ *   namesText: string,
+ *   peersWithDeliverText: string,
+ *   opensUnasked: boolean,
+ *   badge: string | null,
+ *   heading: string,
+ *   summary: string,
+ *   action: string | null,
+ *   fullText: string,
+ * }} SeatOpenExposureDescription
+ */
+
+/**
+ * Returns true when `o` is a seat on this computer that is open to at least one other user AND
+ * runs commands without asking (`asks === "never"` and non-empty `opened_to`, spec §4.14, §5.11,
+ * decision 0065, matching `cli/opened.ts` `opensUnasked`). Never true for off-computer seats or
+ * unknown `asks` (`null`).
+ * @param {Record<string, unknown> | null | undefined} o
+ * @param {{ localDevice?: string | null | undefined }} [opts]
+ * @returns {boolean}
+ */
+export function isSeatOpenUnasked(o, opts = {}) {
+  if (o === null || o === undefined || typeof o !== "object" || "remote_reason" in o) {
+    return false;
+  }
+  const dev = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
+  if (
+    dev !== "" &&
+    typeof opts.localDevice === "string" &&
+    opts.localDevice !== "" &&
+    dev !== opts.localDevice
+  ) {
+    return false;
+  }
+  return o["asks"] === "never" && Array.isArray(o["opened_to"]) && o["opened_to"].length > 0;
+}
+
+/**
+ * Describes a local seat's cross-user exposure and command-asking posture (spec §4.14 `asks`,
+ * `mode`, `opened_to`, decision 0065).
+ *
+ * Strict security invariants:
+ * - Only applies to seats on this computer that have a non-empty `opened_to` array; returns `null`
+ *   for off-computer seats, `opened_to: []`, `opened_to: null`, or older local processes omitting
+ *   the 0065 fields.
+ * - `asks === null` (or any unrecognized value) is classified as `"unknown"` and NEVER described
+ *   or styled as safe or asking.
+ * - `asks === "reported"` states only the reported `mode` without claiming it is safe or limited.
+ *
+ * @param {Record<string, unknown> | null | undefined} o
+ * @param {{ localDevice?: string | null | undefined }} [opts]
+ * @returns {SeatOpenExposureDescription | null}
+ */
+export function describeSeatOpenExposure(o, opts = {}) {
+  if (o === null || o === undefined || typeof o !== "object" || "remote_reason" in o) {
+    return null;
+  }
+  const dev = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
+  if (
+    dev !== "" &&
+    typeof opts.localDevice === "string" &&
+    opts.localDevice !== "" &&
+    dev !== opts.localDevice
+  ) {
+    return null;
+  }
+  const rawList = o["opened_to"];
+  if (!Array.isArray(rawList) || rawList.length === 0) return null;
+
+  /** @type {SeatOpenedToPeer[]} */
+  const openedTo = [];
+  for (const item of rawList) {
+    if (item === null || item === undefined || typeof item !== "object" || Array.isArray(item)) {
+      continue;
+    }
+    const rec = /** @type {Record<string, unknown>} */ (item);
+    const rawUser = typeof rec["user"] === "string" ? rec["user"].trim() : "";
+    const rawName = typeof rec["name"] === "string" ? rec["name"].trim() : "";
+    if (rawUser === "" && rawName === "") continue;
+    const fallbackName = rawUser.replace(/^lan:/, "");
+    const safeUser = visible(rawUser || rawName).slice(0, 120);
+    const safeName = visible(rawName || fallbackName || rawUser).slice(0, 80);
+    const dRaw = rec["deliver"];
+    const deliver =
+      dRaw === "now" || dRaw === "turn" || dRaw === "passive" || dRaw === "hold" ? dRaw : "passive";
+    openedTo.push({ user: safeUser, name: safeName, deliver });
+  }
+  if (openedTo.length === 0) return null;
+
+  const rawAsksVal = o["asks"];
+  /** @type {"never" | "host_decides" | "reported" | null} */
+  const rawAsks =
+    rawAsksVal === "never" || rawAsksVal === "host_decides" || rawAsksVal === "reported"
+      ? rawAsksVal
+      : null;
+  /** @type {SeatAsksKind} */
+  const asks = rawAsks ?? "unknown";
+
+  const rawMode =
+    typeof o["mode"] === "string" && o["mode"].trim() !== ""
+      ? o["mode"].trim()
+      : typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== ""
+        ? o["permission_mode"].trim()
+        : null;
+  const mode = rawMode !== null ? visible(rawMode).slice(0, 80) : null;
+
+  const namesText = openedTo.map((p) => p.name).join(", ");
+  const peersWithDeliverText = openedTo.map((p) => `${p.name} (${p.deliver})`).join(", ");
+  const modeSuffix = mode !== null ? ` (mode: ${mode})` : "";
+
+  if (asks === "never") {
+    const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Commands run without asking you, so this session may do at once what they write.`;
+    const action = "Put it back to a mode that asks you, or close it to them in the line's rules.";
+    return {
+      asks,
+      rawAsks,
+      mode,
+      openedTo,
+      namesText,
+      peersWithDeliverText,
+      opensUnasked: true,
+      badge: "No ask",
+      heading: "Open to others · runs commands without asking",
+      summary,
+      action,
+      fullText: `${summary} ${action}`,
+    };
+  }
+
+  if (asks === "host_decides") {
+    const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Its host decides whether to ask before running commands.`;
+    return {
+      asks,
+      rawAsks,
+      mode,
+      openedTo,
+      namesText,
+      peersWithDeliverText,
+      opensUnasked: false,
+      badge: null,
+      heading: "Open to others · host decides whether to ask",
+      summary,
+      action: null,
+      fullText: summary,
+    };
+  }
+
+  if (asks === "reported") {
+    const summary =
+      mode !== null
+        ? `Open to ${peersWithDeliverText}. Host reports mode ${quoted(mode)} (what you allowed in host settings is not read here).`
+        : `Open to ${peersWithDeliverText}. What you allowed in host settings is not read here.`;
+    return {
+      asks,
+      rawAsks,
+      mode,
+      openedTo,
+      namesText,
+      peersWithDeliverText,
+      opensUnasked: false,
+      badge: null,
+      heading: mode !== null ? `Open to others · mode: ${mode}` : "Open to others",
+      summary,
+      action: null,
+      fullText: summary,
+    };
+  }
+
+  const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Whether this session asks before running commands is not known.`;
+  return {
+    asks: "unknown",
+    rawAsks: null,
+    mode,
+    openedTo,
+    namesText,
+    peersWithDeliverText,
+    opensUnasked: false,
+    badge: null,
+    heading: "Open to others · command asking not known",
+    summary,
+    action: null,
+    fullText: summary,
   };
 }
 

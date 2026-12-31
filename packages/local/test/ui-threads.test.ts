@@ -32,6 +32,7 @@ import {
   floorSubHundredPercent,
   formatTranscriptTime,
   groupTranscriptTurns,
+  hasOverlappingCosmosPebbles,
   hostCapabilities,
   inbox,
   isAskQuestionTool,
@@ -2914,6 +2915,87 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       assert.equal(simNodes[idx]?.x, dropX, `${targetLine} must hold X after immediate drag`);
       assert.equal(simNodes[idx]?.y, dropY, `${targetLine} must hold Y after immediate drag`);
     }
+
+    // 12. Edge-crush protection: Power-Voronoi never overlaps even at small d, and wall-trapped
+    //     pebbles glide tangentially away (with corner recoil) instead of crushing into neighbors.
+    const edgeBounds = { left: 220, right: 980, top: 18, bottom: 520 };
+    for (const d of [36, 50, 65, 85, 125]) {
+      const tightPair = [
+        { x: 500, y: 260, r: 74 },
+        { x: 500 + d, y: 260, r: 54 },
+      ];
+      const p1 = computePowerVoronoiPebble(0, tightPair, edgeBounds);
+      const p2 = computePowerVoronoiPebble(1, tightPair, edgeBounds);
+      const maxX1 = Math.max(...p1.map((p) => p.x));
+      const minX2 = Math.min(...p2.map((p) => p.x));
+      const expectedGap = Math.min(SOFT_COSMOS_CONFIG.GAP, d * 0.25);
+      assert.ok(
+        minX2 - maxX1 >= expectedGap - 1,
+        `Voronoi pebbles at d=${d} must preserve non-overlapping channel (got ${(minX2 - maxX1).toFixed(2)}, want >= ${expectedGap - 1})`,
+      );
+    }
+
+    // Dragging/pinning a larger pebble against a smaller pebble flush at the right wall
+    const wallPair = [
+      { x: edgeBounds.right - 98, y: 260, vx: 0, vy: 0, r: 74, pinned: true, pinOrder: 2 },
+      { x: edgeBounds.right - 58, y: 266, vx: 0, vy: 0, r: 54, pinned: false, pinOrder: 0 },
+    ];
+    assert.equal(hasOverlappingCosmosPebbles(wallPair, edgeBounds), true);
+    for (let step = 1; step <= 240; step++) {
+      const res = stepSoftCosmosPhysics(wallPair, 1 / 60, { x: 600, y: 269 }, edgeBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    const wallDist = Math.hypot(
+      (wallPair[1]?.x ?? 0) - (wallPair[0]?.x ?? 0),
+      (wallPair[1]?.y ?? 0) - (wallPair[0]?.y ?? 0),
+    );
+    assert.ok(
+      wallDist >= (74 + 54) * 0.88,
+      `wall-pressed pebbles must glide apart instead of staying crushed (got d=${wallDist.toFixed(1)})`,
+    );
+    assert.equal(hasOverlappingCosmosPebbles(wallPair, edgeBounds), false);
+    const wp1 = computePowerVoronoiPebble(0, wallPair, edgeBounds);
+    const wp2 = computePowerVoronoiPebble(1, wallPair, edgeBounds);
+    assert.ok(wp1.length >= 6 && wp2.length >= 6);
+
+    // Corner-trapped pair (both pinned at bottom-right corner after narrowing viewport)
+    const cornerPair = [
+      {
+        x: edgeBounds.right - 78,
+        y: edgeBounds.bottom - 78,
+        vx: 0,
+        vy: 0,
+        r: 74,
+        pinned: true,
+        pinOrder: 1,
+      },
+      {
+        x: edgeBounds.right - 58,
+        y: edgeBounds.bottom - 58,
+        vx: 0,
+        vy: 0,
+        r: 54,
+        pinned: true,
+        pinOrder: 0,
+      },
+    ];
+    assert.equal(hasOverlappingCosmosPebbles(cornerPair, edgeBounds), true);
+    for (let step = 1; step <= 240; step++) {
+      const res = stepSoftCosmosPhysics(cornerPair, 1 / 60, { x: 600, y: 269 }, edgeBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    const cornerDist = Math.hypot(
+      (cornerPair[1]?.x ?? 0) - (cornerPair[0]?.x ?? 0),
+      (cornerPair[1]?.y ?? 0) - (cornerPair[0]?.y ?? 0),
+    );
+    assert.ok(
+      cornerDist >= (74 + 54) * 0.88,
+      `corner-trapped pebbles must separate cleanly (got d=${cornerDist.toFixed(1)})`,
+    );
   });
 
   it("classifies 3-tier seat-arc layouts purely by seat count and aligns working arcs with busy count", () => {

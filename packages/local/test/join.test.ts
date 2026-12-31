@@ -797,7 +797,7 @@ describe("batolin join, batolin leave", () => {
     const reg = await s.cli(["seat", "register", "taem:dev"]);
     assert.match(reg.stderr, /batolin seat register taem:dev --new-line/);
     assert.equal((await s.cli(["join", "taem:dev", "--new-line"])).code, 0);
-    assert.equal((await s.cli(["join", "dev"])).code, 2);
+    assert.equal((await s.cli(["join", "dev", "--line", "team"])).code, 2);
     s.state.inside = null;
     for (const [argv, said] of [
       // What to say, and where: it is somebody new who types it (#1114).

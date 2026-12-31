@@ -191,6 +191,8 @@ export const en = {
     "{where} is a session you opened without batolin's plugin (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; put batolin's plugin there with batolin account add --host antigravity",
   name_mismatch:
     "{where} is a session now named {name}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or {upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister",
+  not_by_name:
+    "The session “{name}” has a name like a seat's, but this computer does not take seats by a session's name. To have it take part, tell it: let this session take part",
   open_unasked:
     "{seat} runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   batches_full:
@@ -690,6 +692,10 @@ export const zh: Chinese<typeof en> = {
   name_mismatch: [
     "08deae31",
     "{where} 的会话已经改名为 {name}，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或{upstream}不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister",
+  ],
+  not_by_name: [
+    "fba93c7c",
+    "会话 “{name}” 的名字像席位名，但这台电脑不按会话名认领。要它参加，在那个会话里说：让这个会话参加",
   ],
   open_unasked: [
     "d012a8ef",

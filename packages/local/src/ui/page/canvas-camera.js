@@ -22,7 +22,8 @@ export function initAmbientCanvas(canvas) {
   let mood = "entry";
   let raf = 0;
   let baseDirty = true;
-  let camSettleTimer = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let camSettleTimer = null;
   const baseCanvas = document.createElement("canvas");
   const baseCtx = baseCanvas.getContext("2d");
 
@@ -161,12 +162,15 @@ export function initAmbientCanvas(canvas) {
       camTy = ty;
       camScale = scale;
       // Debounce offscreen dot-matrix re-rasterization until pan/zoom settles (0 canvas work mid-drag!)
-      if (camSettleTimer !== 0) clearTimeout(camSettleTimer);
-      camSettleTimer = window.setTimeout(() => {
-        camSettleTimer = 0;
+      if (camSettleTimer !== null) clearTimeout(camSettleTimer);
+      camSettleTimer = setTimeout(() => {
+        camSettleTimer = null;
         baseDirty = true;
         schedule();
       }, 120);
+      if (typeof (/** @type {any} */ (camSettleTimer)?.unref) === "function") {
+        /** @type {any} */ (camSettleTimer).unref();
+      }
     },
   };
 }
@@ -273,6 +277,20 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   let spaceHeld = false;
   let pinchCooldownUntil = 0;
   let camAnimRaf = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let interactTimer = null;
+
+  const markInteracting = () => {
+    viewportEl.classList?.add("is-interacting");
+    if (interactTimer !== null) clearTimeout(interactTimer);
+    interactTimer = setTimeout(() => {
+      interactTimer = null;
+      viewportEl.classList?.remove("is-interacting");
+    }, 240);
+    if (typeof (/** @type {any} */ (interactTimer)?.unref) === "function") {
+      /** @type {any} */ (interactTimer).unref();
+    }
+  };
 
   const MIN_SCALE = 0.48;
   const MAX_SCALE = 2.2;
@@ -291,6 +309,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   };
 
   const apply = () => {
+    markInteracting();
     clampPan();
     worldEl.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px) scale(${scale.toFixed(3)})`;
     opts.onCameraChange({ tx, ty, scale });
@@ -870,9 +889,12 @@ function readCachedViewportSize(viewportEl) {
 export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanToSvg) {
   if (minimapEl.hidden) return;
   const vpSize = readCachedViewportSize(viewportEl);
+  const camSig = `${Math.round(vpSize.w)}:${Math.round(vpSize.h)}:${Math.round(cam.tx)}:${Math.round(cam.ty)}:${cam.scale.toFixed(3)}`;
   const existing = MINIMAP_CACHE.get(minimapEl);
   if (existing !== undefined && existing.lay === lay && existing.svg.parentNode === minimapEl) {
     existing.onPanToSvg = onPanToSvg;
+    if (minimapEl.dataset["mmCamSig"] === camSig) return;
+    minimapEl.dataset["mmCamSig"] = camSig;
     if (vpSize.w > 0 && vpSize.h > 0) {
       const visW = vpSize.w / cam.scale;
       const visH = vpSize.h / cam.scale;
@@ -1007,6 +1029,7 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     onPanToSvg,
   };
   MINIMAP_CACHE.set(minimapEl, entry);
+  minimapEl.dataset["mmCamSig"] = camSig;
 
   const moveToEvent = (/** @type {PointerEvent} */ ev) => {
     const mr = minimapEl.getBoundingClientRect();

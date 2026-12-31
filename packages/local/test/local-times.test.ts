@@ -15,11 +15,12 @@ afterEach(() => {
   else process.env["TZ"] = TZ;
 });
 
-const AT = "2026-12-31T17:05:59.900Z";
+// Long past: a page leaves out the date of today.
+const AT = "2019-12-31T17:05:59.900Z";
 const THERE: [string, string][] = [
-  ["Asia/Shanghai", "2027-01-01 01:05"],
-  ["America/New_York", "2026-12-31 12:05"],
-  ["UTC", "2026-12-31 17:05"],
+  ["Asia/Shanghai", "2020-01-01 01:05"],
+  ["America/New_York", "2019-12-31 12:05"],
+  ["UTC", "2019-12-31 17:05"],
 ];
 
 describe("a time in a sentence", () => {

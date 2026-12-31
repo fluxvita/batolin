@@ -51,7 +51,7 @@ import {
   turnStopped,
   waitingForSession,
 } from "../text.ts";
-import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
+import { namesToMend, unclaimedNameLine } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { type Language, ours } from "../words/catalogue.ts";
@@ -126,6 +126,16 @@ const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked
 
 const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
 
+/** That messages wait outside its session for the mode that is in, and whether they come at all (4.11). */
+function pushOff(o: StateObject, language: Language): string[] {
+  if (o["push_off"] !== "skips_confirmation" || !(Number(o["undelivered"]) > 0)) return [];
+  const say = statusWords(language);
+  const { take } = (o["capabilities"] ?? { take: [] }) as { take: string[] };
+  const why = say("push_off");
+  if (!take.includes("passive")) return [why];
+  return [say("both", { one: ours(why), two: ours(say("push_off_turn")) })];
+}
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject, language: Language): string {
   const say = statusWords(language);
@@ -156,7 +166,9 @@ function note(o: StateObject, language: Language): string {
   const host = o["host_note"];
   if (host) parts.push(hostNote(host as HostNoteView, language));
   if (o["session_not_found"] === true) parts.push(say("not_found"));
+  if (o["waits_for"] === "first_words") parts.push(say("first_words"));
   if (opensUnasked(o)) parts.push(say("open_unasked"));
+  parts.push(...pushOff(o, language));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -187,12 +199,24 @@ function sameCell(o: StateObject): string {
   return same.length === 0 ? "-" : same.map((s) => seen(s.name)).join(", ");
 }
 
-/** A row of the table `status` prints (exported for tests). */
-export function row(o: StateObject, language: Language): string[] {
+/**
+ * A seat's cell for a person: its name for people first, quoted as others' words are, and always
+ * the one commands take after it (0057).
+ */
+const forPeople = (o: StateObject, language: Language): string =>
+  typeof o["title"] === "string"
+    ? `${short(o["title"], language)} (${shown(o.seat)})`
+    : shown(o.seat);
+
+/** That cell, for paint: no name ends its quotes early (names.ts), so none passes for a state (exported for tests). */
+export const SEAT_CELL = String.raw`(?:"(?:[^"\\\n]|\\.)*"(?:（共 \d+ 个字符）| \(\d+ characters\))? \(\S+\)|\S+)`;
+
+/** A row of the table `status` prints (exported for tests); `person`: one looks at it. */
+export function row(o: StateObject, language: Language, person = false): string[] {
   const say = statusWords(language);
   const seat = !isSource(o);
   return [
-    shown(o.seat),
+    person ? forPeople(o, language) : shown(o.seat),
     say(seat ? "seat" : "source"),
     shown(o.state),
     o.since === null ? "-" : shown(o.since),
@@ -315,7 +339,7 @@ export const status: Command = {
     const state = COLUMNS.indexOf("state");
     const rows = () =>
       objects.map((o) => {
-        const cells = row(o, out);
+        const cells = row(o, out, person);
         const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
         if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
         return cells;
@@ -342,7 +366,7 @@ export const status: Command = {
           ...tail,
         ].join("\n"),
       // The state's column: a seat's name and kind before it, others' words only after.
-      person ? paint(ctx.env, `\\S+ +(?:${say("seat")}|${say("source")}) +`) : undefined,
+      person ? paint(ctx.env, `${SEAT_CELL} +(?:${say("seat")}|${say("source")}) +`) : undefined,
     );
     return EXIT.ok;
   },
@@ -475,7 +499,7 @@ async function localLines(
       ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),
       ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, language)),
       ...tail,
-      ...unclaimedNames(s).map((u) => unclaimedNameLine(u, language)),
+      ...namesToMend(s).map((u) => unclaimedNameLine(u, language)),
     ],
   };
 }
@@ -647,6 +671,7 @@ export function showSeat(o: StateObject): string {
       : []),
     ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
     ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
+    ...pushOff(o, "en"),
     `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
