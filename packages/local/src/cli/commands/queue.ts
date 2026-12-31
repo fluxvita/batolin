@@ -20,6 +20,8 @@ export interface Entry {
   waits_for?: string;
   max?: number;
   resets_at?: string | null;
+  /** The body is only its beginning, or nothing of it (#1152): the queue is too large for a reply. */
+  cut?: true;
 }
 
 /** Who a message is from, in words. */

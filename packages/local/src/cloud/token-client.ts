@@ -11,6 +11,7 @@
 
 import type { DeviceKey } from "../device-key.ts";
 import type { CloudAddress } from "./address.ts";
+import { systemCode } from "./local-network.ts";
 import { dpopProof, renewalAssertion } from "./proofs.ts";
 
 /** The renewal grant (5.10). */
@@ -48,8 +49,9 @@ export type OAuthReply =
   /**
    * No answer that can be read: the network, a timeout, a redirect, or not an OAuth reply.
    * `untrusted` when TLS refused the certificate (self-signed, or no chain to a trusted root).
+   * `code`: the system's name for the error, when it was one of its, and how long that took.
    */
-  | { kind: "unreachable"; reason: string; untrusted?: true };
+  | { kind: "unreachable"; reason: string; untrusted?: true; code?: string; afterMs?: number };
 
 /** An access token as the device holds it. */
 export interface AccessToken {
@@ -117,6 +119,8 @@ export class TokenClient {
         kind: "unreachable";
         reason: string;
         untrusted?: true;
+        code?: string;
+        afterMs?: number;
       },
       sent,
     });
@@ -154,6 +158,8 @@ export class TokenClient {
       const r = unreachable(`${e.message}${cause}`);
       // TLS refused the certificate: said as such, for device join to say what that may mean.
       if (typeof code === "string" && UNTRUSTED_CERTIFICATE.has(code)) r.reply.untrusted = true;
+      const system = systemCode(err);
+      if (system !== null) Object.assign(r.reply, { code: system, afterMs: this.now() - sent });
       return r;
     }
     let body: unknown;

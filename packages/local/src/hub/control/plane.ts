@@ -307,7 +307,7 @@ export interface ControlView {
    */
   onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
   /** A line was removed (5.10 line.remove): whatever the relay still holds of it goes. */
-  onLineRemoved(listener: (line: string) => void): () => void;
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -519,7 +519,7 @@ export class ControlPlane implements ControlView {
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
-  private readonly lineRemovedListeners = new Set<(line: string) => void>();
+  private readonly lineRemovedListeners = new Set<(line: string, owner: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** By device: the accounts it reported (account.report), in memory only. */
@@ -1095,7 +1095,7 @@ export class ControlPlane implements ControlView {
           this.deliver(a.device, { event: "lines.changed", lines: a.lines });
         }
         for (const listener of [...this.lineRemovedListeners]) {
-          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line));
+          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line, user));
         }
       },
     };
@@ -1969,7 +1969,7 @@ export class ControlPlane implements ControlView {
     return () => this.removedListeners.delete(listener);
   }
 
-  onLineRemoved(listener: (line: string) => void): () => void {
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void {
     this.lineRemovedListeners.add(listener);
     return () => this.lineRemovedListeners.delete(listener);
   }
@@ -2591,17 +2591,19 @@ export interface OpenedBetween {
   match: readonly MatchItem[];
   /** Whether messages wake the other side: `turn`, else `passive`; never `now`. */
   wake: boolean;
+  /** Their one name it is to (0063); not given: all that begin with their prefix. */
+  to?: string;
 }
 
 /** Rules with two more entries of `open`, one for each way; of version 3 at least, which has it. */
 function withOpening(
   text: string,
   them: { user: string; prefix: string },
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): string {
   const doc = JSON.parse(text) as { version?: number; open?: unknown[] };
   const ours = { match: [...o.match] };
-  const theirs = { user: them.user, match: [{ prefix: them.prefix }] };
+  const theirs = { user: them.user, match: [o.to ?? { prefix: them.prefix }] };
   const deliver = o.wake ? "turn" : "passive";
   const open = [
     ...(doc.open ?? []),
@@ -2617,7 +2619,7 @@ export function openingFits(
   db: DatabaseSync,
   line: string,
   them: Collaborator,
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): void {
   const { text } = db.prepare("SELECT text FROM line_rules WHERE line = ?").get(line) as {
     text: string;

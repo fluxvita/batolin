@@ -172,7 +172,18 @@ export interface LoadedPlugin {
   home: string;
   /** Turned away for its version: nothing goes through it. */
   refused: boolean;
+  /**
+   * The process it is in, and when that was opened (Unix ms), once found in the process table to be
+   * this user's dsh; null: not known. `refused` ones are looked up again at every report.
+   */
+  pid?: number | null;
+  started_at?: number | null;
 }
+
+const inProcess = (p: DshProcess | null) => ({
+  pid: p?.pid ?? null,
+  started_at: p?.started_at ?? null,
+});
 
 /** A process that runs dsh: its id, and when it started (4.14 `started_at`), if ps said a time. */
 export interface DshProcess {
@@ -699,10 +710,14 @@ export class PluginChannel {
               profile: hello.profile,
               home: hello.dshHome,
               refused: false,
+              ...inProcess(hello.process),
             },
           ],
     );
-    return [...connected, ...[...this.unheard.values()].map((u) => u.plugin)];
+    const refused = [...this.unheard.values()].map((u) => ({
+      ...{ ...u.plugin, ...inProcess(u.process) },
+    }));
+    return [...connected, ...refused];
   }
 
   /** What was put off, each logged once until the accounts change. */

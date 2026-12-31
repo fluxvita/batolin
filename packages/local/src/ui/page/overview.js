@@ -40,7 +40,7 @@ import {
   svgEl,
   te,
 } from "./canvas-shared.js";
-import { describeReplyBlocked } from "./capabilities.js";
+import { describeReplyBlocked, describeSeatOpenExposure } from "./capabilities.js";
 import {
   clip,
   contextHealth,
@@ -65,7 +65,9 @@ import {
   descendants,
   evaluatePermissions,
   formatWildcardTagTitle,
+  isOwnSeat,
   openGates,
+  resolveSeatUser,
   rootOf,
 } from "./threads.js";
 
@@ -97,14 +99,14 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  */
 const TOOLTIP_STATE = new WeakMap();
 
-/** @type {Record<"passive" | "turn" | "now", number>} */
-const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
+/** @type {Record<"hold" | "passive" | "turn" | "now", number>} */
+const DELIVER_RANK = { hold: 0, passive: 1, turn: 2, now: 3 };
 
 /**
  * @typedef {{
  *   target: string,
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   canManage: boolean,
  *   boundary: "same_user" | "cross_user",
  *   ruleSource: string,
@@ -122,7 +124,7 @@ const DELIVER_RANK = { passive: 1, turn: 2, now: 3 };
  * counts (e.g. `"2 of 5 seats may"`) instead of plain `"Allowed"`.
  * @param {{
  *   effect: "allow" | "partial" | "deny" | "isolated",
- *   maxDeliver: "passive" | "turn" | "now" | null,
+ *   maxDeliver: "hold" | "passive" | "turn" | "now" | null,
  *   allowedCount?: number,
  *   total?: number,
  * } | null} rel
@@ -151,8 +153,7 @@ function formatPermRelationSummary(rel) {
  * @param {string} me
  * @param {readonly string[]} actorSeats
  * @param {string} toName
- * @param {{
- *   localDevice?: string | null,
+ * @param {import("./threads.js").RuleContextOptions & {
  *   matrices?: Map<string, ReturnType<typeof evaluatePermissions>>,
  * }} [opts]
  * @returns {GroupPermissionRelation | null}
@@ -161,13 +162,16 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   const actors = [...new Set(actorSeats)].filter((s) => s !== toName);
   if (actors.length === 0) return null;
 
-  const matrices = opts.matrices;
+  const { matrices, ...ruleCtx } = opts;
   /** @type {import("./threads.js").PermissionRelation[]} */
   const rels = [];
   for (const src of actors) {
     let m = matrices?.get(src);
     if (m === undefined) {
-      m = evaluatePermissions(rules, objects, me, src, { localDevice: opts.localDevice ?? null });
+      m = evaluatePermissions(rules, objects, me, src, {
+        ...ruleCtx,
+        localDevice: ruleCtx.localDevice ?? null,
+      });
       matrices?.set(src, m);
     }
     const r = m.outgoing.get(toName);
@@ -178,7 +182,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
   let allowedCount = 0;
   let deniedCount = 0;
   let isolatedCount = 0;
-  /** @type {"passive" | "turn" | "now" | null} */
+  /** @type {"hold" | "passive" | "turn" | "now" | null} */
   let minDeliver = null;
   let allCanManage = true;
   /** @type {"same_user" | "cross_user"} */
@@ -283,6 +287,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   resetPosBtn: HTMLButtonElement,
  *   objects: Map<string, Record<string, unknown>>,
  *   line?: string | null,
+ *   lineRole?: "owner" | "collaborator" | "unknown",
  *   rules: Record<string, unknown> | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -344,7 +349,11 @@ export function renderTerritoryCanvas(ctx) {
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
-  const gates = openGates(ctx.rules, allObjs, ctx.me);
+  const ruleOpts = {
+    localDevice: ctx.localDevice,
+    ...(ctx.lineRole === "owner" || ctx.lineRole === "collaborator" ? { role: ctx.lineRole } : {}),
+  };
+  const gates = openGates(ctx.rules, allObjs, ctx.me, ruleOpts);
   const flowEdges = activeFlowEdges(
     ctx.messages.values(),
     ctx.threads,
@@ -354,7 +363,13 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
     { sent: ctx.sent ?? [] },
   );
-  const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
+  const acctPools = accountQuotaPools(
+    allObjs,
+    ctx.me,
+    ctx.localAccounts,
+    undefined,
+    ctx.localDevice,
+  );
 
   /**
    * Computes which seats are highlighted (and therefore not dimmed) when a thread or account is
@@ -436,7 +451,15 @@ export function renderTerritoryCanvas(ctx) {
       )
       .join(";");
     const curPools =
-      c === ctx ? acctPools : accountQuotaPools([...c.objects.values()], c.me, c.localAccounts);
+      c === ctx
+        ? acctPools
+        : accountQuotaPools(
+            [...c.objects.values()],
+            c.me,
+            c.localAccounts,
+            undefined,
+            c.localDevice,
+          );
     const curHiSeats = c === ctx ? hiSeats : computeHiSeats(c, curPools);
     const hiSeatsSig = curHiSeats !== null ? [...curHiSeats].sort().join("+") : "";
     return [
@@ -492,33 +515,49 @@ export function renderTerritoryCanvas(ctx) {
    */
   const syncHudChrome = (curLay, activeCtxRef) => {
     const activeLive = () => /** @type {typeof ctx} */ (activeCtxRef.current);
-    // app.js resets `#line-badges` before each renderTerritoryCanvas call; always restore icon chips.
-    lineBadgesEl.replaceChildren();
-    const modeChip = doc.createElement("span");
-    modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
-    modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
-    modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
-    lineBadgesEl.append(modeChip);
-
     const ownDevCount = new Set(
       seats
-        .filter((s) => s["user"] === undefined || s["user"] === ctx.me)
-        .map((s) => (typeof s["device_name"] === "string" ? s["device_name"] : ctx.localDevice)),
+        .filter((s) => isOwnSeat(s, ctx.me, ctx.localDevice))
+        .map((s) =>
+          typeof s["device_name"] === "string" && s["device_name"] !== ""
+            ? s["device_name"]
+            : ctx.localDevice,
+        ),
     ).size;
-    if (ownDevCount > 1) {
-      const dc = doc.createElement("span");
-      dc.className = "lb-chip";
-      dc.title = `${ownDevCount} devices`;
-      dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
-      lineBadgesEl.append(dc);
-    }
-    if (curLay.team) {
-      const uCount = new Set(seats.map((s) => String(s["user"] ?? ctx.me))).size;
-      const uc = doc.createElement("span");
-      uc.className = "lb-chip";
-      uc.title = `${uCount} collaborators (isolated + open gates)`;
-      uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
-      lineBadgesEl.append(uc);
+    const uCount = curLay.team
+      ? new Set(
+          seats.map((s) => {
+            const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
+            return u.startsWith("\0") ? "\0unknown" : u;
+          }),
+        ).size
+      : 0;
+    const badgeSig = `canvas:${curLay.mode}:${ownDevCount}:${uCount}`;
+    const badgesEmpty =
+      (lineBadgesEl.children?.length ?? lineBadgesEl.childNodes?.length ?? 0) === 0;
+    if (badgesEmpty || lineBadgesEl.dataset["badgeSig"] !== badgeSig) {
+      lineBadgesEl.dataset["badgeSig"] = badgeSig;
+      lineBadgesEl.replaceChildren();
+      const modeChip = doc.createElement("span");
+      modeChip.className = `lb-chip ${curLay.mode === "star" ? "is-star" : "is-mesh"}`;
+      modeChip.title = curLay.mode === "star" ? "Star topology (star.hub)" : "Mesh topology";
+      modeChip.append(iconEl(doc, curLay.mode === "star" ? "hub" : "mesh", { size: 11 }));
+      lineBadgesEl.append(modeChip);
+
+      if (ownDevCount > 1) {
+        const dc = doc.createElement("span");
+        dc.className = "lb-chip";
+        dc.title = `${ownDevCount} devices`;
+        dc.append(iconEl(doc, "server", { size: 11 }), te(doc, "span", String(ownDevCount)));
+        lineBadgesEl.append(dc);
+      }
+      if (curLay.team) {
+        const uc = doc.createElement("span");
+        uc.className = "lb-chip";
+        uc.title = `${uCount} collaborators (isolated + open gates)`;
+        uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
+        lineBadgesEl.append(uc);
+      }
     }
 
     let cWork = 0;
@@ -577,11 +616,18 @@ export function renderTerritoryCanvas(ctx) {
             .join(";")}`;
     if (accountRailEl.dataset["railSig"] !== railSig) {
       accountRailEl.dataset["railSig"] = railSig;
+      const stageParent = accountRailEl.parentElement ?? accountRailEl.parentNode;
+      const stageCls =
+        stageParent !== null && stageParent !== undefined && "classList" in stageParent
+          ? /** @type {HTMLElement} */ (stageParent).classList
+          : null;
       if (acctPools.length === 0) {
         accountRailEl.hidden = true;
+        stageCls?.remove("has-account-rail");
         accountRailEl.replaceChildren();
       } else {
         accountRailEl.hidden = false;
+        stageCls?.add("has-account-rail");
         accountRailEl.replaceChildren();
         const lbl = doc.createElement("span");
         lbl.className = "ar-label";
@@ -684,9 +730,7 @@ export function renderTerritoryCanvas(ctx) {
   const isSinglePermActor = ctx.permActor === "__person__" || ctx.objects.has(ctx.permActor);
   const permMatrix =
     isPerm && isSinglePermActor
-      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, {
-          localDevice: ctx.localDevice,
-        })
+      ? evaluatePermissions(ctx.rules, ctx.objects, ctx.me, ctx.permActor, ruleOpts)
       : null;
 
   ctx.clearFocusBtn.hidden =
@@ -1729,7 +1773,7 @@ export function renderTerritoryCanvas(ctx) {
       if (editActorSeats.length === 0) return null;
       if (groupRelCache.has(toName)) return groupRelCache.get(toName) ?? null;
       const rel = summarizeGroupPermission(ctx.rules, ctx.objects, ctx.me, editActorSeats, toName, {
-        localDevice: ctx.localDevice,
+        ...ruleOpts,
         matrices: groupPermMatrices,
       });
       groupRelCache.set(toName, rel);
@@ -1966,8 +2010,9 @@ export function renderTerritoryCanvas(ctx) {
         const gt = svgEl(doc, "text", { x: ax + 24, y: ay + 17.5, class: "t-airlock-tier" });
         gt.textContent = gate.maxDeliver === "passive" ? "passive gate" : `${gate.maxDeliver} gate`;
         gg.append(gt);
+        const seatWord = gate.seats.length === 1 ? "seat" : "seats";
         const gateTipHead = `Cross-user gate · max ${gate.maxDeliver}`;
-        const gateTipSub = `${gate.fromUser} ↔ ${gate.toUser} (${gate.seats.length} seats) · click for permission lens`;
+        const gateTipSub = `${gate.fromUser} → ${gate.toUser} (${gate.seats.length} ${seatWord}) · click for permission lens`;
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
@@ -2280,6 +2325,13 @@ export function renderTerritoryCanvas(ctx) {
       const rb = !n.isBlackbox
         ? describeReplyBlocked(n.obj["reply_blocked"], { cause: rbCause })
         : null;
+      const openExp =
+        !n.isBlackbox && !n.isForeign
+          ? describeSeatOpenExposure(n.obj, { localDevice: ctx.localDevice })
+          : null;
+      const unaskedOpen = openExp?.opensUnasked === true ? openExp : null;
+      const bottomPillBusy = st === "blocked" || st === "failed" || rb !== null;
+      const hasUnaskedTopPip = unaskedOpen !== null && bottomPillBusy;
 
       const isOfflineSeat = isSeatOffline(n.obj, st);
       const ng = svgEl(doc, "g", {
@@ -2292,6 +2344,7 @@ export function renderTerritoryCanvas(ctx) {
           isEphemeral ? "is-ephemeral" : "",
           rb !== null ? "is-reply-blocked" : "",
           rb?.passesByItself ? "is-reply-pending" : "",
+          unaskedOpen !== null ? "is-open-unasked" : "",
           isSel && !isPerm ? "is-selected" : "",
           isMulti ? "is-multi-sel" : "",
           isHi ? "is-hi" : "",
@@ -2304,6 +2357,7 @@ export function renderTerritoryCanvas(ctx) {
         "data-seat": n.name,
         "data-drag-key": n.name,
         ...(rb !== null ? { "data-reply-blocked": rb.reason } : {}),
+        ...(unaskedOpen !== null ? { "data-open-unasked": "1" } : {}),
       });
 
       if (showManageRing) {
@@ -2514,7 +2568,8 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 2.9, class: `t-dot-${st}` }));
 
         const titleFontPx = n.isHub ? 13 : 12;
-        const topRightLimit = n.w - (hasPrimaryStar ? 40 : 26);
+        const topRightReserve = (hasPrimaryStar ? 40 : 26) + (hasUnaskedTopPip ? 14 : 0);
+        const topRightLimit = n.w - topRightReserve;
         const maxTopPx = Math.max(36, topRightLimit - (textLeft - n.x));
         const maxPairSubPx = Math.max(36, n.w - 26 - (textLeft - n.x));
         const nameY = n.y + (n.isHub ? (hasPairRow ? 18.5 : 25) : hasPairRow ? 15.5 : 22);
@@ -2728,11 +2783,40 @@ export function renderTerritoryCanvas(ctx) {
           doc,
           ng,
           "star-solid",
-          n.x + n.w - 36,
+          n.x + n.w - (hasUnaskedTopPip ? 49 : 36),
           n.y + (n.isHub ? 15 : 13.5),
           9,
           "t-primary-star",
         );
+      }
+      // 0065 compact top-right warning pip when bottom-right pill slot is already occupied
+      if (hasUnaskedTopPip && unaskedOpen !== null) {
+        const pipX = n.x + n.w - 31;
+        const pipY = n.y + (n.isHub ? 19.5 : 18);
+        const ug = svgEl(doc, "g", {
+          class: "t-unasked-pip",
+          "data-unasked-pill": n.name,
+        });
+        const uTitle = svgEl(doc, "title", {});
+        uTitle.textContent = unaskedOpen.fullText;
+        const uTxt = svgEl(doc, "text", {
+          x: pipX,
+          y: pipY + 3.1,
+          "text-anchor": "middle",
+          class: "t-unasked-pip-txt",
+        });
+        uTxt.textContent = "!";
+        ug.append(
+          uTitle,
+          svgEl(doc, "circle", {
+            cx: pipX,
+            cy: pipY,
+            r: 5.5,
+            class: "t-unasked-pip-bg",
+          }),
+          uTxt,
+        );
+        ng.append(ug);
       }
 
       const signals =
@@ -2791,6 +2875,35 @@ export function renderTerritoryCanvas(ctx) {
         rTxt.textContent = rb.passesByItself ? "Pending" : "No reply";
         rg.append(rTxt);
         ng.append(rg);
+      } else if (unaskedOpen !== null) {
+        const ug = svgEl(doc, "g", {
+          class: "t-unasked-pill",
+          "data-unasked-pill": n.name,
+        });
+        const uTitle = svgEl(doc, "title", {});
+        uTitle.textContent = unaskedOpen.fullText;
+        const pillW = 48;
+        const pillX = n.x + n.w - pillW - 10;
+        ug.append(
+          uTitle,
+          svgEl(doc, "rect", {
+            x: pillX,
+            y: n.y + n.h - 20,
+            width: pillW,
+            height: 14,
+            rx: 4,
+            class: "t-unasked-pill-bg",
+          }),
+        );
+        const uTxt = svgEl(doc, "text", {
+          x: pillX + pillW / 2,
+          y: n.y + n.h - 10,
+          "text-anchor": "middle",
+          class: "t-unasked-pill-txt",
+        });
+        uTxt.textContent = unaskedOpen.badge ?? "No ask";
+        ug.append(uTxt);
+        ng.append(ug);
       } else if (
         steps !== undefined &&
         typeof steps.done === "number" &&
@@ -2818,8 +2931,11 @@ export function renderTerritoryCanvas(ctx) {
 
       const health = n.isBlackbox ? null : contextHealth(n.obj);
       const hasReplyPill = rb !== null && st !== "blocked" && st !== "failed";
+      const hasUnaskedPill =
+        !hasReplyPill && unaskedOpen !== null && st !== "blocked" && st !== "failed";
+      const hasWideBottomPill = hasReplyPill || hasUnaskedPill;
       const hasStepsPill =
-        !hasReplyPill &&
+        !hasWideBottomPill &&
         st !== "blocked" &&
         st !== "failed" &&
         steps !== undefined &&
@@ -2830,7 +2946,7 @@ export function renderTerritoryCanvas(ctx) {
         n.y +
         n.h -
         (hasPairRow ? (health !== null ? (n.isHub ? 7.5 : 5.5) : n.isHub ? 10 : 9) : 11);
-      const rightReserve = hasReplyPill
+      const rightReserve = hasWideBottomPill
         ? health !== null && health.tier !== "healthy"
           ? 68
           : 64
@@ -2880,7 +2996,7 @@ export function renderTerritoryCanvas(ctx) {
         );
         ng.append(sub);
       } else {
-        const subRightReserve = hasReplyPill
+        const subRightReserve = hasWideBottomPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
             ? 46
@@ -3131,11 +3247,30 @@ export function renderTerritoryCanvas(ctx) {
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         if (rb !== null) {
-          nodeTipHead = `${headLabel} · ${rb.badge}`;
-          nodeTipSub = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          nodeTipHead =
+            unaskedOpen !== null
+              ? `${headLabel} · ${rb.badge} · No ask`
+              : `${headLabel} · ${rb.badge}`;
+          const baseRb = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          nodeTipSub = unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb;
+        } else if (unaskedOpen !== null) {
+          nodeTipHead = `${headLabel} · Open, runs unasked`;
+          nodeTipSub = waitTxt ? `${waitTxt} — ${unaskedOpen.fullText}` : unaskedOpen.fullText;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
-          nodeTipSub = waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`;
+          const openTail =
+            openExp !== null
+              ? ` · Open to ${openExp.namesText}${
+                  openExp.asks === "host_decides"
+                    ? " (host decides when to ask)"
+                    : openExp.asks === "unknown"
+                      ? " (asking not known)"
+                      : openExp.mode !== null
+                        ? ` (mode: ${openExp.mode})`
+                        : ""
+                }`
+              : "";
+          nodeTipSub = (waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) + openTail;
         }
       }
 

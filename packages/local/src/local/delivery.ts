@@ -183,8 +183,8 @@ export const FULL_MS = 10_000;
 
 /**
  * How long what can be pushed waits for more to go along in one batch (4.6 "攒一下再送", initial
- * values), from when the first of it was queued: while the seat is idle, and at most while it is
- * in a turn (its end sends them).
+ * values), from when the first of it was queued: while no turn of the seat is open, and at most while
+ * it is in one (its end sends them).
  */
 export interface GatherMs {
   idle: number;
@@ -762,7 +762,10 @@ export class Delivery {
    */
   reported(line: string, seat: string): void {
     const k = `${line}\u0000${seat}`;
-    if (this.woken.has(k) || this.pushedTo.has(k)) this.pushFor(line, seat);
+    // A turn ended with something still in the background: the state may be as it was (#1198).
+    if (this.woken.has(k) || this.pushedTo.has(k) || this.o.noTurnOpen?.(line, seat) === true) {
+      this.pushFor(line, seat);
+    }
   }
 
   /** Looks at the seat again in `ms`, instead of any time set before; null: at no set time. */
@@ -906,7 +909,9 @@ export class Delivery {
         this.woken.delete(k);
         if (state === "idle") this.quiet.set(k, { ...woken, at: observedAt });
       }
-      const idle = state === "idle" && !this.woken.has(k);
+      // Between turns with something still in the background is as good (#1198).
+      const between = state !== "idle" && this.o.noTurnOpen?.(line, seat) === true;
+      const idle = (state === "idle" && !this.woken.has(k)) || between;
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
       // goes once one of them is (a turn seen, an ack).
       const pending = this.pendingBatches(line, seat, instance.seq);
@@ -948,7 +953,7 @@ export class Delivery {
       if (!ok || this.stopped) return;
       // 4.14 "结束": busy is working, blocked or running; unknown is neither idle nor busy. Still
       // idle after a push that woke it: in the turn that push starts.
-      const busy = BUSY.has(state) || (state === "idle" && !idle);
+      const busy = !between && (BUSY.has(state) || (state === "idle" && !idle));
       // Taken by the socket: handed (4.14), never pushed again. If the instance it went to is no
       // longer the seat's, it went before that instance did: unconfirmed at once.
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;

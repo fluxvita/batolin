@@ -360,6 +360,7 @@ const SHELL = `<!doctype html>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
 </details>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 </div>
 <div id="drawer-transcript-pane" class="drawer-pane drawer-pane-right" hidden>
 <section id="drawer-result-sec" class="drawer-result-sec" hidden></section>
@@ -382,7 +383,6 @@ const SHELL = `<!doctype html>
 <form id="drawer-composer" class="drawer-composer">
 <div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
 <p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
-<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 <div id="drawer-fanout-bar" class="drawer-compose-tray drawer-fanout-bar" aria-label="Additional recipients" hidden></div>
 <div id="drawer-attach-tray" class="drawer-compose-tray" aria-label="Attached plain-text files" hidden></div>
 <div id="drawer-ref-popover" class="drawer-ref-popover" role="listbox" aria-label="Seat and message references" hidden></div>
@@ -429,7 +429,7 @@ const SHELL = `<!doctype html>
 `;
 
 // Board favicons (same-origin SVG, CSP img-src 'self').
-const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
 <stop offset="0%" stop-color="#38bdf8"/>

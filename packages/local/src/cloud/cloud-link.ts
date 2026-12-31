@@ -57,6 +57,7 @@ import {
   REAL_TIMERS,
 } from "./connection.ts";
 import { type Upstream, upstreamOf } from "./deployment.ts";
+import type { LastFailure } from "./local-network.ts";
 import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
@@ -85,6 +86,8 @@ export interface CloudStatus {
   mode: string | null;
   /** When a connection was last accepted (RFC 3339), null: never (4.14, 5.11). */
   last_connected_at: string | null;
+  /** Why the last try to connect failed; null while connected, and before any (#1183). */
+  last_failure: LastFailure | null;
   /**
    * While a LAN hub is not reached: a hub of its network that was found and not followed, and why
    * (decision 0052); null when none was. Waiting does not bring this device to it.
@@ -164,6 +167,8 @@ export interface Link {
   connectionId?(): number | null;
   /** The machine's address the open connection goes from; null: none, or not known. */
   localAddress?(): string | null;
+  /** Why its last try failed (CloudConnection.lastFailure). */
+  lastFailure?(): LastFailure | null;
 }
 
 /**
@@ -711,6 +716,10 @@ export class CloudLink {
         skew_ms: this.current.link.skew(),
         mode: this.current.file.mode ?? "cloud",
         last_connected_at: this.lastConnectedIso(this.current.file),
+        last_failure:
+          this.current.link.state === "connected"
+            ? null
+            : (this.current.link.lastFailure?.() ?? null),
         not_followed: this.current.link.state === "connected" ? null : this.notFollowed,
         hub_waiting:
           this.current.link.state !== "connected" && this.current.link.hubWaits?.() === true,
@@ -731,6 +740,7 @@ export class CloudLink {
         skew_ms: null,
         mode: this.unusableFile?.mode ?? null,
         last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
+        last_failure: null,
         not_followed: null,
         hub_waiting: false,
         other_hubs: [],
@@ -745,6 +755,7 @@ export class CloudLink {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      last_failure: null,
       not_followed: null,
       hub_waiting: false,
       other_hubs: [],

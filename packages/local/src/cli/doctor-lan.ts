@@ -5,12 +5,14 @@
 
 import type { Check } from "../checks.ts";
 import type { HubFollowed, OtherHub } from "../cloud/cloud-link.ts";
+import { type LastFailure, mayBeKeptOff } from "../cloud/local-network.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
+import { copyKept } from "./kept-copy.ts";
 import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
@@ -52,6 +54,7 @@ export interface LanCloud {
   mode?: string | null;
   origin: string | null;
   last_connected_at?: string | null;
+  last_failure?: LastFailure | null;
   user_reset_at?: number | null;
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
@@ -105,6 +108,21 @@ export function otherHubs(
     : say("other_hub_waited", { ...its, time: personTime(Date.parse(o.until) / 1000) });
 }
 
+/**
+ * What doctor, start and the device commands say where a Mac may be keeping batolin off the local
+ * network (#1183); null where nothing points to that.
+ */
+export function keptOff(
+  c: Pick<LanCloud, "origin" | "last_failure">,
+  language: Language,
+  on?: Parameters<typeof mayBeKeptOff>[1],
+): string | null {
+  const f = c.last_failure ?? null;
+  if (f === null || !mayBeKeptOff({ code: f.code, afterMs: f.after_ms, origin: c.origin }, on))
+    return null;
+  return sharedWords(language)("kept_off", { address: visible(new URL(c.origin ?? "").host) });
+}
+
 /** Of a device that went over to a hub with another certificate: which, and how to go back. */
 export const hubFollowedText = (
   f: { from: string; to: string; certificate: string; until: string },
@@ -125,6 +143,8 @@ export function lanCloudChecks(
   language: Language,
   c: LanCloud | undefined,
   now: number,
+  /** The system it runs on; tests say which. */
+  on?: Parameters<typeof mayBeKeptOff>[1],
 ): Finding[] {
   if (c === undefined || c.mode !== "lan") return [];
   const say = doctorWords(language);
@@ -138,9 +158,10 @@ export function lanCloudChecks(
   if (c.hub_waiting === true) {
     const message = hubWaitsThere(visible(c.origin ?? "?"), language);
     out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
-  } else if (c.state === "offline") {
+  } else if (c.state === "offline" || (c.state === "connecting" && c.last_failure != null)) {
     const other = otherHubs(c.other_hubs, visible(c.origin ?? "?"), language);
     const refused = other === null ? (c.not_followed ?? null) : null;
+    const kept = other === null && refused === null ? keptOff(c, language, on) : null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when =
@@ -148,6 +169,7 @@ export function lanCloudChecks(
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
     const off =
       other ??
+      kept ??
       (refused !== null
         ? say("hub_not_followed", {
             ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
@@ -155,7 +177,7 @@ export function lanCloudChecks(
         : say(long ? "hub_offline_long" : "hub_offline", { which, when }));
     out.push({
       level: "warning",
-      code: "hub_offline",
+      code: kept === null ? "hub_offline" : "local_network",
       host: "cloud",
       message:
         // It told of another hub made with its key: started again, it waits for an answer.
@@ -313,6 +335,8 @@ export async function hubMachineChecks(
       });
     }
   }
+  const kept = copyKept(home, language);
+  if (kept !== null) out.push({ level: "info", code: "hub_copy_kept", host, message: kept });
   const listen = hub.file.listen;
   // Only an address it stopped listening on (listen.lost): a hub on loopback from the start
   // (--listen 127.0.0.1) has none.

@@ -53,6 +53,8 @@ Not in a terminal (for example when a Claude Code session runs it for you), it a
 
 Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal (from 0.4.0 on); `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
+**Going back to the version before.** On a computer without a hub, install the version before again, and it goes on with the same data. On the hub's computer, an upgrade to 0.7.0 changes the form of the hub's data, and keeps a copy of it first, for 14 days; `btl start` says so. To go back within that time, do not uninstall yet: run `btl local go-back`, which says what will be gone, puts the copy in place and names the commands to run next. `btl local go-back --undo` takes it back. The copy holds names, rules, accounts and the hub's key, and no messages; only you can read it. If you, the administrator, remove a line of yours or an account, the copy is deleted with it, and you are told before.
+
 ## 3. Before the sessions: trust and permissions
 
 **Who:** you. Accepting a host's trust prompt and deciding what a session may run without asking are yours.
@@ -420,7 +422,7 @@ Look at the hub's computer: if batolin start waits there, it asks about this dev
 Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
-The approval has to come within 5 minutes; after that, run `device join` again.
+The approval has to come within 5 minutes; after that, run `device join` again. On a Mac that cannot reach the hub at all, although its computer is on: see the end of 8.12.
 
 ### 8.3 Approve it (on box)
 
@@ -721,6 +723,26 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
 
+**On a Mac, the hub's computer is on, and this one cannot reach it.** From macOS 15 on, a program needs the system's leave to reach other computers on the local network, and batolin has the leave of the app it was started from. Started from an app without it, batolin works on this computer only: it often shows after an update, when `btl start` was run somewhere else than before. To tell, in the system's own Terminal, which needs no leave:
+
+```sh
+nc -vz 192.168.1.20 7443
+```
+
+If that succeeds and batolin does not get through:
+
+1. In System Settings, under Privacy & Security, Local Network, turn on every app you run sessions in: your terminal app (Ghostty, for example), an editor, the desktop app. While batolin is not running, any `batolin` command starts it, one that a session runs too, and it then goes by the app that session is in.
+2. Start batolin again, in one of those apps. What runs already keeps what it began with, so the switch alone changes nothing:
+
+   ```sh
+   btl local stop
+   btl start
+   ```
+
+An app is in that list only once it has tried to reach the local network. If yours is not there, run the same two commands in the system's own Terminal. That holds until batolin is started from elsewhere, after the computer was restarted at the latest. Whether it holds once Terminal is closed has not been tried.
+
+The hub's computer needs none of this to be reached by others. Do not turn the firewall off for this, and do not run batolin with `sudo`: neither is the cause.
+
 ### 8.13 Back the hub up, and bring it back
 
 If the hub's computer is lost with no backup, every device joins a new network. On the hub's computer, in your own terminal:
@@ -763,7 +785,7 @@ It names the devices not back yet: turn them on soon, as each goes by the old ke
 
 ## 9. Another person on your LAN hub
 
-**Who:** you, in your own terminal, on the computer named; the other person on theirs. A session cannot do any of this for either of you.
+**Who:** you, in your own terminal, on the computer named; the other person on theirs. A session can ask for an invitation of the short way, and ask to join with one; whatever is agreed to or confirmed, a person does.
 
 Somebody on the same network, with computers and accounts of their own, can work with you on a line of yours. Here you are `alice`, the administrator of the hub on `box`, and they are `bob`, whose computer is `desk`. A computer is on one hub at a time: one that is on another hub leaves that first.
 
@@ -774,6 +796,32 @@ What they get, and do not get:
 - Each of you pays for your own sessions.
 - It goes both ways: what the seats you open write to them, their sessions may do too (9.1).
 - **Whoever has the hub's computer can read what goes through it**: the messages on its lines, the names of seats and computers, the state of the seats and the questions they ask their own person, and the names and usage of the agent accounts that the joined computers report. **Somebody who means to can also change it**: the rules of those lines, and what is sent into the sessions on them. Beyond what is said above, batolin does not show you this, and it has no command for changing it that way, but on your own computer nothing except trust keeps you from it. Tell the other person so before they join.
+
+### The short way: one text, one click
+
+For a colleague who is new on your hub, when the two of you can speak in person or by phone, from 0.7.0 on. The line has to be on the hub already (8.4).
+
+1. **You ask for the text** (on box, or let a session of yours on that line do it):
+
+   ```sh
+   btl invite new bob --line team
+   ```
+
+   Send what it prints to bob, by any chat: there is no secret in it. It works for 24 hours.
+2. **They hand it to their Claude Code.** It installs batolin, connects it and asks to join; a page opens in their browser. It says whose hub the text claims to be, which batolin cannot check: they ask you first whether it is from you. It says what you can see and do, and which session will get the messages. They click once there, and the page shows a check code. If their Claude Code asks before each command, they also say yes to batolin's commands, one by one.
+3. **You let them in**:
+
+   ```sh
+   btl invite admit bob
+   ```
+
+   Have bob read you the check code on their page, in person or by phone, and compare; do not read yours out first. Your passphrase confirms it. Not the same, or not asked yet? Leave it at the choice it stands on, and nothing happens.
+
+Then their session takes the seat `bob-desk` and goes on: by itself if it may run batolin's commands without asking, otherwise once they have said yes to the next one. To allow those commands beforehand, bob runs `batolin account allow-batolin` in their own terminal; it lists the accounts it changes and asks, and holds for all of batolin's commands in every session of those, and for nothing else (section 3). The seat and your seats whose names end in `-desk` can write to each other and wake each other, and nothing else is open; you can change that when you let them in. Read "Which seats to open" in 9.1 all the same. `btl invite ls` lists those not used yet, `btl invite cancel bob` takes one back.
+
+They have set no passphrase. One is asked for when it is first needed, for a second computer of theirs or another line: `btl device passphrase`, in their own terminal. To leave, `btl line leave team` needs none.
+
+The way below, with a pairing code, is for everything else: you cannot speak to each other at the time, their computer was on this hub before, or it has a line of the same name.
 
 ### 9.1 Add them and invite them (on box)
 

@@ -36,7 +36,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { noSeatLines, notOnLine } from "../next-step.ts";
 import { notDeliveredLines } from "../not-delivered.ts";
-import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { opensUnasked, waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
@@ -126,6 +126,16 @@ const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked
 
 const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
 
+/** That messages wait outside its session for the mode that is in, and whether they come at all (4.11). */
+function pushOff(o: StateObject, language: Language): string[] {
+  if (o["push_off"] !== "skips_confirmation" || !(Number(o["undelivered"]) > 0)) return [];
+  const say = statusWords(language);
+  const { take } = (o["capabilities"] ?? { take: [] }) as { take: string[] };
+  const why = say("push_off");
+  if (!take.includes("passive")) return [why];
+  return [say("both", { one: ours(why), two: ours(say("push_off_turn")) })];
+}
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject, language: Language): string {
   const say = statusWords(language);
@@ -157,6 +167,8 @@ function note(o: StateObject, language: Language): string {
   if (host) parts.push(hostNote(host as HostNoteView, language));
   if (o["session_not_found"] === true) parts.push(say("not_found"));
   if (o["waits_for"] === "first_words") parts.push(say("first_words"));
+  if (opensUnasked(o)) parts.push(say("open_unasked"));
+  parts.push(...pushOff(o, language));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -647,6 +659,7 @@ export function showSeat(o: StateObject): string {
       : []),
     ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
     ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
+    ...pushOff(o, "en"),
     `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

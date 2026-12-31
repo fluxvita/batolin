@@ -57,6 +57,8 @@ import { hubRemove } from "./commands/hub-remove.ts";
 import { hubRestore } from "./commands/hub-restore.ts";
 import { hubSuperseded } from "./commands/hub-superseded.ts";
 import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
+import { inviteAdmit } from "./commands/invite-admit.ts";
+import { inviteCancel, inviteNew } from "./commands/invite-new.ts";
 import {
   inviteAccept,
   inviteDecline,
@@ -72,6 +74,7 @@ import { lineKeep, lineRemove } from "./commands/line-remove.ts";
 import { lineShare } from "./commands/line-share.ts";
 import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
+import { localGoBack } from "./commands/local-go-back.ts";
 import { log } from "./commands/log.ts";
 import { mcp } from "./commands/mcp.ts";
 import { msgGet } from "./commands/msg.ts";
@@ -162,6 +165,7 @@ export const COMMANDS: readonly Command[] = [
   lineShare,
   localStatus,
   localStop,
+  localGoBack,
   hubBackup,
   hubRestore,
   hubSuperseded,
@@ -210,9 +214,12 @@ export const COMMANDS: readonly Command[] = [
   subRm,
   wait,
   inviteCreate,
+  inviteNew,
+  inviteCancel,
   inviteRevoke,
   inviteLs,
   inviteAccept,
+  inviteAdmit,
   inviteDecline,
   inviteOpen,
   collaboratorLs,

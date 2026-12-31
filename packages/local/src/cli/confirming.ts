@@ -24,6 +24,7 @@ import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
+import { whyNoKey } from "./no-confirm-key.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
 import {
@@ -84,7 +85,7 @@ export async function lanDevice(
   if (needsKey && readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
-      message: say("no_key"),
+      message: whyNoKey(dir, language, say("no_key")),
     });
   }
   const client = await ctx.connect();

@@ -89,10 +89,21 @@ export const en = {
   lookup_failed:
     "in the last hour the processes of {n} caller(s) could not be read, last at {time}: {why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again",
   plugin_refused:
-    "{which} still runs batolin's plugin {was}, which does not work with batolin {version}: no message reaches its sessions until you restart it",
+    "no message reaches the sessions of {which}: it still runs the older plugin {was}, which does not work with batolin {batolin}. The plugin is up to date ({version}); restart it",
+  plugin_refused_which:
+    "no message reaches {which}, open since {time} (process {pid}): it still runs the older plugin {was}, which does not work with batolin {batolin}. The plugin is up to date ({version}); only that one needs a restart",
+  plugin_refused_disk_unknown:
+    "{which} still runs batolin's plugin {was}, which does not work with batolin {batolin}: no message reaches its sessions until you restart it",
   plugin_may_be_old:
-    "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
-  plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
+    "the plugin is up to date ({version}), but a dsh that is open may still run the older one: restart it",
+  plugin_not_reloaded:
+    "the plugin is up to date ({version}), but {which}, which is open, still runs the older {was}: restart it",
+  plugin_not_reloaded_which:
+    "the plugin is up to date ({version}), but {which}, open since {time} (process {pid}), still runs the older {was}. Only that one needs a restart",
+  plugin_not_reloaded_disk_unknown:
+    "{which} still runs batolin's plugin {was}: restart it to load {batolin}",
+  plugin_old_on_disk:
+    "the plugin of {which} is an older one, {disk}, on disk too: run batolin start, which brings it up to date, then restart that dsh",
   asked_by_session:
     "run from an agent session, batolin doctor does not see what only you are told, such as an open dsh with an older plugin or a session that is not the seat it joined: run it in your own terminal for those",
   plugin_home: "a {host} with {home}",
@@ -180,6 +191,8 @@ export const en = {
     "{where} is a session you opened without batolin's plugin (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; put batolin's plugin there with batolin account add --host antigravity",
   name_mismatch:
     "{where} is a session now named {name}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or {upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister",
+  open_unasked:
+    "{seat} runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   batches_full:
     "{where} was handed {batches} batches of messages that are not finished, as many as it may have: since {time} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, {fix}: the messages waiting are sent then, those handed before are shown as unconfirmed",
   stop_and_start:
@@ -347,6 +360,8 @@ export const en = {
   hub_same_user:
     "the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended",
   hub_idle_sleep: "the hub could not ask the system not to sleep while idle: {why}",
+  no_passphrase_yet:
+    "you have set no batolin passphrase on this computer yet. A second computer of yours, another line, and sharing a line of yours take one. In your own terminal: batolin device passphrase",
   hub_listen_lost:
     "the hub's LAN address {address} (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>",
   hub_address_lost:
@@ -494,16 +509,36 @@ export const zh: Chinese<typeof en> = {
     "你自己的命令现在可能也按会话对待：最近一小时有 {n} 个调用者的进程读不出来，最近一次是 {time}：{why}。没有凭证的调用者都这样，到读得出来为止",
   ],
   plugin_refused: [
-    "5e8c0eab",
-    "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {version} 不能一起工作。重启它就好",
+    "32e167d3",
+    "消息送不到 {which} 的会话：它还在用旧插件 {was}，和 batolin {batolin} 不能一起工作。插件已经更新到 {version}，重启它就好",
+  ],
+  plugin_refused_which: [
+    "19f1d64a",
+    "消息送不到 {time} 打开的 {which}（进程 {pid}）：它还在用旧插件 {was}，和 batolin {batolin} 不能一起工作。插件已经更新到 {version}，只要重启这一个",
+  ],
+  plugin_refused_disk_unknown: [
+    "5e7728dd",
+    "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {batolin} 不能一起工作。重启它就好",
   ],
   plugin_may_be_old: [
-    "93db4ab4",
-    "正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 {version}",
+    "44b126fc",
+    "插件已经更新到 {version}，但正开着的 dsh 可能还在用旧的：重启它",
   ],
   plugin_not_reloaded: [
-    "87b4723e",
-    "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
+    "21acf05c",
+    "插件已经更新到 {version}，但正开着的 {which} 还在用旧的 {was}：重启它就好",
+  ],
+  plugin_not_reloaded_which: [
+    "45a09e24",
+    "插件已经更新到 {version}，但 {time} 打开的 {which} 还在用旧的 {was}（进程 {pid}）。只要重启这一个",
+  ],
+  plugin_not_reloaded_disk_unknown: [
+    "59d34673",
+    "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {batolin}",
+  ],
+  plugin_old_on_disk: [
+    "63091817",
+    "{which} 装着的插件也还是旧的 {disk}：先执行 batolin start 更新它，再重启这个 dsh",
   ],
   asked_by_session: [
     "0d716557",
@@ -655,6 +690,10 @@ export const zh: Chinese<typeof en> = {
   name_mismatch: [
     "08deae31",
     "{where} 的会话已经改名为 {name}，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或{upstream}不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister",
+  ],
+  open_unasked: [
+    "d012a8ef",
+    "{seat} 不问你就执行，而它放开给了 {user}：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain {seat} --line {line}，再到规则文件里改",
   ],
   batches_full: [
     "f0be8fb3",
@@ -911,6 +950,10 @@ export const zh: Chinese<typeof en> = {
     "这个系统用户名下的会话，不用你确认就能直接改局域网中枢的数据：数据也归这个系统用户。建议另建一个系统用户，专门跑中枢",
   ],
   hub_idle_sleep: ["f27cfb5f", "中枢没能让系统在闲置时不睡：{why}"],
+  no_passphrase_yet: [
+    "3450c17e",
+    "你在这台电脑上还没有设 batolin 口令。加你的第二台电脑、参加别的 line、共享自己的 line，都要用它。在自己的终端里执行：batolin device passphrase",
+  ],
   hub_listen_lost: [
     "818f9a02",
     "别的电脑现在连不上中枢：它的局域网地址 {address}（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>",

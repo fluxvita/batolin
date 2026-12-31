@@ -1297,6 +1297,19 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how, unconfirmed });
   }
 
+  /**
+   * The session its user chose as they joined is told that it is this seat (5.11), and woken to go
+   * on. Whether it can be: else it is told with its next turn.
+   */
+  admittedNotice(line: string, seat: string): boolean {
+    const { store } = this.o;
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    const caps = store.identities.seat(line, seat)?.instance?.capabilities;
+    const can = caps !== undefined && wakes(idleMode(caps, "turn", store.begun.has(line, seat)));
+    this.sendNotice(line, rules, { kind: "admitted", seat, line });
+    return can;
+  }
+
   /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */
   replyClosedNotice(line: string, seat: string): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
@@ -1387,8 +1400,9 @@ export class Messages {
       sig: null,
     };
     // What the seat asked to be told wakes it, by whatever it set for notices (4.14 `notify`).
+    // So does being let in, which its user clicked for (5.11).
     const top =
-      n.kind === "finish"
+      n.kind === "finish" || n.kind === "admitted"
         ? "turn"
         : ceiling(
             rules,

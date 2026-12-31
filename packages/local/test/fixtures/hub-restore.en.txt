@@ -10,6 +10,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [yes]
 The old hub was not found now. It may come back, and while it runs:
 - a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
@@ -49,6 +50,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.
 ? Is the old hub stopped for good, or gone? [yes]
@@ -74,6 +76,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 The hub is still there, at https://192.0.2.7:7443. While it runs:
 - a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
@@ -98,6 +101,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 The hub is still there, at https://192.0.2.7:7443. While it runs:
 - a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
@@ -122,6 +126,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 Another hub of this network is running, made with the key in this backup:
 - https://192.0.2.7:7443, certificate 7Q2M4-XK9TD-0B6HR-W3ENV, since 2026-12-26 10:05 by its own word
@@ -142,6 +147,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 Another hub of this network is running, made with the key in this backup:
 - https://192.0.2.7:7443, certificate 7Q2M4-XK9TD-0B6HR-W3ENV, since 2026-12-26 10:05 by its own word
@@ -172,6 +178,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 This computer's clock (2026-12-26 10:05:30) is behind the time the backup was made: certificates and tokens go by it. Set it right first, unless you know better.
 ? Go on with this clock? [no]
 batolin: nothing changed
@@ -188,6 +195,7 @@ The network goes back to then. What was changed since is not in it, and is to be
 - a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
 Messages that were waiting in the old hub are lost, and their senders are not told.
 With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+Invitations sent before and not used yet end with this: send a new text to whoever you still want to let in
 ? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
 Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.
 The other accounts in the backup, with their devices:

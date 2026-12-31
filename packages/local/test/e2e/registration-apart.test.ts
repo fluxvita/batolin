@@ -37,7 +37,11 @@ describe("a registration in a directory of its own", { skip: NOT_AMONG_FEW }, ()
       for (const d of [box, laptop]) nothingInHome(d);
     };
 
+    // Whose this computer is (4.14 `user`): of the registration there is, and of none before.
+    const user = async (d: Device) => (await d.json<{ user: unknown }>(["local", "status"])).user;
+
     await localsUp(all, [box, laptop]);
+    assert.equal(await user(laptop), null);
     await hubUp(all, box, port);
     await joined(all, box, laptop, port);
     both();
@@ -68,6 +72,7 @@ describe("a registration in a directory of its own", { skip: NOT_AMONG_FEW }, ()
 
     await all.step("a line left with the hub off, told once it is on again", async () => {
       await box.ok(["hub", "stop"]);
+      assert.equal(await user(laptop), "lan:joseph", "as last told, the hub off");
       await laptop.ok(["device", "lines", "remove", "own"]);
       assert.ok(existsSync(join(laptop.home, "clouds", "2", "leaving.json")));
       both();
@@ -86,6 +91,9 @@ describe("a registration in a directory of its own", { skip: NOT_AMONG_FEW }, ()
       const left = apart(laptop);
       assert.ok(!left.includes("cloud.json") && !left.includes("confirm-key.json"), left.join());
       assert.ok(left.includes("device-key.json"));
+      await all.wait("it is nobody's on a hub now", async () =>
+        (await user(laptop)) === null ? true : null,
+      );
       const shown = await laptop.ok(["device", "show"]);
       assert.match(shown.stdout, /device key: [A-Za-z0-9_-]{43}\n/, "it finds the new one");
       assert.ok(before.device_id !== undefined && !shown.stdout.includes(before.device_id));

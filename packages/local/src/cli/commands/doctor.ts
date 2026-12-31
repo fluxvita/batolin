@@ -92,8 +92,9 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { neverSet } from "../no-confirm-key.ts";
 import { putAwayOfLate } from "../notices.ts";
-import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { opensUnasked, waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
@@ -359,6 +360,13 @@ export function connectsNoMore(language: Language, c: CloudStatus): Finding | nu
   return null;
 }
 
+/** Let in with an invitation, and no passphrase set yet (5.11 "第一把确认密钥"): nothing is wrong. */
+export function noPassphraseYet(home: string, language: Language): Finding[] {
+  if (!neverSet(theRegistration(home).dir)) return [];
+  const message = doctorWords(language)("no_passphrase_yet");
+  return [{ level: "info", code: "no_passphrase_yet", host: "cloud", message }];
+}
+
 /** The cloud checks of 4.13 on local.status's cloud. */
 export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
@@ -461,6 +469,9 @@ interface SeatObject {
   session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  /** An operator's object only (4.14): whether it asks, and whom it is open to. */
+  asks?: string | null;
+  opened_to?: { user: string; name: string }[] | null;
   host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
@@ -618,6 +629,18 @@ export function seatChecks(
             o.host ?? null,
           ),
         }),
+      });
+    }
+    // Open to somebody, and it runs commands without asking (5.11, decision 0065): until it is not.
+    if (opensUnasked(o)) {
+      const users = (o.opened_to ?? []).map((u) => shown(u.name));
+      found.push({
+        level: "warning",
+        code: "open_unasked",
+        host: o.host ?? o.line,
+        line: o.line,
+        seat: o.seat,
+        message: say("open_unasked", { seat, line, user: inARow(users, language) }),
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -1814,6 +1837,7 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
+    ...noPassphraseYet(home, language),
     ...putAway.map(({ time, text, advice }) => ({
       ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
       message:

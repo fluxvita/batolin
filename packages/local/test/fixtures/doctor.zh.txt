@@ -130,12 +130,22 @@ claude-code 的常驻进程 4242 还带着：dev（在 macOS 上用 ps 尽量读
 你自己的命令现在可能也按会话对待：最近一小时有 3 个调用者的进程读不出来，最近一次是 2026-12-26 01:00：permission denied。没有凭证的调用者都这样，到读得出来为止
 你自己的命令现在可能也按会话对待：最近一小时有 3 个调用者的进程读不出来，最近一次是 2026-12-26 01:00：ps 执行失败。没有凭证的调用者都这样，到读得出来为止
 # plugin_refused
+消息送不到 dsh（profile work）的会话：它还在用旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。插件已经更新到 0.4.0，重启它就好
+消息送不到 dsh（/Users/alice/.dsh）的会话：它还在用旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。插件已经更新到 0.4.0，重启它就好
+# plugin_refused_which
+消息送不到 09:05 打开的 dsh（profile work）（进程 4242）：它还在用旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。插件已经更新到 0.4.0，只要重启这一个
+# plugin_refused_disk_unknown
 消息送不到 dsh（profile work）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
-消息送不到 dsh（/Users/alice/.dsh）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
 # plugin_may_be_old
-正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 0.4.0
+插件已经更新到 0.4.0，但正开着的 dsh 可能还在用旧的：重启它
 # plugin_not_reloaded
+插件已经更新到 0.4.0，但正开着的 dsh（profile work）还在用旧的 0.3.0：重启它就好
+# plugin_not_reloaded_which
+插件已经更新到 0.4.0，但 2026-12-20 09:05 打开的 dsh（profile work）还在用旧的 0.3.0（进程 4242）。只要重启这一个
+# plugin_not_reloaded_disk_unknown
 dsh（profile work）用的还是 batolin 的旧插件 0.3.0：重启它才会用上 0.4.0
+# plugin_old_on_disk
+dsh（profile work）装着的插件也还是旧的 0.4.2：先执行 batolin start 更新它，再重启这个 dsh
 # asked_by_session
 在会话里执行的 batolin doctor 看不到只告诉你本人的几项，例如哪个开着的 dsh 还在用旧插件、哪个会话没有当上它加入的席位：要看这些，在你自己的终端里执行它
 # not_taken_in
@@ -220,6 +230,9 @@ line team 上的席位 dev 收不到一轮开始时该取的消息，启动时�
 # name_mismatch
 line team 上的席位 dev 的会话已经改名为 team:api，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或中枢不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister
 line team 上的席位 dev 的会话已经改名为 team:api，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或云端不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister
+# open_unasked
+dev 不问你就执行，而它放开给了 Ann：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line team，再到规则文件里改
+dev 不问你就执行，而它放开给了 Ann、Bob：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain dev --line team，再到规则文件里改
 # batches_full
 line team 上的席位 dev 从 2026-12-26 01:00 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，先执行 batolin seat stop dev --line team，再执行 batolin seat start dev --line team：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
 line team 上的席位 dev 从 2026-12-26 01:00 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，关掉这个会话再打开：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
@@ -360,6 +373,8 @@ https://192.0.2.7:7443 上的局域网中枢从备份恢复过（2026-12-26 01:0
 这个系统用户名下的会话，不用你确认就能直接改局域网中枢的数据：数据也归这个系统用户。建议另建一个系统用户，专门跑中枢
 # hub_idle_sleep
 中枢没能让系统在闲置时不睡：permission denied
+# no_passphrase_yet
+你在这台电脑上还没有设 batolin 口令。加你的第二台电脑、参加别的 line、共享自己的 line，都要用它。在自己的终端里执行：batolin device passphrase
 # hub_listen_lost
 别的电脑现在连不上中枢：它的局域网地址 192.0.2.7（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>
 # hub_address_lost

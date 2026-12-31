@@ -48,6 +48,10 @@ export const en = {
   not_found:
     "batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)",
   first_words: "write something in this session: what waits goes in then",
+  open_unasked: "open to others, and runs commands without asking",
+  push_off:
+    "messages wait, and are not put into it: its permission mode skips confirmation, and Claude Code would hold them for you to approve",
+  push_off_turn: "they come with its next turn",
   unconfirmed: "{n} unconfirmed",
   not_delivered: "{n} not delivered",
   hour_near: "{left} of {max} wake-ups left this hour",
@@ -109,6 +113,12 @@ export const zh: Chinese<typeof en> = {
     "batolin 找不到它的会话，消息先等着：它的账号可能没有接入（看 batolin doctor）",
   ],
   first_words: ["56f53820", "在这个会话里说一句话，等着的才进去"],
+  open_unasked: ["20e4e27d", "放开给了别人，而且不问你就执行"],
+  push_off: [
+    "7f73fca4",
+    "消息先等着，不会送进去：它的权限模式跳过确认，Claude Code 会把送进去的消息扣下等你批准",
+  ],
+  push_off_turn: ["07dfb0f1", "随它的下一轮一起到"],
   unconfirmed: ["c600ea50", "{n} 条没有回执"],
   not_delivered: ["8dac1923", "{n} 条没有送到"],
   hour_near: ["92082eec", "这一小时还能叫醒 {left} 次（上限 {max} 次）"],

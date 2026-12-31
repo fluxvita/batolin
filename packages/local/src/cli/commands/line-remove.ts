@@ -9,6 +9,7 @@ import { drawn, yesNo } from "../asking.ts";
 import { cloudLines, proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
+import { copyGoesToo } from "../kept-copy.ts";
 import { visible } from "../picker.ts";
 import { LeftPending, type WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
@@ -356,7 +357,8 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
           }
           throw err;
         }
-        say(hubLines(line, contents, null));
+        const too = await copyGoesToo(ctx, client, "en");
+        say([...hubLines(line, contents, null), ...(too === null ? [] : [`  ${too}`])]);
         if (!(await agreed(ctx, yes))) return EXIT.ok;
         await removeOnHub(ctx, client, line, values, null, deps);
         ctx.emit({ line, on_hub: true }, () => `line ${line} is removed from the hub`);
@@ -387,9 +389,11 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
           self?: unknown;
         }[];
         const own = Array.isArray(mine) ? mine.find((d) => d.self === true)?.name : null;
+        const too = await copyGoesToo(ctx, client, "en");
         say([
           ...hubLines(line, contents, typeof own === "string" ? own : null, here),
           ...hereLines(here),
+          ...(too === null ? [] : [`  ${too}`]),
         ]);
       } else {
         say(hereLines(here));

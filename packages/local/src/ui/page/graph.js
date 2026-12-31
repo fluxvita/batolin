@@ -11,6 +11,7 @@
 //
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
+import { isSeatOpenUnasked } from "./capabilities.js";
 import { quoted, visible } from "./text.js";
 
 /** Seat node size and gaps (px, in SVG units). */
@@ -361,7 +362,66 @@ export function extractStaticEdges(rules, seats, sources, seenPairs = new Set())
     }
   }
 
-  // `grants`: [{ seat/source, publish/subscribe/allow/deny }]
+  // §4.15 `seats`: [{ match: [...], publish?: { allow?, deny? } }]
+  if (Array.isArray(rules["seats"])) {
+    for (const raw of rules["seats"]) {
+      const r = /** @type {Record<string, unknown> | undefined} */ (raw);
+      if (r === undefined || r === null) continue;
+      const matchList = r["match"];
+      if (!Array.isArray(matchList)) continue;
+      const actors = [...seatNames].filter((n) =>
+        matchList.some((item) => {
+          if (typeof item === "string") return item === n;
+          if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+            const p = /** @type {{ prefix?: unknown }} */ (item).prefix;
+            return typeof p === "string" && p !== "" && n.startsWith(p);
+          }
+          return false;
+        }),
+      );
+      const pub = /** @type {{ allow?: unknown, deny?: unknown } | null | undefined} */ (
+        r["publish"]
+      );
+      if (pub !== null && pub !== undefined && typeof pub === "object") {
+        const denyTargets = new Set();
+        if (Array.isArray(pub.deny)) {
+          for (const t of pub.deny) {
+            if (typeof t !== "string") continue;
+            for (const to of matchSeats(t)) {
+              denyTargets.add(to);
+              for (const actor of actors) add(actor, to, "deny", "deny");
+            }
+          }
+        }
+        if (Array.isArray(pub.allow)) {
+          for (const t of pub.allow) {
+            if (typeof t !== "string") continue;
+            for (const to of matchSeats(t)) {
+              if (denyTargets.has(to)) continue;
+              for (const actor of actors) add(actor, to, "allow", "allow");
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // §4.15 `subscriptions`: [{ seat, subject }]
+  if (Array.isArray(rules["subscriptions"])) {
+    for (const raw of rules["subscriptions"]) {
+      const s = /** @type {{ seat?: unknown, subject?: unknown } | undefined} */ (raw);
+      const actor = str(s?.seat);
+      const sub = str(s?.subject);
+      if (actor === null || sub === null) continue;
+      for (const src of sourceNames) {
+        if (sub === `t.${src}` || sub.startsWith(`t.${src}.`) || sub === "t.>" || sub === src) {
+          add(src, actor, "subscribe", sub);
+        }
+      }
+    }
+  }
+
+  // Legacy `grants`: [{ seat/source, publish/subscribe/allow/deny }]
   if (Array.isArray(rules["grants"])) {
     for (const raw of rules["grants"]) {
       const g = /** @type {Record<string, unknown> | undefined} */ (raw);
@@ -2076,7 +2136,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   for (const s of seats) {
     const st = String(s["state"] ?? "");
     const abnormal = st === "blocked" || st === "failed" || st === "start_failed";
-    if (abnormal) {
+    if (abnormal || isSeatOpenUnasked(s)) {
       standalone.push(s);
       continue;
     }
@@ -2115,7 +2175,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   const prio = (/** @type {StateObject} */ s) => {
     const st = s["state"];
     if (st === "blocked") return 0;
-    if (st === "failed" || st === "start_failed") return 1;
+    if (st === "failed" || st === "start_failed" || isSeatOpenUnasked(s)) return 1;
     if (st === "working" || st === "running") return 2;
     return 3;
   };
@@ -2169,7 +2229,11 @@ export function territoryLayout(opts) {
   /** Applies user-dragged spatial offset to a node without shifting static frames/viewBox. @param {TNode} n */
   const withOffset = (n) => applyBoxOffset(n, n.name);
 
-  const userOf = (/** @type {StateObject} */ o) => str(o["user"]) ?? me;
+  const userOf = (/** @type {StateObject} */ o) => {
+    const u = str(o["user"]);
+    if (u !== null) return u;
+    return isSeatOnThisComputer(o, opts.localDevice) ? me : "unknown";
+  };
   const users = new Set(seats.map(userOf));
   const team = users.size > 1;
   const foreignUsers = [...users].filter((u) => u !== me).sort();
@@ -2554,17 +2618,71 @@ export function territoryLayout(opts) {
 
     divider = { x: divX, y1: ownZoneY, y2: ownZoneY + totalZonesH };
 
-    // Place explicit `open` Gate Bridges centered on the trust divider, aligned with each collaborator
+    // Place explicit `open` Gate Bridges centered on the trust divider (or between two foreign zones
+    // when an `open` entry links two collaborators directly without touching `me`).
     const rawGates = opts.openGatesList ?? [];
+    /** @type {Map<string, typeof rawGates>} */
+    const dividerGatesByForeign = new Map();
+    /** @type {typeof rawGates} */
+    const peerForeignGates = [];
     for (const g of rawGates) {
-      const fu = g.fromUser === me ? g.toUser : g.fromUser;
+      if (g.fromUser === me || g.toUser === me) {
+        const fu = g.fromUser === me ? g.toUser : g.fromUser;
+        const list = dividerGatesByForeign.get(fu) ?? [];
+        list.push(g);
+        dividerGatesByForeign.set(fu, list);
+      } else {
+        peerForeignGates.push(g);
+      }
+    }
+
+    const gw = 98;
+    const gh = 26;
+    for (const [fu, list] of dividerGatesByForeign) {
       const fz = foreignZoneByUser.get(fu);
-      const gy = fz !== undefined ? Math.round(fz.y + fz.h / 2 - 13) : ownZoneY + 80;
-      const gw = 98;
-      const gh = 26;
+      const centerY = fz !== undefined ? fz.y + fz.h / 2 : ownZoneY + 93;
+      for (let idx = 0; idx < list.length; idx++) {
+        const g = /** @type {(typeof rawGates)[number]} */ (list[idx]);
+        const offset = (idx - (list.length - 1) / 2) * 32;
+        const gy = Math.round(centerY + offset - gh / 2);
+        gates.push({
+          id: g.id,
+          x: Math.round(divX - gw / 2),
+          y: gy,
+          w: gw,
+          h: gh,
+          fromUser: g.fromUser,
+          toUser: g.toUser,
+          maxDeliver: g.maxDeliver,
+          seats: g.seats,
+        });
+        // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
+        if (hubNode !== null && fz !== undefined) {
+          const hx = hubNode.x + hubNode.w;
+          const hy = hubNode.y + hubNode.h / 2;
+          const gxL = divX - gw / 2;
+          const gxR = divX + gw / 2;
+          const gMidY = gy + gh / 2;
+          busPaths.push({
+            key: `gate-wire-${g.id}`,
+            d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
+          });
+        }
+      }
+    }
+
+    for (let idx = 0; idx < peerForeignGates.length; idx++) {
+      const g = /** @type {(typeof rawGates)[number]} */ (peerForeignGates[idx]);
+      const fzA = foreignZoneByUser.get(g.fromUser);
+      const fzB = foreignZoneByUser.get(g.toUser);
+      if (fzA === undefined || fzB === undefined) continue;
+      const upper = fzA.y <= fzB.y ? fzA : fzB;
+      const lower = fzA.y <= fzB.y ? fzB : fzA;
+      const gx = Math.round(foreignX + Math.min(upper.w, lower.w) / 2 - gw / 2 + idx * 14);
+      const gy = Math.round((upper.y + upper.h + lower.y) / 2 - gh / 2);
       gates.push({
         id: g.id,
-        x: Math.round(divX - gw / 2),
+        x: gx,
         y: gy,
         w: gw,
         h: gh,
@@ -2573,18 +2691,11 @@ export function territoryLayout(opts) {
         maxDeliver: g.maxDeliver,
         seats: g.seats,
       });
-      // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
-      if (hubNode !== null && fz !== undefined) {
-        const hx = hubNode.x + hubNode.w;
-        const hy = hubNode.y + hubNode.h / 2;
-        const gxL = divX - gw / 2;
-        const gxR = divX + gw / 2;
-        const gMidY = gy + gh / 2;
-        busPaths.push({
-          key: `gate-wire-${g.id}`,
-          d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
-        });
-      }
+      const gMidX = gx + gw / 2;
+      busPaths.push({
+        key: `gate-wire-${g.id}`,
+        d: `M ${gMidX} ${upper.y + upper.h} V ${gy} M ${gMidX} ${gy + gh} V ${lower.y}`,
+      });
     }
 
     totalW = Math.max(totalW, foreignX + maxForeignW + T_PAD);
@@ -2888,11 +2999,22 @@ export function territoryLayout(opts) {
     const b = anchorOf.get(fe.to);
     if (a === undefined || b === undefined || a === b) continue;
 
-    // Cross-user flows visibly route THROUGH their `open` Gate Bridge on the trust divider!
+    // Cross-user flows visibly route THROUGH their matching `open` Gate Bridge!
     if (fe.boundary === "cross_user" && gates.length > 0) {
+      const fromObj = seats.find((s) => s["seat"] === fe.from);
+      const toObj = seats.find((s) => s["seat"] === fe.to);
+      const fromU = fromObj !== undefined ? userOf(fromObj) : me;
+      const toU = toObj !== undefined ? userOf(toObj) : me;
       const gate =
-        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from)) ?? gates[0];
-      if (gate !== undefined) {
+        gates.find(
+          (g) =>
+            g.fromUser === fromU &&
+            g.toUser === toU &&
+            (g.seats.includes(fe.to) || g.seats.includes(fe.from)),
+        ) ??
+        gates.find((g) => g.fromUser === fromU && g.toUser === toU) ??
+        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from));
+      if (gate !== undefined && (gate.fromUser === me || gate.toUser === me)) {
         const fromLeft = a.x < gate.x;
         const sx = fromLeft ? a.x + a.w : a.x;
         const sy = a.y + a.h / 2;
@@ -3810,6 +3932,30 @@ export function mergeCloseVertices(poly, minDist = SOFT_COSMOS_CONFIG.MERGE_DIST
 }
 
 /**
+ * Symmetric Power-Voronoi half-plane cut distance from `r1`'s center toward `r2` at distance `d`.
+ * Guarantees `cut(r1, r2) + cut(r2, r1) <= d - effGap` for every `d > 0`, so neighboring pebbles
+ * never geometrically overlap even when compressed at an edge or dragged across one another, while
+ * protecting smaller pebbles from engulfment whenever `d >= 0.45 * (r1 + r2)`.
+ * @param {number} d
+ * @param {number} r1
+ * @param {number} r2
+ * @param {number} gap
+ * @returns {number}
+ */
+function pebbleHalfPlaneCut(d, r1, r2, gap) {
+  const min1 = r1 * 0.45;
+  const min2 = r2 * 0.45;
+  const rawCut = (d * d + r1 * r1 - r2 * r2) / (2 * d);
+  if (d >= min1 + min2) {
+    const clamped = Math.max(min1, Math.min(d - min2, rawCut));
+    return Math.max(0, clamped - gap * 0.5);
+  }
+  const share = r1 / Math.max(1e-3, r1 + r2);
+  const effGap = Math.min(gap, d * 0.25);
+  return Math.max(0, d * share - effGap * 0.5);
+}
+
+/**
  * Computes the bounded Power-Voronoi clipped convex polygon for `nodes[index]`.
  * @param {number} index
  * @param {readonly { x: number, y: number, r: number }[]} nodes
@@ -3837,9 +3983,7 @@ export function computePowerVoronoiPebble(index, nodes, bounds, cfg = SOFT_COSMO
     const d = Math.max(1e-3, rawD);
     const nx = rawD > 1e-3 ? dx / d : index < j ? 1 : -1;
     const ny = rawD > 1e-3 ? dy / d : 0;
-    let cut = (d * d + r1 * r1 - r2 * r2) / (2 * d);
-    cut = Math.max(r1 * 0.45, Math.min(d - r2 * 0.45, cut)) - gap * 0.5;
-    cut = Math.max(r1 * 0.34, cut);
+    const cut = pebbleHalfPlaneCut(d, r1, r2, gap);
     const next = clipPolygonHalfPlane(poly, me.x, me.y, nx, ny, cut);
     if (next.length >= 3) poly = next;
   }
@@ -3930,8 +4074,7 @@ export function analyzeCoastlineExposure(index, nodes, bounds, cfg = SOFT_COSMOS
     const safeD = Math.max(1e-3, d);
     const nx = d > 1e-3 ? dx / safeD : index < j ? 1 : -1;
     const ny = d > 1e-3 ? dy / safeD : 0;
-    let cut = (safeD * safeD + me.r * me.r - other.r * other.r) / (2 * safeD);
-    cut = Math.max(me.r * 0.45, Math.min(safeD - other.r * 0.45, cut)) - gap * 0.5;
+    const cut = pebbleHalfPlaneCut(safeD, me.r, other.r, gap);
     planes.push({ nx, ny, limit: cut - 4 });
   }
 
@@ -4050,6 +4193,37 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
 }
 
 /**
+ * Returns true when any pair of cosmos pebbles is compressed noticeably below the resting
+ * separation target (for example after narrowing the viewport or restoring edge-clamped positions).
+ * @param {readonly { x: number, y: number, r: number }[]} nodes
+ * @param {{ left: number, right: number, top: number, bottom: number }} bounds
+ * @param {typeof SOFT_COSMOS_CONFIG} [cfg]
+ * @returns {boolean}
+ */
+export function hasOverlappingCosmosPebbles(nodes, bounds, cfg = SOFT_COSMOS_CONFIG) {
+  const n = nodes.length;
+  if (n < 2) return false;
+  const spanX = Math.max(1, bounds.right - bounds.left);
+  const spanY = Math.max(1, bounds.bottom - bounds.top);
+  const boxArea = spanX * spanY;
+  let diskArea = 0;
+  for (let i = 0; i < n; i++) {
+    const r = /** @type {{ r: number }} */ (nodes[i]).r;
+    diskArea += Math.PI * r * r;
+  }
+  const crowding = diskArea > boxArea * 0.56 ? Math.sqrt((boxArea * 0.56) / diskArea) : 1;
+  const minFactor = Math.max(0.52, cfg.PACK_FACTOR * crowding) * 0.94;
+  for (let i = 0; i < n; i++) {
+    const a = /** @type {{ x: number, y: number, r: number }} */ (nodes[i]);
+    for (let j = i + 1; j < n; j++) {
+      const b = /** @type {{ x: number, y: number, r: number }} */ (nodes[j]);
+      if (Math.hypot(b.x - a.x, b.y - a.y) < (a.r + b.r) * minFactor) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Advances the spring-damped soft-body physics simulation by one clamped frame step `dt`.
  * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
  *
@@ -4098,19 +4272,67 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
     const r = /** @type {{ r: number }} */ (nodes[i]).r;
     diskArea += Math.PI * r * r;
   }
-  const crowding = diskArea > boxArea * 0.36 ? Math.sqrt((boxArea * 0.36) / diskArea) : 1;
-  const packFactor = Math.max(0.42, basePack * crowding);
+  const crowding = diskArea > boxArea * 0.56 ? Math.sqrt((boxArea * 0.56) / diskArea) : 1;
+  const packFactor = Math.max(0.52, basePack * crowding);
   const effDampRate = crowding < 1 ? cfg.DAMPING_RATE + (1 - crowding) * 6 : cfg.DAMPING_RATE;
   const damp = Math.exp(-effDampRate * dt);
   const effRepulsionK = cfg.REPULSION_K * (crowding < 1 ? Math.max(0.45, crowding) : 1);
   /** @param {{ pinned?: boolean, pinOrder?: number }} node */
   const pinRank = (node) => (node.pinned ? Math.max(0, node.pinOrder ?? 0) : -1);
 
+  const wallContact = nodes.map((nd) => {
+    const padX = Math.min(nd.r + 4, spanX * 0.45);
+    const padY = Math.min(nd.r + 4, spanY * 0.45);
+    return {
+      left: nd.x <= bounds.left + padX + 1.5,
+      right: nd.x >= bounds.right - padX - 1.5,
+      top: nd.y <= bounds.top + padY + 1.5,
+      bottom: nd.y >= bounds.bottom - padY - 1.5,
+    };
+  });
+
   // Every index below n is there, which an array's type does not say.
   /** @type {{ [i: number]: any }} */
   const fx = new Array(n).fill(0);
   /** @type {{ [i: number]: any }} */
   const fy = new Array(n).fill(0);
+
+  /**
+   * When a node is pushed into a boundary wall it already touches, redirect the blocked normal
+   * push into a tangential slip along the free wall axis so edge pebbles glide around neighbors
+   * instead of crushing flat against the border.
+   * @param {number} idx
+   * @param {number} otherIdx
+   * @param {number} pushX
+   * @param {number} pushY
+   * @returns {boolean} true if any push component was blocked by a boundary wall
+   */
+  const applyBoundedPush = (idx, otherIdx, pushX, pushY) => {
+    const w = /** @type {{ left: boolean, right: boolean, top: boolean, bottom: boolean }} */ (
+      wallContact[idx]
+    );
+    const blockedX = (pushX < 0 && w.left) || (pushX > 0 && w.right);
+    const blockedY = (pushY < 0 && w.top) || (pushY > 0 && w.bottom);
+    fx[idx] += pushX;
+    fy[idx] += pushY;
+    if (blockedX && !blockedY) {
+      const nd = /** @type {{ y: number }} */ (nodes[idx]);
+      const other = /** @type {{ y: number }} */ (nodes[otherIdx]);
+      let dirY =
+        Math.abs(nd.y - other.y) >= 1 ? (nd.y >= other.y ? 1 : -1) : center.y >= nd.y ? 1 : -1;
+      if ((dirY > 0 && w.bottom) || (dirY < 0 && w.top)) dirY = -dirY;
+      fy[idx] += dirY * Math.abs(pushX) * 0.85;
+    }
+    if (blockedY && !blockedX) {
+      const nd = /** @type {{ x: number }} */ (nodes[idx]);
+      const other = /** @type {{ x: number }} */ (nodes[otherIdx]);
+      let dirX =
+        Math.abs(nd.x - other.x) >= 1 ? (nd.x >= other.x ? 1 : -1) : center.x >= nd.x ? 1 : -1;
+      if ((dirX > 0 && w.right) || (dirX < 0 && w.left)) dirX = -dirX;
+      fx[idx] += dirX * Math.abs(pushY) * 0.85;
+    }
+    return blockedX || blockedY;
+  };
 
   for (let i = 0; i < n; i++) {
     const a =
@@ -4139,13 +4361,15 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
         const push = (target - d) * effRepulsionK;
         const aFixed = i === draggedIdx || (j !== draggedIdx && pinRank(a) > pinRank(b));
         const bFixed = j === draggedIdx || (i !== draggedIdx && pinRank(b) > pinRank(a));
-        if (!aFixed) {
-          fx[i] -= nx * push;
-          fy[i] -= ny * push;
+        const aBlocked = !aFixed ? applyBoundedPush(i, j, -nx * push, -ny * push) : false;
+        const bBlocked = !bFixed ? applyBoundedPush(j, i, nx * push, ny * push) : false;
+        // If one pebble is pinned flat against a boundary wall with no room behind it, relieve
+        // overlap by gently recoiling the non-dragged pinning neighbor inward away from the wall.
+        if (bBlocked && aFixed && i !== draggedIdx && d < target * 0.96) {
+          applyBoundedPush(i, j, -nx * push * 0.65, -ny * push * 0.65);
         }
-        if (!bFixed) {
-          fx[j] += nx * push;
-          fy[j] += ny * push;
+        if (aBlocked && bFixed && j !== draggedIdx && d < target * 0.96) {
+          applyBoundedPush(j, i, nx * push * 0.65, ny * push * 0.65);
         }
       } else if (
         breatheExtra === 0 &&

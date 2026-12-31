@@ -1878,7 +1878,16 @@ test("the plugins loaded are reported with the sessions, and none once the dsh i
     await new Promise((x) => setTimeout(x, 5));
     await p.adapter.scanOnce();
   }
-  assert.deepEqual(told(), [{ version: "0.0.0", profile: "web", home: p.dshHome, refused: false }]);
+  assert.deepEqual(told(), [
+    {
+      version: "0.0.0",
+      profile: "web",
+      home: p.dshHome,
+      refused: false,
+      pid: null,
+      started_at: null,
+    },
+  ]);
   p.drop();
   for (let i = 0; i < 400 && told() !== undefined; i++) {
     await new Promise((x) => setTimeout(x, 5));
