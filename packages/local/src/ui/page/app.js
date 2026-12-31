@@ -87,9 +87,13 @@ import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
   fireForYouDesktopNotification,
+  getDesktopNotificationPermission,
   isSnoozed,
   makeAlertSeatOpener,
   recordDecisionHistory,
+  renderDesktopNotifyHintBar,
+  requestDesktopNotificationPermission,
+  shouldShowDesktopNotifyHint,
   showLiveNudgeBar,
 } from "./notify.js";
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
@@ -142,6 +146,7 @@ const MSG_FETCH_CONCURRENCY = 4;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
 const PREF_NOTIFY = "batolin.ui.notifyPrefs";
+const PREF_DESKTOP_NOTIFY_HINT_DISMISSED = "batolin.ui.desktopNotifyHintDismissed";
 const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
 const PREF_COSMOS_POS = "batolin.ui.cosmos.pos.v1";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
@@ -1043,11 +1048,19 @@ function startBrowserApp() {
     notifyPopoverOpen: false,
     bgPopoverOpen: false,
     notifyPrefs: loadNotifyPrefs(),
+    desktopNotifyHintDismissed: readPref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED) === "1",
+    desktopNotifyHintTriggered: false,
+    desktopNotifyHintRequesting: false,
     quietMode: readPref(PREF_QUIET_MODE) === "1",
     liveNudgeState: { liveNudgeTimer: 0, liveNudgeSeq: 0 },
     /** @type {Set<string>} */
     seenNudgeKeys: new Set(),
     seenNudgesSeeded: false,
+    /** @type {Set<string>} */
+    seenBoardNeedKeys: new Set(),
+    seenBoardNeedsSeeded: false,
+    pendingLineSnapshots: 0,
+    boardFollowingReceived: false,
     backfillDone: false,
     lineActivatedAt: Date.now(),
     /** @type {number | null} */
@@ -1241,6 +1254,10 @@ function startBrowserApp() {
     flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden || isWindowOccluded()));
   const handleVisibilityChange = () => {
     syncFlights();
+    if (!document.hidden) {
+      syncDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
     if (!isWindowOccluded()) {
       if (occludedDirty) {
         occludedDirty = false;
@@ -1379,6 +1396,100 @@ function startBrowserApp() {
   function saveNotifyPrefs(patch) {
     page.notifyPrefs = { ...page.notifyPrefs, ...patch };
     writePref(PREF_NOTIFY, JSON.stringify(page.notifyPrefs));
+    if (Object.hasOwn(patch, "desktop") || Object.hasOwn(patch, "forYouDesktop")) {
+      syncDesktopNotifyHint();
+    }
+  }
+
+  function dismissDesktopNotifyHint() {
+    page.desktopNotifyHintDismissed = true;
+    page.desktopNotifyHintTriggered = false;
+    page.desktopNotifyHintRequesting = false;
+    writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+    syncDesktopNotifyHint();
+  }
+
+  function syncDesktopNotifyHint() {
+    const canShow = shouldShowDesktopNotifyHint({
+      isOverlay: isOverlaySurface,
+      desktopEnabled: Boolean(page.notifyPrefs.desktop),
+      forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+      dismissed: page.desktopNotifyHintDismissed,
+    });
+    if (!canShow) {
+      if (
+        (page.notifyPrefs.desktop || page.notifyPrefs.forYouDesktop) &&
+        !page.desktopNotifyHintDismissed
+      ) {
+        page.desktopNotifyHintDismissed = true;
+        writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+      }
+      page.desktopNotifyHintTriggered = false;
+      page.desktopNotifyHintRequesting = false;
+    }
+    renderDesktopNotifyHintBar({
+      el: document.getElementById("desktop-notify-hint"),
+      visible: canShow && page.desktopNotifyHintTriggered,
+      requesting: page.desktopNotifyHintRequesting,
+      onEnable: () => void enableDesktopNotificationsFromHint(),
+      onDismiss: dismissDesktopNotifyHint,
+    });
+  }
+
+  function maybeTriggerDesktopNotifyHint() {
+    if (page.desktopNotifyHintTriggered || page.desktopNotifyHintDismissed) {
+      syncDesktopNotifyHint();
+      return;
+    }
+    if (
+      shouldShowDesktopNotifyHint({
+        isOverlay: isOverlaySurface,
+        desktopEnabled: Boolean(page.notifyPrefs.desktop),
+        forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+        dismissed: page.desktopNotifyHintDismissed,
+      })
+    ) {
+      page.desktopNotifyHintTriggered = true;
+      syncDesktopNotifyHint();
+    }
+  }
+
+  async function enableDesktopNotificationsFromHint() {
+    if (page.desktopNotifyHintRequesting) return;
+    const current = getDesktopNotificationPermission();
+    if (current === "unsupported" || current === "denied") {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      return;
+    }
+    if (current === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+      return;
+    }
+    page.desktopNotifyHintRequesting = true;
+    syncDesktopNotifyHint();
+    const res = await requestDesktopNotificationPermission();
+    page.desktopNotifyHintRequesting = false;
+    if (res === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+    } else if (res === "denied") {
+      saveNotifyPrefs({ desktop: false, forYouDesktop: false });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt(
+        "Browser blocked notifications for this site. Allow them in browser site settings.",
+        true,
+      );
+    } else {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
   }
 
   /** @param {boolean} urgent */
@@ -1550,6 +1661,7 @@ function startBrowserApp() {
     el,
     isOverlaySurface,
     saveNotifyPrefs,
+    onDesktopNotifyChange: () => syncDesktopNotifyHint(),
     playNotificationChime,
     showLiveNudge: (cfg) =>
       showLiveNudgeBar({ isOverlay: isOverlaySurface, state: page.liveNudgeState, cfg }),
@@ -1668,6 +1780,7 @@ function startBrowserApp() {
       draw();
     },
     onNotifyQuestion: (item) => {
+      maybeTriggerDesktopNotifyHint();
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
         enabled: Boolean(page.notifyPrefs.forYouDesktop),
@@ -1878,67 +1991,72 @@ function startBrowserApp() {
 
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
-    const snap = ensureLineSnap(line);
-    const fetchTicket = beginStatusFetch(snap.live);
-    const stTask = ask("status.get", {}, line).then((stRes) => {
-      if (stRes.ok && Array.isArray(stRes.result)) {
-        reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
-        if (line === page.line) {
-          reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+    page.pendingLineSnapshots++;
+    try {
+      const snap = ensureLineSnap(line);
+      const fetchTicket = beginStatusFetch(snap.live);
+      const stTask = ask("status.get", {}, line).then((stRes) => {
+        if (stRes.ok && Array.isArray(stRes.result)) {
+          reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
+          if (line === page.line) {
+            reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+          }
+          bumpLineObjectsRev(page.allLines, line);
         }
-        bumpLineObjectsRev(page.allLines, line);
+      });
+      const [, rulesRes, logRes] = await Promise.all([
+        stTask,
+        ask("rules.show", { line }, line),
+        ask("log.query", { limit: 80 }, line),
+      ]);
+      if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
+        const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
+        snap.rules = rObj.rules ?? null;
+        page.lineRoles.set(line, classifyLineRole(rulesRes.result));
+        const cannot = parseCannotAnswer(rulesRes.result);
+        if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+      } else {
+        page.lineRoles.set(line, "unknown");
       }
-    });
-    const [, rulesRes, logRes] = await Promise.all([
-      stTask,
-      ask("rules.show", { line }, line),
-      ask("log.query", { limit: 80 }, line),
-    ]);
-    if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
-      const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
-      snap.rules = rObj.rules ?? null;
-      page.lineRoles.set(line, classifyLineRole(rulesRes.result));
-      const cannot = parseCannotAnswer(rulesRes.result);
-      if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
-    } else {
-      page.lineRoles.set(line, "unknown");
-    }
-    if (logRes.ok) {
-      const events = logQueryEvents(logRes.result);
-      for (const rec of events) {
-        const rej = extractRejectedLogRecord(rec);
-        if (rej !== null) {
-          setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
-        }
-        const handed = extractHandedLogRecord(rec);
-        if (handed !== null) {
-          setBoundedMap(page.handedMessages, handed.messageId, {
-            ...handed,
-            line: handed.line || line,
-          });
-        }
-        const ended = extractTurnEndedLogRecord(rec);
-        if (ended !== null) {
-          recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
-          trimTurnEndedStore(page.turnEndedMessages);
-        }
-        if (
-          rec["type"] === "degraded" &&
-          rec["reason"] === "reply_blocked" &&
-          typeof rec["seat"] === "string" &&
-          rec["seat"] !== "" &&
-          typeof rec["message"] === "string" &&
-          rec["message"].trim() !== ""
-        ) {
-          page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
-        }
-        const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
-        if (msgId !== null && !snap.messages.has(msgId)) {
-          queueMsgFetch(msgId, line);
+      if (logRes.ok) {
+        const events = logQueryEvents(logRes.result);
+        for (const rec of events) {
+          const rej = extractRejectedLogRecord(rec);
+          if (rej !== null) {
+            setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
+          }
+          const handed = extractHandedLogRecord(rec);
+          if (handed !== null) {
+            setBoundedMap(page.handedMessages, handed.messageId, {
+              ...handed,
+              line: handed.line || line,
+            });
+          }
+          const ended = extractTurnEndedLogRecord(rec);
+          if (ended !== null) {
+            recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+            trimTurnEndedStore(page.turnEndedMessages);
+          }
+          if (
+            rec["type"] === "degraded" &&
+            rec["reason"] === "reply_blocked" &&
+            typeof rec["seat"] === "string" &&
+            rec["seat"] !== "" &&
+            typeof rec["message"] === "string" &&
+            rec["message"].trim() !== ""
+          ) {
+            page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
+          }
+          const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
+          if (msgId !== null && !snap.messages.has(msgId)) {
+            queueMsgFetch(msgId, line);
+          }
         }
       }
+      rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
+    } finally {
+      page.pendingLineSnapshots = Math.max(0, page.pendingLineSnapshots - 1);
     }
-    rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
   }
 
   async function loadLines() {
@@ -2167,6 +2285,7 @@ function startBrowserApp() {
     if (page.capabilities.supportsApiV1) {
       if (page.boardId !== null) sendWs({ unfollow: page.boardId });
       page.boardEndReason = null;
+      page.boardFollowingReceived = false;
       page.boardId = page.nextId++;
       sendWs({ follow: "board.follow", id: page.boardId, params: { lines: "all" } });
 
@@ -2188,6 +2307,7 @@ function startBrowserApp() {
     const id = m["id"];
 
     if (type === "following" && id === page.boardId) {
+      page.boardFollowingReceived = true;
       const res =
         /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown, notices?: unknown } | null} */ (
           m["result"] ?? null
@@ -3021,13 +3141,51 @@ function startBrowserApp() {
       alerts: lineItems,
       doneThreads,
     });
+    const wasSeeded = page.seenNudgesSeeded;
     page.seenNudgesSeeded = nudgeEval.nextSeeded;
     if (nudgeEval.changed && page.line !== null) {
       writePref(`${PREF_SEEN_NUDGES_PREFIX}${page.line}`, JSON.stringify([...page.seenNudgeKeys]));
     }
+    const boardNeedKeys = [
+      ...otherBlockers.map((b) => `other:${b.line}:${b.seat}:${b.kind}`),
+      ...gov.proposals.map((p) => `proposal:${p.proposal_id}`),
+      ...gov.joins.map((j) => `join:${j.index}`),
+    ];
+    let hasFreshBoardNeed = false;
+    const readyToSeedBoardNeeds =
+      page.connected &&
+      page.seenNudgesSeeded &&
+      page.pendingLineSnapshots === 0 &&
+      page.msgFetching.size === 0 &&
+      page.msgFetchQueue.length === 0 &&
+      (page.boardFollowingReceived || !page.capabilities.supportsApiV1);
+    if (
+      !wasSeeded ||
+      !page.seenBoardNeedsSeeded ||
+      page.pendingLineSnapshots > 0 ||
+      page.msgFetching.size > 0 ||
+      page.msgFetchQueue.length > 0
+    ) {
+      for (const k of boardNeedKeys) page.seenBoardNeedKeys.add(k);
+      if (readyToSeedBoardNeeds) {
+        page.seenBoardNeedsSeeded = true;
+      }
+    } else {
+      for (const k of boardNeedKeys) {
+        if (!page.seenBoardNeedKeys.has(k)) {
+          page.seenBoardNeedKeys.add(k);
+          hasFreshBoardNeed = true;
+        }
+      }
+    }
     const notifyLine = page.line;
+    let triggeredHintFromNudge = false;
     for (const it of nudgeEval.freshAlerts) {
       if (!shouldNudgeInQuietMode(it.priority, page.quietMode)) continue;
+      if (!triggeredHintFromNudge) {
+        triggeredHintFromNudge = true;
+        maybeTriggerDesktopNotifyHint();
+      }
       playChime(it.priority === "P0", page.notifyPrefs.sound);
       const openAlertSeat = it.seat
         ? makeAlertSeatOpener(drawerCtrl.openSeatDrawer, it.seat, notifyLine)
@@ -3055,6 +3213,15 @@ function startBrowserApp() {
         urgent: it.priority === "P0",
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
+    }
+    if (
+      !triggeredHintFromNudge &&
+      hasFreshBoardNeed &&
+      (!page.quietMode || alertState.tone === "alert")
+    ) {
+      maybeTriggerDesktopNotifyHint();
+    } else if (!triggeredHintFromNudge) {
+      syncDesktopNotifyHint();
     }
     if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
       const freshDone = nudgeEval.freshDone[0];
