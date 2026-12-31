@@ -28,7 +28,7 @@ import {
   parseBoardThreadsWidthPref,
   syncBoardThreadsDrawerLayout,
 } from "./collab-view.js";
-import { isSupportedPlainTextFile } from "./drawer-compose.js";
+import { isSupportedPlainTextFile, shouldSendOnComposeKeydown } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
@@ -4134,7 +4134,7 @@ function startBrowserApp() {
       const ke = /** @type {KeyboardEvent} */ (e);
       if (isImeComposing(ke)) return;
       if (drawerCtrl.handleComposeKeydown(ke)) return;
-      if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
+      if (shouldSendOnComposeKeydown(ke)) {
         ke.preventDefault();
         void drawerCtrl.sendSeatMessage();
       }

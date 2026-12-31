@@ -8904,4 +8904,228 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("shows #drawer-sent-list inside right-hand Chat pane (and falls back on no-transcript hosts) while supporting Enter-to-send, Shift+Enter newline, IME guard, @ popover priority, and receipt dismiss", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("default");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"beta\"]') !== null");
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      await cdp.clickReal('#territory-graph [data-seat="beta"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("beta")',
+      );
+      await cdp.waitFor(
+        '!document.getElementById("drawer-tx-notice").hidden && (document.getElementById("drawer-tx-notice").textContent ?? "").includes("No transcript entries yet.")',
+      );
+
+      // 1. IME composing Enter & Shift+Enter must NOT send; @ popover Enter completes without sending
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.focus();
+        ta.value = "Draft line 1";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("drawer-compose-input").value'),
+        "Draft line 1",
+        "IME composing Enter and Shift+Enter must not submit draft",
+      );
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length',
+        ),
+        0,
+      );
+
+      // Trigger @ mention popover -> Enter completes mention instead of sending
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Check with @al";
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('!document.getElementById("drawer-ref-popover").hidden');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("drawer-ref-popover").hidden');
+      const afterMention = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-input").value',
+      );
+      assert.ok(
+        afterMention.includes("@alpha"),
+        `Enter in @ popover must complete mention instead of sending: ${afterMention}`,
+      );
+      assert.equal(
+        await cdp.eval<number>(
+          'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length',
+        ),
+        0,
+      );
+
+      // 2. Plain Enter sends immediately; #drawer-sent-list lives inside #drawer-transcript-pane and hides empty notice
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("drawer-compose-input").value === "" && document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1',
+      );
+      const chatSentAudit = await cdp.eval<{
+        inTxPane: boolean;
+        inComposer: boolean;
+        sentHidden: boolean;
+        noticeHidden: boolean;
+        hasDismissBtn: boolean;
+        text: string;
+      }>(`(() => {
+        const sent = document.getElementById("drawer-sent-list");
+        const txPane = document.getElementById("drawer-transcript-pane");
+        const composer = document.getElementById("drawer-composer");
+        const notice = document.getElementById("drawer-tx-notice");
+        return {
+          inTxPane: sent.parentElement === txPane,
+          inComposer: composer.contains(sent),
+          sentHidden: sent.hidden,
+          noticeHidden: notice.hidden,
+          hasDismissBtn: sent.querySelector("button.drawer-sent-dismiss") !== null,
+          text: sent.textContent ?? "",
+        };
+      })()`);
+      assert.equal(
+        chatSentAudit.inTxPane,
+        true,
+        "#drawer-sent-list must sit inside #drawer-transcript-pane",
+      );
+      assert.equal(
+        chatSentAudit.inComposer,
+        false,
+        "#drawer-sent-list must not remain inside #drawer-composer",
+      );
+      assert.equal(chatSentAudit.sentHidden, false);
+      assert.equal(
+        chatSentAudit.noticeHidden,
+        true,
+        "empty transcript notice must hide once sent row appears",
+      );
+      assert.equal(
+        chatSentAudit.hasDismissBtn,
+        true,
+        "receipt inside Chat pane keeps #1177 dismiss button",
+      );
+      assert.ok(chatSentAudit.text.includes("@alpha"), chatSentAudit.text);
+      assert.ok(
+        /Queued|Delivered|Turn ended|Answered/.test(chatSentAudit.text),
+        `expected honest delivery badge, got: ${chatSentAudit.text}`,
+      );
+
+      await cdp.screenshot("drawer-sent-in-chat");
+
+      // Tools filter hides sent rows & shows empty notice; All/Chat shows sent rows again
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="tools"]');
+      await cdp.waitFor('document.getElementById("drawer-sent-list").hidden === true');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-tx-notice").hidden'),
+        false,
+      );
+      await cdp.click('#drawer-tx-filters button[data-tx-filter="all"]');
+      await cdp.waitFor('document.getElementById("drawer-sent-list").hidden === false');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-tx-notice").hidden'),
+        true,
+      );
+
+      // Dismissing the receipt inside the right-hand Chat pane hides #drawer-sent-list and restores empty notice
+      await cdp.click("#drawer-sent-list button.drawer-sent-dismiss");
+      await cdp.waitFor(
+        'document.getElementById("drawer-sent-list").hidden === true && document.getElementById("drawer-tx-notice").hidden === false',
+      );
+
+      // 3. No-transcript host (OpenCode) relocates #drawer-sent-list above #drawer-composer
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "opencode";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-host").value === "opencode"');
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "oc-sent";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").classList.contains("is-no-transcript")',
+      );
+
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Ping headless seat";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("drawer-compose-input").value === "" && document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1',
+      );
+      const noTxAudit = await cdp.eval<{
+        inDrawerAboveComposer: boolean;
+        visibleHeight: number;
+        text: string;
+      }>(`(() => {
+        const drawer = document.getElementById("seat-drawer");
+        const sent = document.getElementById("drawer-sent-list");
+        const composer = document.getElementById("drawer-composer");
+        const rect = sent.getBoundingClientRect();
+        return {
+          inDrawerAboveComposer: sent.parentElement === drawer && sent.nextElementSibling === composer,
+          visibleHeight: Math.round(rect.height),
+          text: sent.textContent ?? "",
+        };
+      })()`);
+      assert.equal(noTxAudit.inDrawerAboveComposer, true);
+      assert.ok(
+        noTxAudit.visibleHeight >= 20,
+        `sent list must be visibly rendered: ${noTxAudit.visibleHeight}`,
+      );
+      assert.ok(noTxAudit.text.includes("Ping headless seat"), noTxAudit.text);
+
+      await cdp.screenshot("drawer-sent-no-tx-fallback");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
