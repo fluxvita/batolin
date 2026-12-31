@@ -11,7 +11,7 @@ import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
-import { newerThanThis } from "./hub-renew.ts";
+import { mayStop, newerThanThis, opensStorage, startAgain } from "./hub-renew.ts";
 import { copyKept } from "./kept-copy.ts";
 import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
@@ -22,16 +22,21 @@ import { sharedWords } from "./words/shared.ts";
 type Finding = Check & { host: string };
 
 /**
- * What to say of a hub that runs another version than this command line's (5.11), and what to do;
- * null when it runs this one, or none runs.
+ * What to say of a hub, in `dir`, that runs another version than this command line's (5.11), and
+ * what to do; null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus, language: Language): string | null {
+export function otherVersion(s: HubStatus, dir: string, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
   const say = sharedWords(language);
   if (s.version === null) return say("hub_older", { ours: VERSION });
   const its = { its: visible(s.version), ours: VERSION };
-  return say(newerThanThis(s.version) ? "hub_newer" : "hub_other", its);
+  if (!newerThanThis(s.version)) return say("hub_other", its);
+  // As batolin start says it (hub-renew.ts).
+  if (!opensStorage(dir)) return say("hub_newer", its);
+  return mayStop(s)
+    ? say("hub_newer_opens", { ...its, start: ours(startAgain(s)) })
+    : say("hub_newer_busy", { its: its.its });
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
@@ -295,7 +300,7 @@ export async function hubMachineChecks(
       ),
     });
   }
-  const other = otherVersion(s, language);
+  const other = otherVersion(s, hubDir(home), language);
   if (other !== null) {
     out.push({
       level: "warning",

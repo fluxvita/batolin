@@ -195,6 +195,8 @@ export async function stopHubProcess(
   dir: string,
   waitMs = STOP_WAIT_MS,
   agreed?: number,
+  /** Called once it has been told to. */
+  told: () => void = () => {},
 ): Promise<StopResult> {
   let pid = await runningHub(dir);
   let sure = pid !== null;
@@ -211,6 +213,7 @@ export async function stopHubProcess(
     ({ pid, sure } = holder);
   }
   signal(pid, "SIGTERM");
+  told();
   return (await gone(pid, waitMs)) ? { state: "stopped", pid } : { state: "timeout", pid, sure };
 }
 
