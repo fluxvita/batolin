@@ -1,5 +1,24 @@
 # @fluxvita/batolin
 
+## 0.7.2
+
+### Patch Changes
+
+- 8f478d9: On a computer whose hub was handed over to another one, `batolin local go-back` changes nothing and says where the hub is and that installing the version before is enough; `batolin start` and `doctor` no longer send anybody to it there. No copy is kept of a hub that was handed over, and the one from before the upgrade is deleted once it is (#1226).
+  
+  With an older batolin installed again while a newer one's hub still runs, `batolin start` says that this version can run the hub, and how, where it can; it said that the hub's data is newer than it knows (#1145).
+- 8f478d9: An update no longer leaves the network without a hub (#1249). A LAN hub that was told to stop waited for good for a computer that had gone just as its connection was closed. It now cuts such a connection off after a few seconds and is gone after ten at most. `batolin start` ends an older hub that has not stopped after 25 seconds, once it is certain that the process is this hub's, and starts the new one; its data is written in transactions, and messages on their way are sent again. Where no hub runs in the end, that is the last thing `batolin start` says, with what to run.
+- 8f478d9: A computer its LAN hub does not know any more, most likely after an earlier backup was restored, is told so by `batolin status`, `batolin doctor` and `batolin device connect`, with how to join again, instead of that the hub may be asleep (#1117). There `batolin device reset-key --force` no longer warns that whoever has the old key can still connect (#1197).
+- 8f478d9: `batolin reply <id> -` is taken as `batolin reply <id>`: the dash that `send` wants for standard input was refused (#1239).
+  
+  Asked to join in a terminal, on a Mac that may be keeping batolin off the local network, you are told to run the command again; it spoke of a page and a session that are not there (#1216).
+  
+  The text that goes with a pairing code says that a Claude Code that asks before each command stops at the next one once its person is away, and what to do about it (#1221).
+  
+  A command that is the person's to run says so by its own name when a session runs it, and to run it in your own terminal; some named an inner request, `cloud.control is for operators` (#1099).
+- 8f478d9: A Claude Code session in a mode that skips confirmation is recognized by the first message sent while it is idle, also when an earlier one went in between turns. `batolin doctor` gives the words to say to a session in full: take part in batolin.
+- @fluxvita/batolin-protocol@0.7.2
+
 ## 0.7.1
 
 ### Patch Changes
