@@ -33,7 +33,7 @@ export const PLUGIN_PACKAGE = "batolin-dsh-plugin";
  * is brought back, main takes that release's plugin for its own; the test goes red once the release
  * is in its list.
  */
-export const PLUGIN_SINCE = "0.4.0";
+export const PLUGIN_SINCE = "0.7.1";
 
 /**
  * Whether the plugin of batolin `theirs` is the one of `ours`, this batolin. Of a newer one it
