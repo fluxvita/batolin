@@ -89,7 +89,9 @@ describe("batolin local go-back (4.13, 0066)", () => {
     const sb = new Sandbox(t);
     const r = await run(sb.home, { yes: true });
     assert.equal(r.code, EXIT.ok);
-    assert.match(r.text, /^This computer does not need this: install 0\.6\.1 again/);
+    assert.ok(
+      r.text.startsWith(`This computer does not need this: install ${RELEASE_BEFORE} again`),
+    );
     assert.equal(existsSync(join(sb.home, "before-upgrade")), false);
   });
 
