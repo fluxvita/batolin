@@ -772,6 +772,7 @@ export function createHoursController(deps) {
       btn.hidden = true;
       btn.setAttribute("aria-expanded", "false");
       delete btn.dataset["uiTip"];
+      delete btn.dataset["hoursBtnSig"];
     }
     const pop = document.getElementById("hours-popover");
     if (pop !== null) {
@@ -855,6 +856,12 @@ export function createHoursController(deps) {
     btn.className = st.elevated
       ? `hours-btn is-elevated is-${st.tone}`
       : "hdr-btn is-icon-only hours-btn is-calm";
+    // Skip replacing button children when icon/label/count are unchanged so opening or closing
+    // `#hours-popover` never destroys child nodes under a stationary pointer and triggers a
+    // spurious `pointerover` tooltip re-open.
+    const contentSig = `${st.elevated ? 1 : 0}|${st.icon}|${st.label}|${st.waitingCount}`;
+    if (btn.dataset["hoursBtnSig"] === contentSig) return;
+    btn.dataset["hoursBtnSig"] = contentSig;
     const ic = iconEl(document, st.icon, { size: 14, className: "btn-ic" });
     if (st.elevated && st.label !== "") {
       /** @type {Node[]} */

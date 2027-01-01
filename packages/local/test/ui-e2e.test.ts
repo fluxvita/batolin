@@ -11273,15 +11273,51 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         windowsVirtualKeyCode: 27,
       });
       await cdp.waitFor('document.getElementById("hours-popover").hidden');
-      const afterEsc = await cdp.eval<{ activeId: string; hasTitle: boolean }>(`(() => {
+      const afterEsc = await cdp.eval<{
+        activeId: string;
+        ariaExpanded: string | null;
+        ariaLabel: string;
+      }>(`(() => {
         const btn = document.getElementById("hours-btn");
         return {
           activeId: document.activeElement?.id ?? "",
-          hasTitle: btn.getAttribute("title") !== null && btn.getAttribute("title") !== "",
+          ariaExpanded: btn.getAttribute("aria-expanded"),
+          ariaLabel: btn.getAttribute("aria-label") ?? "",
         };
       })()`);
       assert.equal(afterEsc.activeId, "hours-btn", "Escape must return focus to #hours-btn");
-      assert.equal(afterEsc.hasTitle, true, "native title must be restored after closing popover");
+      assert.equal(afterEsc.ariaExpanded, "false");
+      assert.ok(afterEsc.ariaLabel.length > 0);
+
+      // Moving pointer away restores native title at rest; hovering back shows custom #ui-tooltip without native double-tooltip (#1094)
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: 200 });
+      await cdp.waitFor(
+        'document.getElementById("ui-tooltip").hidden && Boolean(document.getElementById("hours-btn").getAttribute("title"))',
+      );
+      await cdp.hoverForUiTooltip("#hours-btn", afterEsc.ariaLabel, {
+        match: "includes",
+        sweepFromEdge: true,
+      });
+      const hoverAfterClose = await cdp.eval<{ tipHidden: boolean; nativeTitle: string | null }>(
+        `(() => {
+          const btn = document.getElementById("hours-btn");
+          const tip = document.getElementById("ui-tooltip");
+          return {
+            tipHidden: tip ? tip.hidden : true,
+            nativeTitle: btn.getAttribute("title"),
+          };
+        })()`,
+      );
+      assert.equal(
+        hoverAfterClose.tipHidden,
+        false,
+        "re-hovering #hours-btn after close must show custom #ui-tooltip",
+      );
+      assert.equal(
+        hoverAfterClose.nativeTitle,
+        null,
+        "native title must stay stripped while custom #ui-tooltip is visible",
+      );
 
       // 3. Open Ops -> Hours and edit <input type="time">: focus & DOM node identity must survive input events (P0)
       await cdp.click("#hours-btn");
