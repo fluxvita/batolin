@@ -63,7 +63,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const moved = hubGoes(sb.home, away("moved"));
     assert.match(
       moved,
-      /The network goes on with the hub on "mini"\. A device that has not gone over yet no longer learns here where it went, and has to join again$/,
+      /The network goes on with the hub on "mini"\. A computer that has not gone over yet no longer learns here where it went, and has to join again$/,
     );
     assert.doesNotMatch(moved, /ends|backup/);
     assert.ok(hubGoes(sb.home, away("moved", null)).includes("B".repeat(43)));
@@ -91,7 +91,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const standing = (await hubStatus(dir)) as HubStatus;
     const goes = (s: HubStatus | null = standing) => hubGoes(sb.home, s);
     const at = "2026-01-02T10:00:00.000Z";
-    assert.match(goes(), /ends for good, as there is no backup of it\. Every device/);
+    assert.match(goes(), /ends for good, as there is no backup of it\. Every computer/);
     writeLastBackup(dir, { at, fingerprint });
     const back = (file = "that file") =>
       new RegExp(
@@ -123,7 +123,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const done = await uninstall(["--yes", "--purge", "--force"]);
     assert.match(
       done.stdout,
-      /this computer is the LAN hub: uninstalling it leaves every other device without its hub/,
+      /this computer is the LAN hub: uninstalling it leaves every other computer without its hub/,
     );
     assert.match(done.stdout, /hand it over first: batolin hub handover <device>/);
     assert.match(done.stdout, /stop the LAN hub's process/);

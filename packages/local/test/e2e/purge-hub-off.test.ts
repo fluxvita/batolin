@@ -77,10 +77,10 @@ describe("uninstall --purge with the hub off, every part a process of its own", 
         ],
       });
       assert.equal(r.code, 1, `something is left for the person to do\n${r.all}`);
-      assert.match(r.stderr, /this device is not revoked\. It stays registered on/);
+      assert.match(r.stderr, /this computer is not revoked\. It stays registered on/);
       assert.match(
         r.stdout.trimEnd().split("\n").at(-1) as string,
-        /not revoked yet: run on another device of yours: batolin device revoke laptop$/,
+        /not revoked yet: run on another computer of yours: batolin device revoke laptop$/,
       );
       assert.equal(existsSync(laptop.home), false, "the data directory deleted");
       assert.equal(alive(pid), false, "the local process stopped");
