@@ -57,6 +57,7 @@ import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice, refusedIn, type Unopened } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
+import { type HoursGate, isOthers } from "./hours.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
 import { wholeParts } from "./quoted.ts";
@@ -65,7 +66,7 @@ import type { WaitsFor } from "./store/begun.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
-import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
+import { isSystem, knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 import type { WasSeat } from "./was-seat.ts";
@@ -145,6 +146,8 @@ export interface MessagesOptions {
   goingOut?: (messageId: string, seat: string) => boolean;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
+  /** The hours without work: what waits for them holds half a queue at most (4.10). */
+  hours?: HoursGate;
   /**
    * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
    * there before the line was joined and being registered ("pending": a little later it is).
@@ -240,6 +243,8 @@ export interface DeliveryReport {
   seat: string;
   mode: DeliveryMode | null;
   limited_by: QueueLimitedBy | LimitName | null;
+  /** It waits, as the seat takes no work now (0061): until when, if that is by itself. */
+  closed?: { until: string | null };
 }
 
 export class Messages {
@@ -748,7 +753,14 @@ export class Messages {
       }
       const hurry = urgentHere(message, seat, parties);
       deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
-      reports.push({ seat, ...this.estimate(line, seat, top, sender) });
+      const waits = this.o.hours?.holds(line, seat, sender) === true;
+      const until = waits ? (this.o.hours?.of(line, seat).until ?? null) : null;
+      reports.push({
+        ...{ seat, ...this.estimate(line, seat, top, sender) },
+        ...(waits
+          ? { closed: { until: until === null ? null : new Date(until).toISOString() } }
+          : {}),
+      });
     }
     // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
     // some recipients are another device's (the relay's to judge).
@@ -891,6 +903,16 @@ export class Messages {
     if (u.bytes >= limits.queue_bytes) return QUEUE_LIMITED_BY.bytes;
     if (u.senderMessages >= limits.queue_messages / 2) return QUEUE_LIMITED_BY.senderMessages;
     if (u.senderBytes >= limits.queue_bytes / 2) return QUEUE_LIMITED_BY.senderBytes;
+    // Other users' together, and what waits for the hours without work, hold half of it at most:
+    // not even several of their seats keep the owner's own out (4.10, 0061).
+    const self = this.o.relay?.user(line) ?? null;
+    const shared = (s: Sender) =>
+      isOthers(s, seat, parties, self) || this.o.hours?.holds(line, seat, s) === true;
+    if (!shared(sender)) return null;
+    const theirs = this.o.store.messaging.queueBySender(line, seat).filter((q) => shared(q.sender));
+    const sum = (of: "messages" | "bytes") => theirs.reduce((n, q) => n + q[of], 0);
+    if (sum("messages") >= limits.queue_messages / 2) return QUEUE_LIMITED_BY.senderMessages;
+    if (sum("bytes") >= limits.queue_bytes / 2) return QUEUE_LIMITED_BY.senderBytes;
     return null;
   }
 
@@ -1442,8 +1464,20 @@ export class Messages {
           );
     return {
       message,
-      delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
+      delivery: { seat: to, sender: this.causeOf(line, n, to), bytes: bytes(body), ceiling: top },
     };
+  }
+
+  /**
+   * The sender a notice is kept with: `system`; where it tells that the state of another user's seat
+   * changed, with that seat's name, and then it waits as their messages do in the hours without work
+   * (4.6 item 6), for they can change it as often as they like. What became of a message the seat sent
+   * itself never waits: it would wait all night to hear that it did not get there.
+   */
+  private causeOf(line: string, n: Notice, to: string): Sender {
+    if (n.kind !== "seat_state") return "system";
+    const parties = this.partiesOf(line);
+    return partyOf(n.seat, parties) === partyOf(to, parties) ? "system" : `system:${n.seat}`;
   }
 
   /** Throws not_registered for a seat here whose name is not on the cloud yet (5.0). */
@@ -2157,7 +2191,7 @@ function stillReaches(
   d: { sender: Sender; seat: string },
 ): boolean {
   // A person writes to their own seats only (6.2).
-  if (d.sender === "system" || d.sender.startsWith("person:")) return true;
+  if (isSystem(d.sender) || d.sender.startsWith("person:")) return true;
   const name = d.sender.slice(d.sender.indexOf(":") + 1);
   return reachable(rules, parties, name, d.seat);
 }
