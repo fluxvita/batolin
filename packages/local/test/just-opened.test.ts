@@ -355,3 +355,22 @@ it("what waits says for what", async (t) => {
   await s.report("idle");
   await until(() => s.has("while-busy") === 1);
 });
+
+// Fails if a seat is said to wait for somebody's first words while what waits there waits for the
+// hours without work to be over (0061): it would not go in with them.
+it("in the hours without work, nobody is told to write there", async (t) => {
+  const s = await rig(t, 60_000);
+  const op = await s.connect();
+  const waits = async () => {
+    const [o] = ok(await op.request("status.get", { seat: "dev" })) as unknown as object[];
+    return (o as { waits_for?: string }).waits_for;
+  };
+  await s.open("one", PID);
+  await s.send("may-wake", "turn");
+  assert.equal(await waits(), "first_words");
+  ok(await op.request("hours.set", { own_seats: true }));
+  ok(await op.request("hours.now", { state: "closed" }));
+  assert.equal(await waits(), undefined);
+  ok(await op.request("hours.now", { state: "normal" }));
+  assert.equal(await waits(), "first_words");
+});

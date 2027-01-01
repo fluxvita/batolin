@@ -36,6 +36,7 @@ describe("this version's start on the hub's computer, over a released one runnin
   for (const [tag, stuck] of [
     ["v0.7.1", true],
     ["v0.6.1", true],
+    "v0.7.3",
     "v0.7.2",
     "v0.7.1",
     "v0.7.0",

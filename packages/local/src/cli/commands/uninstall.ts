@@ -23,6 +23,7 @@
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
+import { readAllowed } from "../../allowed-record.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { forgetJoinAsk } from "../../cloud/admission-wait.ts";
 import type { CloudFile } from "../../cloud/cloud-file.ts";
@@ -42,7 +43,6 @@ import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
 import { quoted } from "../../names.ts";
 import { seen } from "../../seen.ts";
-import { readAllowed } from "../allowed-record.ts";
 import {
   applyPlugin,
   type PluginPlan,

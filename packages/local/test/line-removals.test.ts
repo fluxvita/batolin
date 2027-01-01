@@ -103,7 +103,11 @@ describe("clearing a line", () => {
     store.lineRemovals.advance("old", "let_go");
     db.prepare("UPDATE credentials SET revoked = NULL").run();
     before["credentials"] = rows("other")["credentials"] ?? [];
+    const its = (line: string) => ({ line, seat: "ci", closed: [] });
+    store.hours.write({ seats: [its("old"), its("other")] });
     store.clearLine("old");
+    // What its user set for its seats is no seat's of another line of the name (0061).
+    assert.deepEqual(store.hours.usual().hours.seats, [its("other")]);
     const after = rows("old");
     for (const table of CLEARED) assert.deepEqual(after[table], [], table);
     assert.notEqual(after["credentials"]?.[0]?.["revoked"], null);
@@ -129,6 +133,8 @@ describe("clearing a line", () => {
     store.lineRemovals.begin("old", null);
     store.lineRemovals.advance("old", "let_go");
     const before = rows("old");
+    const hours = { seats: [{ line: "old", seat: "ci", closed: [] }] };
+    store.hours.write(hours);
     storeFaults.midClear = () => {
       throw new Error("cut short");
     };
@@ -136,6 +142,7 @@ describe("clearing a line", () => {
       storeFaults.midClear = null;
     });
     assert.throws(() => store.clearLine("old"), /cut short/);
+    assert.deepEqual(store.hours.usual().hours.seats, hours.seats);
     assert.deepEqual(rows("old"), before);
     storeFaults.midClear = null;
     store.clearLine("old");

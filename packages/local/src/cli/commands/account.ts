@@ -6,6 +6,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { recordAllowed } from "../../allowed-record.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -17,7 +18,6 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
-import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
