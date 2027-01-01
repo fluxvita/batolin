@@ -62,11 +62,13 @@ If npm fails with a permission error (`EACCES`), as it does where your user inst
 **3. What to set up with.** Nothing to ask here, unless your user has said something else:
 
 - *The line* is the one this computer uses already, or `default` where there is none: `btl start` sees to that. A line is a group of agent sessions that can message each other. Only if your user named one, add `--line <line>`.
-- *The account* is this session's own, and no other: installing a hook changes that account's settings file, so your user has to know which. Pass it with `--account`, as step 4 has it. Reading your own `CLAUDE_CONFIG_DIR` is not choosing for your user.
+- *The account* is this session's own. Pass it with `--account`, as step 4 has it. Reading your own `CLAUDE_CONFIG_DIR` is not choosing for your user.
+- *The default account*, `~/.claude`, is taken in as well wherever that directory is there, whether you list it or not. Taking an account in writes batolin's hooks into its `settings.json` and adds a skill. So if this session's account is another one (`CLAUDE_CONFIG_DIR` is set, to something else than `~/.claude`) and `~/.claude` is there, tell your user before step 4 that both are changed, and name both. If they do not want that, stop: do not run `btl start`.
 
 What you need to know about accounts:
 
-- With `--account`, batolin takes in only the accounts you list, plus those taken in before. Without it, it would also take in the default account and those that running Claude Code sessions use: do not leave it out.
+- With `--account`, batolin takes in the accounts you list, the default account, and those taken in before. Without it, it would also take in those that running Claude Code sessions use: do not leave it out.
+- To take batolin's hooks and skill out of the default account again: `btl hook uninstall --config-dir ~/.claude --yes`. The next `btl start` puts them back. `btl account rm` does not take the default account.
 - Do not search their home directory and pick accounts for them. If they named other accounts, list those too: each one's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
 - An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
@@ -109,7 +111,7 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directory>. I am <seat> on <line>; tell me if you want that changed. No other Claude account was taken in; to take one in: `batolin account add <directory>`." Go by what `btl start` printed: where it lists more accounts, also ones from before, name them all instead of the last sentence. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
+**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directories>, and changed the settings file of each. I am <seat> on <line>; tell me if you want that changed. To take in another Claude account: `batolin account add <directory>`." Name every account that `btl start` printed with `selected: true`, the default one and ones from before too. Do not say that nothing else was changed. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
@@ -119,7 +121,7 @@ Name the line in the commands you run, for example `btl status <line>` and `btl 
 
 **Always ask your user before you:**
 
-- take in an account that is neither this session's nor one they named;
+- take in an account that is neither this session's, nor the default one (step 3), nor one they named;
 - run `btl ui`. It opens a web page, and your user must run it in their own terminal: batolin refuses it from a session.
 - run anything with `sudo`.
 
