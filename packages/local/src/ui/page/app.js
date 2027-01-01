@@ -462,7 +462,7 @@ function computeThreadStatesStamp(states) {
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
     const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
-    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const dev = o !== undefined && "device_name" in o ? String(o["device_name"] ?? "null") : "";
     const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
     out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
@@ -475,6 +475,7 @@ function computeThreadStatesStamp(states) {
  * @param {{
  *   line: string | null,
  *   me?: string,
+ *   localDevice?: string | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -487,6 +488,7 @@ function computeThreadStatesStamp(states) {
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
   const me = typeof targetPage.me === "string" ? targetPage.me : "";
+  const localDevice = typeof targetPage.localDevice === "string" ? targetPage.localDevice : null;
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -514,12 +516,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(activeLine),
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -535,12 +539,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fallbackFyStamp ?? "",
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -556,12 +562,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(snap.line),
       me,
+      localDevice ?? "",
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -1154,6 +1162,8 @@ function startBrowserApp() {
     showMiniMap: true,
     triageOpen: false,
     triageFocusForYou: false,
+    /** @type {"all" | "for_you" | "attention" | "account"} */
+    triageTab: "all",
     /** @type {"all" | "needs" | "mine"} */
     timelineFilter: "all",
     /** @type {"normal" | "compact" | "expanded"} */
@@ -1809,6 +1819,7 @@ function startBrowserApp() {
           setEntryMode(false);
           setConstellationMode(false);
           page.triageOpen = true;
+          page.triageTab = "for_you";
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
           void forYouCtrl.refreshNotDelivered();
@@ -1824,6 +1835,8 @@ function startBrowserApp() {
     ask,
     topEl: () => document.getElementById("hub-notices"),
     opsEl: () => document.getElementById("hub-notices-panel"),
+    pillEl: () =>
+      /** @type {HTMLButtonElement | null} */ (document.getElementById("hub-notices-pill")),
     showReceipt,
   });
 
@@ -3524,9 +3537,17 @@ function startBrowserApp() {
       notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
+      activeTab: page.triageTab,
+      onSelectTab: (tab) => {
+        page.triageTab = tab;
+        page.triageFocusForYou = tab === "for_you";
+        if (tab === "for_you") void forYouCtrl.refreshNotDelivered();
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
       priorityOverrides: page.priorityOverrides,
       triageOpen: page.triageOpen,
-      suppressDock: page.entryMode || page.constellationMode,
+      suppressDock: page.entryMode || (page.constellationMode && !page.triageOpen),
       activeIndex: 0,
       now,
       onToggleOpen: () => {
@@ -3706,7 +3727,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
-              if (isForeignSeat(o, page.me)) return false;
+              if (isForeignSeat(o, page.me, page.localDevice)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3722,6 +3743,7 @@ function startBrowserApp() {
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
           me: page.me,
+          localDevice: page.localDevice,
           islands,
           resources,
           offsets: page.cosmosOffsets,
@@ -4315,13 +4337,14 @@ function startBrowserApp() {
     // Topbar popovers
     document.getElementById("for-you-pill")?.addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      if (page.triageOpen && page.triageFocusForYou) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab === "for_you") {
         page.triageOpen = false;
         page.triageFocusForYou = false;
       } else {
         page.triageOpen = true;
+        page.triageTab = "for_you";
         page.triageFocusForYou = true;
         void forYouCtrl.refreshNotDelivered();
       }
@@ -4335,11 +4358,15 @@ function startBrowserApp() {
     });
     el("needs-pill").addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      page.triageOpen = !page.triageOpen;
-      page.triageFocusForYou = false;
-      if (page.triageOpen) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab !== "for_you") {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+      } else {
+        page.triageOpen = true;
+        page.triageTab = "all";
+        page.triageFocusForYou = false;
         popoversCtrl.hideUiTooltip();
         void forYouCtrl.refreshNotDelivered();
       }
@@ -4783,6 +4810,9 @@ function startBrowserApp() {
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }
+      if (hubNoticesCtrl.isTopListOpen() && target.closest("#hub-notices") === null) {
+        hubNoticesCtrl.collapseTopList();
+      }
     });
 
     // Global keyboard shortcuts
@@ -4841,6 +4871,9 @@ function startBrowserApp() {
           page.triageFocusForYou = false;
           el("triage-dock").removeAttribute("data-sig");
           draw();
+        } else if (hubNoticesCtrl.isTopListOpen()) {
+          e.preventDefault();
+          hubNoticesCtrl.collapseTopList();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();

@@ -121,6 +121,7 @@ describe("two devices on a LAN hub, every part a process of its own", () => {
 
     await all.step("the hub on again: told, laptop's seat gone from team", async () => {
       await box.ok(["hub", "start", "--allow-idle-sleep"]);
+      await connected(all, laptop);
       await all.wait("the hub told", async () => (leaving(laptop).length === 0 ? true : null));
       await all.wait("box no longer shows ops", async () => {
         const s = await seats(box);
