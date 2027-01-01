@@ -8,7 +8,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
-import { allowsBatolin } from "../cli/commands/hook-setup.ts";
+import { allowsBatolin } from "../adapters/claude-code/allow-batolin.ts";
 import { RequestError } from "../client.ts";
 import { DEFAULT_DSH_PROFILE, defaultArgv, isProfileName } from "../local/seat-defaults.ts";
 import { builtinSeatFacts, type SeatHostFacts } from "../local/seat-session.ts";

@@ -245,8 +245,14 @@ test("whatGoes: what becomes of the seat", () => {
   assert.match(said({ running: "working" }), /\(working\) ends its turn, then stops/);
   const blocked = said({ running: "blocked", queued: 2 });
   assert.match(blocked, /waits for an answer.*first: batolin seat stop dev --line team/);
-  assert.match(blocked, /2 messages not delivered are dropped, and their senders told/);
-  assert.match(said({ queued: 1 }), /1 message not delivered is dropped, and its sender told/);
+  assert.match(
+    blocked,
+    /^2 messages not delivered are dropped\. Senders on this computer are told, those on/,
+  );
+  assert.match(
+    said({ queued: 1 }),
+    /^1 message not delivered is dropped\. A sender on this computer is told, one on/,
+  );
   const back = said({ session: { name: "team:dev", comes_back: true } });
   assert.match(back, /session team:dev goes on, and is the seat until it is idle/);
   assert.match(

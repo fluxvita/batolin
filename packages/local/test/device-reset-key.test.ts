@@ -354,7 +354,7 @@ describe("batolin device reset-key", () => {
         /the time to confirm the revocation is over; nothing changed on this computer/.test(
           err.message,
         ) &&
-        /run this again once connected: the device is then seen revoked/.test(err.message),
+        /run this again once connected: the computer is then seen revoked/.test(err.message),
     );
     assert.deepEqual(waits.slice(0, 6), [4_000, 8_000, 16_000, 2_000, 4_000, 8_000]);
     assert.ok(Math.max(...waits) === 30_000, "at most 30 s");
@@ -487,6 +487,11 @@ describe("batolin device reset-key", () => {
     assert.notEqual(r.files().key, keyBefore, "the key replaced");
     assert.ok(!r.asked.some((a) => a.op === "cloud.proposal"), "not polled");
     assert.ok(r.texts[0]?.includes(URL));
+    // What goes, goes once it is confirmed, and not by now.
+    assert.match(
+      r.texts[0] ?? "",
+      /^The key is replaced now\..* once that is confirmed, its names/,
+    );
     assert.match(r.errors.join(""), /old private key can still connect/);
     assert.equal(r.files().cloud, null);
   });

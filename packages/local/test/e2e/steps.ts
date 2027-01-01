@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CloudFile } from "../../src/cloud/cloud-file.ts";
+import { LAN_BACKOFF_MAX_MS } from "../../src/cloud/connection.ts";
 import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
@@ -33,8 +34,11 @@ export const CONFIRMED: Answer[] = [
   { when: PASSPHRASE, type: PASS },
 ];
 
-/** Waits until `d`'s local process is connected to the hub. */
-export const connected = (all: Devices, d: Device, ms?: number) =>
+/**
+ * Waits until `d`'s local process is connected to the hub: a little over what one that lost its hub
+ * may wait before it tries again (5.11), when it tried last just before the hub was there.
+ */
+export const connected = (all: Devices, d: Device, ms = LAN_BACKOFF_MAX_MS + 30_000) =>
   all.wait(
     `${d.name} connected`,
     async () => ((await cloud(d)).state === "connected" ? true : null),

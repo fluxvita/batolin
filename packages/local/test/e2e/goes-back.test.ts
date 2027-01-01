@@ -181,7 +181,7 @@ describe("back to the release before, which restores the hub itself", {
       });
       await box.ok(["device", "revoke", "spare"], { answers: CONFIRMED });
       const hers = await alices.ok(["line", "remove", "own"], {
-        answers: [{ when: /Remove it\?[^◇]*$/, type: "y" }, ...MINE],
+        answers: [{ when: /Remove (?:it|line [a-z0-9-]+)\?[^◇]*$/, type: "y" }, ...MINE],
       });
       assert.doesNotMatch(hers.all, /from before the upgrade/, "it is not hers, and stays");
       await box.ok(["collaborator", "rm", "team", "lan:bob"], { answers: MINE });
@@ -422,10 +422,12 @@ describe("back to the release before, which restores the hub itself", {
         await b.upgrade(["--no-copy"]);
       } else {
         await b.upgrade();
-        const yes = { when: /Remove it\?[^◇]*$/, type: "y" };
+        const yes = { when: /Remove (?:it|line [a-z0-9-]+)\?[^◇]*$/, type: "y" };
         const r = await box.ok([...gone], { answers: gone[0] === "line" ? [yes, ...MINE] : MINE });
         const told = r.all.indexOf("there is no going back to 0.6.1");
-        const asked = r.all.search(/Remove it\?|passphrase on this computer, to confirm/);
+        const asked = r.all.search(
+          /Remove (?:it|line [a-z0-9-]+)\?|passphrase on this computer, to confirm/,
+        );
         assert.ok(told >= 0 && told < asked, r.all);
         await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
       }

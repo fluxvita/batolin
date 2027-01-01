@@ -510,8 +510,7 @@ describe("the lines between two that write to each other", () => {
     };
     assert.deepEqual(shown(lines([], { sent })), ["orch->dev", "dev->orch"]);
     const at = drawn(lines([], { sent }));
-    assert.equal(at.length, 2);
-    assert.notEqual(at[0]?.[2], at[1]?.[2]);
+    assert.equal(at.length, 1);
     for (const fetched of [[one], [two], [one, two], [two, one]]) {
       assert.deepEqual(drawn(lines(fetched, { sent })), at);
     }
