@@ -5,7 +5,8 @@
 //    config.json lists (read directly, not through the local process), and those start looks for
 //    (the resident processes', directories under the home directory that look like accounts),
 //    each once by real path. First, so no session runs a program that is being taken away.
-// 2. Revoking (only with --purge and cloud.json): the device revoked first, as device reset-key's
+// 2. Revoking (only with --purge and cloud.json, and not on this computer's own hub when that
+//    stays, no --purge-hub): the device revoked first, as device reset-key's
 //    first step, through the local process. Not confirmed and no --force: the data directory is
 //    not deleted, the rest goes on. --force: not waited for, its consequences said loudly. The
 //    cloud not reached (offline, or not connected within REACH_MS): not revoked, and the data
@@ -195,8 +196,9 @@ export interface UninstallResult {
     dsh?: { dsh_home: string; profile: string; removed: boolean; message: string | null }[];
   };
   /**
-   * Step 2: null when not done (no --purge, or no cloud.json); unreachable: the cloud could not be
-   * reached, the device not revoked and the data directory deleted all the same.
+   * Step 2: null when not done (no --purge, no cloud.json, or its own hub, which stays);
+   * unreachable: the cloud could not be reached, the device not revoked and the data directory
+   * deleted all the same.
    */
   revoke: "confirmed" | "forced" | "unreachable" | "failed" | "timeout" | null;
   stop: {
@@ -397,7 +399,6 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // batolin's dsh plugin, in the profiles accounts.json records (read directly, 4.11 "dsh").
       const dshPlugins = recordedDshProfiles(home, warn, its);
       const cloud = theRegistration(home).cloud;
-      const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
       // process, its enabled mark kept; its data stays unless --purge-hub: deleting it ends the
       // network, but for a backup of it.
@@ -408,6 +409,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
 
       const onHub = upstreamForEnv(ctx.env) === "the hub";
       const own = cloud.kind === "present" && ownHub(home, cloud.file) !== null;
+      // Not on the hub in this very directory where both stay (#1291): the next start goes on with
+      // them, and would find itself revoked.
+      const revoke = purge && cloud.kind === "present" && !(own && keepHub);
       // Numbered as they will be done.
       const steps = [
         words("hooks"),
