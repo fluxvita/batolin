@@ -6,7 +6,7 @@ import type { Notice } from "../src/local/format.ts";
 import { type HoursNow, isOthers, LocalHours } from "../src/local/hours.ts";
 import type { StoredMessage } from "../src/local/store/store.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
-import { DAYS } from "../src/protocol/hours.ts";
+import { closedAt, DAYS, type Span } from "../src/protocol/hours.ts";
 import { type Hours, noHours, readHours } from "../src/protocol/hours-set.ts";
 import { assertNotRoot, type RawConn, sleep, until } from "./helpers.ts";
 import { ALICE, BOB, relayed, serve } from "./shared-line.ts";
@@ -217,11 +217,93 @@ const RULES = {
 
 const STATES = ["b-two", "a-far"].map((n) => ({ seat: "a-dev", subject: `$sys.seat.${n}` }));
 
+describe("the computer's hours and a seat's own together", () => {
+  const hhmm = (m: number) =>
+    `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const judge = (usual: Span[], own: Span[], clock: () => number, set: HoursNow | null = null) =>
+    new LocalHours({
+      hours: () => ({
+        ...noHours(),
+        closed: usual,
+        seats: [{ line: "team", seat: "ci", closed: own }],
+      }),
+      kept: { get: () => set, set: () => {} },
+      parties: () => NO_PARTIES,
+      now: clock,
+      zone: () => "Asia/Shanghai",
+    });
+
+  // Fails if the local process stands still over hours that leave no gap: as many spans as there may
+  // be, asked for each second and by every message of a full queue (it took 6 s, once a second).
+  it("no gap between them: no change to come, and soon worked out", () => {
+    const part = (n: number) => ({ days: DAYS, from: hhmm(n * 22), to: hhmm((n + 1) * 22) });
+    const all = Array.from({ length: 64 }, (_, n) => part(n));
+    all[63] = { days: DAYS, from: hhmm(63 * 22), to: "00:00" };
+    let now = at("2026-12-29T12:00:00Z");
+    const h = judge(all.slice(0, 32), all.slice(32), () => now);
+    const began = performance.now();
+    for (let second = 0; second < 60; second += 1) {
+      for (let n = 0; n < 100; n += 1) {
+        assert.deepEqual(h.of("team", "ci"), { closed: true, until: null });
+      }
+      now += 1000;
+    }
+    assert.ok(performance.now() - began < 2_000);
+  });
+
+  // Fails if, with any two lists of spans and anything set for now over the computer's, it is not as
+  // each of them has it by itself, or changes at another moment than it says.
+  it("as each has it by itself, and until when", () => {
+    let seed = 7;
+    const some = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return Math.floor((seed / 2 ** 31) * n);
+    };
+    const spans = () =>
+      Array.from({ length: some(4) }, (): Span => {
+        const from = some(48) * 30;
+        const days = DAYS.filter(() => some(3) > 0);
+        const to = hhmm((from + 30 + some(40) * 30) % 1440);
+        return { days: days.length === 0 ? ["mon"] : days, from: hhmm(from), to };
+      }).filter((s) => s.from !== s.to);
+    const quarter = 15 * 60_000;
+    for (let n = 0; n < 40; n += 1) {
+      const [usual, own] = [spans(), spans()];
+      const now = at("2026-12-29T00:10:00Z") + some(600) * quarter;
+      const state = (["closed", "open", null] as const)[n % 3] ?? null;
+      const until = some(4) === 0 ? null : now + (1 + some(400)) * quarter;
+      const set = state === null ? null : { state, until };
+      const alone = (list: Span[], ms: number) => closedAt(list, ms, "Asia/Shanghai").closed;
+      const plain = (ms: number) =>
+        alone(own, ms) ||
+        (set !== null && (set.until === null || ms < set.until)
+          ? set.state === "closed"
+          : alone(usual, ms));
+      const is = judge(usual, own, () => now, set).of("team", "ci");
+      const said = JSON.stringify({ usual, own, now, set, is });
+      assert.equal(is.closed, plain(now), said);
+      let next: number | null = null;
+      for (let ms = now; ms < now + 6 * 24 * 3600_000 && next === null; ms += quarter) {
+        if (plain(ms) !== is.closed) next = ms;
+      }
+      if (next === null) assert.ok(is.until === null || is.until >= now + 5 * 24 * 3600_000, said);
+      else {
+        assert.ok(is.until !== null && is.until <= next && is.until > next - quarter, said);
+      }
+    }
+  });
+});
+
 describe("on the owner's computer", () => {
-  async function rig(t: TestContext, hours: object = {}, capabilities?: Capabilities) {
+  async function rig(
+    t: TestContext,
+    hours: object = {},
+    capabilities?: Capabilities,
+    limits: object = RULES.limits,
+  ) {
     const s = await serve(t, {
       role: "owner",
-      rules: RULES,
+      rules: { ...RULES, limits },
       others: ["b-three"],
       hours,
       subscriptions: STATES,
@@ -339,6 +421,18 @@ describe("on the owner's computer", () => {
       assert.deepEqual([r.from("a-far"), r.from("a-far")], [null, null]);
       assert.equal(r.from("a-far"), "queue_full", "it is full now");
     }
+  });
+
+  // Fails if what other users' seats sent is counted by how many only, so that a few long ones fill
+  // the queue.
+  it("another's together hold half of its bytes at most", async (t) => {
+    const r = await rig(t, {}, undefined, { queue_messages: 1000, queue_bytes: 4000 });
+    const long = { body: "x".repeat(700) };
+    const sent = ["b-two", "b-three", "b-two", "b-three"].map((name) => r.from(name, long));
+    assert.equal(sent.at(-1), "queue_full", String(sent));
+    assert.equal(sent[1], null, "each of them has less than half");
+    assert.equal(r.person(), null);
+    assert.equal(r.from("a-far", long), null);
   });
 
   // Fails if one's own seats that wait take all of the queue, the person's half included.

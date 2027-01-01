@@ -23,8 +23,8 @@ export interface ComputerNow extends ClosedNow {
 
 /** The clock is looked at this often at least: a computer that slept, or whose zone changed. */
 export const HOURS_LOOK_MS = 60_000;
-/** Changes followed, at most, to find when it is otherwise: a week of the most there may be. */
-const FOLLOWED = 500;
+/** An answer is kept no longer than this, though nothing is to change: the clock may be put on. */
+const KEPT_MS = 60 * 60_000;
 
 export interface HoursOptions {
   /** As set, and in effect. */
@@ -67,8 +67,14 @@ export class LocalHours implements HoursGate {
   private stopped = true;
   private last = "";
   private rev = 0;
-  /** One answer a second for each seat: a queue asks for every message in it. */
-  private seen: { at: number; by: string; of: Map<string, ClosedNow> } | null = null;
+  /**
+   * Each seat's answer until it is another: a queue asks for every message in it. By what is set and
+   * the zone, which is asked of the system once a second at most.
+   */
+  private seen: { by: string; of: Map<string, { from: number; to: number; is: ClosedNow }> } = {
+    ...{ by: "", of: new Map() },
+  };
+  private zoneAt: { second: number; zone: string } | null = null;
 
   constructor(options: HoursOptions) {
     this.o = options;
@@ -80,7 +86,7 @@ export class LocalHours implements HoursGate {
   computer(): ComputerNow {
     const { closed } = this.o.hours();
     const set = this.set(this.now());
-    const is = this.change([closed], true);
+    const is = this.kept("", closed, [], set);
     return { ...is, why: set !== null ? "now" : is.closed ? "spans" : null };
   }
 
@@ -91,16 +97,23 @@ export class LocalHours implements HoursGate {
     if (own.length === 0 && hours.closed.length === 0 && set === null) {
       return { closed: false, until: null };
     }
-    const at = Math.floor(this.now() / 1000);
-    const by = JSON.stringify([hours, set]);
-    if (this.seen === null || this.seen.at !== at || this.seen.by !== by) {
-      this.seen = { at, by, of: new Map() };
-    }
-    const key = own.length === 0 ? "" : `${line}:${seat}`;
+    return this.kept(own.length === 0 ? "" : `${line}:${seat}`, hours.closed, own, set);
+  }
+
+  private kept(
+    key: string,
+    usual: readonly Span[],
+    own: readonly Span[],
+    set: HoursNow | null,
+  ): ClosedNow {
+    const now = this.now();
+    const zone = this.zone(now);
+    const by = JSON.stringify([this.o.hours(), set, zone]);
+    if (this.seen.by !== by) this.seen = { by, of: new Map() };
     const known = this.seen.of.get(key);
-    if (known !== undefined) return known;
-    const is = this.change([hours.closed, ...(own.length === 0 ? [] : [own])], true);
-    this.seen.of.set(key, is);
+    if (known !== undefined && known.from <= now && now < known.to) return known.is;
+    const is = change(usual, own, set, now, zone);
+    this.seen.of.set(key, { from: now, to: Math.min(is.until ?? Infinity, now + KEPT_MS), is });
     return is;
   }
 
@@ -137,7 +150,7 @@ export class LocalHours implements HoursGate {
   /** When the usual spans next end; null: there are none, or they never do. */
   private nextOpening(spans: readonly Span[]): number | null {
     const at = this.now();
-    const zone = this.zone();
+    const zone = this.zone(at);
     const is = closedAt(spans, at, zone);
     if (is.closed || is.until === null) return is.until;
     return closedAt(spans, is.until, zone).until;
@@ -148,37 +161,12 @@ export class LocalHours implements HoursGate {
     return set === null || (set.until !== null && set.until <= at) ? null : set;
   }
 
-  /**
-   * Whether any of `lists` is closed now, and when all of them together are otherwise. The first is
-   * the computer's, which what is set for now goes over.
-   */
-  private change(lists: readonly (readonly Span[])[], withSet: boolean): ClosedNow {
-    const zone = this.zone();
-    const at = (when: number) => {
-      const set = withSet ? this.set(when) : null;
-      const each = lists.map((spans, i) =>
-        i === 0 && set !== null
-          ? { closed: set.state === "closed", until: set.until }
-          : closedAt(spans, when, zone),
-      );
-      const next = each.flatMap((e) => (e.until === null ? [] : [e.until]));
-      return {
-        closed: each.some((e) => e.closed),
-        next: next.length === 0 ? null : Math.min(...next),
-      };
-    };
-    const first = at(this.now());
-    let { next } = first;
-    for (let n = 0; n < FOLLOWED && next !== null; n += 1) {
-      const then = at(next);
-      if (then.closed !== first.closed) return { closed: first.closed, until: next };
-      next = then.next;
+  private zone(now: number): string {
+    const second = Math.floor(now / 1000);
+    if (this.zoneAt?.second !== second) {
+      this.zoneAt = { second, zone: (this.o.zone ?? zoneNow)() };
     }
-    return { closed: first.closed, until: null };
-  }
-
-  private zone(): string {
-    return (this.o.zone ?? zoneNow)();
+    return this.zoneAt.zone;
   }
 
   // ---- when it changes ----
@@ -238,6 +226,27 @@ export class LocalHours implements HoursGate {
     this.timer = setTimeout(() => this.look(), ms);
     this.timer.unref();
   }
+}
+
+/**
+ * Whether the computer's `usual` spans or a seat's `own` are closed at `now`, and when that changes.
+ * What is `set` for now goes over the computer's, not over the seat's. All spans are looked at
+ * together, twice at most: where they leave no gap there is no change to follow.
+ */
+function change(
+  usual: readonly Span[],
+  own: readonly Span[],
+  set: HoursNow | null,
+  now: number,
+  zone: string,
+): ClosedNow {
+  const both = [...usual, ...own];
+  if (set === null) return closedAt(both, now, zone);
+  const first = set.state === "closed" ? { closed: true, until: null } : closedAt(own, now, zone);
+  if (set.until === null) return first;
+  if (first.until !== null && first.until < set.until) return first;
+  const then = closedAt(both, set.until, zone);
+  return { closed: first.closed, until: then.closed === first.closed ? then.until : set.until };
 }
 
 /** Whether the owner's own sources are held back too (4.6 item 6): apart from their seats. */
