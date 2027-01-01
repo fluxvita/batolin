@@ -6,7 +6,7 @@
 
 import { join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "./files.ts";
-import { whileHeld } from "./held.ts";
+import { whenHeld, whileHeld } from "./held.ts";
 
 export const ALLOWED_FILE = "allowed.json";
 const ALLOWED_LOCK = "allowed.lock";
@@ -40,6 +40,11 @@ export function readAllowed(home: string): AllowedRecord {
  */
 export function recordAllowed(home: string, dir: string, allowed: boolean): void {
   whileHeld(home, ALLOWED_LOCK, () => change(home, dir, allowed));
+}
+
+/** As recordAllowed, for where others wait on this process too (the local process). */
+export function recordAllowedSoon(home: string, dir: string, allowed: boolean): Promise<void> {
+  return whenHeld(home, ALLOWED_LOCK, () => change(home, dir, allowed));
 }
 
 function change(home: string, dir: string, allowed: boolean): void {

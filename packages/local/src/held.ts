@@ -9,10 +9,16 @@ import { createOwnFile, readOwnFile } from "./files.ts";
 
 /** Waited for this long (initial value): what is done under it takes milliseconds. */
 export const HELD_MS = 2000;
+/** Between two tries of whenHeld (initial value). */
+const AGAIN_MS = 50;
+
+/** It could not be had in time. */
+export class HeldElsewhere extends Error {}
 
 /**
  * Runs `fn` while nobody else holds `name` of the data directory; throws when it cannot be had.
- * `fn` is not to wait for anything.
+ * `fn` is not to wait for anything. Nothing else of this process runs meanwhile: not for the local
+ * process, which has whenHeld.
  */
 export function whileHeld<T>(home: string, name: string, fn: () => T, ms = HELD_MS): T {
   const path = join(home, name);
@@ -24,11 +30,29 @@ export function whileHeld<T>(home: string, name: string, fn: () => T, ms = HELD_
     try {
       db.exec("BEGIN IMMEDIATE");
     } catch (err) {
-      throw new Error(`${path} is held by another process: ${(err as Error).message}`);
+      throw new HeldElsewhere(`${path} is held by another process: ${(err as Error).message}`);
     }
     return fn();
   } finally {
     // Ends the transaction, in which nothing was written.
     db.close();
+  }
+}
+
+/** As whileHeld, tried again and again: the process goes on with everything else in between. */
+export async function whenHeld<T>(
+  home: string,
+  name: string,
+  fn: () => T,
+  ms = HELD_MS,
+): Promise<T> {
+  const until = performance.now() + ms;
+  for (;;) {
+    try {
+      return whileHeld(home, name, fn, 0);
+    } catch (err) {
+      if (!(err instanceof HeldElsewhere) || performance.now() >= until) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
   }
 }

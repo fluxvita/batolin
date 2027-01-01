@@ -8,7 +8,7 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { readAllowed, recordAllowed } from "../src/allowed-record.ts";
+import { readAllowed, recordAllowed, recordAllowedSoon } from "../src/allowed-record.ts";
 import { whileHeld } from "../src/held.ts";
 
 const url = (path: string) => new URL(`../src/${path}`, import.meta.url).href;
@@ -67,6 +67,35 @@ test("held by another: waited for, then refused; gone with its process", async (
   await once(holder, "exit");
   recordAllowed(home, "/a", true);
   assert.deepEqual(readAllowed(home), { dirs: new Set(["/a"]) });
+});
+
+// Fails if this process does nothing else while it waits (the local process has every session's messages
+// to carry), or gives up though it comes free in time.
+test("waited for without standing still", async (t) => {
+  const home = data(t);
+  const holder = other(
+    t,
+    `import { whileHeld } from ${JSON.stringify(url("held.ts"))};
+     whileHeld(${JSON.stringify(home)}, "allowed.lock", () => {
+       console.log("held");
+       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+     });`,
+  );
+  assert.ok(holder.stdout !== null);
+  await once(holder.stdout, "data");
+  let last = performance.now();
+  let longest = 0;
+  let ticks = 0;
+  const timer = setInterval(() => {
+    longest = Math.max(longest, performance.now() - last);
+    last = performance.now();
+    ticks++;
+  }, 10);
+  await recordAllowedSoon(home, "/a", true);
+  clearInterval(timer);
+  assert.deepEqual(readAllowed(home), { dirs: new Set(["/a"]) });
+  assert.ok(ticks >= 5, `it went on meanwhile: ${ticks} times`);
+  assert.ok(longest < 400, `never still for long: ${Math.round(longest)} ms`);
 });
 
 // Fails if a link put in its place is followed, and a file elsewhere opened.
