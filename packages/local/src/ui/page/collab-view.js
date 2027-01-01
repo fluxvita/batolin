@@ -217,6 +217,8 @@ export function createCollabViewController(deps) {
     const threadsMap = buildThreads(page.messages.values(), page.status.objects, {
       closedIds: page.closedThreads,
       forYou: deps.getForYouThreadState?.() ?? null,
+      me: page.me,
+      localDevice: page.localDevice ?? null,
     });
     page.threads = threadsMap;
 
