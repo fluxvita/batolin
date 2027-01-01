@@ -9,6 +9,7 @@ import type { Asset } from "./server.ts";
 const SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -77,6 +78,7 @@ const SHELL = `<!doctype html>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
+<button type="button" id="hub-notices-pill" class="needs-btn is-hub-notice-pill" title="Hub notices" aria-expanded="false" hidden></button>
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" aria-expanded="false" hidden></button>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
@@ -206,6 +208,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
 <button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
+<p id="board-rest-note" class="board-rest-note" role="note" hidden></p>
 </div>
 
 <!-- Bottom-Center Quick Jump Trigger -->

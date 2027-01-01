@@ -260,6 +260,10 @@ const solo = line("solo-desk", { version: 1, star: { hub: "lead" } }, [
     account: "~/.codex",
     permission_mode: "workspace-write",
     failed_deliveries: 2,
+    signals: {
+      context: { ...knownCtx(38, 258_400, 98_200), source: "rollout" },
+      quota_level: "ok",
+    },
   }),
   seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
   // The line's wake-ups of the day are used up: said at its top (#702).

@@ -13,6 +13,7 @@ import { cutBytes } from "../cut-bytes.ts";
 import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
+import { closedIn, type SeatClosed } from "../protocol/closed.ts";
 import { type Description, describedIn, NOT_DESCRIBED } from "../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 import type { Upstream } from "./deployment.ts";
@@ -29,6 +30,8 @@ export interface StatusReport extends Partial<Description> {
   instance: string | null;
   waiting_for: string | null;
   capabilities: SeatStatus["capabilities"];
+  /** It takes no work for now (0061); `tell`: until when is for other users too. */
+  closed?: SeatClosed & { tell?: true };
   /**
    * 0033, each when known here: the signals (4.7; the cloud gives the question's text only to the
    * user's own devices), the command to attach to it (argv only: no env, no account's path
@@ -89,6 +92,10 @@ export interface StatusReporterOptions {
    * when there is no answer.
    */
   send(report: StatusReport): Promise<Record<string, unknown>>;
+  /** Whether the hub reported to runs on this computer, and so is its owner's (0061). */
+  ownHub?(): boolean;
+  /** Whether until when no work is taken is for other users to know (4.13 `tell_others`). */
+  tellOthers?(): boolean;
   log(line: string): void;
 }
 
@@ -132,8 +139,18 @@ export class StatusReporter {
       waiting_for:
         s.waiting_for === null ? null : cutBytes(s.waiting_for, REPORT_WAITING_FOR_BYTES),
       capabilities: s.capabilities,
+      ...(s.closed == null ? {} : { closed: this.closedAsTold(s.closed) }),
       ...describedIn({ ...s }),
     };
+  }
+
+  /**
+   * Until when is told to a hub known to be one's own, which keeps it from other users; to any
+   * other only where its owner tells everybody: whoever has the hub could read it there (0061).
+   */
+  private closedAsTold(closed: SeatClosed): SeatClosed & { tell?: true } {
+    if (this.o.tellOthers?.() === true) return { ...closed, tell: true };
+    return this.o.ownHub?.() === true ? closed : { ...closed, until: null };
   }
 
   /**
@@ -379,6 +396,7 @@ export function remoteObject(
     ...describedIn(r),
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
+    closed: closedIn(r),
     // Never sent (4.16): this device's own seats only.
     attention: null,
     same_name: [],
@@ -414,11 +432,11 @@ export function remoteObject(
 
 const UNKNOWN = { state: "unknown", reason: "not_reported" } as const;
 
-/** Text from another device: control and unseen characters out, at most 200 characters. */
-function remoteText(v: unknown): string | null {
+/** Text from another device: control and unseen characters out, at most `max` characters. */
+function remoteText(v: unknown, max = 200): string | null {
   if (typeof v !== "string") return null;
   const t = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").trim();
-  return t === "" ? null : [...t].slice(0, 200).join("");
+  return t === "" ? null : [...t].slice(0, max).join("");
 }
 
 /** Another device's signals (4.7) as the cloud gave them, checked again; unknown where not. */
@@ -444,7 +462,7 @@ export function remoteSignals(v: unknown): SeatSignals {
           options: Array.isArray(q["options"])
             ? q["options"]
                 .slice(0, 32)
-                .map(remoteText)
+                .map((x) => remoteText(x))
                 .filter((x): x is string => x !== null)
             : null,
           since,
@@ -480,22 +498,21 @@ export function remoteSignals(v: unknown): SeatSignals {
         used_percent: Math.min(100, context["used_percent"] as number),
         window_tokens: context["window_tokens"] as number,
         ...(ut === null ? {} : { used_tokens: ut }),
-        source: remoteText(context["source"]) ?? "unknown",
+        source: remoteText(context["source"], 64) ?? "unknown",
         observed_at: context["observed_at"] as string,
       };
     }
     if (rawCtx?.["state"] === "unknown") {
       const ut = ctxUsedTokens(rawCtx);
-      const reason = remoteText(rawCtx["reason"]) ?? "not_reported";
+      const reason = remoteText(rawCtx["reason"], 64) ?? "not_reported";
       const at = rawCtx["observed_at"];
-      if (ut !== null) {
+      if (ut !== null && reason === "no_window_size") {
+        const src = remoteText(rawCtx["source"], 64);
         return {
           state: "unknown",
           reason,
           used_tokens: ut,
-          ...(remoteText(rawCtx["source"]) === null
-            ? {}
-            : { source: remoteText(rawCtx["source"]) as string }),
+          ...(src === null ? {} : { source: src }),
           ...(typeof at === "string" && at.length <= TIME_CHARS && isRfc3339(at)
             ? { observed_at: at }
             : {}),
@@ -565,6 +582,7 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     ...NOT_DESCRIBED,
     usage: [],
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: [],
     name_mismatch: null,

@@ -225,7 +225,7 @@ async function restored(
       ...{ fingerprint: to.fingerprint, epoch: to.epoch },
     });
   }
-  const aside = await putAside(home, dir, s, "superseded");
+  const aside = await putAside(home, dir, s, "superseded", language);
   const follows = own !== null && (inTime || !pinsThis);
   if (follows) await connectHere(ctx, hubWords(language));
   const others = a.others.filter((o) => o.fingerprint !== to.fingerprint && !o.not_mine);

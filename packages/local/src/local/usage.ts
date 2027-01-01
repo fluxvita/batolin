@@ -9,6 +9,7 @@ import type { DeliveryMode, LimitName } from "@fluxvita/batolin-protocol/rules.t
 import { DEFAULT_RULES, limitsFor, NO_PARTIES } from "@fluxvita/batolin-protocol/rules.ts";
 import { nearStep } from "../near-limit.ts";
 import type { RulesSource } from "./messages.ts";
+import { isSystem } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 import type { WakeScope } from "./store/usage.ts";
 
@@ -107,7 +108,7 @@ export class CountedUsage implements UsageLimits {
     const limits = this.limits(line, seat);
     // The local process's own notices have no sender's tier; the seat's and the line's count
     // them like any other wake (4.10, 4.16: a push is a wake, and is not made past the limit).
-    for (const t of this.tiers(line, seat, sender === "system" ? [] : [sender])) {
+    for (const t of this.tiers(line, seat, isSystem(sender) ? [] : [sender])) {
       if (this.used(t) >= limits[t.name]) return t.name;
     }
     return null;
@@ -115,7 +116,7 @@ export class CountedUsage implements UsageLimits {
 
   heldBy(line: string, seat: string, sender: string): HeldBy | null {
     const limits = this.limits(line, seat);
-    const used = this.tiers(line, seat, sender === "system" ? [] : [sender]).filter(
+    const used = this.tiers(line, seat, isSystem(sender) ? [] : [sender]).filter(
       (t) => this.used(t) >= limits[t.name],
     );
     const [first] = used;

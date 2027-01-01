@@ -114,7 +114,7 @@ describe("a person off a line, one of the owner's computers with an earlier bato
     await box.ok(["line", "init", "later"]);
     await box.ok(["line", "share", "later"], { answers: CONFIRMED });
     await box.ok(["line", "remove", "later"], {
-      answers: [{ when: /Remove it\?[^◇]*$/, type: "y" }, ...MINE],
+      answers: [{ when: /Remove (?:it|line [a-z0-9-]+)\?[^◇]*$/, type: "y" }, ...MINE],
     });
     let shown = "";
     await all.wait("desk has the next", async () => {

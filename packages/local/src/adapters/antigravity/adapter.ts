@@ -143,9 +143,11 @@ export class AntigravityAdapter {
   /** Cached transcript stat and last reported prompt-token count per conversation id. */
   private readonly contextCache = new Map<
     string,
-    { stat: TranscriptStat; usedTokens: number | null }
+    { instance: string; stat: TranscriptStat; usedTokens: number | null }
   >();
-  /** True once an older local process refuses adapter context_window reports (logged once). */
+  /** Per-conversation serialization chain so batchDone and scanOnce never overlap context reads. */
+  private readonly contextInFlight = new Map<string, Promise<void>>();
+  /** True once an older local process refuses adapter context_window reports (reset on reconnect). */
   private contextUnsupported = false;
   /** Every live conversation of the last full listing, by id (which program, its status). */
   private rows = new Map<string, Conversation>();
@@ -274,6 +276,7 @@ export class AntigravityAdapter {
       return;
     }
     this.link = link;
+    this.contextUnsupported = false;
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
@@ -303,6 +306,7 @@ export class AntigravityAdapter {
         this.reported.clear();
         this.lastSeq.clear();
         this.contextCache.clear();
+        this.contextUnsupported = false;
         for (const ref of event.instances) {
           this.own(ref);
           // An instance batolin started: its batches go on as it was launched (4.14), also
@@ -357,12 +361,22 @@ export class AntigravityAdapter {
   }
 
   private own(ref: InstanceRef): void {
-    this.owned.set(ref.session_id, {
+    this.setOwned({
       line: ref.line,
       seat: ref.seat,
       instance: ref.instance,
       session_id: ref.session_id,
     });
+  }
+
+  private setOwned(next: ConversationInstance): void {
+    const prev = this.owned.get(next.session_id);
+    this.owned.set(next.session_id, next);
+    if (prev === undefined || prev.instance !== next.instance) {
+      this.reported.delete(next.session_id);
+      this.lastSeq.delete(next.session_id);
+      this.contextCache.delete(next.session_id);
+    }
   }
 
   /** A request whose failure is logged and does not stop what the caller is doing. */
@@ -494,7 +508,7 @@ export class AntigravityAdapter {
       host_id: id,
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
-      this.owned.set(id, {
+      this.setOwned({
         line: event.line,
         seat: event.seat,
         instance: r.instance,
@@ -704,7 +718,7 @@ export class AntigravityAdapter {
     const i = this.owned.get(id);
     if (i === undefined) return;
     const observed = { host_status: "busy", host_state: "working" };
-    const seq = this.o.now();
+    const seq = this.nextSeq(id, this.o.now());
     const sent = { state: JSON.stringify(observed), at: seq };
     this.reported.set(id, sent);
     try {
@@ -873,13 +887,33 @@ export class AntigravityAdapter {
    * Reads the conversation's newest `PLANNER_RESPONSE` token count from disk and reports it as a
    * signal-only `seat.report` (`observed.context_window`, 4.7, 0033). Zero disk reads when the
    * file's `(mtimeMs, size)` has not moved; backfills idle sessions immediately on restart/claim.
+   * Serialized per conversation so `batchDone` and `scanOnce` never overlap reads or reports.
    */
-  private async reportContext(
+  private reportContext(
     link: AdapterLink,
     i: ConversationInstance,
     appDataDir: string | null,
   ): Promise<void> {
-    if (this.contextUnsupported) return;
+    const prev = this.contextInFlight.get(i.session_id) ?? Promise.resolve();
+    const tracked = prev
+      .catch(() => {})
+      .then(() => this.runReportContext(link, i, appDataDir))
+      .finally(() => {
+        if (this.contextInFlight.get(i.session_id) === tracked) {
+          this.contextInFlight.delete(i.session_id);
+        }
+      });
+    this.contextInFlight.set(i.session_id, tracked);
+    return tracked;
+  }
+
+  private async runReportContext(
+    link: AdapterLink,
+    i: ConversationInstance,
+    appDataDir: string | null,
+  ): Promise<void> {
+    if (this.contextUnsupported || this.link !== link) return;
+    if (this.owned.get(i.session_id)?.instance !== i.instance) return;
     let path: string | null;
     try {
       path = await findRecord(this.o.geminiDir, i.session_id, appDataDir);
@@ -887,18 +921,25 @@ export class AntigravityAdapter {
       return;
     }
     if (path === null) return;
-    const prev = this.contextCache.get(i.session_id);
+    const rawPrev = this.contextCache.get(i.session_id);
+    const prev = rawPrev?.instance === i.instance ? rawPrev : undefined;
     const read = await readLatestContext(path, prev?.stat);
     if (read === null || read.unchanged) return;
+    if (this.owned.get(i.session_id)?.instance !== i.instance || this.link !== link) return;
     if (read.context === null) {
       this.contextCache.set(i.session_id, {
+        instance: i.instance,
         stat: read.stat,
         usedTokens: prev?.usedTokens ?? null,
       });
       return;
     }
     const tokens = read.context.used_tokens;
-    this.contextCache.set(i.session_id, { stat: read.stat, usedTokens: tokens });
+    this.contextCache.set(i.session_id, {
+      instance: i.instance,
+      stat: read.stat,
+      usedTokens: tokens,
+    });
     if (prev !== undefined && prev.usedTokens === tokens) return;
     const seq = this.nextSeq(i.session_id, this.o.now());
     try {
@@ -911,10 +952,12 @@ export class AntigravityAdapter {
       });
     } catch (error) {
       if (error instanceof RequestError && error.code === "not_found") {
-        this.owned.delete(i.session_id);
-        this.reported.delete(i.session_id);
-        this.lastSeq.delete(i.session_id);
-        this.contextCache.delete(i.session_id);
+        if (this.owned.get(i.session_id)?.instance === i.instance) {
+          this.owned.delete(i.session_id);
+          this.reported.delete(i.session_id);
+          this.lastSeq.delete(i.session_id);
+          this.contextCache.delete(i.session_id);
+        }
         return;
       }
       if (error instanceof RequestError && error.code === "not_allowed") {
@@ -924,7 +967,8 @@ export class AntigravityAdapter {
         this.contextUnsupported = true;
         return;
       }
-      if (this.contextCache.get(i.session_id)?.usedTokens === tokens) {
+      const cur = this.contextCache.get(i.session_id);
+      if (cur?.instance === i.instance && cur.usedTokens === tokens) {
         this.contextCache.delete(i.session_id);
       }
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
@@ -1010,7 +1054,7 @@ export class AntigravityAdapter {
         instance: result.instance,
         session_id: sessionId,
       };
-      this.owned.set(sessionId, inst);
+      this.setOwned(inst);
       await this.reportContext(link, inst, row?.appDataDir ?? null);
     } catch (error) {
       const code = error instanceof RequestError ? error.code : (error as Error).message;

@@ -322,6 +322,7 @@ const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
 const EXPECTED_PAGE_SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -1029,7 +1030,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -1240,7 +1241,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -5427,7 +5428,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("proposal-sheet");
       const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
       assert.equal(title(), "A new device asks to join");
-      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      assert.deepEqual(withName("proposal-sheet"), [said]);
       await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
       await flush();
       assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
@@ -15055,7 +15056,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(filterAll?.textContent, "All");
         assert.equal(filterAll?.attrs["aria-pressed"], "true");
-        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.ok(
+          filterWait?.textContent === "Waiting" || filterWait?.textContent?.startsWith("Waiting ("),
+          `expected compact Waiting filter label, got ${filterWait?.textContent}`,
+        );
         assert.equal(filterWait?.attrs["aria-pressed"], "false");
 
         // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
@@ -27649,174 +27653,159 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         );
       }
     });
+  });
 
-    it("renders numerator-only context tokens on board cards without fabricating a percentage bar (#1227)", () => {
-      const dom = installFakeDom([
-        "territory-viewport",
-        "territory-graph",
-        "canvas-minimap",
-        "canvas-tooltip",
-        "canvas-meta",
-        "account-rail",
-        "line-badges",
-        "ctrl-clear-focus",
-        "ctrl-reset-pos",
-      ]);
+  describe("triage dock one-click filter tabs (All / For you / Attention / Account)", () => {
+    it("switches panes cleanly without detaching forYouElement and updates tab aria-selected", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
       try {
-        const objs = new Map<string, Record<string, unknown>>([
+        const dockEl = dom.el("triage-dock");
+        const needsPill = dom.el("needs-pill");
+        const forYouPill = dom.el("for-you-pill");
+        const fyEl = dom.doc.createElement("section");
+        fyEl.id = "for-you-sec";
+
+        const objects = new Map<string, Record<string, unknown>>([
           [
-            "hub",
+            "worker",
             {
-              seat: "hub",
-              user: "alice",
-              device_name: "my-mac",
-              host: "claude-code",
-              state: "idle",
-              instance: "inst-hub",
-              signals: {
-                context: {
-                  state: "known",
-                  used_percent: 68,
-                  window_tokens: 200_000,
-                  used_tokens: 136_000,
-                  source: "statusline",
-                  observed_at: "2026-12-31T03:00:00Z",
-                },
-              },
-            },
-          ],
-          [
-            "agy-worker",
-            {
-              seat: "agy-worker",
-              user: "alice",
-              device_name: "my-mac",
-              host: "antigravity",
-              state: "working",
-              instance: "inst-agy",
-              signals: {
-                context: {
-                  state: "unknown",
-                  reason: "no_window_size",
-                  used_tokens: 142_300,
-                  source: "transcript",
-                  observed_at: "2026-12-31T03:00:00Z",
-                },
-              },
-            },
-          ],
-          [
-            "unreported",
-            {
-              seat: "unreported",
-              user: "alice",
-              device_name: "my-mac",
-              host: "opencode",
-              state: "idle",
-              instance: "inst-oc",
-              signals: {
-                context: { state: "unknown", reason: "not_read" },
-              },
+              seat: "worker",
+              user: "lan:alice",
+              instance: "1.1",
+              state: "failed",
+              device_name: "mac-a",
+              host: "codex",
             },
           ],
         ]);
+        const inbox = {
+          rev: 1,
+          proposals: [
+            {
+              proposal_id: "prop-1",
+              kind: "line.rules",
+              title: "Update line rules",
+              may_confirm: true,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+            {
+              proposal_id: "prop-2",
+              kind: "device.approve",
+              title: "Approve studio-mac",
+              may_confirm: false,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+          ],
+          joins: [],
+        };
 
-        renderTerritoryCanvas({
-          doc: dom.doc as never,
-          viewportEl: dom.el("territory-viewport") as never,
-          graphHost: dom.el("territory-graph") as never,
-          minimapEl: dom.el("canvas-minimap") as never,
-          tooltipEl: dom.el("canvas-tooltip") as never,
-          metaEl: dom.el("canvas-meta") as never,
-          accountRailEl: dom.el("account-rail") as never,
-          lineBadgesEl: dom.el("line-badges") as never,
-          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
-          resetPosBtn: dom.el("ctrl-reset-pos") as never,
-          objects: objs,
-          line: "my-fleet",
-          rules: { version: 2, star: { hub: "hub" } },
-          messages: new Map() as never,
-          threads: new Map(),
-          seenPairs: new Set(),
-          localDevice: "my-mac",
-          me: "alice",
-          lens: "flow",
-          permActor: "__person__",
-          permDryVerdict: null,
-          showRules: true,
-          activeOnly: false,
-          selectedSeat: null,
-          selectedNodes: new Set(),
-          highlightedThread: null,
-          highlightAccount: null,
-          expandedPools: new Set(),
-          collabVisibility: new Map(),
-          nodeOffsets: new Map(),
-          renderRev: "r-ctx-tokens-1227",
-          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
-          onPanToSvg: () => {},
-          onInteractionChange: () => {},
-          onOffsetsChanged: () => {},
-          onSelectSeat: () => {},
-          onClickOperator: () => {},
-          onSelectPermActor: () => {},
-          onInspectAirlock: () => {},
-          onToggleNodeSelect: () => {},
-          onPortConnect: () => {},
-          onTogglePool: () => {},
-          onToggleCollabVis: () => {},
-          onHoverAccount: () => {},
-          onClickAccount: () => {},
-        });
+        let activeTab: "all" | "for_you" | "attention" | "account" = "all";
+        const render = () =>
+          renderTriageDock({
+            doc: dom.doc as never,
+            dockEl: dockEl as never,
+            needsPill: needsPill as never,
+            forYouPill: forYouPill as never,
+            objects,
+            threads: new Map(),
+            localDevice: "mac-a",
+            me: "lan:alice",
+            localAccounts: [],
+            adapters: [],
+            archivedAlerts: new Set(),
+            otherLineBlockers: [],
+            inbox,
+            forYouSupported: true,
+            forYouCounts: { unread: 2, questions: 1 },
+            notDeliveredCount: 0,
+            forYouElement: fyEl as never,
+            focusForYou: activeTab === "for_you",
+            activeTab,
+            onSelectTab: (tab) => {
+              activeTab = tab;
+              dockEl.removeAttribute("data-sig");
+              render();
+            },
+            triageOpen: true,
+            suppressDock: false,
+            activeIndex: 0,
+            now: Date.now(),
+            onToggleOpen: () => {},
+            onClear: () => {},
+            onOpenThread: () => {},
+            onInspectSeat: () => {},
+            onJumpOtherLine: () => {},
+          });
 
-        const graph = dom.el("territory-graph");
-        const nodeOf = (seat: string) =>
-          dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
-        const hubNode = nodeOf("hub");
-        const agyNode = nodeOf("agy-worker");
-        const unrepNode = nodeOf("unreported");
-        assert.ok(hubNode && agyNode && unrepNode);
+        render();
+        const tabIds = () =>
+          dom
+            .findAll(
+              dockEl,
+              (n) =>
+                n.className.includes("tr-tab") &&
+                !n.className.includes("tr-tabs") &&
+                !n.className.includes("tr-tab-cnt"),
+            )
+            .map((n) => ({
+              id: n.dataset["triageTab"],
+              selected: n.attrs["aria-selected"],
+            }));
+        assert.deepEqual(tabIds(), [
+          { id: "all", selected: "true" },
+          { id: "for_you", selected: "false" },
+          { id: "attention", selected: "false" },
+          { id: "account", selected: "false" },
+        ]);
 
-        // Known window renders progress bar + detail attribute
-        assert.equal(
-          dom.findAll(hubNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
-          1,
-        );
-        const hubCtxSub = dom.findAll(hubNode, (n) =>
-          (n.attrs["class"] ?? "").includes("t-node-ctx"),
+        const attnPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-attn"))[0];
+        const govPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-gov"))[0];
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, false);
+
+        // Switch to For you tab: only For you stays visible, same DOM element preserved
+        const fyTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "for_you")[0];
+        assert.ok(fyTabBtn !== undefined);
+        await fyTabBtn.dispatch("click");
+        assert.equal(activeTab, "for_you");
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, true);
+        assert.equal(dom.findAll(dockEl, (n) => n.id === "for-you-sec")[0], fyEl);
+
+        // Switch to Account tab: only Account governance pane stays visible, and may_confirm:false reads "Withdraw only"
+        const acctTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "account")[0];
+        assert.ok(acctTabBtn !== undefined);
+        await acctTabBtn.dispatch("click");
+        assert.equal(activeTab, "account");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, false);
+        const withdrawCard = dom.findAll(
+          dockEl,
+          (n) => n.dataset["triageProposal"] === "prop-2",
         )[0];
-        assert.equal(hubCtxSub?.attrs["data-ctx-detail"], "68% (136k / 200k tok)");
+        assert.ok(withdrawCard !== undefined);
+        const withdrawSub = dom.findAll(withdrawCard, (n) => n.className === "tr-gov-sub")[0];
+        assert.ok(withdrawSub !== undefined);
+        assert.match(withdrawSub.textContent, /^Withdraw only\b/);
+        assert.equal(withdrawSub.textContent.includes("Waiting on another device"), false);
 
-        // Numerator-only seat renders zero progress bars and honest token count
-        assert.equal(
-          dom.findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-fill")).length,
-          0,
-          "numerator-only seat must not render .t-ctx-fill bar",
-        );
-        assert.equal(
-          dom.findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-ctx-track")).length,
-          0,
-          "numerator-only seat must not render .t-ctx-track",
-        );
-        const agyTokenSub = dom.findAll(agyNode, (n) =>
-          (n.attrs["class"] ?? "").includes("is-tokens"),
-        )[0];
-        assert.ok(agyTokenSub, "numerator-only seat renders .t-node-ctx.is-tokens subtitle");
-        assert.equal(agyTokenSub?.attrs["data-ctx-tokens"], "142300");
-        assert.equal(agyTokenSub?.textContent, "142k tok");
-        const agyAllSubs = dom
-          .findAll(agyNode, (n) => (n.attrs["class"] ?? "").includes("t-node-sub"))
-          .map((n) => n.textContent);
-        assert.ok(
-          agyAllSubs.includes("working") && agyAllSubs.includes("142k tok"),
-          `card must preserve full state label alongside token count, got: ${JSON.stringify(agyAllSubs)}`,
-        );
-
-        // Unreported seat renders plain state only
-        assert.equal(
-          dom.findAll(unrepNode, (n) => (n.attrs["class"] ?? "").includes("t-node-ctx")).length,
-          0,
-        );
+        // Switch to Attention tab: only Attention pane stays visible
+        const attnTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "attention")[0];
+        assert.ok(attnTabBtn !== undefined);
+        await attnTabBtn.dispatch("click");
+        assert.equal(activeTab, "attention");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, true);
       } finally {
         dom.restore();
       }

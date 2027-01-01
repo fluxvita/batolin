@@ -16,6 +16,7 @@ import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.t
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
+import { closedNote } from "../closed-seat.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import {
   hubKnowsNot,
@@ -64,6 +65,7 @@ import { type Language, ours } from "../words/catalogue.ts";
 import { sharedWords } from "../words/shared.ts";
 import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
+import { closedLine } from "./hours.ts";
 import { othersToAnswer } from "./hub-superseded.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
@@ -143,7 +145,7 @@ function pushOff(o: StateObject, language: Language): string[] {
 }
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
-function note(o: StateObject, language: Language): string {
+function note(o: StateObject, language: Language, allClosed: boolean): string {
   const say = statusWords(language);
   const parts = remoteNote(o, say);
   const joined = () =>
@@ -154,6 +156,9 @@ function note(o: StateObject, language: Language): string {
   // Another device's text (a collaborator's too, through status.list): shown as data.
   if (typeof o["waiting_for"] === "string")
     parts.push(say("waiting_for", { what: shown(o["waiting_for"]) }));
+  // Said once before the table when it is the whole computer: here of the others.
+  const closed = allClosed && !("device_name" in o) ? null : closedNote(o, language);
+  if (closed !== null) parts.push(closed);
   const stopped = turnStopped(o["attention"], language);
   if (stopped !== null) parts.push(stopped.text);
   // 4.2: the session has another name. Named as another seat, and here by more than its name
@@ -217,8 +222,16 @@ const forPeople = (o: StateObject, language: Language): string =>
 /** That cell, for paint: no name ends its quotes early (names.ts), so none passes for a state (exported for tests). */
 export const SEAT_CELL = String.raw`(?:"(?:[^"\\\n]|\\.)*"(?:（共 \d+ 个字符）| \(\d+ characters\))? \(\S+\)|\S+)`;
 
-/** A row of the table `status` prints (exported for tests); `person`: one looks at it. */
-export function row(o: StateObject, language: Language, person = false): string[] {
+/**
+ * A row of the table `status` prints (exported for tests); `person`: one looks at it;
+ * `allClosed`: that this computer takes no work is said above the table.
+ */
+export function row(
+  o: StateObject,
+  language: Language,
+  person = false,
+  allClosed = false,
+): string[] {
   const say = statusWords(language);
   const seat = !isSource(o);
   return [
@@ -232,7 +245,7 @@ export function row(o: StateObject, language: Language, person = false): string[
     seat && !isRemote(o) ? String(o["undelivered"] ?? "-") : "-",
     usageCell(o),
     seat ? sameCell(o) : "-",
-    note(o, language),
+    note(o, language, allClosed),
   ];
 }
 
@@ -341,11 +354,12 @@ export const status: Command = {
     const words = ctx.json ? null : await askLineWords(client, ctx.signal, out);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default", out);
+    const closed = ctx.json ? null : await closedLine(ctx, client, out);
     const person = await personLooks(ctx);
     const state = COLUMNS.indexOf("state");
     const rows = () =>
       objects.map((o) => {
-        const cells = row(o, out, person);
+        const cells = row(o, out, person, closed?.closed === true);
         const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
         if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
         return cells;
@@ -355,6 +369,7 @@ export const status: Command = {
       () =>
         [
           ...head,
+          ...(closed?.lines ?? []),
           ...(near === null ? [] : [near]),
           onLine(
             client,

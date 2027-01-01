@@ -370,3 +370,97 @@ test("readLatestContext: oversized unpacked or corrupt zstd returns stat with nu
   const badAgain = await readLatestContext(rec, bad.stat);
   assert.equal(badAgain?.unchanged, true);
 });
+
+test("readLatestContext: rejects symlinks, handles zero/post-compaction/invalid token_count, and bounds plain tail to 2 MiB", async (t) => {
+  const h = home(t);
+  const tcLine = (usage: Record<string, unknown>, window?: number) =>
+    JSON.stringify({
+      timestamp: T,
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: usage,
+          ...(window === undefined ? {} : { model_context_window: window }),
+        },
+      },
+    });
+
+  // Zero-token event and post-compaction (input=0, output=0, total>0) event.
+  assert.deepEqual(
+    parseCodexTokenCount(tcLine({ input_tokens: 0, output_tokens: 0, total_tokens: 0 }, 258_400)),
+    {
+      used_percentage: 0,
+      context_window_size: 258_400,
+      used_tokens: 0,
+      source: "rollout",
+    },
+  );
+  assert.deepEqual(
+    parseCodexTokenCount(
+      tcLine({ input_tokens: 0, output_tokens: 0, total_tokens: 61_093 }, 258_400),
+    ),
+    {
+      used_percentage: 23.6,
+      context_window_size: 258_400,
+      used_tokens: 61_093,
+      source: "rollout",
+    },
+  );
+  // Negative, non-numeric, or malformed JSON lines are ignored.
+  assert.equal(
+    parseCodexTokenCount(tcLine({ input_tokens: -5, output_tokens: 0, total_tokens: 10 }, 258_400)),
+    null,
+  );
+  assert.equal(
+    parseCodexTokenCount(
+      tcLine({ input_tokens: "100", output_tokens: 0, total_tokens: 100 }, 258_400),
+    ),
+    null,
+  );
+  assert.equal(parseCodexTokenCount("not-json token_count"), null);
+
+  // Symlink rejection (O_NOFOLLOW) on both plain .jsonl and compressed .jsonl.zst.
+  const plainTarget = join(h, "real.jsonl");
+  const plainLink = join(h, "link.jsonl");
+  writeFileSync(
+    plainTarget,
+    `${tcLine({ input_tokens: 10_000, output_tokens: 0, total_tokens: 10_000 }, 258_400)}\n`,
+  );
+  symlinkSync(plainTarget, plainLink);
+  assert.equal(await readLatestContext({ path: plainLink, framing: "lines" }), null);
+
+  const zstTarget = join(h, "real.jsonl.zst");
+  const zstLink = join(h, "link.jsonl.zst");
+  writeFileSync(
+    zstTarget,
+    zstdCompressSync(
+      Buffer.from(
+        `${tcLine({ input_tokens: 10_000, output_tokens: 0, total_tokens: 10_000 }, 258_400)}\n`,
+      ),
+    ),
+  );
+  symlinkSync(zstTarget, zstLink);
+  assert.equal(await readLatestContext({ path: zstLink, framing: "zstd" }), null);
+
+  // Plain .jsonl tail read stops at 2 MiB from EOF.
+  const bigPath = join(h, "big-tail.jsonl");
+  const padLine = `${JSON.stringify({ timestamp: T, type: "response_item", payload: { type: "message", role: "assistant", content: "x".repeat(4000) } })}\n`;
+  writeFileSync(
+    bigPath,
+    `${tcLine({ input_tokens: 20_000, output_tokens: 0, total_tokens: 20_000 }, 258_400)}\n${padLine.repeat(600)}`,
+  );
+  const bigRead = await readLatestContext({ path: bigPath, framing: "lines" });
+  assert.equal(bigRead?.context, null);
+  appendFileSync(
+    bigPath,
+    `${tcLine({ input_tokens: 51_680, output_tokens: 0, total_tokens: 51_680 }, 258_400)}\n`,
+  );
+  const bigAfter = await readLatestContext({ path: bigPath, framing: "lines" }, bigRead?.stat);
+  assert.deepEqual(bigAfter?.context, {
+    used_percentage: 20,
+    context_window_size: 258_400,
+    used_tokens: 51_680,
+    source: "rollout",
+  });
+});

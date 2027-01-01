@@ -55,19 +55,21 @@ export function isSeat(o) {
 }
 
 /**
- * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2):
+ * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2 / #1134):
  * - When `o.user` is a non-empty string and `me` is known (non-empty and not `"you"`):
  *   returns `o.user !== me` (explicit ownership always wins, even while a device is offline).
- * - On 0.6.x cloud shared lines where `user` is omitted (or `user: null` on a remote seat),
- *   a remote seat (`"remote_reason" in o`) whose `device_name` is missing/null belongs to
- *   another person whenever the hub answered (`remote_reason` is not `"offline"` /
- *   `"hub_offline"`), because the cloud names all of the current user's own devices and
- *   withholds `device_name` for collaborators.
+ * - When `o.user === null` and the seat is not on this computer (`remote_reason` present,
+ *   `device_name === null`, or `device_name` names a different computer than `localDevice`):
+ *   treated strictly as another person's seat (owner unknown, spec §4.13).
+ * - On legacy 0.6.x cloud shared lines where `user` is omitted, a remote seat
+ *   (`"remote_reason" in o`) whose `device_name` is missing/null belongs to another person
+ *   whenever the hub answered (`remote_reason` is not `"offline"` / `"hub_offline"`).
  * @param {StateObject | null | undefined} o
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  * @returns {boolean}
  */
-export function isForeignSeat(o, me = "") {
+export function isForeignSeat(o, me = "", localDevice = null) {
   if (o === null || o === undefined) return false;
   const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
   const self = typeof me === "string" ? me.trim() : "";
@@ -75,12 +77,37 @@ export function isForeignSeat(o, me = "") {
     return owner !== self;
   }
   const device = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
-  const isRemote = "remote_reason" in o;
+  const isRemote = "remote_reason" in o && o["remote_reason"] !== undefined;
+  // Spec §4.13 (#1134): explicit `user: null` off this computer is unknown-owner -> treat as foreign.
+  if (o["user"] === null) {
+    if (isRemote || o["device_name"] === null) return true;
+    if (
+      device !== "" &&
+      typeof localDevice === "string" &&
+      localDevice !== "" &&
+      device !== localDevice
+    ) {
+      return true;
+    }
+    return false;
+  }
   if (isRemote && device === "") {
     const reason = o["remote_reason"];
     return reason !== "offline" && reason !== "hub_offline";
   }
   return false;
+}
+
+/**
+ * Strips the deployment prefix (`lan:alice` -> `alice`) for compact display while preserving
+ * explicit unknown-owner handling.
+ * @param {string} u
+ * @returns {string}
+ */
+export function shortUserHandle(u) {
+  if (u === "unknown" || u.startsWith("\0")) return "unknown";
+  const idx = u.indexOf(":");
+  return idx >= 0 && idx + 1 < u.length ? u.slice(idx + 1) : u;
 }
 
 /**
@@ -1052,8 +1079,11 @@ export function formatCompactTokens(tokens) {
   if (n < 999_500) {
     return `${Math.round(n / 1_000)}k`;
   }
-  const tenths = Math.round(n / 100_000);
-  return tenths % 10 === 0 ? `${tenths / 10}M` : `${(tenths / 10).toFixed(1)}M`;
+  if (n < 9_950_000) {
+    const tenths = Math.round(n / 100_000);
+    return tenths % 10 === 0 ? `${tenths / 10}M` : `${(tenths / 10).toFixed(1)}M`;
+  }
+  return `${Math.round(n / 1_000_000)}M`;
 }
 
 /**
@@ -2032,12 +2062,13 @@ export function groupTranscriptTurns(entries, opts = {}) {
  * Collaborator seats on shared lines are excluded because they wait on their own owner.
  * @param {Iterable<StateObject>} objects
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  */
-export function inbox(objects, me = "") {
+export function inbox(objects, me = "", localDevice = null) {
   const rows = [];
   for (const o of objects) {
     if (!isSeat(o)) continue;
-    if (isForeignSeat(o, me)) continue;
+    if (isForeignSeat(o, me, localDevice)) continue;
     if (o["state"] !== "blocked" && o["state"] !== "failed" && o["state"] !== "start_failed")
       continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
@@ -2241,6 +2272,7 @@ const T_GAP = 12;
 const T_ENC_PAD = 14;
 const T_ENC_HEAD = 30;
 const T_PAD = 24;
+const UNNAMED_COMPUTER_LABEL = "computer not named";
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number, name: string, obj: StateObject,
@@ -2257,17 +2289,27 @@ const T_PAD = 24;
  *   condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
  *   last?: number, quietMs?: number | null,
  *   d: string, mx: number, my: number }} TFlowPath
+ * @typedef {(import("./board-edges.js").BoardPairEdge | import("./board-edges.js").BoardNonSeatEdge) & {
+ *   d: string, mx: number, my: number }} TBoardEdge
  * @typedef {{ x: number, y: number, w: number, h: number, cx: number, cy: number, r: number,
  *   name: string, linkPath: string | null }} TOperator
+ * @typedef {{ x: number, y: number, w: number, h: number, user: string, label: string,
+ *   cx: number, cy: number, r: number }} TForeignOperator
+ * @typedef {{ x1: number, y1: number, x2: number, y2: number }} TDividerRay
  * @typedef {{ width: number, height: number, mode: "star" | "mesh", team: boolean,
  *   operator: TOperator,
- *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null, gates: TGate[],
+ *   foreignOperators: TForeignOperator[],
+ *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null,
+ *   dividerRays: TDividerRay[],
+ *   gates: TGate[],
  *   enclosures: TEnclosure[], nodes: TNode[], pools: TPool[],
  *   sources: (Box & { name: string, obj: StateObject })[],
  *   anchors: Map<string, Box>,
  *   busPaths: { key: string, d: string }[],
  *   rulePaths: { key: string, from: string, to: string, kind: string, used: boolean, d: string }[],
- *   flowPaths: TFlowPath[] }} TerritoryLayout
+ *   flowPaths: TFlowPath[],
+ *   boardEdges: TBoardEdge[],
+ *   restSummary: string }} TerritoryLayout
  */
 
 /**
@@ -2349,6 +2391,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
  *   flowEdges?: { id: string, from: string, to: string, boundary: string, conditional: boolean,
  *     condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
  *     last?: number, quietMs?: number | null }[],
+ *   pairModel?: ReturnType<typeof import("./board-edges.js").buildBoardPairEdges>,
  *   nodeOffsets?: ReadonlyMap<string, { dx: number, dy: number }>,
  * }} opts
  * @returns {TerritoryLayout}
@@ -2364,7 +2407,13 @@ export function territoryLayout(opts) {
   const expanded = opts.expandedPools ?? new Set();
   const visMap = opts.collabVisibility ?? new Map();
   const nodeOffsets = opts.nodeOffsets ?? new Map();
-  const me = opts.me || "you";
+  let me = opts.me || "you";
+  if (me === "you") {
+    const localNamed = seats.find(
+      (s) => isSeatOnThisComputer(s, opts.localDevice) && str(s["user"]) !== null,
+    );
+    if (localNamed !== undefined) me = /** @type {string} */ (str(localNamed["user"]));
+  }
 
   /** Applies user-dragged spatial offset to any box keyed by `offsetKey`. @template {Box} T @param {T} box @param {string} offsetKey @returns {T} */
   const applyBoxOffset = (box, offsetKey) => {
@@ -2428,6 +2477,10 @@ export function territoryLayout(opts) {
   const gates = [];
   /** @type {{ x: number, y1: number, y2: number } | null} */
   let divider = null;
+  /** @type {TDividerRay[]} */
+  const dividerRays = [];
+  /** @type {TForeignOperator[]} */
+  const foreignOperators = [];
 
   /** Maps seat name (or `"__person__"`) -> bounding box. @type {Map<string, Box>} */
   const anchorOf = new Map();
@@ -2456,13 +2509,21 @@ export function territoryLayout(opts) {
 
   /**
    * Places a hardware enclosure at `(x, y)` and emits its nodes & pools.
-   * @param {{ name: string, local: boolean, seats: StateObject[], user: string, isForeign: boolean }} dev
+   * @param {{
+   *   name: string,
+   *   keyId?: string,
+   *   deviceName?: string | null,
+   *   local: boolean,
+   *   seats: StateObject[],
+   *   user: string,
+   *   isForeign: boolean,
+   * }} dev
    * @param {number} x
    * @param {number} y
    * @param {number} maxCols
    */
   const placeEnclosure = (dev, x, y, maxCols) => {
-    const devKey = `${dev.user}|${dev.name}`;
+    const devKey = `${dev.user}|${dev.keyId ?? dev.name}`;
     const enclKey = `encl:${devKey}`;
     const eOff = nodeOffsets.get(enclKey) ?? { dx: 0, dy: 0 };
     const baseX = Math.round(x + eOff.dx);
@@ -2494,7 +2555,7 @@ export function territoryLayout(opts) {
           h: T_SEAT_H,
           name: String(item.s["seat"]),
           obj: item.s,
-          device: dev.name,
+          device: dev.deviceName !== undefined ? dev.deviceName : dev.name,
           user: dev.user,
           isHub: false,
           isForeign: dev.isForeign,
@@ -2565,33 +2626,126 @@ export function territoryLayout(opts) {
     return enc;
   };
 
-  let totalW = Math.max(820, Math.round(opts.width));
+  /** Creates a draggable collaborator person medallion centered at `(cx, cy)`. */
+  const makeForeignOperator = (
+    /** @type {string} */ user,
+    /** @type {number} */ cx,
+    /** @type {number} */ cy,
+    r = 26,
+  ) => {
+    const box = applyBoxOffset({ x: cx - r, y: cy - r, w: r * 2, h: r * 2 }, `fop:${user}`);
+    return {
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      user,
+      label: shortUserHandle(user),
+      cx: Math.round(box.x + box.w / 2),
+      cy: Math.round(box.y + box.h / 2),
+      r,
+    };
+  };
+
+  /** Adaptive grid column count for a participant sector based on seat count. */
+  const sectorColsFor = (/** @type {number} */ count) => {
+    if (count <= 1) return 1;
+    if (count <= 4) return 2;
+    if (count <= 9) return 3;
+    return 4;
+  };
+
+  const rawOptW = Number.isFinite(opts.width) ? opts.width : 960;
+  let totalW = Math.max(820, Math.round(rawOptW));
   let totalH = 380;
 
-  if (team) {
-    // ── FEDERATED MULTI-USER LAYOUT: Own Territory | Trust Divider + Gates | Foreign Zones ──
-    const srcColW = sources.length > 0 ? T_SRC_W + 26 : 0;
-    const ownInnerPad = 18;
+  if (team && foreignUsers.length === 1) {
+    // ── 2-PERSON PROPORTIONAL VERTICAL SPLIT: Left YOU | Full-bleed Trust Axis | Right Collaborator ──
+    const fu = /** @type {string} */ (foreignUsers[0]);
+    const fSeats = seats.filter((s) => userOf(s) === fu).sort(byName);
+    const vis = visMap.get(fu) ?? "blackbox";
+    const ownAllCount = Math.max(1, ownSeats.length + (hubObj !== null ? 1 : 0));
+    const fCount = Math.max(1, fSeats.length);
+    const share = Math.min(0.75, Math.max(0.25, ownAllCount / (ownAllCount + fCount)));
+
+    const srcColW = sources.length > 0 ? T_SRC_W + 24 : 0;
+    const ownInnerPad = 22;
+    const ownCols = sectorColsFor(Math.max(1, ownSeats.length));
+    const ownGridW = ownCols * T_SEAT_W + Math.max(0, ownCols - 1) * T_GAP;
     const devMeasured = ownDevices.map((d) => ({
       d,
       m: measureEnclosure(d.seats, `${me}|${d.name}`, 2),
     }));
+    const useEnclosures = ownDevices.length > 1 || devMeasured.some((x) => x.m.pList.length > 0);
     const devRowW =
       devMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, devMeasured.length - 1) * 16;
-    const ownContentW = Math.max(T_HUB_W + 130, devRowW);
-    const ownZoneW = Math.max(420, ownInnerPad * 2 + srcColW + ownContentW);
+    const ownMinW = Math.max(
+      260,
+      ownInnerPad * 2 +
+        srcColW +
+        Math.max(hubObj !== null ? T_HUB_W + 24 : 0, useEnclosures ? devRowW : ownGridW),
+    );
+
+    /** @type {Map<string, { groupKey: string, name: string, realName: string | null, seats: StateObject[] }>} */
+    const fDevMap = new Map();
+    if (vis === "transparent") {
+      for (const s of fSeats) {
+        const preview = /** @type {{ device_name?: unknown } | undefined} */ (
+          s["transparent_preview"]
+        );
+        const realName = str(s["device_name"]) ?? str(preview?.device_name);
+        const groupKey = realName !== null ? `named:${realName}` : "unnamed";
+        let entry = fDevMap.get(groupKey);
+        if (entry === undefined) {
+          entry = {
+            groupKey,
+            name: realName ?? UNNAMED_COMPUTER_LABEL,
+            realName,
+            seats: [],
+          };
+          fDevMap.set(groupKey, entry);
+        }
+        entry.seats.push(s);
+      }
+    }
+    const fDevMeasured =
+      vis === "transparent"
+        ? [...fDevMap.values()].map((item) => ({
+            ...item,
+            m: measureEnclosure(item.seats, `${fu}|${item.groupKey}`, 2),
+          }))
+        : [];
+    const fEncRowW =
+      fDevMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, fDevMeasured.length - 1) * 12;
+
+    const fCols = sectorColsFor(fCount);
+    const fRows = Math.ceil(fCount / fCols);
+    const fMinW = Math.max(
+      260,
+      vis === "transparent"
+        ? 24 * 2 + fEncRowW
+        : 24 * 2 + fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP,
+    );
+
+    const gapW = 84;
+    const targetSpan = Math.max(totalW - T_PAD * 2 - gapW, ownMinW + fMinW);
+    const ownZoneW = Math.max(ownMinW, Math.round(targetSpan * share));
+    const fZoneW = Math.max(fMinW, Math.round(targetSpan * (1 - share)));
     const ownZoneX = T_PAD;
     const ownZoneY = T_PAD;
+    const divX = ownZoneX + ownZoneW + Math.round(gapW / 2);
+    const foreignX = ownZoneX + ownZoneW + gapW;
 
-    const hubAreaX = ownZoneX + ownInnerPad + srcColW;
-    const hubCenterX = hubAreaX + ownContentW / 2 - 10;
-    let curY = ownZoneY + 80;
+    const ownCenterX = ownZoneX + srcColW + (ownZoneW - srcColW) / 2;
+    defaultOpX = Math.round(ownCenterX - 26);
+    defaultOpY = ownZoneY + 26;
+    let curY = defaultOpY + 86;
 
     /** @type {TNode | null} */
     let hubNode = null;
     if (hubObj !== null) {
       hubNode = withOffset({
-        x: Math.round(hubCenterX - T_HUB_W / 2),
+        x: Math.round(ownCenterX - T_HUB_W / 2),
         y: curY,
         w: T_HUB_W,
         h: T_HUB_H,
@@ -2604,235 +2758,170 @@ export function territoryLayout(opts) {
         isBlackbox: false,
       });
       placedHub = hubNode;
-      // Place YOU medallion directly above Hub on federated lines so cross-user channels on the right stay 100% unobstructed!
-      defaultOpX = Math.round(hubCenterX - 26);
-      defaultOpY = ownZoneY + 14;
       nodes.push(hubNode);
       anchorOf.set(hubNode.name, hubNode);
-
-      // Inbound sources along left edge feeding hub
-      for (let i = 0; i < sources.length; i++) {
-        const s = /** @type {StateObject} */ (sources[i]);
-        const sx = ownZoneX + ownInnerPad;
-        const sy = curY + i * (T_SRC_H + 8);
-        const sb = applyBoxOffset(
-          { x: sx, y: sy, w: T_SRC_W, h: T_SRC_H, name: String(s["seat"]), obj: s },
-          `src:${String(s["seat"])}`,
-        );
-        srcBoxes.push(sb);
-        anchorOf.set(sb.name, sb);
-        const y1 = sb.y + sb.h / 2;
-        const y2 = hubNode.y + hubNode.h / 2 + (i - (sources.length - 1) / 2) * 12;
-        const midX = (sb.x + sb.w + hubNode.x) / 2;
-        busPaths.push({
-          key: `src-${sb.name}`,
-          d: `M ${sb.x + sb.w} ${y1} C ${midX} ${y1} ${midX} ${y2} ${hubNode.x} ${y2}`,
-        });
-      }
       curY += T_HUB_H + 34;
     }
 
-    // Place owned machine enclosures below hub
-    let dx = hubAreaX + Math.max(0, (ownContentW - devRowW) / 2);
-    let maxEncH = 0;
-    const placedOwnEnc = [];
-    for (const item of devMeasured) {
-      const enc = placeEnclosure(
-        { name: item.d.name, local: item.d.local, seats: item.d.seats, user: me, isForeign: false },
-        Math.round(dx),
-        curY,
-        2,
+    for (let i = 0; i < sources.length; i++) {
+      const s = /** @type {StateObject} */ (sources[i]);
+      const sb = applyBoxOffset(
+        {
+          x: ownZoneX + 14,
+          y: curY + i * (T_SRC_H + 8),
+          w: T_SRC_W,
+          h: T_SRC_H,
+          name: String(s["seat"]),
+          obj: s,
+        },
+        `src:${String(s["seat"])}`,
       );
-      placedOwnEnc.push(enc);
-      dx += item.m.w + 16;
-      if (item.m.h > maxEncH) maxEncH = item.m.h;
-    }
-    if (hubNode !== null && placedOwnEnc.length > 0) {
-      for (const enc of placedOwnEnc) {
-        const cx = enc.x + enc.w / 2;
-        const midY = Math.round((hubNode.y + hubNode.h + enc.y) / 2);
-        busPaths.push({
-          key: `bus-own-${enc.name}`,
-          d: `M ${hubNode.x + hubNode.w / 2} ${hubNode.y + hubNode.h} V ${midY} H ${cx} V ${enc.y}`,
-        });
-      }
-    }
-    const ownZoneH = Math.max(230, curY + maxEncH + 18 - ownZoneY);
-
-    // Trust Divider + Foreign Collaborator Territories on the right
-    const divX = ownZoneX + ownZoneW + 62;
-    const foreignX = divX + 62;
-    let fy = ownZoneY;
-    let maxForeignW = 300;
-    /** @type {Map<string, TZone>} */
-    const foreignZoneByUser = new Map();
-
-    for (const fu of foreignUsers) {
-      const fSeats = seats.filter((s) => userOf(s) === fu).sort(byName);
-      const vis = visMap.get(fu) ?? "blackbox";
-
-      if (vis === "blackbox") {
-        // True §6.2 Blackbox: NO machine enclosure, ONLY open-exposed seat chips
-        const cols = Math.min(2, Math.max(1, fSeats.length));
-        const rows = Math.ceil(fSeats.length / cols);
-        const zw = Math.max(300, 18 * 2 + cols * T_SEAT_W + (cols - 1) * T_GAP);
-        const zh = 40 + rows * T_SEAT_H + (rows - 1) * T_GAP + 18;
-        const zone = {
-          x: foreignX,
-          y: fy,
-          w: zw,
-          h: zh,
-          user: fu,
-          isForeign: true,
-          visibility: /** @type {"blackbox"} */ ("blackbox"),
-          seatCount: fSeats.length,
-        };
-        zones.push(zone);
-        foreignZoneByUser.set(fu, zone);
-        for (let i = 0; i < fSeats.length; i++) {
-          const s = /** @type {StateObject} */ (fSeats[i]);
-          const node = withOffset({
-            x: foreignX + 18 + (i % cols) * (T_SEAT_W + T_GAP),
-            y: fy + 38 + Math.floor(i / cols) * (T_SEAT_H + T_GAP),
-            w: T_SEAT_W,
-            h: T_SEAT_H,
-            name: String(s["seat"]),
-            obj: s,
-            device: null,
-            user: fu,
-            isHub: false,
-            isForeign: true,
-            isBlackbox: true,
-          });
-          nodes.push(node);
-          anchorOf.set(node.name, node);
-        }
-        if (zw > maxForeignW) maxForeignW = zw;
-        fy += zh + 16;
-      } else {
-        // Opt-in Team Transparent: reveals collaborator's authorized machine enclosure(s)
-        /** @type {Map<string, StateObject[]>} */
-        const fDevMap = new Map();
-        for (const s of fSeats) {
-          const preview = /** @type {{ device_name?: unknown } | undefined} */ (
-            s["transparent_preview"]
-          );
-          const dName = str(s["device_name"]) ?? str(preview?.device_name) ?? `${fu}-host`;
-          const list = fDevMap.get(dName) ?? [];
-          list.push(s);
-          fDevMap.set(dName, list);
-        }
-        let ex = foreignX + 16;
-        let maxFH = 0;
-        for (const [dName, dSeats] of fDevMap) {
-          const fm = measureEnclosure(dSeats, `${fu}|${dName}`, 2);
-          placeEnclosure(
-            { name: dName, local: false, seats: dSeats, user: fu, isForeign: true },
-            ex,
-            fy + 38,
-            2,
-          );
-          ex += fm.w + 12;
-          if (fm.h > maxFH) maxFH = fm.h;
-        }
-        const zw = Math.max(300, ex - foreignX + 4);
-        const zh = 38 + maxFH + 16;
-        const zone = {
-          x: foreignX,
-          y: fy,
-          w: zw,
-          h: zh,
-          user: fu,
-          isForeign: true,
-          visibility: /** @type {"transparent"} */ ("transparent"),
-          seatCount: fSeats.length,
-        };
-        zones.push(zone);
-        foreignZoneByUser.set(fu, zone);
-        if (zw > maxForeignW) maxForeignW = zw;
-        fy += zh + 16;
-      }
+      srcBoxes.push(sb);
+      anchorOf.set(sb.name, sb);
     }
 
-    const totalZonesH = Math.max(ownZoneH, fy - 16 - ownZoneY);
-    zones.unshift({
-      x: ownZoneX,
-      y: ownZoneY,
-      w: ownZoneW,
-      h: totalZonesH,
-      user: me,
-      isForeign: false,
-      visibility: "transparent",
-      seatCount: ownSeats.length + (hubObj !== null ? 1 : 0),
-    });
-
-    divider = { x: divX, y1: ownZoneY, y2: ownZoneY + totalZonesH };
-
-    // Place explicit `open` Gate Bridges centered on the trust divider (or between two foreign zones
-    // when an `open` entry links two collaborators directly without touching `me`).
-    const rawGates = opts.openGatesList ?? [];
-    /** @type {Map<string, typeof rawGates>} */
-    const dividerGatesByForeign = new Map();
-    /** @type {typeof rawGates} */
-    const peerForeignGates = [];
-    for (const g of rawGates) {
-      if (g.fromUser === me || g.toUser === me) {
-        const fu = g.fromUser === me ? g.toUser : g.fromUser;
-        const list = dividerGatesByForeign.get(fu) ?? [];
-        list.push(g);
-        dividerGatesByForeign.set(fu, list);
-      } else {
-        peerForeignGates.push(g);
-      }
-    }
-
-    const gw = 98;
-    const gh = 26;
-    for (const [fu, list] of dividerGatesByForeign) {
-      const fz = foreignZoneByUser.get(fu);
-      const centerY = fz !== undefined ? fz.y + fz.h / 2 : ownZoneY + 93;
-      for (let idx = 0; idx < list.length; idx++) {
-        const g = /** @type {(typeof rawGates)[number]} */ (list[idx]);
-        const offset = (idx - (list.length - 1) / 2) * 32;
-        const gy = Math.round(centerY + offset - gh / 2);
-        gates.push({
-          id: g.id,
-          x: Math.round(divX - gw / 2),
-          y: gy,
-          w: gw,
-          h: gh,
-          fromUser: g.fromUser,
-          toUser: g.toUser,
-          maxDeliver: g.maxDeliver,
-          seats: g.seats,
-        });
-        // Faint structural bridge wire connecting hub -> gate -> foreign zone edge
-        if (hubNode !== null && fz !== undefined) {
-          const hx = hubNode.x + hubNode.w;
-          const hy = hubNode.y + hubNode.h / 2;
-          const gxL = divX - gw / 2;
-          const gxR = divX + gw / 2;
-          const gMidY = gy + gh / 2;
+    let ownBottom = curY + 60;
+    if (useEnclosures) {
+      let dx = ownZoneX + srcColW + Math.max(14, (ownZoneW - srcColW - devRowW) / 2);
+      let maxEncH = 0;
+      for (const item of devMeasured) {
+        const enc = placeEnclosure(
+          {
+            name: item.d.name,
+            local: item.d.local,
+            seats: item.d.seats,
+            user: me,
+            isForeign: false,
+          },
+          Math.round(dx),
+          curY,
+          2,
+        );
+        if (hubNode !== null) {
+          const cx = enc.x + enc.w / 2;
+          const midY = Math.round((hubNode.y + hubNode.h + enc.y) / 2);
           busPaths.push({
-            key: `gate-wire-${g.id}`,
-            d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${fz.x}`,
+            key: `bus-own-${enc.name}`,
+            d: `M ${hubNode.x + hubNode.w / 2} ${hubNode.y + hubNode.h} V ${midY} H ${cx} V ${enc.y}`,
           });
         }
+        dx += item.m.w + 16;
+        if (item.m.h > maxEncH) maxEncH = item.m.h;
       }
+      ownBottom = curY + maxEncH + 28;
+    } else {
+      const sortedOwn = [...ownSeats].sort(byName);
+      const startX = Math.round(ownCenterX - ownGridW / 2);
+      const ownRows = Math.ceil(sortedOwn.length / ownCols);
+      for (let i = 0; i < sortedOwn.length; i++) {
+        const s = /** @type {StateObject} */ (sortedOwn[i]);
+        const node = withOffset({
+          x: startX + (i % ownCols) * (T_SEAT_W + T_GAP),
+          y: curY + Math.floor(i / ownCols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: ownDeviceName(s),
+          user: me,
+          isHub: false,
+          isForeign: false,
+          isBlackbox: false,
+        });
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+      ownBottom = curY + Math.max(1, ownRows) * T_SEAT_H + Math.max(0, ownRows - 1) * T_GAP + 36;
     }
 
-    for (let idx = 0; idx < peerForeignGates.length; idx++) {
-      const g = /** @type {(typeof rawGates)[number]} */ (peerForeignGates[idx]);
-      const fzA = foreignZoneByUser.get(g.fromUser);
-      const fzB = foreignZoneByUser.get(g.toUser);
-      if (fzA === undefined || fzB === undefined) continue;
-      const upper = fzA.y <= fzB.y ? fzA : fzB;
-      const lower = fzA.y <= fzB.y ? fzB : fzA;
-      const gx = Math.round(foreignX + Math.min(upper.w, lower.w) / 2 - gw / 2 + idx * 14);
-      const gy = Math.round((upper.y + upper.h + lower.y) / 2 - gh / 2);
+    // Foreign collaborator territory on right with symmetrical draggable Person Medallion
+    const fCenterX = foreignX + fZoneW / 2;
+    const fOpCy = ownZoneY + 52;
+    foreignOperators.push(makeForeignOperator(fu, Math.round(fCenterX), fOpCy, 26));
+    const fStartY = fOpCy + 60;
+    let fBottom = fStartY + 60;
+    if (vis === "transparent" && fDevMeasured.length > 0) {
+      let ex = Math.round(fCenterX - fEncRowW / 2);
+      let maxFH = 0;
+      for (const item of fDevMeasured) {
+        placeEnclosure(
+          {
+            name: item.name,
+            keyId: item.groupKey,
+            deviceName: item.realName,
+            local: false,
+            seats: item.seats,
+            user: fu,
+            isForeign: true,
+          },
+          ex,
+          fStartY,
+          2,
+        );
+        ex += item.m.w + 12;
+        if (item.m.h > maxFH) maxFH = item.m.h;
+      }
+      fBottom = fStartY + maxFH + 36;
+    } else {
+      const fGridW = fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP;
+      const fStartX = Math.round(fCenterX - fGridW / 2);
+      for (let i = 0; i < fSeats.length; i++) {
+        const s = /** @type {StateObject} */ (fSeats[i]);
+        const node = withOffset({
+          x: fStartX + (i % fCols) * (T_SEAT_W + T_GAP),
+          y: fStartY + Math.floor(i / fCols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: null,
+          user: fu,
+          isHub: false,
+          isForeign: true,
+          isBlackbox: vis === "blackbox",
+        });
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+      fBottom = fStartY + fRows * T_SEAT_H + Math.max(0, fRows - 1) * T_GAP + 36;
+    }
+
+    const totalZonesH = Math.max(260, ownBottom - ownZoneY, fBottom - ownZoneY);
+    zones.push(
+      {
+        x: ownZoneX,
+        y: ownZoneY,
+        w: ownZoneW,
+        h: totalZonesH,
+        user: me,
+        isForeign: false,
+        visibility: "transparent",
+        seatCount: ownSeats.length + (hubObj !== null ? 1 : 0),
+      },
+      {
+        x: foreignX,
+        y: ownZoneY,
+        w: fZoneW,
+        h: totalZonesH,
+        user: fu,
+        isForeign: true,
+        visibility: vis,
+        seatCount: fSeats.length,
+      },
+    );
+    divider = { x: divX, y1: -2400, y2: ownZoneY + totalZonesH + 2400 };
+    const rawGates = opts.openGatesList ?? [];
+    for (let gi = 0; gi < rawGates.length; gi++) {
+      const g = rawGates[gi];
+      if (!g) continue;
+      const gw = 98;
+      const gh = 26;
+      const gy = Math.round(
+        ownZoneY + totalZonesH / 2 - gh / 2 + (gi - (rawGates.length - 1) / 2) * 34,
+      );
       gates.push({
         id: g.id,
-        x: gx,
+        x: Math.round(divX - gw / 2),
         y: gy,
         w: gw,
         h: gh,
@@ -2841,15 +2930,436 @@ export function territoryLayout(opts) {
         maxDeliver: g.maxDeliver,
         seats: g.seats,
       });
-      const gMidX = gx + gw / 2;
-      busPaths.push({
-        key: `gate-wire-${g.id}`,
-        d: `M ${gMidX} ${upper.y + upper.h} V ${gy} M ${gMidX} ${gy + gh} V ${lower.y}`,
+      if (hubNode !== null) {
+        const hx = hubNode.x + hubNode.w;
+        const hy = hubNode.y + hubNode.h / 2;
+        const gxL = divX - gw / 2;
+        const gxR = divX + gw / 2;
+        const gMidY = gy + gh / 2;
+        busPaths.push({
+          key: `gate-wire-${g.id}`,
+          d: `M ${hx} ${hy} C ${(hx + gxL) / 2} ${hy} ${(hx + gxL) / 2} ${gMidY} ${gxL} ${gMidY} M ${gxR} ${gMidY} H ${foreignX}`,
+        });
+      }
+    }
+    totalW = Math.max(totalW, foreignX + fZoneW + T_PAD);
+    totalH = ownZoneY + totalZonesH + T_PAD;
+  } else if (team) {
+    // ── 3+ PERSON UNIFIED PROPORTIONAL RADIAL SECTORS ──
+    // Anchor the ray between YOU (left/top-left) and Collab 1 (top-right) straight UP (-90deg).
+    // Going clockwise from -90deg: Collab 1 -> Collab 2 -> ... -> YOU.
+    // Equal weights on 3 people produce the classic symmetric Y (-90deg, +30deg, +150deg);
+    // adding seats dynamically widens that participant's angular wedge and computes the tightest
+    // per-sector radial distance so neither medallions nor seat cards ever cross a divider ray.
+    const ownList = [...(hubObj !== null ? [hubObj] : []), ...ownSeats].sort(byName);
+    const participants = [
+      ...foreignUsers.map((fu) => ({
+        user: fu,
+        isForeign: true,
+        seats: seats.filter((s) => userOf(s) === fu).sort(byName),
+      })),
+      { user: me, isForeign: false, seats: ownList },
+    ];
+    const n = participants.length;
+    const weights = participants.map((p) => Math.max(1, p.seats.length));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    const minAngle =
+      n === 3 ? Math.PI / 3 : Math.min(((2 * Math.PI) / n) * 0.55, (42 * Math.PI) / 180);
+    const remAngle = Math.max(0, 2 * Math.PI - n * minAngle);
+    const spans = weights.map((w) => minAngle + (remAngle * w) / Math.max(1, totalWeight));
+
+    /** Normalizes angle into (-PI, PI]. @param {number} a */
+    const wrapPi = (a) => {
+      let x = a;
+      while (x > Math.PI) x -= 2 * Math.PI;
+      while (x < -Math.PI) x += 2 * Math.PI;
+      return x;
+    };
+
+    /** Euclidean distance from (px, py) to the half-ray leaving (0, 0) at `angle`. */
+    const distToRay = (
+      /** @type {number} */ px,
+      /** @type {number} */ py,
+      /** @type {number} */ angle,
+    ) => {
+      const ux = Math.cos(angle);
+      const uy = Math.sin(angle);
+      const proj = Math.max(0, px * ux + py * uy);
+      return Math.hypot(px - proj * ux, py - proj * uy);
+    };
+
+    const pointClear = (
+      /** @type {number} */ px,
+      /** @type {number} */ py,
+      /** @type {number} */ a0,
+      /** @type {number} */ a1,
+      /** @type {number} */ mid,
+      /** @type {number} */ halfSpan,
+      /** @type {number} */ margin,
+      /** @type {number} */ minOriginDist,
+    ) => {
+      if (Math.hypot(px, py) < minOriginDist) return false;
+      if (Math.abs(wrapPi(Math.atan2(py, px) - mid)) >= halfSpan) return false;
+      return distToRay(px, py, a0) >= margin && distToRay(px, py, a1) >= margin;
+    };
+
+    const rectClear = (
+      /** @type {number} */ x0,
+      /** @type {number} */ y0,
+      /** @type {number} */ x1,
+      /** @type {number} */ y1,
+      /** @type {number} */ a0,
+      /** @type {number} */ a1,
+      /** @type {number} */ mid,
+      /** @type {number} */ halfSpan,
+      /** @type {number} */ margin,
+      /** @type {number} */ minOriginDist,
+    ) => {
+      const stepsX = Math.max(2, Math.ceil((x1 - x0) / 56));
+      const stepsY = Math.max(2, Math.ceil((y1 - y0) / 56));
+      for (let i = 0; i <= stepsX; i++) {
+        const px = x0 + ((x1 - x0) * i) / stepsX;
+        if (
+          !pointClear(px, y0, a0, a1, mid, halfSpan, margin, minOriginDist) ||
+          !pointClear(px, y1, a0, a1, mid, halfSpan, margin, minOriginDist)
+        ) {
+          return false;
+        }
+      }
+      for (let j = 1; j < stepsY; j++) {
+        const py = y0 + ((y1 - y0) * j) / stepsY;
+        if (
+          !pointClear(x0, py, a0, a1, mid, halfSpan, margin, minOriginDist) ||
+          !pointClear(x1, py, a0, a1, mid, halfSpan, margin, minOriginDist)
+        ) {
+          return false;
+        }
+      }
+      return pointClear((x0 + x1) / 2, (y0 + y1) / 2, a0, a1, mid, halfSpan, margin, minOriginDist);
+    };
+
+    const OP_R = 26;
+    const OP_TO_GRID = 74;
+    const hasSrcs = sources.length > 0;
+    const srcStackH = hasSrcs ? sources.length * T_SRC_H + (sources.length - 1) * 8 : 0;
+
+    /**
+     * @type {{
+     *   p: (typeof participants)[number],
+     *   a0: number,
+     *   mid: number,
+     *   bestR: number,
+     *   cols: number,
+     *   gridW: number,
+     *   gridH: number,
+     *   opCx: number,
+     *   opCy: number,
+     *   gridX: number,
+     *   gridY: number,
+     *   srcX: number,
+     *   srcY: number,
+     * }[]}
+     */
+    const placedSectors = [];
+    let angleCursor = -Math.PI / 2;
+
+    for (let i = 0; i < n; i++) {
+      const p = /** @type {(typeof participants)[number]} */ (participants[i]);
+      const span = /** @type {number} */ (spans[i]);
+      const a0 = angleCursor;
+      const a1 = a0 + span;
+      const mid = a0 + span / 2;
+      const halfSpan = span / 2;
+      angleCursor = a1;
+
+      const sectorHub = !p.isForeign ? hubObj : null;
+      const gridSeats = sectorHub !== null ? p.seats.filter((s) => s["seat"] !== hubName) : p.seats;
+      const cols = sectorColsFor(Math.max(1, gridSeats.length));
+      const rows = gridSeats.length > 0 ? Math.ceil(gridSeats.length / cols) : 0;
+      const gridW =
+        gridSeats.length > 0 ? cols * T_SEAT_W + Math.max(0, cols - 1) * T_GAP : T_HUB_W;
+      const gridH = rows > 0 ? rows * T_SEAT_H + Math.max(0, rows - 1) * T_GAP : 0;
+      const hubExtraH = sectorHub !== null ? T_HUB_H + (gridSeats.length > 0 ? 24 : 0) : 0;
+      const blockW = Math.max(gridW, sectorHub !== null ? T_HUB_W : 0);
+      const blockH = OP_TO_GRID + hubExtraH + gridH;
+      const includeSrcs = !p.isForeign && hasSrcs;
+
+      const gateRayMargin = (opts.openGatesList?.length ?? 0) > 0 ? 58 : 28;
+      const fitsAt = (/** @type {number} */ r) => {
+        const scx = Math.cos(mid) * r;
+        const scy = Math.sin(mid) * r;
+        const topY = scy - blockH / 2;
+        const opCx = scx;
+        const opCy = topY + OP_R;
+        const bx0 = scx - blockW / 2;
+        const by0 = topY + OP_TO_GRID;
+        if (!pointClear(opCx, opCy, a0, a1, mid, halfSpan, 58, 74)) return false;
+        if (
+          !rectClear(
+            bx0,
+            by0,
+            bx0 + blockW,
+            by0 + hubExtraH + gridH,
+            a0,
+            a1,
+            mid,
+            halfSpan,
+            gateRayMargin,
+            48,
+          )
+        ) {
+          return false;
+        }
+        if (includeSrcs) {
+          const sx0 = bx0 - T_SRC_W - 20;
+          if (!rectClear(sx0, by0, sx0 + T_SRC_W, by0 + srcStackH, a0, a1, mid, halfSpan, 22, 46)) {
+            return false;
+          }
+        }
+        return true;
+      };
+
+      let lo = 132;
+      let hi = 240;
+      while (hi < 920 && !fitsAt(hi)) hi += 80;
+      if (fitsAt(lo)) {
+        hi = lo;
+      } else {
+        for (let iter = 0; iter < 14; iter++) {
+          const midR = (lo + hi) / 2;
+          if (fitsAt(midR)) hi = midR;
+          else lo = midR;
+        }
+      }
+      const bestR = Math.round(hi);
+      const scx = Math.round(Math.cos(mid) * bestR);
+      const scy = Math.round(Math.sin(mid) * bestR);
+      const topY = Math.round(scy - blockH / 2);
+      const gridX = Math.round(scx - gridW / 2);
+      const hubY = topY + OP_TO_GRID;
+      const gridY = hubY + hubExtraH;
+      placedSectors.push({
+        p,
+        a0,
+        mid,
+        bestR,
+        cols,
+        gridW: blockW,
+        gridH: hubExtraH + gridH,
+        opCx: scx,
+        opCy: topY + OP_R,
+        gridX: Math.round(scx - blockW / 2),
+        gridY: hubY,
+        srcX: Math.round(scx - blockW / 2) - T_SRC_W - 20,
+        srcY: hubY,
+      });
+      // Keep exact per-sector seat placement coordinates on the sector entry
+      Object.assign(placedSectors[placedSectors.length - 1] ?? {}, {
+        seatGridX: gridX,
+        seatGridY: gridY,
       });
     }
 
-    totalW = Math.max(totalW, foreignX + maxForeignW + T_PAD);
-    totalH = ownZoneY + totalZonesH + T_PAD;
+    // Frame the radial constellation cleanly around the junction and center inside totalW
+    let minX = -32;
+    let maxX = 32;
+    let minY = -32;
+    let maxY = 32;
+    for (const ps of placedSectors) {
+      minX = Math.min(minX, ps.opCx - 34, ps.gridX);
+      maxX = Math.max(maxX, ps.opCx + 34, ps.gridX + ps.gridW);
+      minY = Math.min(minY, ps.opCy - 34, ps.gridY);
+      maxY = Math.max(maxY, ps.opCy + 34, ps.gridY + ps.gridH);
+      if (!ps.p.isForeign && hasSrcs) {
+        minX = Math.min(minX, ps.srcX);
+        maxY = Math.max(maxY, ps.srcY + srcStackH);
+      }
+    }
+    const padX = 56;
+    const padY = 44;
+    const contentW = Math.round(maxX - minX + padX * 2);
+    const contentH = Math.round(maxY - minY + padY * 2);
+    totalW = Math.max(totalW, contentW);
+    totalH = Math.max(440, contentH);
+    const shiftX = Math.round(padX + Math.max(0, (totalW - contentW) / 2) - minX);
+    const shiftY = Math.round(padY - minY);
+    const RAY_LEN = 3200;
+
+    /** @type {Map<string, number>} */
+    const sectorIndexByUser = new Map();
+    for (let si = 0; si < placedSectors.length; si++) {
+      const ps =
+        /** @type {(typeof placedSectors)[number] & { seatGridX?: number, seatGridY?: number }} */ (
+          placedSectors[si]
+        );
+      sectorIndexByUser.set(ps.p.user, si);
+      dividerRays.push({
+        x1: shiftX,
+        y1: shiftY,
+        x2: Math.round(shiftX + Math.cos(ps.a0) * RAY_LEN),
+        y2: Math.round(shiftY + Math.sin(ps.a0) * RAY_LEN),
+      });
+
+      const opCx = ps.opCx + shiftX;
+      const opCy = ps.opCy + shiftY;
+      if (!ps.p.isForeign) {
+        defaultOpX = opCx - OP_R;
+        defaultOpY = opCy - OP_R;
+      } else {
+        foreignOperators.push(makeForeignOperator(ps.p.user, opCx, opCy, OP_R));
+      }
+
+      const sectorLeft = ps.gridX + shiftX;
+      const sectorTop = ps.gridY + shiftY;
+      zones.push({
+        x: sectorLeft - 14,
+        y: opCy - OP_R - 8,
+        w: Math.max(ps.gridW + 28, 120),
+        h: sectorTop + ps.gridH - (opCy - OP_R) + 22,
+        user: ps.p.user,
+        isForeign: ps.p.isForeign,
+        visibility: ps.p.isForeign ? (visMap.get(ps.p.user) ?? "blackbox") : "transparent",
+        seatCount: ps.p.seats.length,
+      });
+
+      const sectorHub = !ps.p.isForeign ? hubObj : null;
+      if (sectorHub !== null) {
+        const hubNode = withOffset({
+          x: Math.round(opCx - T_HUB_W / 2),
+          y: sectorTop,
+          w: T_HUB_W,
+          h: T_HUB_H,
+          name: String(sectorHub["seat"]),
+          obj: sectorHub,
+          device: ownDeviceName(sectorHub),
+          user: ps.p.user,
+          isHub: true,
+          isForeign: false,
+          isBlackbox: false,
+        });
+        placedHub = hubNode;
+        nodes.push(hubNode);
+        anchorOf.set(hubNode.name, hubNode);
+      }
+
+      const gridSeats =
+        sectorHub !== null ? ps.p.seats.filter((s) => s["seat"] !== hubName) : ps.p.seats;
+      const startX = (ps.seatGridX ?? ps.gridX) + shiftX;
+      const startY = (ps.seatGridY ?? ps.gridY) + shiftY;
+      for (let j = 0; j < gridSeats.length; j++) {
+        const s = /** @type {StateObject} */ (gridSeats[j]);
+        const node = withOffset({
+          x: startX + (j % ps.cols) * (T_SEAT_W + T_GAP),
+          y: startY + Math.floor(j / ps.cols) * (T_SEAT_H + T_GAP),
+          w: T_SEAT_W,
+          h: T_SEAT_H,
+          name: String(s["seat"]),
+          obj: s,
+          device: ps.p.isForeign ? null : ownDeviceName(s),
+          user: ps.p.user,
+          isHub: false,
+          isForeign: ps.p.isForeign,
+          isBlackbox: ps.p.isForeign && (visMap.get(ps.p.user) ?? "blackbox") === "blackbox",
+        });
+        nodes.push(node);
+        anchorOf.set(node.name, node);
+      }
+
+      if (!ps.p.isForeign && hasSrcs) {
+        for (let srcIdx = 0; srcIdx < sources.length; srcIdx++) {
+          const src = /** @type {StateObject} */ (sources[srcIdx]);
+          const sb = applyBoxOffset(
+            {
+              x: ps.srcX + shiftX,
+              y: ps.srcY + shiftY + srcIdx * (T_SRC_H + 8),
+              w: T_SRC_W,
+              h: T_SRC_H,
+              name: String(src["seat"]),
+              obj: src,
+            },
+            `src:${String(src["seat"])}`,
+          );
+          srcBoxes.push(sb);
+          anchorOf.set(sb.name, sb);
+        }
+      }
+    }
+
+    // Place all explicit cross-user `open` gate airlocks cleanly on the boundary ray (for adjacent
+    // sectors) or midpoint bridge (for non-adjacent / unseen-seat pairs), staggering multi-gate
+    // pairs so bidirectional gates never stack on top of one another.
+    const rawGates = opts.openGatesList ?? [];
+    /** @type {Map<string, typeof rawGates>} */
+    const gatesByPair = new Map();
+    for (const g of rawGates) {
+      const pairKey = [g.fromUser, g.toUser].sort().join("|");
+      const list = gatesByPair.get(pairKey) ?? [];
+      list.push(g);
+      gatesByPair.set(pairKey, list);
+    }
+    const gw = 98;
+    const gh = 26;
+    for (const list of gatesByPair.values()) {
+      const sample = list[0];
+      if (sample === undefined) continue;
+      const idxA = sectorIndexByUser.get(sample.fromUser);
+      const idxB = sectorIndexByUser.get(sample.toUser);
+      let baseX = shiftX;
+      let baseY = shiftY;
+      let stepX = 0;
+      let stepY = 34;
+
+      if (idxA !== undefined && idxB !== undefined && idxA !== idxB) {
+        const psA = /** @type {(typeof placedSectors)[number]} */ (placedSectors[idxA]);
+        const psB = /** @type {(typeof placedSectors)[number]} */ (placedSectors[idxB]);
+        const isAdjacentNext = (idxA + 1) % n === idxB;
+        const isAdjacentPrev = (idxB + 1) % n === idxA;
+        if (isAdjacentNext || isAdjacentPrev) {
+          const rayAngle = isAdjacentNext ? psB.a0 : psA.a0;
+          const gateR = Math.min(
+            180,
+            Math.max(92, Math.round(((psA.bestR + psB.bestR) / 2) * 0.56)),
+          );
+          baseX = shiftX + Math.cos(rayAngle) * gateR;
+          baseY = shiftY + Math.sin(rayAngle) * gateR;
+          if (Math.abs(Math.sin(rayAngle)) >= 0.35) {
+            stepX = Math.cos(rayAngle) * 36;
+            stepY = Math.sin(rayAngle) * 36;
+          }
+        } else {
+          const cxA = shiftX + psA.gridX + psA.gridW / 2;
+          const cyA = shiftY + psA.gridY + psA.gridH / 2;
+          const cxB = shiftX + psB.gridX + psB.gridW / 2;
+          const cyB = shiftY + psB.gridY + psB.gridH / 2;
+          baseX = (cxA + cxB) / 2;
+          baseY = (cyA + cyB) / 2;
+        }
+      } else if (idxA !== undefined || idxB !== undefined) {
+        const known = /** @type {(typeof placedSectors)[number]} */ (
+          placedSectors[idxA ?? /** @type {number} */ (idxB)]
+        );
+        baseX = shiftX + Math.cos(known.mid) * 76;
+        baseY = shiftY + Math.sin(known.mid) * 76;
+      }
+
+      for (let gi = 0; gi < list.length; gi++) {
+        const g = /** @type {(typeof rawGates)[number]} */ (list[gi]);
+        const offset = gi - (list.length - 1) / 2;
+        const gx = Math.round(baseX + offset * stepX - gw / 2);
+        const gy = Math.round(baseY + offset * stepY - gh / 2);
+        gates.push({
+          id: g.id,
+          x: gx,
+          y: gy,
+          w: gw,
+          h: gh,
+          fromUser: g.fromUser,
+          toUser: g.toUser,
+          maxDeliver: g.maxDeliver,
+          seats: g.seats,
+        });
+      }
+    }
   } else if (mode === "star" && ownDevices.length > 1) {
     // ── SINGLE-USER MULTI-DEVICE STAR (my-fleet, scale-fleet) ──
     const measured = ownDevices.map((d) => ({
@@ -3111,12 +3621,25 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
-  // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
+  // ── STATIC RULE EDGES (deduplicated to at most 1 path per unordered pair) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());
+  /** @type {Map<string, StaticRuleEdge>} */
+  const staticByPair = new Map();
+  const kindRank = (/** @type {string} */ k) =>
+    k === "deny" ? 3 : k === "manage" ? 2 : k === "subscribe" ? 1 : 0;
+  for (const e of staticEdges) {
+    const pk = [e.from, e.to].sort().join("|");
+    const prev = staticByPair.get(pk);
+    if (prev === undefined || kindRank(e.kind) > kindRank(prev.kind)) {
+      staticByPair.set(pk, prev !== undefined ? { ...e, used: prev.used || e.used } : e);
+    } else if (e.used && !prev.used) {
+      staticByPair.set(pk, { ...prev, used: true });
+    }
+  }
   /** @type {{ key: string, from: string, to: string, kind: string, used: boolean, d: string }[]} */
   const rulePaths = [];
-  for (let i = 0; i < staticEdges.length; i++) {
-    const e = /** @type {StaticRuleEdge} */ (staticEdges[i]);
+  let rIdx = 0;
+  for (const e of staticByPair.values()) {
     const a = anchorOf.get(e.from);
     const b = anchorOf.get(e.to);
     if (a === undefined || b === undefined || a === b) continue;
@@ -3124,7 +3647,7 @@ export function territoryLayout(opts) {
     const ay = a.y + a.h / 2;
     const bx = b.x + b.w / 2;
     const by = b.y + b.h / 2;
-    const arch = e.kind === "deny" ? 42 : -36 - (i % 2) * 14;
+    const arch = e.kind === "deny" ? 42 : -36 - (rIdx++ % 2) * 14;
     const mx = (ax + bx) / 2;
     const my = Math.min(ay, by) + arch;
     rulePaths.push({
@@ -3137,22 +3660,23 @@ export function territoryLayout(opts) {
     });
   }
 
-  // ── LIVE CAUSAL FLOW EDGES (reply_to / refs) ──
-  /** @type {TFlowPath[]} */
-  const flowPaths = [];
-  const rawFlows = opts.flowEdges ?? [];
-  /** @type {Map<string, number>} */
-  const pairSeen = new Map();
+  /**
+   * Computes a single clean SVG curve `{ d, mx, my }` between `fromName` and `toName`,
+   * routing cross-user edges through their matching `open` airlock gate when present.
+   * @param {string} fromName
+   * @param {string} toName
+   * @param {string} boundary
+   * @param {boolean} conditional
+   * @returns {{ d: string, mx: number, my: number } | null}
+   */
+  const routeBoardCurve = (fromName, toName, boundary, conditional) => {
+    const a = anchorOf.get(fromName);
+    const b = anchorOf.get(toName);
+    if (a === undefined || b === undefined || a === b) return null;
 
-  for (const fe of rawFlows) {
-    const a = anchorOf.get(fe.from);
-    const b = anchorOf.get(fe.to);
-    if (a === undefined || b === undefined || a === b) continue;
-
-    // Cross-user flows visibly route THROUGH their matching `open` Gate Bridge!
-    if (fe.boundary === "cross_user" && gates.length > 0) {
-      const fromObj = seats.find((s) => s["seat"] === fe.from);
-      const toObj = seats.find((s) => s["seat"] === fe.to);
+    if (boundary === "cross_user" && gates.length > 0) {
+      const fromObj = seats.find((s) => s["seat"] === fromName);
+      const toObj = seats.find((s) => s["seat"] === toName);
       const fromU = fromObj !== undefined ? userOf(fromObj) : me;
       const toU = toObj !== undefined ? userOf(toObj) : me;
       const gate =
@@ -3160,10 +3684,17 @@ export function territoryLayout(opts) {
           (g) =>
             g.fromUser === fromU &&
             g.toUser === toU &&
-            (g.seats.includes(fe.to) || g.seats.includes(fe.from)),
+            (g.seats.includes(toName) || g.seats.includes(fromName)),
+        ) ??
+        gates.find(
+          (g) =>
+            g.fromUser === toU &&
+            g.toUser === fromU &&
+            (g.seats.includes(toName) || g.seats.includes(fromName)),
         ) ??
         gates.find((g) => g.fromUser === fromU && g.toUser === toU) ??
-        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from));
+        gates.find((g) => g.fromUser === toU && g.toUser === fromU) ??
+        gates.find((g) => g.seats.includes(toName) || g.seats.includes(fromName));
       if (gate !== undefined && (gate.fromUser === me || gate.toUser === me)) {
         const fromLeft = a.x < gate.x;
         const sx = fromLeft ? a.x + a.w : a.x;
@@ -3173,40 +3704,57 @@ export function territoryLayout(opts) {
         const gy = gate.y + gate.h / 2;
         const c1 = (sx + gx1) / 2;
 
-        // If conditional cross-user edge enters a right-hand column seat (like mia-qa behind mia-docs),
-        // sweep cleanly below the row into the target's bottom port so the pill sits in open whitespace
-        // and NEVER touches the collaborator header toggle or sibling seats!
-        if (fe.conditional && fromLeft && b.x > gx2 + 120) {
-          const ex = b.x + b.w / 2;
-          const ey = b.y + b.h;
-          const botY = Math.max(gy + 16, ey + 24);
-          const d = `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${gx2 + 34} ${gy} ${gx2 + 44} ${botY} ${ex} ${botY} L ${ex} ${ey}`;
-          flowPaths.push({
-            ...fe,
-            d,
-            mx: Math.round(ex),
+        const foreignBox = fromLeft ? b : a;
+        const gateRightX = Math.max(gx1, gx2);
+        if (foreignBox.x > gateRightX + 120) {
+          if (fromLeft) {
+            const ex = b.x + b.w / 2;
+            const ey = b.y + b.h;
+            const botY = Math.max(gy + 16, ey + 18);
+            return {
+              d: `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${gx2 + 34} ${gy} ${gx2 + 44} ${botY} ${ex} ${botY} L ${ex} ${ey}`,
+              mx: Math.round(ex),
+              my: Math.round(botY),
+            };
+          }
+          const startX = a.x + a.w / 2;
+          const startY = a.y + a.h;
+          const botY = Math.max(gy + 16, startY + 18);
+          const endX = b.x + b.w;
+          const endY = b.y + b.h / 2;
+          const c2 = (gx2 + endX) / 2;
+          return {
+            d: `M ${startX} ${startY} L ${startX} ${botY} C ${gx1 + 44} ${botY} ${gx1 + 34} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${endY} ${endX} ${endY}`,
+            mx: Math.round(startX),
             my: Math.round(botY),
-          });
-          continue;
+          };
         }
 
         const ex = fromLeft ? b.x : b.x + b.w;
         const ey = b.y + b.h / 2;
         const c2 = (gx2 + ex) / 2;
-        const d = `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${ey} ${ex} ${ey}`;
-        flowPaths.push({
-          ...fe,
-          d,
-          mx: Math.round(fe.conditional ? b.x + b.w / 2 : (gx2 + ex) / 2),
-          my: Math.round(fe.conditional ? b.y - 14 : (gy + ey) / 2),
-        });
-        continue;
+        return {
+          d: `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${ey} ${ex} ${ey}`,
+          mx: Math.round(conditional ? b.x + b.w / 2 : (gx2 + ex) / 2),
+          my: Math.round(conditional ? b.y - 14 : (gy + ey) / 2),
+        };
+      }
+      if (gate !== undefined) {
+        const fromAbove = a.y <= b.y;
+        const sx = a.x + a.w / 2;
+        const sy = fromAbove ? a.y + a.h : a.y;
+        const gx = gate.x + gate.w / 2;
+        const gy1 = fromAbove ? gate.y : gate.y + gate.h;
+        const gy2 = fromAbove ? gate.y + gate.h : gate.y;
+        const ex = b.x + b.w / 2;
+        const ey = fromAbove ? b.y : b.y + b.h;
+        return {
+          d: `M ${Math.round(sx)} ${Math.round(sy)} C ${Math.round(sx)} ${Math.round((sy + gy1) / 2)} ${Math.round(gx)} ${Math.round((sy + gy1) / 2)} ${Math.round(gx)} ${Math.round(gy1)} L ${Math.round(gx)} ${Math.round(gy2)} C ${Math.round(gx)} ${Math.round((gy2 + ey) / 2)} ${Math.round(ex)} ${Math.round((gy2 + ey) / 2)} ${Math.round(ex)} ${Math.round(ey)}`,
+          mx: Math.round((gx + ex) / 2),
+          my: Math.round((gy2 + ey) / 2),
+        };
       }
     }
-
-    const pairKey = [fe.from, fe.to].sort().join("|");
-    const idx = pairSeen.get(pairKey) ?? 0;
-    pairSeen.set(pairKey, idx + 1);
 
     const acx = a.x + a.w / 2;
     const acy = a.y + a.h / 2;
@@ -3222,46 +3770,164 @@ export function territoryLayout(opts) {
     let cx = (acx + bcx) / 2;
     let cy = (acy + bcy) / 2;
 
-    const isHubVerticalFan =
-      placedHub !== null &&
-      (fe.from === placedHub.name || fe.to === placedHub.name) &&
-      Math.abs(dy) > 44;
+    const fromIsHub = placedHub !== null && fromName === placedHub.name;
+    const toIsHub = placedHub !== null && toName === placedHub.name;
+    const isHubVerticalFan = (fromIsHub || toIsHub) && Math.abs(dy) > 44;
 
     if (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) {
-      // Vertical / star-fan flow: spread port across Hub bottom/top so outer arcs arch cleanly over neighbor cards
       const down = dy > 0;
-      const spread = Math.max(-0.44, Math.min(0.44, dx / 440)) * a.w;
-      const sideOffset = (idx === 0 ? 0 : idx % 2 === 1 ? -14 : 14) + (fe.conditional ? -14 : 0);
-      sx = acx + spread + sideOffset * 0.22;
+      const sideOffset = conditional ? -14 : 0;
+      sx = fromIsHub
+        ? acx + Math.max(-0.44, Math.min(0.44, dx / 440)) * a.w + sideOffset * 0.22
+        : acx;
       sy = down ? a.y + a.h : a.y;
-      ex = bcx + (idx === 0 ? 0 : sideOffset * 0.35);
+      ex = toIsHub
+        ? bcx - Math.max(-0.44, Math.min(0.44, dx / 440)) * b.w + sideOffset * 0.22
+        : bcx;
       ey = down ? b.y : b.y + b.h;
       cx = (sx + ex) / 2 + sideOffset;
-      cy = isHubVerticalFan && Math.abs(dx) > 220 ? sy + (ey - sy) * 0.24 : (sy + ey) / 2;
+      cy =
+        isHubVerticalFan && Math.abs(dx) > 220
+          ? fromIsHub
+            ? sy + (ey - sy) * 0.24
+            : ey + (sy - ey) * 0.24
+          : (sy + ey) / 2;
     } else {
-      // Horizontal / peer flow (Mesh or cross-enclosure)
-      const right = dx >= 0;
-      sx = right ? a.x + a.w : a.x;
-      sy = acy + (idx === 0 ? -6 : 6);
-      ex = right ? b.x : b.x + b.w;
-      ey = bcy + (idx === 0 ? -6 : 6);
-      const lift = (idx % 2 === 0 ? -1 : 1) * (fe.conditional ? 38 : 26);
-      cx = (sx + ex) / 2;
-      cy = (sy + ey) / 2 + lift;
+      const spansOverPeer = Math.abs(acy - bcy) < 18 && Math.abs(dx) > T_SEAT_W + 132;
+      if (spansOverPeer) {
+        sx = acx;
+        sy = a.y + a.h;
+        ex = bcx;
+        ey = b.y + b.h;
+        cx = (sx + ex) / 2;
+        cy = Math.max(sy, ey) + 34;
+      } else {
+        const right = dx >= 0;
+        sx = right ? a.x + a.w : a.x;
+        sy = acy;
+        ex = right ? b.x : b.x + b.w;
+        ey = bcy;
+        const lift = -(conditional ? 38 : 22);
+        cx = (sx + ex) / 2;
+        cy = (sy + ey) / 2 + lift;
+      }
     }
 
-    // Place conditional pills cleanly in open corridor space (never colliding with enclosure borders or node text)
     const tParam =
-      fe.conditional && (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) ? 0.28 : 0.5;
+      conditional && (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) ? 0.28 : 0.5;
     const inv = 1 - tParam;
     const mx = Math.round(inv * inv * sx + 2 * inv * tParam * cx + tParam * tParam * ex);
     const my = Math.round(inv * inv * sy + 2 * inv * tParam * cy + tParam * tParam * ey);
-    flowPaths.push({
-      ...fe,
+    return {
       d: `M ${Math.round(sx)} ${Math.round(sy)} Q ${Math.round(cx)} ${Math.round(cy)} ${Math.round(ex)} ${Math.round(ey)}`,
       mx,
       my,
-    });
+    };
+  };
+
+  // ── MERGED SINGLE-LINE BOARD EDGES & CAUSAL FLOW PATHS (#1149) ──
+  /** @type {TBoardEdge[]} */
+  const boardEdges = [];
+  /** @type {TFlowPath[]} */
+  const flowPaths = [];
+  let restSummary = "";
+
+  if (opts.pairModel !== undefined) {
+    restSummary = opts.pairModel.restSummary;
+    for (const pe of opts.pairModel.pairEdges) {
+      const curve = routeBoardCurve(pe.pathFrom, pe.pathTo, pe.boundary, pe.conditional);
+      if (curve === null) continue;
+      boardEdges.push({ ...pe, ...curve });
+      if (pe.atRest || pe.quietMs !== null) {
+        flowPaths.push({
+          id: pe.id,
+          from: pe.pathFrom,
+          to: pe.pathTo,
+          boundary: pe.boundary,
+          conditional: pe.conditional,
+          condId: pe.condId,
+          waitCount: pe.waitCount,
+          live: pe.live,
+          highlighted: pe.highlighted,
+          ...(pe.last !== undefined ? { last: pe.last } : {}),
+          quietMs: pe.quietMs,
+          ...curve,
+        });
+      }
+    }
+    for (const nf of opts.pairModel.nonSeatFlows) {
+      const curve = routeBoardCurve(nf.pathFrom, nf.pathTo, nf.boundary, nf.conditional);
+      if (curve === null) continue;
+      boardEdges.push({ ...nf, ...curve });
+      if (nf.atRest || nf.quietMs !== null) {
+        flowPaths.push({
+          id: nf.id,
+          from: nf.pathFrom,
+          to: nf.pathTo,
+          boundary: nf.boundary,
+          conditional: nf.conditional,
+          condId: nf.condId,
+          waitCount: nf.waitCount,
+          live: nf.live,
+          highlighted: nf.highlighted,
+          ...(nf.last !== undefined ? { last: nf.last } : {}),
+          quietMs: nf.quietMs,
+          ...curve,
+        });
+      }
+    }
+  } else {
+    // Fallback for direct `territoryLayout({ flowEdges })` callers: merge opposite seat-to-seat
+    // flows into a single canonical path per pair so two seats never get two lines.
+    const seatNameSet = new Set(seats.map((s) => String(s["seat"])));
+    /** @type {Map<string, NonNullable<typeof opts.flowEdges>[number]>} */
+    const mergedRaw = new Map();
+    for (const fe of opts.flowEdges ?? []) {
+      const bothSeats = seatNameSet.has(fe.from) && seatNameSet.has(fe.to);
+      if (!bothSeats) {
+        mergedRaw.set(`${fe.from}->${fe.to}`, fe);
+        continue;
+      }
+      const sorted = [fe.from, fe.to].sort();
+      const s0 = /** @type {string} */ (sorted[0]);
+      const s1 = /** @type {string} */ (sorted[1]);
+      const canonFrom = hubName !== null && s1 === hubName ? s1 : s0;
+      const canonTo = canonFrom === s0 ? s1 : s0;
+      const pk = `${s0}|${s1}`;
+      const prev = mergedRaw.get(pk);
+      if (prev === undefined) {
+        mergedRaw.set(pk, {
+          ...fe,
+          id: `pair:${pk}`,
+          from: canonFrom,
+          to: canonTo,
+        });
+      } else {
+        const prevQuiet = prev.quietMs ?? null;
+        const curQuiet = fe.quietMs ?? null;
+        const nextQuiet =
+          prevQuiet === null || curQuiet === null ? null : Math.min(prevQuiet, curQuiet);
+        const nextLast =
+          prev.last !== undefined && fe.last !== undefined
+            ? Math.max(prev.last, fe.last)
+            : (prev.last ?? fe.last);
+        mergedRaw.set(pk, {
+          ...prev,
+          conditional: prev.conditional || fe.conditional,
+          condId: prev.condId ?? fe.condId,
+          waitCount: prev.waitCount + fe.waitCount,
+          live: prev.live || fe.live,
+          highlighted: prev.highlighted || fe.highlighted,
+          ...(nextLast !== undefined ? { last: nextLast } : {}),
+          quietMs: nextQuiet,
+        });
+      }
+    }
+    for (const fe of mergedRaw.values()) {
+      const curve = routeBoardCurve(fe.from, fe.to, fe.boundary, fe.conditional);
+      if (curve === null) continue;
+      flowPaths.push({ ...fe, ...curve });
+    }
   }
 
   return {
@@ -3270,8 +3936,10 @@ export function territoryLayout(opts) {
     mode,
     team,
     operator,
+    foreignOperators,
     zones,
     divider,
+    dividerRays,
     gates,
     enclosures,
     nodes,
@@ -3281,6 +3949,8 @@ export function territoryLayout(opts) {
     busPaths,
     rulePaths,
     flowPaths,
+    boardEdges,
+    restSummary,
   };
 }
 
@@ -3531,8 +4201,9 @@ export function splitIslandMetaBits(metaBits) {
  *   waitCount: number,
  * }} item
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  */
-function islandPebbleRadius(item, me = "") {
+function islandPebbleRadius(item, me = "", localDevice = null) {
   const base = pebbleRadiusForSeats(item.seats.length);
   const hasDistinctTitle = Boolean(
     item.displayName && item.displayName !== "" && item.displayName !== item.line,
@@ -3554,7 +4225,7 @@ function islandPebbleRadius(item, me = "") {
   const hasBadge =
     item.blockedCount > 0 ||
     item.seats.some((s) => {
-      if (isForeignSeat(s, me)) return false;
+      if (isForeignSeat(s, me, localDevice)) return false;
       const st = stateClass(s["state"]);
       return st === "failed" || st === "start_failed" || st === "blocked";
     });
@@ -3723,6 +4394,7 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   savedPositions?: ReadonlyMap<string, { x: number, y: number }>,
  *   showAddGhost?: boolean,
  *   me?: string,
+ *   localDevice?: string | null,
  * }} opts
  * @returns {{ width: number, height: number, centerX: number, centerY: number, bounds: CosmosBounds,
  *   islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
@@ -3737,7 +4409,9 @@ export function constellationLayout(opts) {
   const wingClearance = 22;
 
   // 1. Seat-scaled base radii + side wing reserves (devices on the left, account quotas on the right)
-  const radii = opts.islands.map((item) => islandPebbleRadius(item, opts.me ?? ""));
+  const radii = opts.islands.map((item) =>
+    islandPebbleRadius(item, opts.me ?? "", opts.localDevice ?? null),
+  );
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   const rawW = Math.max(960, Math.round(opts.width));

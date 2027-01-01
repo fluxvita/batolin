@@ -398,8 +398,11 @@ describe("fetching the queue", () => {
 });
 
 describe("multi-host context signals (known window vs numerator-only tokens)", () => {
-  it("formats compact token counts across sub-1k, k, and M ranges", () => {
+  it("formats compact token counts across sub-1k, k, and M ranges including edge boundaries", () => {
     assert.equal(formatCompactTokens(0), "0");
+    assert.equal(formatCompactTokens(-42), "0");
+    assert.equal(formatCompactTokens(Number.NaN), "0");
+    assert.equal(formatCompactTokens(Number.POSITIVE_INFINITY), "0");
     assert.equal(formatCompactTokens(845), "845");
     assert.equal(formatCompactTokens(1_000), "1k");
     assert.equal(formatCompactTokens(1_260), "1.3k");
@@ -407,6 +410,8 @@ describe("multi-host context signals (known window vs numerator-only tokens)", (
     assert.equal(formatCompactTokens(128_400), "128k");
     assert.equal(formatCompactTokens(1_000_000), "1M");
     assert.equal(formatCompactTokens(1_250_000), "1.3M");
+    assert.equal(formatCompactTokens(9_950_000), "10M");
+    assert.equal(formatCompactTokens(12_400_000), "12M");
     assert.equal(formatContextTokens(128_400), "128k tok");
   });
 

@@ -75,8 +75,6 @@ import {
   validatePartsAndBody,
 } from "./drawer-compose.js";
 import {
-  context,
-  contextHealth,
   contextReading,
   formatSeatHeading,
   formatTranscriptTime,
@@ -867,8 +865,7 @@ export function createSeatDrawerController(deps) {
     if (targetSeat === seat) return;
     const targetObj = drawerObject(line, targetSeat);
     if (!isSeat(targetObj)) return;
-    const targetOwner = typeof targetObj?.["user"] === "string" ? targetObj["user"] : "";
-    if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) return;
+    if (isForeignSeat(targetObj, page.me, page.localDevice)) return;
     const set = extraRecipientsBySeat.get(key) ?? new Set();
     if (set.has(targetSeat)) {
       set.delete(targetSeat);
@@ -1341,7 +1338,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1390,7 +1387,12 @@ export function createSeatDrawerController(deps) {
     const stagedParts = partsBySeat.get(key) ?? [];
     const pendingSecrets = pendingSecretsBySeat.get(key) ?? [];
     const cannotSet = cannotAnswerSetForLine(line);
-    const otherOwnSeats = countOtherOwnSeats(objectsForLine(line), seat, page.me ?? "");
+    const otherOwnSeats = countOtherOwnSeats(
+      objectsForLine(line),
+      seat,
+      page.me ?? "",
+      page.localDevice ?? null,
+    );
 
     attachBtn.hidden = disabled;
     attachBtn.disabled = disabled || sendingHere;
@@ -1851,7 +1853,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -1966,7 +1968,7 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
         const targetOwner = typeof targetObj["user"] === "string" ? targetObj["user"] : "";
-        if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) {
+        if (isForeignSeat(targetObj, page.me, page.localDevice)) {
           const msg = formatForeignSeatNote(targetOwner);
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
@@ -3236,7 +3238,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3604,7 +3606,7 @@ export function createSeatDrawerController(deps) {
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -4563,12 +4565,28 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = isForeignSeat(o, page.me);
-    const hasExplicitForeignUser =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
+    const hasUserField = o !== undefined && "user" in o;
+    const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
+    const hideDescribeForOwner =
+      (explicitOwner !== null && page.me !== "" && explicitOwner !== page.me) ||
+      (o?.["user"] === null && isForeign);
+    const lineObjs = objectsForLine(line);
+    const lineHasForeignSeats =
+      isForeign ||
+      [...lineObjs.values()].some(
+        (cand) => isSeat(cand) && isForeignSeat(cand, page.me, page.localDevice),
+      );
+    const ownerPillText =
+      gone || !lineHasForeignSeats || (!hasUserField && !isForeign)
+        ? null
+        : explicitOwner !== null
+          ? isForeign
+            ? `Owner: ${explicitOwner}`
+            : `Owner: ${explicitOwner} (you)`
+          : isForeign
+            ? "Owner: unknown"
+            : `Owner: ${page.me && page.me !== "you" ? `${page.me} (you)` : "you"}`;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4722,7 +4740,7 @@ export function createSeatDrawerController(deps) {
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || hasExplicitForeignUser || o === undefined) {
+      if (gone || hideDescribeForOwner || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
@@ -5052,20 +5070,28 @@ export function createSeatDrawerController(deps) {
       ? describeSeatOpenExposure(o, { localDevice: page.localDevice })
       : null;
     const ctxRead = !isForeign && o !== undefined ? contextReading(o) : null;
-    const ctxVal = !isForeign && o !== undefined ? context(o) : null;
-    const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
     if (
+      ownerPillText !== null ||
       openExp !== null ||
       ctxRead !== null ||
-      health !== null ||
       sandboxInfo !== null ||
       rb !== null ||
       refLinks.length > 0
     ) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (ownerPillText !== null) {
+        const ownerChip = document.createElement("div");
+        ownerChip.className = `ctx-health-pill${isForeign ? " is-warm" : ""}`;
+        ownerChip.setAttribute(
+          "data-seat-owner",
+          explicitOwner ?? (isForeign ? "unknown" : page.me),
+        );
+        ownerChip.append(iconEl(document, "person", { size: 10 }), t("span", ownerPillText));
+        healthSec.append(ownerChip);
+      }
       if (openExp !== null) {
         const expTone =
           openExp.asks === "never"
@@ -5111,12 +5137,6 @@ export function createSeatDrawerController(deps) {
         bar.className = `ctx-health-pill is-${ctxRead.tier}`;
         bar.setAttribute("data-seat-context", "known");
         bar.append(t("span", `Context ${ctxRead.detailLabel} · ${ctxRead.label}`));
-        healthSec.append(bar);
-      } else if (health !== null) {
-        const bar = document.createElement("div");
-        bar.className = `ctx-health-pill is-${health.tier}`;
-        bar.setAttribute("data-seat-context", "known");
-        bar.append(t("span", `Context ${health.pct}% · ${health.label}`));
         healthSec.append(bar);
       } else if (ctxRead?.kind === "tokens_only") {
         const bar = document.createElement("div");
