@@ -56,6 +56,7 @@ export const en = {
   hook_removed: "{file}: batolin's hooks taken out (the file as it was: {backup})",
   hook_none: "{file}: no hooks of this data directory",
   hook_failed: "{file}: {result}: {why}",
+  backup_at: "  the file as it was: {backup}",
   skill_removed: "  batolin's skill taken out",
   skill_other: "  batolin's skill: {result}",
   allowed_removed: "  batolin's commands are no longer allowed without asking",
@@ -79,6 +80,7 @@ export const en = {
   not_stopped: "not stopped: {seat}: close it yourself",
   local_not_stopped: "the local process has not stopped",
   hub_stopped: "the LAN hub is stopped (its data kept)",
+  hub_stopped_goes: "the LAN hub is stopped",
   hub_not_stopped: "the LAN hub's process ({pid}) has not stopped: batolin hub stop",
   disabled: "batolin is stopped and disabled: batolin start enables it again",
   still_running:
@@ -192,6 +194,7 @@ export const zh: Chinese<typeof en> = {
   hook_removed: ["e0a7d4bd", "{file}：已经拿掉 batolin 的 hook（原来的文件在 {backup}）"],
   hook_none: ["3998cea2", "{file}：没有这个数据目录的 hook"],
   hook_failed: ["fe426ec6", "{file}：{result}：{why}"],
+  backup_at: ["512d82d0", "  原来的文件在 {backup}"],
   skill_removed: ["8d6bb256", "  已经拿掉 batolin 的 skill"],
   skill_other: ["f5401757", "  batolin 的 skill：{result}"],
   allowed_removed: ["cf4deda2", "  batolin 的命令不再放行，以后会照常问你"],
@@ -215,6 +218,7 @@ export const zh: Chinese<typeof en> = {
   not_stopped: ["92a6b022", "没停下来：{seat}。自己关掉它"],
   local_not_stopped: ["50466235", "后台进程没有停下来"],
   hub_stopped: ["580a98f4", "中枢停了（数据留着）"],
+  hub_stopped_goes: ["b0023712", "中枢停了"],
   hub_not_stopped: ["e0e890a2", "中枢的进程（{pid}）没有停下来：执行 batolin hub stop"],
   disabled: ["428ba5b3", "batolin 停了，也不会再自己起来。想再用，执行 batolin start"],
   still_running: [

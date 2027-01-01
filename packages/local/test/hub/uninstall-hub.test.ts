@@ -128,6 +128,8 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     assert.match(done.stdout, /hand it over first: batolin hub handover <device>/);
     assert.match(done.stdout, /stop the LAN hub's process/);
     assert.match(done.stdout, /keep the data directory .*--purge-hub deletes it too/);
+    assert.match(done.stdout, /^the LAN hub is stopped \(its data kept\)$/m);
+    assert.doesNotMatch(done.stdout, /is deleted, for good|Lines that are on a hub go on/);
     assert.equal(processAlive(pid), false, "the hub's process stopped");
     assert.ok(
       existsSync(join(hubDir(box.home), "hub.json")) || existsSync(hubDir(box.home)),
@@ -161,7 +163,11 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     assert.doesNotMatch(done.stdout, /takeover/);
     // What the next step deletes is not said to stay.
     assert.match(done.stdout, /stop the LAN hub's process\n/);
-    assert.doesNotMatch(done.stdout, /stays as it is/);
+    assert.doesNotMatch(done.stdout, /stays as it is|its data kept/);
+    assert.match(done.stdout, /^the LAN hub is stopped$/m);
+    // Its own hub goes with it: no line goes on there.
+    assert.match(done.stdout, /^With --purge, .* is deleted, for good/);
+    assert.doesNotMatch(done.stdout, /Lines that are on a hub go on/);
     assert.equal(processAlive(pid), false, "the hub's process stopped");
     assert.equal(existsSync(box.home), false, "deleted");
   });

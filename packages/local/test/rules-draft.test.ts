@@ -173,7 +173,7 @@ describe("rules.pull", () => {
     assert.deepEqual(drift(), { line: "ops", keys: ["limits"], behind: false, at: "the cloud" });
     assert.equal(await base(), "rv-1", "what the hub goes by: accepted");
     // Somebody else's change comes in by itself; the draft's base stays, and the hub refuses it.
-    const comesIn = (of: typeof r, rulesVersion: string) =>
+    const comesIn = (of: typeof r, rulesVersion: string | null) =>
       of.store.cloudLines.put({
         ...{ line: "ops", version: 9, retention_days: 30, names: [], subscriptions: [] },
         ...{ rulesText: JSON.stringify(RULES), rulesProblem: null, rulesVersion },
@@ -191,6 +191,9 @@ describe("rules.pull", () => {
       never.call("rules.push", { line: "ops" }),
       refusedWith("bad_request", /pull/),
     );
+    // Nor is it fit to push where the hub gave no version either: none is not the same as none.
+    comesIn(never, null);
+    assert.equal(drift(never)?.behind, true);
   });
 
   // Fails if a device that has not joined a cloud, a line not taken part in (default included),

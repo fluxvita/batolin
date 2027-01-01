@@ -291,6 +291,10 @@ export function hooksText(results: readonly DirResult[], language: Language): st
       : r.result === "unchanged"
         ? say("hook_none", { file: r.settings })
         : say("hook_failed", { file: r.settings, result: r.result, why: r.message }),
+    // Changed though no hook was in it: batolin's permission alone was taken out.
+    ...(r.result !== "removed" && r.backup !== null
+      ? [say("backup_at", { backup: r.backup })]
+      : []),
     ...(r.skill === "unchanged" || (r.skill === "skipped" && r.result === "skipped")
       ? []
       : [r.skill === "removed" ? say("skill_removed") : say("skill_other", { result: r.skill })]),
@@ -419,10 +423,9 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
               : words("delete", { dir: home }),
       ];
       // What cannot be brought back, before anything else.
-      if (purge && !keepHub) {
-        say(words("purge"));
-        if (revoke && !own) say(words(force ? "purge_joined_forced" : "purge_joined"));
-      }
+      if (purge && !keepHub) say(words("purge"));
+      // Revoked also where the data directory stays, for the hub/ that is in it.
+      if (revoke && !own) say(words(force ? "purge_joined_forced" : "purge_joined"));
       if (over !== null) say(words("over_to", { to: over.to }));
       else if (hub) {
         say(words("is_hub"));
@@ -618,7 +621,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           say(words("hub_not_stopped", { pid: String(stopped.pid) }));
           failed = true;
         } else if (stopped.state === "stopped") {
-          say(words("hub_stopped"));
+          say(words(keepHub ? "hub_stopped" : "hub_stopped_goes"));
         }
       }
       if (!result.stop.ok) failed = true;
