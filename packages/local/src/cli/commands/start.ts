@@ -21,6 +21,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync 
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { allowsBatolin } from "../../adapters/claude-code/allow-batolin.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
 import { isSamePlugin } from "../../adapters/dsh/plugin-files.ts";
 import { copyFailed } from "../../before-upgrade.ts";
@@ -104,7 +105,7 @@ import {
   putPlugin,
   setUpdating,
 } from "./dsh-account.ts";
-import { allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
+import { hookInstall, refuseAllow } from "./hook-setup.ts";
 import { accountName } from "./invites.ts";
 import {
   allowAnswered,

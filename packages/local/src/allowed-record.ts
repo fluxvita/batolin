@@ -1,11 +1,11 @@
 // `<data directory>/allowed.json` (4.13 "放行 batolin 的命令", decision record 0041): the
 // configuration directories in whose settings batolin allowed its own commands, so taking the
-// hooks out takes out only an entry batolin put there. Written by the command line, before the
-// settings file: an entry never recorded is left as the person's. A person who takes the entry
+// hooks out takes out only an entry batolin put there. Written before the settings
+// file: an entry never recorded is left as the person's. A person who takes the entry
 // out and adds the same one again is not told from batolin: the record still names the directory.
 
 import { join } from "node:path";
-import { readOwnFile, replaceOwnFile } from "../files.ts";
+import { readOwnFile, replaceOwnFile } from "./files.ts";
 
 export const ALLOWED_FILE = "allowed.json";
 
