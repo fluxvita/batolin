@@ -5,7 +5,6 @@
 
 import { join } from "node:path";
 import { AccountLink } from "../cloud/account-link.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
@@ -18,6 +17,7 @@ import { CloudNames, type NameLocks } from "../cloud/names.ts";
 import { type LineRemovedNotice, makeNoticeKeeper, type OffLineNotice } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { ownHub } from "../cloud/own-hub.ts";
+import { registrationIn } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -212,8 +212,8 @@ export function hubParts(o: HubPartsOptions) {
     send: (report) => cloud.request("status.report", { ...report }),
     ownHub: () => {
       try {
-        const file = readCloudFile(dir);
-        return file.kind === "present" && ownHub(home, file.file) !== null;
+        const { cloud: its } = registrationIn(dir);
+        return its.kind === "present" && ownHub(home, its.file) !== null;
       } catch {
         // Not to be read: not known to be one's own.
         return false;

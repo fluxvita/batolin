@@ -45,10 +45,7 @@ const bad = (message: string) => new ProtocolError("bad_request", message);
 export function hoursHandlers(o: HoursRequestsOptions): [string, RequestHandler][] {
   const operatorOnly = (ctx: RequestContext, op: string) => {
     if (ctx.caller.kind === "operator") return;
-    throw new ProtocolError(
-      "not_allowed",
-      `${op} is for operators: when this computer takes work is its user's to say, in their own terminal`,
-    );
+    throw new ProtocolError("not_allowed", `${op} is for operators`);
   };
 
   const get = (): HoursView => {
