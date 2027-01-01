@@ -55,7 +55,7 @@ import { ulid } from "../ulid.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
-import { type ClaimedHow, type Notice, notice, type Unopened } from "./format.ts";
+import { type ClaimedHow, type Notice, notice, refusedIn, type Unopened } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
 import { type HoursGate, isOthers } from "./hours.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
@@ -142,6 +142,8 @@ export interface MessagesOptions {
   policy: Pick<NamePolicy, "isDeclared">;
   /** A seat no longer declared, on its way out (4.8): no message is taken for it. */
   withdrawn?: (line: string, seat: string) => boolean;
+  /** Whether a queued delivery is on its way to its session at this moment (Delivery). */
+  goingOut?: (messageId: string, seat: string) => boolean;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /** The hours without work: what waits for them holds half a queue at most (4.10). */
@@ -1383,10 +1385,33 @@ export class Messages {
    * A system notice accepted inside the caller's open transaction (e.g. inbox.ack stopping a
    * delivery at `failed`); the caller tells onQueued after its commit.
    */
-  noticeInTransaction(line: string, n: Notice): void {
+  noticeInTransaction(line: string, n: Notice): string {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     const { message, delivery } = this.noticeMessage(line, rules, n);
-    this.o.store.acceptInTransaction(message, [delivery]);
+    return this.o.store.acceptInTransaction(message, [delivery]).id;
+  }
+
+  /**
+   * A message of `n.seat` was refused, inside the caller's transaction. One notice at most waits for
+   * the same seat with the same reason and recipient (4.6): this one takes the place of it, and
+   * tells of both. Not of one on its way to the session now, or tried already: that may be read as
+   * it is.
+   */
+  private refusedInTransaction(line: string, n: Extract<Notice, { kind: "message_rejected" }>) {
+    const { store } = this.o;
+    if (n.unopened !== undefined || n.here === true) return this.noticeInTransaction(line, n);
+    for (const d of store.messaging.queueOf(line, n.seat, ["queued"])) {
+      if (d.sender !== "system" || d.attempts > 0) continue;
+      if (this.o.goingOut?.(d.messageId, n.seat) === true) continue;
+      const was = refusedIn(store.getMessage(d.messageId)?.body ?? "");
+      if (was === null || was.reason !== n.reason || was.recipient !== n.recipient) continue;
+      store.messaging.dropDeliveries([d]);
+      const more = { count: was.count + 1, last: n.id };
+      const id = this.noticeInTransaction(line, { ...n, id: was.first, more });
+      store.messaging.queuedSince(id, n.seat, d.queuedAt);
+      return id;
+    }
+    return this.noticeInTransaction(line, n);
   }
 
   /**
@@ -1824,7 +1849,7 @@ export class Messages {
       });
     } else {
       for (const recipient of named) {
-        this.noticeInTransaction(m.line, {
+        this.refusedInTransaction(m.line, {
           kind: "message_rejected",
           seat: sender,
           id: m.id,
@@ -1888,14 +1913,14 @@ export class Messages {
       if (m.from.kind === "person") this.noteOfPerson(m.id, reason);
       if (seat !== null) {
         const unopened = reason === "not_allowed" ? this.notOpened(m.line, seat, m.subject) : null;
-        this.sendNotice(m.line, rules, {
-          kind: "message_rejected",
-          seat,
-          id: m.id,
-          reason,
-          ...(here ? { here } : {}),
-          ...(unopened === null ? {} : { unopened }),
-        });
+        this.o.store.transaction(() =>
+          this.refusedInTransaction(m.line, {
+            ...{ kind: "message_rejected", seat, id: m.id, reason },
+            ...(here ? { here } : {}),
+            ...(unopened === null ? {} : { unopened }),
+          }),
+        );
+        this.onQueued(m.line, [seat]);
       }
       return;
     }

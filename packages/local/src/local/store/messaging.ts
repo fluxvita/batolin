@@ -502,6 +502,13 @@ export class Messaging {
     for (const r of rows) del.run(r.messageId, r.seat);
   }
 
+  /** What takes the place of an earlier delivery waited since then (4.6 "攒一下再送"). */
+  queuedSince(messageId: string, seat: string, at: string): void {
+    this.db
+      .prepare("UPDATE deliveries SET queued_at = ? WHERE message_id = ? AND seat = ?")
+      .run(at, messageId, seat);
+  }
+
   /**
    * A seat's counts for its state object (4.7): `undelivered` (queued, held ones included),
    * `unconfirmed`, and `failed` (stopped there).

@@ -81,3 +81,30 @@ export function boundaryProblems(): string[] {
 test("the hub's core imports only itself and the shared files", () => {
   assert.deepEqual(boundaryProblems(), []);
 });
+
+/** Every file `root` loads, itself and by any way, by path under packages/local/src. */
+function loadedBy(root: string): string[] {
+  const todo = [join(SRC, root)];
+  const loaded = new Set<string>();
+  for (let file = todo.pop(); file !== undefined; file = todo.pop()) {
+    if (loaded.has(file)) continue;
+    loaded.add(file);
+    const { specifiers, problems } = moduleSpecifiers(readFileSync(file, "utf8"));
+    assert.deepEqual(problems, []);
+    for (const s of specifiers) if (s.startsWith(".")) todo.push(resolve(dirname(file), s));
+  }
+  return [...loaded].map((f) => relative(SRC, f));
+}
+
+// Fails if the local process, or what allows batolin's commands in an account (4.13), which it is
+// to do as well (#1264), loads a command: a command asks, prints and looks at who runs it. The
+// words and the language, in cli/ too, are for both.
+for (const root of ["local/main.ts", "adapters/claude-code/allow-batolin.ts"])
+  test(`${root} loads no command of the command line`, () => {
+    const loaded = loadedBy(root);
+    assert.ok(loaded.includes("files.ts"), "the scan follows the imports");
+    assert.deepEqual(
+      loaded.filter((p) => p.startsWith("cli/commands/") || p === "cli/main.ts"),
+      [],
+    );
+  });
