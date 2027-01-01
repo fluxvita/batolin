@@ -21,6 +21,8 @@ export interface CloudStatus {
   state: string;
   origin: string | null;
   device_id: string | null;
+  /** The hub itself says that it has no such device; absent from an earlier batolin. */
+  not_known?: boolean;
 }
 
 /**

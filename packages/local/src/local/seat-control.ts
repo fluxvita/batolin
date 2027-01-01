@@ -11,9 +11,11 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Launcher } from "../launcher/driver.ts";
+import { quoted } from "../names.ts";
 import type { ConfigStore } from "./config-store.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { NamePolicy } from "./policy.ts";
+import { holderOf, notHere, type SeatElsewhere } from "./seat-elsewhere.ts";
 import type { Identities } from "./store/identities.ts";
 import type { LauncherRecords } from "./store/launcher.ts";
 
@@ -26,6 +28,59 @@ export interface SeatControlOptions {
   policy: NamePolicy;
   /** `seat clear` also clears what the seat's last turn ended in (4.16). */
   clearError?: (line: string, seat: string) => void;
+  elsewhere?: SeatElsewhere;
+  /** Why the hub did not let this device have a declared seat's name (DeclaredSeats.lastError). */
+  refused?: (line: string, seat: string) => Refused | null;
+  /** Whether the hub has not been asked for the name yet, or has not answered: just declared, say. */
+  unanswered?: (line: string, seat: string) => boolean;
+  /** Asks the hub for the name again now, not waiting for the back-off; whether it answered. */
+  tryNow?: (line: string, seat: string) => Promise<boolean>;
+}
+
+interface Refused {
+  code: string;
+  device: string | null;
+}
+
+/** The hub's word that the name is not this device's to have: trying again changes nothing. */
+const FOR_GOOD: ReadonlySet<string> = new Set(["name_taken", "not_allowed"]);
+
+/**
+ * That a declared seat does not start here, its name refused to this device (#1103), as doctor says;
+ * null when it may. The hub is asked again first: the name may have been let go since, or it has not
+ * been asked yet. One it cannot be asked for now starts once it has said yes.
+ */
+async function noName(
+  o: SeatControlOptions,
+  line: string,
+  seat: string,
+  derived: boolean,
+): Promise<ProtocolError | null> {
+  const refusal = () => {
+    const r = o.refused?.(line, seat) ?? null;
+    return r !== null && FOR_GOOD.has(r.code) ? r : null;
+  };
+  if (refusal() === null && o.unanswered?.(line, seat) !== true) return null;
+  // No answer: what it said earlier may be so no more. The seat starts once it has said yes.
+  if ((await o.tryNow?.(line, seat)) === false) return null;
+  const refused = refusal();
+  if (refused === null) return null;
+  const its = await holderOf(o.elsewhere, line, seat);
+  const holds = (device: string | null) =>
+    `${device === null ? "another computer" : `your computer ${quoted(device)}`} holds the name`;
+  // Whose it is only where this device's user sees that seat (6.2).
+  const why =
+    its !== null && "user" in its
+      ? `the name belongs to a seat of ${its.user}, on their computer`
+      : refused.code === "name_taken" || its !== null
+        ? holds(refused.device ?? its?.device ?? null)
+        : "this computer may not register the name";
+  const out = derived ? "" : `. To take the declaration out: batolin seat rm ${line}:${seat}`;
+  return new ProtocolError(
+    "not_registered",
+    `${seat} is declared here, but ${why}: it does not start here${out}`,
+    { last_error: refused.code, device: refused.device },
+  );
 }
 
 /**
@@ -41,7 +96,7 @@ function adminMay(caller: Caller & { kind: "seat" }, _target: string, policy: Na
 export function seatControlHandlers(o: SeatControlOptions): [string, RequestHandler][] {
   const handle =
     (op: "seat.start" | "seat.stop" | "seat.clear") =>
-    ({ caller, request }: RequestContext) => {
+    async ({ caller, request }: RequestContext) => {
       const seat = request.frame["seat"];
       if (!isName(seat)) {
         throw new ProtocolError(
@@ -69,14 +124,17 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
       const launcher = o.launcher;
       if (launcher === null) throw new ProtocolError("internal", "no launcher running");
       const line = caller.line;
-      const declared = o.config
-        ?.view()
-        .config?.seats.some((s) => s.line === line && s.name === seat);
+      const its = o.config?.view().config?.seats.find((s) => s.line === line && s.name === seat);
+      const declared = its !== undefined;
       // A seat removed from the configuration whose instance batolin started still runs: it can
       // be stopped (and is anyway, once idle).
-      const ours = o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
-      if (declared !== true && !(op === "seat.stop" && ours)) {
-        if (o.identities?.seat(line, seat) == null && !ours) {
+      const ours = () =>
+        o.records?.active().some((l) => l.line === line && l.seat === seat) ?? false;
+      if (!declared && !(op === "seat.stop" && ours())) {
+        if (o.identities?.seat(line, seat) == null && !ours()) {
+          const does = op === "seat.clear" ? "clear it" : "start or stop it";
+          const there = await notHere(o.elsewhere, line, seat, does);
+          if (there !== null) throw there;
           throw new ProtocolError("not_found", `no seat ${seat} on line ${line}`);
         }
         throw new ProtocolError(
@@ -84,9 +142,14 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
           `${seat} is not declared in config.json: the launcher does not start or stop it`,
         );
       }
+      if (op === "seat.start") {
+        const refused = await noName(o, line, seat, its?.wildcard !== undefined);
+        if (refused !== null) throw refused;
+      }
       if (fresh === true) {
+        // As it is now: it may have been started while the hub was asked.
         const live = o.identities?.seat(line, seat)?.instance;
-        if (ours || (live != null && live.ended === null)) {
+        if (ours() || (live != null && live.ended === null)) {
           throw new ProtocolError(
             "taken",
             `${seat} has an instance: stop it first (batolin seat stop ${seat})`,

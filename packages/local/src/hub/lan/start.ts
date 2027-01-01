@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { dropCopy } from "../../before-upgrade.ts";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
@@ -55,6 +56,7 @@ import {
   HANDED_OVER_FILE,
   type HandedOver,
   handedOverRecord,
+  handingOver,
   pastExp,
   writeHandedOver,
 } from "./handed-over.ts";
@@ -332,10 +334,16 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // Before this version changes the form of its storage (4.13, decision 0066): what it was.
     if (options.keepIn !== undefined) {
       clearOver(options.keepIn);
-      const kept = await keepHubBefore(checked.path, {
-        ...{ home: options.keepIn, to: VERSION, without: options.noCopy === true },
-        ...now,
-      });
+      // Of one handed over there is nothing to go back to (#1226), and a copy has its key in it.
+      const over = handingOver(checked.path);
+      const gone = over !== null && over !== "moving";
+      if (gone) dropCopy(options.keepIn, "hub");
+      const kept =
+        !gone &&
+        (await keepHubBefore(checked.path, {
+          ...{ home: options.keepIn, to: VERSION, without: options.noCopy === true },
+          ...now,
+        }));
       if (kept) log("kept the hub from before this upgrade in before-upgrade/hub/");
     }
     const stores = openLanStores(checked.path);
@@ -523,6 +531,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       epoch: hub.file.epoch,
       keyPem: hub.keyPem,
       movedAll: (event) => devices?.movedAll(event),
+      moved: () => kept.handedOver(),
       resume: () => relay.resume(),
       retire: () => retire(),
       ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),

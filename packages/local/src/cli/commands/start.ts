@@ -13,7 +13,7 @@
 // 3. The current line: asked for, its default rules file written when it is a line here without
 //    one (line init), set as the current line (line use).
 // 4. doctor.
-// 5. What next: each session joins the line, or is renamed to <line>:<name>.
+// 5. What next: each session takes part when it is told to.
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
@@ -35,8 +35,8 @@ import {
   unsafeText,
   writeHookEntry,
 } from "../../hook-entry.ts";
-import { hubDir } from "../../hub/lan/control.ts";
-import { HUB_FILE } from "../../hub/lan/hub-data.ts";
+import { hubDir, hubStatus } from "../../hub/lan/control.ts";
+import { HUB_FILE, readHub } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
@@ -69,7 +69,7 @@ import {
 import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
-import { type Renewed, renewHub } from "../hub-renew.ts";
+import { RENEW_WAIT_MS, type Renewed, renewHub, SLOW_STOP_MS, startAgain } from "../hub-renew.ts";
 import { asideLeftOnce, copyKeptOnce, noCopyMade } from "../kept-copy.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
@@ -675,6 +675,7 @@ function hubRenewed(
   { w, x }: { w: StartWords; x: StartWords },
   /** What is warned with. */
   language: Language,
+  dir: string,
 ): boolean {
   const version = VERSION;
   const was = (words: StartWords) =>
@@ -689,16 +690,22 @@ function hubRenewed(
     case "current":
       return true;
     case "restarted":
+      if (r.ended !== undefined) say(w("hub_ended", { pid: String(r.ended) }));
       say(w("hub_restarted", { was: was(w), version, pid }));
       return true;
     case "newer":
-      warn(x("hub_newer", { was: was(x), version }));
+      warn(
+        r.opens
+          ? x("hub_newer_opens", { was: was(x), version, start: ours(r.start) })
+          : x("hub_newer", { was: was(x), version }),
+      );
       return true;
     case "busy":
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));
       return true;
     case "not_stopped":
-      warn(x("hub_not_stopped", { pid, was: was(x) }));
+      // Told to: said by withoutHub, now and last.
+      if (!r.told) warn(x("hub_not_told", { pid, was: was(x), start: hubStart(dir) }));
       return false;
     case "not_started":
       if (copyFailed(r.reason)) {
@@ -721,6 +728,18 @@ function hubRenewed(
       return true;
   }
 }
+
+/** That this computer's hub, seen to by this start, does not run in the end, and what to do; or null. */
+async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
+  if (r.state !== "not_started" && !(r.state === "not_stopped" && r.told)) return null;
+  const start = hubStart(dir);
+  if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
+  return (await hubStatus(dir))?.running ? null : x("hub_gone", { start });
+}
+
+/** The command that has this computer's hub run as it did. */
+const hubStart = (dir: string) =>
+  ours(startAgain({ allow_idle_sleep: readHub(dir)?.file.allow_idle_sleep === true }));
 
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
@@ -757,7 +776,9 @@ export async function onCloud(
 }
 
 export function startCommand(deps: StartDeps = {}): Command {
-  return {
+  const steps: Omit<Command, "run"> & {
+    run(ctx: CommandContext, args: Parameters<Command["run"]>[1], end: AtEnd): Promise<number>;
+  } = {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
@@ -775,7 +796,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       "no-copy": { type: "boolean" },
     },
     chinese: true,
-    async run(ctx, { values, positionals }) {
+    async run(ctx, { values, positionals }, end) {
       const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
       const both = { w: startWords(out), x: startWords(err), out };
       const { w, x } = both;
@@ -949,8 +970,22 @@ export function startCommand(deps: StartDeps = {}): Command {
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
       const hub = session
         ? null
-        : await during(x("after_hub"), () => renewHub(home, ctx.env, undefined, noCopy));
-      if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
+        : await during(x("after_hub"), () =>
+            renewHub(home, ctx.env, undefined, noCopy, () =>
+              warn(x("hub_stopping", { n: Math.ceil((RENEW_WAIT_MS - SLOW_STOP_MS) / 1000) })),
+            ),
+          );
+      if (hub !== null && !hubRenewed(hub, say, warn, both, err, hubDir(home))) failed = true;
+      const without = async () => (hub === null ? null : await withoutHub(hub, hubDir(home), x));
+      if (hub?.state === "not_stopped") {
+        const now = await without();
+        if (now !== null) warn(now);
+      }
+      end.hub = async () => {
+        const last = await without();
+        if (last !== null) warn(last);
+        return last !== null;
+      };
       // After an upgrade, once (0066).
       const kept = session ? null : copyKeptOnce(home, out);
       if (kept !== null) say(kept);
@@ -1382,7 +1417,9 @@ export function startCommand(deps: StartDeps = {}): Command {
       const marks = drawn !== null && (await personLooks(ctx));
       const report = await during(x("checking"), () => doctorReport(out, ctx, false));
       const check = { code: report.problems ? EXIT.problems : EXIT.ok, result: report.json };
-      const found = doctorFindings(check.result, out);
+      // What was just said of the hub's version is not said again by doctor's words for it.
+      const told = hub?.state === "newer" ? "hub_version" : null;
+      const found = doctorFindings(check.result, out, told);
       drawn?.pause();
       if (found.length === 0 && drawn !== null) drawn.step(w("check"), [w("no_problems")]);
       else if (found.length === 0) say(w("check_none"));
@@ -1397,7 +1434,6 @@ export function startCommand(deps: StartDeps = {}): Command {
       } else for (const f of found) say(w("check_says", { finding: ours(f) }));
 
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
-      let lineNow = line;
       let hint = false;
       // Invitations accepted here: what is next is on those lines, not on the current one (#1114).
       let accepted: string[] = [];
@@ -1416,11 +1452,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             at.steps.close(r.stopped);
             throw new AbortedError("batolin start", ctx.signal.reason);
           }
-          const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-            current_line?: string | null;
-          };
           stopped = r.stopped;
-          lineNow = r.line ?? now.current_line ?? line;
           if (r.accepted.length > 0) {
             const any = await noClaudeCode(client, ctx.signal);
             const to = nextWords(out);
@@ -1475,13 +1507,13 @@ export function startCommand(deps: StartDeps = {}): Command {
               ? null
               : {
                   how: w("next"),
-                  what: w("join", { line: lineNow }),
+                  what: w("join"),
                   more: w("more"),
                 },
         });
       } else {
         if (stopped === null && accepted.length === 0) {
-          last.push(w("next_plain", { line: lineNow }));
+          last.push(w("next_plain"));
         }
         for (const text of last) say(text);
       }
@@ -1520,21 +1552,47 @@ export function startCommand(deps: StartDeps = {}): Command {
       return check.code === EXIT.problems ? EXIT.problems : EXIT.ok;
     },
   };
+  return {
+    ...steps,
+    async run(ctx, args) {
+      const end: AtEnd = { hub: async () => false };
+      let code: number;
+      try {
+        code = await steps.run(ctx, args, end);
+      } catch (err) {
+        await end.hub().catch(() => {});
+        throw err;
+      }
+      return (await end.hub()) && code === EXIT.ok ? EXIT.error : code;
+    },
+  };
+}
+
+/**
+ * What is said last, however start ends (given up, interrupted, failed): `hub`, that no hub runs
+ * where this start had to do with it, and so no other computer connects (#1249). Whether it did.
+ */
+interface AtEnd {
+  hub: () => Promise<boolean>;
 }
 
 export const start: Command = startCommand();
 
 /**
  * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
- * for batolin doctor).
+ * for batolin doctor). `told`: the code of one that was said already.
  */
-export function doctorFindings(result: unknown, language: Language): string[] {
+export function doctorFindings(
+  result: unknown,
+  language: Language,
+  told: string | null = null,
+): string[] {
   if (result === null || typeof result !== "object") return [];
   const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
     (c) => c !== null && typeof c === "object",
   );
   const shown = checks
-    .filter((c) => c.level === "error" || c.level === "warning")
+    .filter((c) => (c.level === "error" || c.level === "warning") && c.code !== told)
     .map((c) => findingLine(language, c));
   const info = countLevels(checks).info;
   if (info > 0) {

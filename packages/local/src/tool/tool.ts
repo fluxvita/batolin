@@ -6,6 +6,7 @@ import { MARKS, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { type CommandContext, UsageError } from "../cli/command.ts";
 import { guideFor } from "../cli/commands/guide.ts";
 import {
+  choseItself,
   hasLeft,
   isNow,
   type Joined,
@@ -172,7 +173,7 @@ const UNKNOWN =
 const UNSURE =
   "Not done: batolin cannot tell just now which session called. Try once more in a moment; if it says this again, tell your user.";
 const NO_SEAT =
-  "Not done: this session is no seat yet. When your user wants it to take part, use action: join with the seat they name; do not make up a name.";
+  "Not done: this session is no seat yet. When your user wants it to take part, use action: join, with a short name you choose yourself where they gave none.";
 
 /** Whether the session is a seat, is known and none, or cannot be told: from here, or this time. */
 function whose({ caller, session }: Client): "seat" | "no seat" | "unsure" | "unknown" {
@@ -189,18 +190,26 @@ async function joined(
   signal: AbortSignal,
 ): Promise<string> {
   const { line, name } = seatTarget(seat);
-  if (line === null) throw new UsageError("seat is <line>:<name>");
-  const p = { line, name, ...(new_line === true ? { new_line } : {}) };
+  const p = {
+    ...(line === null ? {} : { line }),
+    name,
+    ...(new_line === true ? { new_line } : {}),
+  };
   const r = (await client.request("session.join", p, { signal }).catch((err: unknown) => {
-    throw noSuchLine(err, line, "join again with new_line: true, if your user wants a new one");
+    throw line === null
+      ? err
+      : noSuchLine(err, line, "join again with new_line: true, if your user wants a new one");
   })) as Joined;
-  if (!r.joined) return waitsFor(seat, r, "action: leave");
+  if (!r.joined) {
+    return waitsFor(r.line === undefined ? seat : `${r.line}:${r.seat}`, r, "action: leave");
+  }
   return [
-    ...isNow(r, await theLine(again, name, signal)),
+    ...isNow(r, await theLine(again, r.seat ?? name, signal)),
     ...(r.push?.length === 0
       ? ["messages do not wake this session: it sees them when its next turn starts"]
       : []),
     ...(r.recorded === false ? [NOT_REMEMBERED] : []),
+    ...choseItself({ ...r, to_describe: [] }),
     "how to work with batolin: action: guide",
   ].join("\n");
 }
