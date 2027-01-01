@@ -322,6 +322,7 @@ const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
 const EXPECTED_PAGE_SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -27646,6 +27647,170 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           false,
           "status.follow lost->synced removal prevents an earlier status.get from putting alpha back",
         );
+      }
+    });
+  });
+
+  describe("merged single-line board edges and quiet at-rest reveal DOM (#1149)", () => {
+    it("renders one line per pair, hides routine same-person pairs at rest, reveals them on selection or hover, and formats asymmetric tooltips", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+        "board-rest-note",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          ["alpha", { seat: "alpha", user: "alice", state: "idle", instance: "i1" }],
+          ["beta", { seat: "beta", user: "alice", state: "idle", instance: "i2" }],
+          ["gamma", { seat: "gamma", user: "alice", state: "idle", instance: "i3" }],
+          [
+            "sam-core",
+            { seat: "sam-core", user: "lan:sam", device_name: null, state: "idle", instance: "i4" },
+          ],
+        ]);
+        const rules = {
+          version: 3,
+          seats: [
+            {
+              match: ["beta"],
+              publish: { allow: ["seat.alpha"], deny: ["seat.gamma"] },
+            },
+          ],
+          open: [
+            {
+              from: { match: ["alpha"] },
+              to: { user: "lan:sam", match: ["sam-core"] },
+              deliver: "turn",
+            },
+            {
+              from: { user: "lan:sam", match: ["sam-core"] },
+              to: { match: ["alpha"] },
+              deliver: "passive",
+            },
+          ],
+        };
+
+        const renderWith = (selectedSeat: string | null, rev: string) =>
+          renderTerritoryCanvas({
+            doc: dom.doc as never,
+            viewportEl: dom.el("territory-viewport") as never,
+            graphHost: dom.el("territory-graph") as never,
+            minimapEl: dom.el("canvas-minimap") as never,
+            tooltipEl: dom.el("canvas-tooltip") as never,
+            metaEl: dom.el("canvas-meta") as never,
+            accountRailEl: dom.el("account-rail") as never,
+            lineBadgesEl: dom.el("line-badges") as never,
+            clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+            resetPosBtn: dom.el("ctrl-reset-pos") as never,
+            objects,
+            line: "mesh-team",
+            lineRole: "owner",
+            rules,
+            messages: new Map(),
+            threads: new Map(),
+            seenPairs: new Set(),
+            localDevice: "alice-mac",
+            me: "alice",
+            lens: "flow",
+            permActor: "__person__",
+            permDryVerdict: null,
+            showRules: true,
+            activeOnly: false,
+            selectedSeat,
+            selectedNodes: new Set(),
+            highlightedThread: null,
+            highlightAccount: null,
+            expandedPools: new Map() as never,
+            collabVisibility: new Map(),
+            nodeOffsets: new Map(),
+            renderRev: rev,
+            getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+            onPanToSvg: () => {},
+            onInteractionChange: () => {},
+            onOffsetsChanged: () => {},
+            onSelectSeat: () => {},
+            onClickOperator: () => {},
+            onSelectPermActor: () => {},
+            onInspectAirlock: () => {},
+            onToggleNodeSelect: () => {},
+            onPortConnect: () => {},
+            onTogglePool: () => {},
+            onToggleCollabVis: () => {},
+            onHoverAccount: () => {},
+            onClickAccount: () => {},
+          });
+
+        renderWith(null, "rest-1149");
+        const graph = dom.el("territory-graph");
+        const tooltip = dom.el("canvas-tooltip");
+        const restNote = dom.el("board-rest-note");
+        assert.equal(restNote.hidden, false);
+        assert.match(restNote.textContent, /Your seats may write to each other/);
+
+        const pairGroups = dom.findAll(graph, (n) =>
+          (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
+        );
+        // Unique pair keys only: never two lines for the same pair
+        const keys = pairGroups.map((g) => g.getAttribute("data-pair"));
+        assert.equal(new Set(keys).size, keys.length);
+
+        const byPair = new Map(pairGroups.map((g) => [g.getAttribute("data-pair"), g]));
+        // At rest: alpha|sam-core (opened cross-user, asymmetric wake) and beta|gamma (one-way refused) are shown;
+        // alpha|beta and alpha|gamma (routine idle same-person pairs) are rest-hidden!
+        assert.equal(byPair.get("alpha|sam-core")?.getAttribute("data-at-rest"), "1");
+        assert.equal(
+          byPair.get("alpha|sam-core")?.getAttribute("data-symmetry"),
+          "asymmetric_wake",
+        );
+        assert.equal(byPair.get("beta|gamma")?.getAttribute("data-at-rest"), "1");
+        assert.equal(byPair.get("beta|gamma")?.getAttribute("data-symmetry"), "one_way_refused");
+        assert.equal(byPair.get("alpha|beta")?.getAttribute("data-at-rest"), "0");
+        assert.ok(byPair.get("alpha|beta")?.getAttribute("class")?.includes("is-rest-hidden"));
+
+        // Hovering asymmetric cross-user pair line shows both directions' rules and 'no messages yet'
+        byPair.get("alpha|sam-core")?.listeners["mouseenter"]?.[0]?.({
+          clientX: 140,
+          clientY: 140,
+        } as never);
+        const tipTxt = dom
+          .findAll(tooltip, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(tipTxt, /Both ways, not alike/);
+        assert.match(tipTxt, /@alpha → @sam-core: allowed, wakes \(turn\)/);
+        assert.match(tipTxt, /@sam-core → @alpha: allowed, does not wake \(passive\)/);
+        assert.match(tipTxt, /Written: no messages yet/);
+
+        // Hovering seat @alpha reveals alpha|beta and alpha|gamma via .is-hover-open
+        const alphaNode = dom.findAll(
+          graph,
+          (n) =>
+            n.getAttribute("data-seat") === "alpha" &&
+            (n.getAttribute("class") ?? "").includes("t-node"),
+        )[0];
+        alphaNode?.listeners["mouseenter"]?.[0]?.({ clientX: 80, clientY: 80 } as never);
+        assert.equal(byPair.get("alpha|beta")?.classList.contains("is-hover-open"), true);
+        assert.equal(byPair.get("alpha|gamma")?.classList.contains("is-hover-open"), true);
+
+        // Choosing seat @alpha (`selectedSeat = "alpha"`) keeps alpha's routine lines visible (.is-chosen-hi)
+        renderWith("alpha", "chosen-1149");
+        const chosenPair = dom.findAll(
+          graph,
+          (n) =>
+            n.getAttribute("data-pair") === "alpha|beta" &&
+            (n.getAttribute("class") ?? "").includes("t-pair-edge"),
+        )[0];
+        assert.ok(chosenPair?.getAttribute("class")?.includes("is-chosen-hi"));
+        assert.ok(!chosenPair?.getAttribute("class")?.includes("is-rest-only"));
+      } finally {
+        dom.restore();
       }
     });
   });
