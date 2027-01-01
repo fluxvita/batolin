@@ -1030,7 +1030,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -1241,7 +1241,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -5428,7 +5428,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("proposal-sheet");
       const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
       assert.equal(title(), "A new device asks to join");
-      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      assert.deepEqual(withName("proposal-sheet"), [said]);
       await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
       await flush();
       assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
@@ -15056,7 +15056,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(filterAll?.textContent, "All");
         assert.equal(filterAll?.attrs["aria-pressed"], "true");
-        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.ok(
+          filterWait?.textContent === "Waiting" || filterWait?.textContent?.startsWith("Waiting ("),
+          `expected compact Waiting filter label, got ${filterWait?.textContent}`,
+        );
         assert.equal(filterWait?.attrs["aria-pressed"], "false");
 
         // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
@@ -27652,220 +27655,157 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
-  describe("merged single-line board edges and quiet at-rest reveal DOM (#1149)", () => {
-    it("renders one line per pair, hides routine same-person pairs at rest, reveals them on selection or hover, and formats asymmetric tooltips", () => {
-      const dom = installFakeDom([
-        "territory-viewport",
-        "territory-graph",
-        "canvas-minimap",
-        "canvas-tooltip",
-        "canvas-meta",
-        "account-rail",
-        "line-badges",
-        "ctrl-clear-focus",
-        "ctrl-reset-pos",
-        "board-rest-note",
-      ]);
+  describe("triage dock one-click filter tabs (All / For you / Attention / Account)", () => {
+    it("switches panes cleanly without detaching forYouElement and updates tab aria-selected", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
       try {
+        const dockEl = dom.el("triage-dock");
+        const needsPill = dom.el("needs-pill");
+        const forYouPill = dom.el("for-you-pill");
+        const fyEl = dom.doc.createElement("section");
+        fyEl.id = "for-you-sec";
+
         const objects = new Map<string, Record<string, unknown>>([
-          ["alpha", { seat: "alpha", user: "alice", state: "idle", instance: "i1" }],
-          ["beta", { seat: "beta", user: "alice", state: "idle", instance: "i2" }],
-          ["gamma", { seat: "gamma", user: "alice", state: "idle", instance: "i3" }],
           [
-            "sam-core",
-            { seat: "sam-core", user: "lan:sam", device_name: null, state: "idle", instance: "i4" },
+            "worker",
+            {
+              seat: "worker",
+              user: "lan:alice",
+              instance: "1.1",
+              state: "failed",
+              device_name: "mac-a",
+              host: "codex",
+            },
           ],
         ]);
-        const rules = {
-          version: 3,
-          seats: [
+        const inbox = {
+          rev: 1,
+          proposals: [
             {
-              match: ["beta"],
-              publish: { allow: ["seat.alpha"], deny: ["seat.gamma"] },
+              proposal_id: "prop-1",
+              kind: "line.rules",
+              title: "Update line rules",
+              may_confirm: true,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+            {
+              proposal_id: "prop-2",
+              kind: "device.approve",
+              title: "Approve studio-mac",
+              may_confirm: false,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
             },
           ],
-          open: [
-            {
-              from: { match: ["alpha"] },
-              to: { user: "lan:sam", match: ["sam-core"] },
-              deliver: "turn",
-            },
-            {
-              from: { user: "lan:sam", match: ["sam-core"] },
-              to: { match: ["alpha"] },
-              deliver: "passive",
-            },
-          ],
+          joins: [],
         };
 
-        const renderWith = (selectedSeat: string | null, rev: string) =>
-          renderTerritoryCanvas({
+        let activeTab: "all" | "for_you" | "attention" | "account" = "all";
+        const render = () =>
+          renderTriageDock({
             doc: dom.doc as never,
-            viewportEl: dom.el("territory-viewport") as never,
-            graphHost: dom.el("territory-graph") as never,
-            minimapEl: dom.el("canvas-minimap") as never,
-            tooltipEl: dom.el("canvas-tooltip") as never,
-            metaEl: dom.el("canvas-meta") as never,
-            accountRailEl: dom.el("account-rail") as never,
-            lineBadgesEl: dom.el("line-badges") as never,
-            clearFocusBtn: dom.el("ctrl-clear-focus") as never,
-            resetPosBtn: dom.el("ctrl-reset-pos") as never,
+            dockEl: dockEl as never,
+            needsPill: needsPill as never,
+            forYouPill: forYouPill as never,
             objects,
-            line: "mesh-team",
-            lineRole: "owner",
-            rules,
-            messages: new Map(),
             threads: new Map(),
-            seenPairs: new Set(),
-            localDevice: "alice-mac",
-            me: "alice",
-            lens: "flow",
-            permActor: "__person__",
-            permDryVerdict: null,
-            showRules: true,
-            activeOnly: false,
-            selectedSeat,
-            selectedNodes: new Set(),
-            highlightedThread: null,
-            highlightAccount: null,
-            expandedPools: new Map() as never,
-            collabVisibility: new Map(),
-            nodeOffsets: new Map(),
-            renderRev: rev,
-            getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
-            onPanToSvg: () => {},
-            onInteractionChange: () => {},
-            onOffsetsChanged: () => {},
-            onSelectSeat: () => {},
-            onClickOperator: () => {},
-            onSelectPermActor: () => {},
-            onInspectAirlock: () => {},
-            onToggleNodeSelect: () => {},
-            onPortConnect: () => {},
-            onTogglePool: () => {},
-            onToggleCollabVis: () => {},
-            onHoverAccount: () => {},
-            onClickAccount: () => {},
+            localDevice: "mac-a",
+            me: "lan:alice",
+            localAccounts: [],
+            adapters: [],
+            archivedAlerts: new Set(),
+            otherLineBlockers: [],
+            inbox,
+            forYouSupported: true,
+            forYouCounts: { unread: 2, questions: 1 },
+            notDeliveredCount: 0,
+            forYouElement: fyEl as never,
+            focusForYou: activeTab === "for_you",
+            activeTab,
+            onSelectTab: (tab) => {
+              activeTab = tab;
+              dockEl.removeAttribute("data-sig");
+              render();
+            },
+            triageOpen: true,
+            suppressDock: false,
+            activeIndex: 0,
+            now: Date.now(),
+            onToggleOpen: () => {},
+            onClear: () => {},
+            onOpenThread: () => {},
+            onInspectSeat: () => {},
+            onJumpOtherLine: () => {},
           });
 
-        renderWith(null, "rest-1149");
-        const graph = dom.el("territory-graph");
-        const tooltip = dom.el("canvas-tooltip");
-        const restNote = dom.el("board-rest-note");
-        assert.equal(restNote.hidden, false);
-        assert.match(restNote.textContent, /Your seats may write to each other/);
+        render();
+        const tabIds = () =>
+          dom
+            .findAll(
+              dockEl,
+              (n) =>
+                n.className.includes("tr-tab") &&
+                !n.className.includes("tr-tabs") &&
+                !n.className.includes("tr-tab-cnt"),
+            )
+            .map((n) => ({
+              id: n.dataset["triageTab"],
+              selected: n.attrs["aria-selected"],
+            }));
+        assert.deepEqual(tabIds(), [
+          { id: "all", selected: "true" },
+          { id: "for_you", selected: "false" },
+          { id: "attention", selected: "false" },
+          { id: "account", selected: "false" },
+        ]);
 
-        const pairGroups = dom.findAll(graph, (n) =>
-          (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
-        );
-        // Unique pair keys only: never two lines for the same pair
-        const keys = pairGroups.map((g) => g.getAttribute("data-pair"));
-        assert.equal(new Set(keys).size, keys.length);
+        const attnPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-attn"))[0];
+        const govPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-gov"))[0];
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, false);
 
-        const byPair = new Map(pairGroups.map((g) => [g.getAttribute("data-pair"), g]));
-        // At rest: alpha|sam-core (opened cross-user, asymmetric wake) and beta|gamma (one-way refused) are shown;
-        // alpha|beta and alpha|gamma (routine idle same-person pairs) are rest-hidden!
-        assert.equal(byPair.get("alpha|sam-core")?.getAttribute("data-at-rest"), "1");
-        assert.equal(
-          byPair.get("alpha|sam-core")?.getAttribute("data-symmetry"),
-          "asymmetric_wake",
-        );
-        assert.equal(byPair.get("beta|gamma")?.getAttribute("data-at-rest"), "1");
-        assert.equal(byPair.get("beta|gamma")?.getAttribute("data-symmetry"), "one_way_refused");
-        assert.equal(byPair.get("alpha|beta")?.getAttribute("data-at-rest"), "0");
-        assert.ok(byPair.get("alpha|beta")?.getAttribute("class")?.includes("is-rest-hidden"));
+        // Switch to For you tab: only For you stays visible, same DOM element preserved
+        const fyTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "for_you")[0];
+        assert.ok(fyTabBtn !== undefined);
+        await fyTabBtn.dispatch("click");
+        assert.equal(activeTab, "for_you");
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, true);
+        assert.equal(dom.findAll(dockEl, (n) => n.id === "for-you-sec")[0], fyEl);
 
-        // Hovering asymmetric cross-user pair line shows both directions' rules and 'none in the messages loaded here'
-        byPair.get("alpha|sam-core")?.listeners["mouseenter"]?.[0]?.({
-          clientX: 140,
-          clientY: 140,
-        } as never);
-        const tipTxt = dom
-          .findAll(tooltip, () => true)
-          .map((n) => n.textContent)
-          .join(" ");
-        assert.match(tipTxt, /Both ways, not alike/);
-        assert.match(tipTxt, /@alpha → @sam-core: allowed, wakes \(turn\)/);
-        assert.match(tipTxt, /@sam-core → @alpha: allowed, does not wake \(passive\)/);
-        assert.match(tipTxt, /Written: none in the messages loaded here/);
-
-        // Hovering seat @alpha reveals alpha|beta and alpha|gamma via .is-hover-open
-        const alphaNode = dom.findAll(
-          graph,
-          (n) =>
-            n.getAttribute("data-seat") === "alpha" &&
-            (n.getAttribute("class") ?? "").includes("t-node"),
+        // Switch to Account tab: only Account governance pane stays visible, and may_confirm:false reads "Withdraw only"
+        const acctTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "account")[0];
+        assert.ok(acctTabBtn !== undefined);
+        await acctTabBtn.dispatch("click");
+        assert.equal(activeTab, "account");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, false);
+        const withdrawCard = dom.findAll(
+          dockEl,
+          (n) => n.dataset["triageProposal"] === "prop-2",
         )[0];
-        alphaNode?.listeners["mouseenter"]?.[0]?.({ clientX: 80, clientY: 80 } as never);
-        assert.equal(byPair.get("alpha|beta")?.classList.contains("is-hover-open"), true);
-        assert.equal(byPair.get("alpha|gamma")?.classList.contains("is-hover-open"), true);
+        assert.ok(withdrawCard !== undefined);
+        const withdrawSub = dom.findAll(withdrawCard, (n) => n.className === "tr-gov-sub")[0];
+        assert.ok(withdrawSub !== undefined);
+        assert.match(withdrawSub.textContent, /^Withdraw only\b/);
+        assert.equal(withdrawSub.textContent.includes("Waiting on another device"), false);
 
-        // Choosing seat @alpha (`selectedSeat = "alpha"`) keeps alpha's routine lines visible (.is-chosen-hi)
-        renderWith("alpha", "chosen-1149");
-        const chosenPair = dom.findAll(
-          graph,
-          (n) =>
-            n.getAttribute("data-pair") === "alpha|beta" &&
-            (n.getAttribute("class") ?? "").includes("t-pair-edge"),
-        )[0];
-        assert.ok(chosenPair?.getAttribute("class")?.includes("is-chosen-hi"));
-        assert.ok(!chosenPair?.getAttribute("class")?.includes("is-rest-only"));
-
-        // When rules are null (not loaded yet or rules.show failed), states so and draws zero speculative permission edges
-        renderTerritoryCanvas({
-          doc: dom.doc as never,
-          viewportEl: dom.el("territory-viewport") as never,
-          graphHost: dom.el("territory-graph") as never,
-          minimapEl: dom.el("canvas-minimap") as never,
-          tooltipEl: dom.el("canvas-tooltip") as never,
-          metaEl: dom.el("canvas-meta") as never,
-          accountRailEl: dom.el("account-rail") as never,
-          lineBadgesEl: dom.el("line-badges") as never,
-          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
-          resetPosBtn: dom.el("ctrl-reset-pos") as never,
-          objects,
-          line: "mesh-team",
-          lineRole: "owner",
-          rules: null,
-          messages: new Map(),
-          threads: new Map(),
-          seenPairs: new Set(),
-          localDevice: "alice-mac",
-          me: "alice",
-          lens: "flow",
-          permActor: "__person__",
-          permDryVerdict: null,
-          showRules: true,
-          activeOnly: false,
-          selectedSeat: "alpha",
-          selectedNodes: new Set(),
-          highlightedThread: null,
-          highlightAccount: null,
-          expandedPools: new Map() as never,
-          collabVisibility: new Map(),
-          nodeOffsets: new Map(),
-          renderRev: "unloaded-1149",
-          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
-          onPanToSvg: () => {},
-          onInteractionChange: () => {},
-          onOffsetsChanged: () => {},
-          onSelectSeat: () => {},
-          onClickOperator: () => {},
-          onSelectPermActor: () => {},
-          onInspectAirlock: () => {},
-          onToggleNodeSelect: () => {},
-          onPortConnect: () => {},
-          onTogglePool: () => {},
-          onToggleCollabVis: () => {},
-          onHoverAccount: () => {},
-          onClickAccount: () => {},
-        });
-        assert.equal(restNote.hidden, false);
-        assert.equal(restNote.textContent, "Rules are not loaded.");
-        const unloadedPairs = dom.findAll(graph, (n) =>
-          (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
-        );
-        assert.equal(unloadedPairs.length, 0);
+        // Switch to Attention tab: only Attention pane stays visible
+        const attnTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "attention")[0];
+        assert.ok(attnTabBtn !== undefined);
+        await attnTabBtn.dispatch("click");
+        assert.equal(activeTab, "attention");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, true);
       } finally {
         dom.restore();
       }

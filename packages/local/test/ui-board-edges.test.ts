@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { buildBoardPairEdges } from "../src/ui/page/board-edges.js";
 import { launchSignalPulse } from "../src/ui/page/canvas-shared.js";
 import { territoryLayout } from "../src/ui/page/graph.js";
+import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { activeFlowEdges, buildThreads, QUIET_PAIR_MS } from "../src/ui/page/threads.js";
 
 const NOW = Date.parse("2027-01-01T02:00:00Z");
@@ -478,5 +479,533 @@ describe("board pairwise single-line model and quiet rest filtering (#1149)", ()
     }
     assert.equal(activeUnloaded.pairEdges[0]?.atRest, true);
     assert.equal(activeUnloaded.pairEdges[1]?.atRest, false);
+  });
+});
+
+type FakeEl = {
+  tag: string;
+  id: string;
+  className: string;
+  textContent: string;
+  value: string;
+  type: string;
+  autocomplete: string;
+  placeholder: string;
+  title: string;
+  spellcheck: boolean;
+  hidden: boolean;
+  disabled: boolean;
+  checked: boolean;
+  open: boolean;
+  tabIndex: number;
+  scrollTop: number;
+  dataset: Record<string, string>;
+  attrs: Record<string, string>;
+  children: FakeEl[];
+  readonly childNodes: FakeEl[];
+  listeners: Record<
+    string,
+    ((ev: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown)[]
+  >;
+  classList: {
+    set: Set<string>;
+    add: (...c: string[]) => void;
+    remove: (...c: string[]) => void;
+    contains: (c: string) => boolean;
+    toggle: (c: string, force?: boolean) => void;
+  };
+  parentNode: FakeEl | null;
+  style: Record<string, string> & { setProperty?: (k: string, v: string) => void };
+  readonly nextElementSibling: FakeEl | null;
+  appendChild: (n: FakeEl) => FakeEl;
+  append: (...ns: FakeEl[]) => void;
+  prepend: (...ns: FakeEl[]) => void;
+  insertBefore: (n: FakeEl, ref: FakeEl | null) => FakeEl;
+  remove: () => void;
+  replaceChildren: (...ns: FakeEl[]) => void;
+  addEventListener: (
+    ev: string,
+    fn: (e: { preventDefault?: () => void; stopPropagation?: () => void }) => unknown,
+  ) => void;
+  getAttribute: (k: string) => string | null;
+  setAttribute: (k: string, v: string) => void;
+  removeAttribute: (k: string) => void;
+  focus: () => void;
+  blur: () => void;
+  contains: (other: FakeEl | null) => boolean;
+  querySelector: (sel: string) => FakeEl | null;
+  querySelectorAll: (sel: string) => FakeEl[];
+  getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
+};
+
+function installFakeDom(ids: string[]) {
+  const byId = new Map<string, FakeEl>();
+  const makeEl = (tag: string, id = ""): FakeEl => {
+    const set = new Set<string>();
+    const styleObj: Record<string, string> & { setProperty?: (k: string, v: string) => void } = {};
+    Object.defineProperty(styleObj, "setProperty", {
+      enumerable: false,
+      configurable: true,
+      writable: true,
+      value: (k: string, v: string) => {
+        styleObj[k] = v;
+      },
+    });
+    const node: FakeEl = {
+      tag,
+      id,
+      className: "",
+      textContent: "",
+      value: "",
+      type: "",
+      autocomplete: "",
+      placeholder: "",
+      title: "",
+      spellcheck: false,
+      hidden: false,
+      disabled: false,
+      checked: false,
+      open: false,
+      tabIndex: 0,
+      scrollTop: 0,
+      dataset: {},
+      style: styleObj,
+      attrs: {},
+      children: [],
+      get childNodes() {
+        return node.children;
+      },
+      listeners: {},
+      classList: {
+        set,
+        add: (...cs) => {
+          for (const c of cs) set.add(c);
+        },
+        remove: (...cs) => {
+          for (const c of cs) set.delete(c);
+        },
+        contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !set.has(c) : force;
+          if (on) set.add(c);
+          else set.delete(c);
+        },
+      },
+      parentNode: null,
+      get nextElementSibling() {
+        if (node.parentNode === null) return null;
+        const idx = node.parentNode.children.indexOf(node);
+        return idx >= 0 ? (node.parentNode.children[idx + 1] ?? null) : null;
+      },
+      appendChild: (n) => {
+        n.parentNode = node;
+        node.children.push(n);
+        return n;
+      },
+      append: (...ns) => {
+        for (const n of ns) {
+          n.parentNode = node;
+          node.children.push(n);
+        }
+      },
+      prepend: (...ns) => {
+        for (const n of ns) n.parentNode = node;
+        node.children.unshift(...ns);
+      },
+      insertBefore: (n, ref) => {
+        n.remove();
+        n.parentNode = node;
+        if (ref === null) {
+          node.children.push(n);
+          return n;
+        }
+        const idx = node.children.indexOf(ref);
+        if (idx < 0) node.children.push(n);
+        else node.children.splice(idx, 0, n);
+        return n;
+      },
+      remove: () => {
+        if (node.parentNode === null) return;
+        const idx = node.parentNode.children.indexOf(node);
+        if (idx >= 0) node.parentNode.children.splice(idx, 1);
+        node.parentNode = null;
+      },
+      replaceChildren: (...ns) => {
+        for (const prev of node.children) prev.parentNode = null;
+        for (const n of ns) n.parentNode = node;
+        node.children = [...ns];
+      },
+      addEventListener: (ev, fn) => {
+        const list = node.listeners[ev] ?? [];
+        list.push(fn);
+        node.listeners[ev] = list;
+      },
+      getAttribute: (k) => node.attrs[k] ?? null,
+      setAttribute: (k, v) => {
+        node.attrs[k] = v;
+      },
+      removeAttribute: (k) => {
+        delete node.attrs[k];
+      },
+      focus: () => {
+        fakeDocument.activeElement = node;
+      },
+      blur: () => {
+        if (fakeDocument.activeElement === node) fakeDocument.activeElement = null;
+      },
+      contains: (other) => {
+        if (other === null) return false;
+        if (other === node) return true;
+        return node.children.some((c) => c.contains(other));
+      },
+      querySelector: (sel: string) => {
+        const direct = sel.startsWith(":scope >");
+        const rest = direct ? sel.slice(8).trim() : sel.trim();
+        const tagMatch = /^([a-zA-Z0-9-]+)/.exec(rest);
+        const wantTag = tagMatch !== null ? (tagMatch[1] ?? "") : "";
+        const clsMatches = [...rest.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
+        const attrMatches = [...rest.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map((m) => ({
+          k: m[1] ?? "",
+          v: m[2],
+        }));
+        if (wantTag === "" && clsMatches.length === 0 && attrMatches.length === 0) return null;
+        const hasCls = (el: FakeEl, c: string) =>
+          el.classList.contains(c) ||
+          el.className.split(/\s+/).includes(c) ||
+          (el.attrs["class"] ?? "").split(/\s+/).includes(c);
+        const matches = (ch: FakeEl) =>
+          (wantTag === "" || ch.tag === wantTag) &&
+          clsMatches.every((c) => hasCls(ch, c)) &&
+          attrMatches.every(({ k, v }) =>
+            v === undefined ? ch.attrs[k] !== undefined : ch.attrs[k] === v,
+          );
+        if (direct) return node.children.find(matches) ?? null;
+        const findRec = (cur: FakeEl): FakeEl | null => {
+          for (const ch of cur.children) {
+            if (matches(ch)) return ch;
+            const sub = findRec(ch);
+            if (sub !== null) return sub;
+          }
+          return null;
+        };
+        return findRec(node);
+      },
+      querySelectorAll: (sel: string) => {
+        const clsMatches = [...sel.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
+        const attrMatches = [...sel.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map((m) => ({
+          k: m[1] ?? "",
+          v: m[2],
+        }));
+        const hasCls = (el: FakeEl, c: string) =>
+          el.classList.contains(c) ||
+          el.className.split(/\s+/).includes(c) ||
+          (el.attrs["class"] ?? "").split(/\s+/).includes(c);
+        const out: FakeEl[] = [];
+        const walk = (cur: FakeEl) => {
+          for (const ch of cur.children) {
+            const okCls = clsMatches.every((c) => hasCls(ch, c));
+            const okAttr = attrMatches.every(({ k, v }) =>
+              v === undefined ? ch.attrs[k] !== undefined : ch.attrs[k] === v,
+            );
+            if (okCls && okAttr) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return out;
+      },
+      getBoundingClientRect: () => ({ width: 80, height: 28, top: 0, left: 0 }),
+    };
+    return node;
+  };
+
+  const roots: FakeEl[] = ids.map((id) => {
+    const n = makeEl("div", id);
+    byId.set(id, n);
+    return n;
+  });
+
+  const findById = (id: string, cur: FakeEl): FakeEl | null => {
+    if (cur.id === id) return cur;
+    for (const ch of cur.children) {
+      const hit = findById(id, ch);
+      if (hit !== null) return hit;
+    }
+    return null;
+  };
+  const findAll = (cur: FakeEl, pred: (n: FakeEl) => boolean): FakeEl[] => {
+    const out: FakeEl[] = [];
+    if (pred(cur)) out.push(cur);
+    for (const ch of cur.children) out.push(...findAll(ch, pred));
+    return out;
+  };
+  const body = makeEl("body");
+  const fakeDocument = {
+    activeElement: null as FakeEl | null,
+    body,
+    createElement: (tag: string) => makeEl(tag),
+    createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    createTextNode: (txt: string) => ({ ...makeEl("#text"), textContent: txt }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: (id: string) => {
+      const top = byId.get(id);
+      if (top !== undefined) return top;
+      for (const r of roots) {
+        const hit = findById(id, r);
+        if (hit !== null) return hit;
+      }
+      return null;
+    },
+  };
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g["document"];
+  const prevRaf = g["requestAnimationFrame"];
+  const prevCaf = g["cancelAnimationFrame"];
+  const prevWin = g["window"];
+  const prevHTMLEl = g["HTMLElement"];
+  const prevHTMLBtn = g["HTMLButtonElement"];
+  g["document"] = fakeDocument;
+  g["requestAnimationFrame"] = (fn: () => void) => {
+    fn();
+    return 0;
+  };
+  g["cancelAnimationFrame"] = () => {};
+  g["window"] = {
+    matchMedia: () => ({ matches: true }),
+  };
+  g["HTMLElement"] = class {};
+  g["HTMLButtonElement"] = class {};
+
+  const restore = () => {
+    g["document"] = prevDoc;
+    g["requestAnimationFrame"] = prevRaf;
+    g["cancelAnimationFrame"] = prevCaf;
+    g["window"] = prevWin;
+    g["HTMLElement"] = prevHTMLEl;
+    g["HTMLButtonElement"] = prevHTMLBtn;
+  };
+  return {
+    doc: fakeDocument,
+    el: (id: string) => byId.get(id) ?? makeEl("div", id),
+    findAll,
+    restore,
+  };
+}
+
+describe("merged single-line board edges and quiet at-rest reveal DOM (#1149)", () => {
+  it("renders one line per pair, hides routine same-person pairs at rest, reveals them on selection or hover, and formats asymmetric tooltips", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "board-rest-note",
+    ]);
+    try {
+      const objects = new Map<string, Record<string, unknown>>([
+        ["alpha", { seat: "alpha", user: "alice", state: "idle", instance: "i1" }],
+        ["beta", { seat: "beta", user: "alice", state: "idle", instance: "i2" }],
+        ["gamma", { seat: "gamma", user: "alice", state: "idle", instance: "i3" }],
+        [
+          "sam-core",
+          { seat: "sam-core", user: "lan:sam", device_name: null, state: "idle", instance: "i4" },
+        ],
+      ]);
+      const rules = {
+        version: 3,
+        seats: [
+          {
+            match: ["beta"],
+            publish: { allow: ["seat.alpha"], deny: ["seat.gamma"] },
+          },
+        ],
+        open: [
+          {
+            from: { match: ["alpha"] },
+            to: { user: "lan:sam", match: ["sam-core"] },
+            deliver: "turn",
+          },
+          {
+            from: { user: "lan:sam", match: ["sam-core"] },
+            to: { match: ["alpha"] },
+            deliver: "passive",
+          },
+        ],
+      };
+
+      const renderWith = (selectedSeat: string | null, rev: string) =>
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects,
+          line: "mesh-team",
+          lineRole: "owner",
+          rules,
+          messages: new Map(),
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "alice-mac",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Map() as never,
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: rev,
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+      renderWith(null, "rest-1149");
+      const graph = dom.el("territory-graph");
+      const tooltip = dom.el("canvas-tooltip");
+      const restNote = dom.el("board-rest-note");
+      assert.equal(restNote.hidden, false);
+      assert.match(restNote.textContent, /Your seats may write to each other/);
+
+      const pairGroups = dom.findAll(graph, (n) =>
+        (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
+      );
+      // Unique pair keys only: never two lines for the same pair
+      const keys = pairGroups.map((g) => g.getAttribute("data-pair"));
+      assert.equal(new Set(keys).size, keys.length);
+
+      const byPair = new Map(pairGroups.map((g) => [g.getAttribute("data-pair"), g]));
+      // At rest: alpha|sam-core (opened cross-user, asymmetric wake) and beta|gamma (one-way refused) are shown;
+      // alpha|beta and alpha|gamma (routine idle same-person pairs) are rest-hidden!
+      assert.equal(byPair.get("alpha|sam-core")?.getAttribute("data-at-rest"), "1");
+      assert.equal(byPair.get("alpha|sam-core")?.getAttribute("data-symmetry"), "asymmetric_wake");
+      assert.equal(byPair.get("beta|gamma")?.getAttribute("data-at-rest"), "1");
+      assert.equal(byPair.get("beta|gamma")?.getAttribute("data-symmetry"), "one_way_refused");
+      assert.equal(byPair.get("alpha|beta")?.getAttribute("data-at-rest"), "0");
+      assert.ok(byPair.get("alpha|beta")?.getAttribute("class")?.includes("is-rest-hidden"));
+
+      // Hovering asymmetric cross-user pair line shows both directions' rules and 'none in the messages loaded here'
+      byPair.get("alpha|sam-core")?.listeners["mouseenter"]?.[0]?.({
+        clientX: 140,
+        clientY: 140,
+      } as never);
+      const tipTxt = dom
+        .findAll(tooltip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(tipTxt, /Both ways, not alike/);
+      assert.match(tipTxt, /@alpha → @sam-core: allowed, wakes \(turn\)/);
+      assert.match(tipTxt, /@sam-core → @alpha: allowed, does not wake \(passive\)/);
+      assert.match(tipTxt, /Written: none in the messages loaded here/);
+
+      // Hovering seat @alpha reveals alpha|beta and alpha|gamma via .is-hover-open
+      const alphaNode = dom.findAll(
+        graph,
+        (n) =>
+          n.getAttribute("data-seat") === "alpha" &&
+          (n.getAttribute("class") ?? "").includes("t-node"),
+      )[0];
+      alphaNode?.listeners["mouseenter"]?.[0]?.({ clientX: 80, clientY: 80 } as never);
+      assert.equal(byPair.get("alpha|beta")?.classList.contains("is-hover-open"), true);
+      assert.equal(byPair.get("alpha|gamma")?.classList.contains("is-hover-open"), true);
+
+      // Choosing seat @alpha (`selectedSeat = "alpha"`) keeps alpha's routine lines visible (.is-chosen-hi)
+      renderWith("alpha", "chosen-1149");
+      const chosenPair = dom.findAll(
+        graph,
+        (n) =>
+          n.getAttribute("data-pair") === "alpha|beta" &&
+          (n.getAttribute("class") ?? "").includes("t-pair-edge"),
+      )[0];
+      assert.ok(chosenPair?.getAttribute("class")?.includes("is-chosen-hi"));
+      assert.ok(!chosenPair?.getAttribute("class")?.includes("is-rest-only"));
+
+      // When rules are null (not loaded yet or rules.show failed), states so and draws zero speculative permission edges
+      renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects,
+        line: "mesh-team",
+        lineRole: "owner",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "alice-mac",
+        me: "alice",
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: "alpha",
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Map() as never,
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        renderRev: "unloaded-1149",
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      assert.equal(restNote.hidden, false);
+      assert.equal(restNote.textContent, "Rules are not loaded.");
+      const unloadedPairs = dom.findAll(graph, (n) =>
+        (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
+      );
+      assert.equal(unloadedPairs.length, 0);
+    } finally {
+      dom.restore();
+    }
   });
 });

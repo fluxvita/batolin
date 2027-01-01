@@ -8530,6 +8530,43 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(initialAudit.secHasFullTextBeforeOpen, false);
       assert.equal(initialAudit.infoDisabled, false);
 
+      // 1b. Closing the top banner hides it without dismissing and leaves a top-right entry with
+      // visible count + account-safety cue; clicking that entry brings the notices back.
+      await cdp.click("#hub-notices .hn-collapse-btn");
+      await cdp.waitFor(
+        'document.getElementById("hub-notices").hidden && !document.getElementById("hub-notices-pill").hidden',
+      );
+      const pillAudit = await cdp.eval<{
+        text: string;
+        hasWarn: boolean;
+        accountSafety: string | undefined;
+        width: number;
+        dismissCalls: unknown[];
+      }>(`(() => {
+        const pill = document.getElementById("hub-notices-pill");
+        return {
+          text: (pill.textContent ?? "").trim(),
+          hasWarn: pill.classList.contains("is-warn"),
+          accountSafety: pill.dataset.accountSafety,
+          width: pill.getBoundingClientRect().width,
+          dismissCalls: window.__noticeDismissCalls,
+        };
+      })()`);
+      assert.equal(pillAudit.text, "2", "reopen button must visibly display waiting count");
+      assert.equal(
+        pillAudit.hasWarn,
+        true,
+        "reopen button must visibly mark account-safety notices",
+      );
+      assert.equal(pillAudit.accountSafety, "1");
+      assert.ok(pillAudit.width > 20, "reopen button must be visibly laid out");
+      assert.deepEqual(pillAudit.dismissCalls, [], "closing banner must never call notice.dismiss");
+
+      await cdp.click("#hub-notices-pill");
+      await cdp.waitFor(
+        '!document.getElementById("hub-notices").hidden && document.getElementById("hub-notices-pill").hidden && document.querySelectorAll("#hub-notices .hn-item").length === 2',
+      );
+
       // 2. Reloading the page must NEVER auto-dismiss waiting notices
       await cdp.send("Page.reload", {});
       await cdp.waitFor(
