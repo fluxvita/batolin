@@ -19,6 +19,7 @@ import {
   readConfirmKey,
   retireConfirmKey,
 } from "../confirm-key.ts";
+import { forgetNoConfirmKey } from "../confirm-key-none.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 import { readSecretCode } from "../hub/lan/secret-code.ts";
 import { type CommandContext, EXIT, UsageError } from "./command.ts";
@@ -70,7 +71,7 @@ const gone = (path: string) => {
 };
 
 /** Whether the hub may have registered the key all the same: it did not say that it refused. */
-const unknown = (err: unknown) =>
+export const mayBeRegistered = (err: unknown) =>
   !(err instanceof RequestError) ||
   err.code === "timeout" ||
   err.code === "internal" ||
@@ -165,7 +166,7 @@ export async function resetByCode(
       await give(key.jwk);
     }
   } catch (err) {
-    if (unknown(err)) {
+    if (mayBeRegistered(err)) {
       ctx.stderr.write(`batolin: ${say("no_answer")}\n`);
       throw err;
     }
@@ -180,6 +181,7 @@ export async function resetByCode(
   }
   const { retired } = key;
   gone(join(dir, CONFIRM_KEY_CODE_FILE));
+  forgetNoConfirmKey(dir);
   const kept = retired === null ? null : join(dir, retired);
   ctx.emit(
     {

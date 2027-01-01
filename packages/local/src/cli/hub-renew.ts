@@ -10,6 +10,7 @@ import {
   type HubStatus,
   hubDir,
   hubStatus,
+  killHubProcess,
   spawnHub,
   stopHubProcess,
 } from "../hub/lan/control.ts";
@@ -22,6 +23,9 @@ import { VERSION } from "../version.ts";
 /** How long an update waits for the hub's process to exit (4.13; as the local process's). */
 export const RENEW_WAIT_MS = 25_000;
 
+/** How long the wait for it goes on before what is waited for is said. */
+export const SLOW_STOP_MS = 3_000;
+
 /** Whether `version`, a hub's, is above this batolin's; one it does not say is older. */
 export function newerThanThis(version: string | null): boolean {
   return version !== null && (compareVersions(version, VERSION) ?? 0) > 0;
@@ -33,8 +37,16 @@ const WAITS: Renewed = { state: "waits", works: false };
 const unansweredIn = (s: HubStatus): boolean =>
   s.moved_away === null && s.others.some((o) => !o.not_mine);
 
+/** Whether it may be stopped to run another version: not being handed over, nor one unanswered in. */
+export const mayStop = (s: HubStatus): boolean =>
+  !s.storage_unread && s.moved_away?.state !== "moving" && s.handover === null && !unansweredIn(s);
+
+/** What starts it as it runs now: the start that does not say so has it hold off idle sleep. */
+export const startAgain = (s: Pick<HubStatus, "allow_idle_sleep">): string =>
+  `batolin hub start${s.allow_idle_sleep ? " --allow-idle-sleep" : ""}`;
+
 /** Whether this batolin can open the hub's databases: none at a version above its own. */
-function opensStorage(dir: string): boolean {
+export function opensStorage(dir: string): boolean {
   const ours = hubSchema();
   const of = (file: string, read: (db: DatabaseSync) => boolean): boolean => {
     const db = new DatabaseSync(join(dir, file), { readOnly: true, timeout: BUSY_TIMEOUT_MS });
@@ -71,19 +83,26 @@ export type Renewed =
   | { state: "unanswered"; pid: number }
   /**
    * Of a newer version than this one, or its data at a storage version this one does not know (it
-   * would refuse to open it, and the network be left without a hub): left.
+   * would refuse to open it, and the network be left without a hub): left. `opens`: this one could
+   * run it all the same, should its person want that (#1145).
    */
-  | { state: "newer"; version: string | null }
+  | { state: "newer"; version: string | null; opens: boolean; start: string }
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
   | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
-  | { state: "restarted"; version: string | null; pid: number }
+  | {
+      state: "restarted";
+      version: string | null;
+      pid: number;
+      /** The pid of the old one, where it did not stop in time and was ended. */
+      ended?: number;
+    }
   /**
    * It has seen another made with its key, and nobody has answered: it takes nothing until then, or
    * (`works`) goes on as it is, an older version too.
    */
   | { state: "waits"; works: boolean }
   /** Not stopped in time: it runs on as it was. */
-  | { state: "not_stopped"; version: string | null; pid: number }
+  | { state: "not_stopped"; version: string | null; pid: number; told: boolean }
   /** Stopped before or now, and it did not start. */
   | { state: "not_started"; reason: string }
   /** Started, and no answer from it yet. */
@@ -102,6 +121,8 @@ export async function renewHub(
   waitMs = RENEW_WAIT_MS,
   /** Its data takes its new form with no copy kept (start --no-copy). */
   noCopy = false,
+  /** Told once it is waited for longer than a stop takes. */
+  slow: () => void = () => {},
 ): Promise<Renewed> {
   const dir = hubDir(home);
   const s = await hubStatus(dir);
@@ -122,14 +143,35 @@ export async function renewHub(
   if (version === VERSION) return { state: "current" };
   // Whether it is being handed over is not known: left, as one that is.
   if (s.storage_unread) return { state: "busy", version: version, what: "unread" };
-  if (newerThanThis(version) || !opensStorage(dir)) return { state: "newer", version };
+  const opens = opensStorage(dir);
+  const newer: Renewed = { state: "newer", version, opens, start: startAgain(s) };
+  if (!opens) return newer;
   if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   // Stopped now, it would not start again until a person answers.
   if (unansweredIn(s)) return { state: "waits", works: true };
-  const stopped = await stopHubProcess(dir, waitMs);
-  if (stopped.state === "timeout" || stopped.state === "unsure")
-    return { state: "not_stopped", version, pid: stopped.pid };
+  // Last: how to have it run this version is said, which none of the above may be stopped for.
+  if (newerThanThis(version)) return newer;
+  let late: NodeJS.Timeout | undefined;
+  const told = () => {
+    late = setTimeout(slow, SLOW_STOP_MS);
+  };
+  const stopped = await stopHubProcess(dir, waitMs, undefined, told).finally(() =>
+    clearTimeout(late),
+  );
+  // Nothing was sent to it: it may work as it did.
+  if (stopped.state === "unsure") {
+    return { state: "not_stopped", version, pid: stopped.pid, told: false };
+  }
+  if (stopped.state === "timeout") {
+    // It listens no more, and would leave every computer without a hub: those before 0.7.2 wait for
+    // good for a device that is gone (#1249). Ended unasked, once it is certain that it is the hub's.
+    const { pid } = stopped;
+    if (!(await killHubProcess(dir, pid, false))) {
+      return { state: "not_stopped", version, pid, told: true };
+    }
+    return started(home, env, dir, { version, ended: pid }, noCopy);
+  }
   return started(home, env, dir, { version }, noCopy);
 }
 
@@ -138,11 +180,11 @@ async function started(
   home: string,
   env: NodeJS.ProcessEnv,
   dir: string,
-  was: { version: string | null } | null,
+  was: { version: string | null; ended?: number } | null,
   noCopy: boolean,
 ): Promise<Renewed> {
   const up = (pid: number): Renewed =>
-    was === null ? { state: "started", pid } : { state: "restarted", version: was.version, pid };
+    was === null ? { state: "started", pid } : { state: "restarted", ...was, pid };
   const r = await spawnHub(home, env, undefined, noCopy);
   if (r.ok) return (await hubStatus(dir))?.waiting === true ? WAITS : up(r.pid);
   // Another may have started it meanwhile (a hook, along with the local process).

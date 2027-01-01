@@ -10,6 +10,8 @@ import {
   DESK_WAIT_MS,
   JoinDesk,
   type JoinDeskOptions,
+  type LinePlace,
+  linePlace,
 } from "../src/local/join-desk.ts";
 
 const PROCESS = { pid: 42, start: 1000 };
@@ -36,7 +38,7 @@ function rig(o: Partial<JoinDeskOptions> = {}, given: Partial<Ask> = {}) {
     new JoinDesk({
       wait,
       askedLately: () => false,
-      ready: () => true,
+      place: () => "here",
       skips: () => false,
       seat: async (...a) => {
         did.push(["seat", ...a]);
@@ -81,6 +83,34 @@ const notSeated = (why: string) => [
   "person",
   { line: "apps", seat: "mick-desk", session: "work", why },
 ];
+
+describe("how a line stands here once let in", () => {
+  const there = {
+    joined: true,
+    rules: true,
+    registered: true,
+    unlisted: false,
+    state: "connected",
+  };
+  // Each row fails if what it names is not looked at.
+  for (const [what, over, place] of [
+    ["on it, with its rules", {}, "here"],
+    ["the hub away since", { state: "offline" }, "here"],
+    ["its rules not here", { rules: false }, "coming"],
+    ["not on it yet", { joined: false, rules: false }, "coming"],
+    ["connecting", { joined: false, rules: false, state: "connecting" }, "coming"],
+    ["no connection made yet", { joined: false, rules: false, state: null }, "coming"],
+    // The list of before is not taken for the one to come (CloudSync.isOff, cloud-sync.test.ts).
+    ["connected again, nothing pulled", { rules: false, unlisted: false }, "coming"],
+    ["the hub's list is without it", { joined: false, rules: false, unlisted: true }, "off"],
+    ["no cloud.json", { joined: false, rules: false, registered: false, state: null }, "off"],
+    ["revoked", { joined: false, rules: false, state: "revoked" }, "off"],
+    ["replaced", { joined: false, rules: false, state: "replaced" }, "off"],
+    ["to register again", { joined: false, rules: false, state: "reregister_required" }, "off"],
+  ] as const) {
+    it(what, () => assert.equal(linePlace({ ...there, ...over }), place));
+  }
+});
 
 describe("the seat of the session that was chosen", () => {
   // Fails if another session or seat than the one agreed to is taken, the person is not told, or it
@@ -171,21 +201,53 @@ describe("the seat of the session that was chosen", () => {
     assert.equal(known.did.length, 3);
   });
 
-  // Fails if it gives up before the line is here, or tries for ever.
-  it("the line's rules: waited for, two minutes at most", async () => {
-    let ready = false;
-    const r = rig({ ready: () => ready });
+  // Fails if it gives up before the line is here, however long that takes: the session may have been
+  // told that it is seated then; or if it is told twice; or if the wait for the line is taken off
+  // the time there is for the seat.
+  it("the line: waited for, and one that never comes any more is not", async () => {
+    let place: LinePlace = "coming";
+    let tries = 0;
+    const r = rig({
+      place: () => place,
+      seat: async () => {
+        if (tries++ === 0) throw new Error("not listed");
+        return { already: false, name: "work" };
+      },
+    });
     r.desk.look();
-    await r.pass(DESK_WAIT_MS / 2);
-    ready = true;
-    await r.pass(DESK_AGAIN_MS);
-    assert.equal(r.did.length, 3);
-    const never = rig({ ready: () => false });
-    never.desk.look();
-    await never.pass(DESK_WAIT_MS - 1);
-    assert.equal(never.ask().desk, undefined);
-    await never.pass(DESK_AGAIN_MS);
-    assert.deepEqual([never.did, never.ask().desk], [[notSeated("other")], { how: "not" }]);
+    await r.pass(DESK_WAIT_MS * 10);
+    assert.deepEqual([r.did, r.ask().desk], [[], undefined]);
+    place = "here";
+    await r.pass(DESK_AGAIN_MS * 3);
+    assert.deepEqual(
+      r.did.map((d) => (d as unknown[])[0]),
+      ["session", "person"],
+    );
+    const off = rig({ place: () => "off" });
+    off.desk.look();
+    await off.pass(0);
+    assert.deepEqual([off.did, off.ask().desk], [[notSeated("other")], { how: "not" }]);
+  });
+
+  // Fails if it is forgotten in silence that the session never got its seat; or the person is told so
+  // of one that has it, knows, or was told of already (#1219).
+  it("not come of it for as long as it is kept: told once", async () => {
+    const r = rig({ place: () => "coming" });
+    r.desk.look();
+    await r.pass(10_000);
+    r.desk.lapsed(r.ask());
+    // At once, for what became of it is deleted next.
+    assert.deepEqual(r.did, [notSeated("other")]);
+    const others: Partial<Ask>[] = [
+      { seat: false },
+      { session: null },
+      { state: "refused" },
+      { carried: true },
+      { desk: { how: "not" } },
+      { desk: { how: "seated", seat: "mick-desk", session: null, wakes: true } },
+    ];
+    for (const o of others) r.desk.lapsed({ ...r.ask(), ...o });
+    assert.equal(r.did.length, 1);
   });
 
   // Fails if a refusal that stands is tried again, one that may pass is not, or the session is told

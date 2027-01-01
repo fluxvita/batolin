@@ -98,8 +98,13 @@ async function old(t: TestContext, sb: Sandbox, src: string) {
   };
 }
 
+/** The releases whose new installations take no session by its name (#1233). */
+const NAMES_ASKED: ReadonlySet<string> = new Set(["v0.7.1"]);
+
 /** The seats each release remembers a session by (0045): from 0.2.2 on, those an operator gave. */
 const REMEMBERED: Readonly<Record<string, readonly string[]>> = {
+  "v0.7.1": ["rebound"],
+  "v0.7.0": ["rebound"],
   "v0.6.0": ["rebound"],
   "v0.6.1": ["rebound"],
   "v0.5.1": ["rebound"],
@@ -127,6 +132,15 @@ for (const [tag, remembered] of Object.entries(REMEMBERED)) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-up-")));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const sb = new Sandbox(t);
+    // Names make seats by what that release left, not by config.json or for the test (#1233). From
+    // 0.7.1 on a new installation has no such seats, unless its config.json says so.
+    const claims = NAMES_ASKED.has(tag) ? { claim: "named" } : {};
+    sb.storeAsMade = true;
+    writeFileSync(
+      join(sb.home, "config.json"),
+      JSON.stringify({ version: 1, adapters: { [HOST]: { builtin: false, ...claims } } }),
+      { mode: 0o600 },
+    );
     mkdirSync(join(sb.home, "lines"), { recursive: true, mode: 0o700 });
     writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
       mode: 0o600,
@@ -229,6 +243,15 @@ for (const [tag, remembered] of Object.entries(REMEMBERED)) {
         .map((x) => x.seat)
         .sort(),
       ["moved", ...remembered].sort(),
+    );
+    // A session never seen before, named for a seat: it is that seat, as under the release.
+    const added = session("added", "default:added", 9);
+    await lists(now.conn, [added]);
+    ok(
+      await now.conn.request("adapter.claim", {
+        ...{ line: "default", seat: "added", session_id: "s-added", pid: PID + 9 },
+        ...{ host_env: ACCOUNT, capabilities: { push: ["now", "turn"], confirms: false } },
+      }),
     );
     for (const c of [person, now.conn]) c.close();
   });

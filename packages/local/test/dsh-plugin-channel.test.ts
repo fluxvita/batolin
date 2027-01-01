@@ -599,11 +599,23 @@ test("the plugins loaded: each with its version and profile, until its dsh goes"
       .map((p) => p.version)
       .sort();
   const by = (a: { version: string }, b: { version: string }) => a.version.localeCompare(b.version);
+  // Each with its process as the table has it, looked up after the plugin said its id.
+  await until(() => ch.plugins().every((p) => p.pid !== null));
+  const started_at = Date.parse("2026-12-23T10:00:00.000Z");
   assert.deepEqual(ch.plugins().sort(by), [
-    { version: "0.2.1", profile: "web", home: "/h/a", refused: false },
-    { version: "0.3.0", profile: null, home: "/h/a", refused: false },
-    { version: "1.0.0", profile: "tui", home: "/h/b", refused: true },
+    { version: "0.2.1", profile: "web", home: "/h/a", refused: false, pid: 11, started_at },
+    { version: "0.3.0", profile: null, home: "/h/a", refused: false, pid: 12, started_at },
+    { version: "1.0.0", profile: "tui", home: "/h/b", refused: true, pid: 13, started_at },
   ]);
+  // One that says the id of what is no dsh: told of, in no process.
+  const liar = await plugin(t, path);
+  liar.send({ type: "hello", version: "0.2.9", dsh_home: "/h/c", profile: "web", pid: 99 });
+  await until(() => liar.got.length > 0);
+  await ch.lookUnheard();
+  const its = ch.plugins().find((p) => p.version === "0.2.9");
+  assert.deepEqual([its?.pid, its?.started_at], [null, null]);
+  liar.socket.destroy();
+  await until(() => ch.plugins().length === 3);
   old.socket.destroy();
   await until(() => ch.plugins().length === 2);
   // Turned away, it is not connected either: told of as long as its process is there.

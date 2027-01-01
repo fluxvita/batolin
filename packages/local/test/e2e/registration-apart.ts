@@ -5,10 +5,7 @@
 import { registerHooks } from "node:module";
 
 const PLACES: [string, string][] = [
-  [
-    "const first = { dir: home, cloud: readCloudFile(home) };",
-    "const first = { dir: apart(home), cloud: readCloudFile(apart(home)) };",
-  ],
+  ["const first = registrationIn(home);", "const first = registrationIn(apart(home));"],
   ["  return home;\n", "  return apart(home);\n"],
 ];
 const APART = `

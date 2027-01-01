@@ -9,12 +9,13 @@ import type { CloudStatus, OtherHub } from "../../cloud/cloud-link.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { hubWaitsThere } from "../doctor-lan.ts";
+import { hubKnowsNot, hubWaitsThere, keptOff } from "../doctor-lan.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
 import { waiting } from "../waiting.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { connectWords } from "../words/device-connect.ts";
+import { sharedWords } from "../words/shared.ts";
 import { connectsNoMore } from "./doctor.ts";
 import { interactive } from "./hub.ts";
 
@@ -72,12 +73,21 @@ export const deviceConnect: Command = {
         message: say("none_found"),
       });
     }
+    if (state === null && s.not_known) {
+      throw new RequestError({
+        code: "not_allowed",
+        message: hubKnowsNot(visible(s.origin ?? "?"), language),
+      });
+    }
+    const off = keptOff(s, outLanguage);
+    const kept =
+      off === null ? null : sharedWords(outLanguage)("kept_off_again", { what: ours(off) });
     ctx.emit({ state: state ?? s.state }, () =>
       state === "connected"
         ? out("connected", { origin: visible(s.origin ?? "?") })
         : state === "hub_waiting"
           ? hubWaitsThere(visible(s.origin ?? "?"), outLanguage)
-          : out("not_found"),
+          : (kept ?? out("not_found")),
     );
     return EXIT.ok;
   },
@@ -92,7 +102,8 @@ async function looked(ctx: CommandContext, client: Client): Promise<CloudStatus>
     };
     const s = { ...cloud, other_hubs: cloud.other_hubs ?? [] };
     const passing = s.state === "offline" || s.state === "connecting";
-    if (!passing || s.hub_waiting || s.other_hubs.length > 0 || Date.now() >= end) return s;
+    if (!passing || s.hub_waiting || s.not_known || s.other_hubs.length > 0 || Date.now() >= end)
+      return s;
     await new Promise((r) => setTimeout(r, deviceConnectHooks.lookMs));
   }
 }

@@ -57,6 +57,7 @@ import {
   REAL_TIMERS,
 } from "./connection.ts";
 import { type Upstream, upstreamOf } from "./deployment.ts";
+import type { LastFailure } from "./local-network.ts";
 import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
@@ -85,6 +86,8 @@ export interface CloudStatus {
   mode: string | null;
   /** When a connection was last accepted (RFC 3339), null: never (4.14, 5.11). */
   last_connected_at: string | null;
+  /** Why the last try to connect failed; null while connected, and before any (#1183). */
+  last_failure: LastFailure | null;
   /**
    * While a LAN hub is not reached: a hub of its network that was found and not followed, and why
    * (decision 0052); null when none was. Waiting does not bring this device to it.
@@ -95,6 +98,8 @@ export interface CloudStatus {
    * made with its key. This device stays with it, and nothing goes through meanwhile.
    */
   hub_waiting: boolean;
+  /** The LAN hub is there and says it has no such device (5.11); not that it was revoked. */
+  not_known: boolean;
   /**
    * While a LAN hub is not reached: the hubs of its network found, each well signed for and with
    * another certificate, that this device does not follow yet (0052).
@@ -147,6 +152,8 @@ export interface Link {
   takesParts?(): boolean;
   /** Whether the hub answers that it waits for a person (0052, CloudConnection). */
   hubWaits?(): boolean;
+  /** Whether the hub last said that it has no such device (connection.ts). */
+  notKnown?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -164,6 +171,8 @@ export interface Link {
   connectionId?(): number | null;
   /** The machine's address the open connection goes from; null: none, or not known. */
   localAddress?(): string | null;
+  /** Why its last try failed (CloudConnection.lastFailure). */
+  lastFailure?(): LastFailure | null;
 }
 
 /**
@@ -701,6 +710,13 @@ export class CloudLink {
     return this.current?.link?.takesParts?.() === true;
   }
 
+  /** The certificate of the LAN hub that says it has no such device as this one; else null. */
+  knownNotBy(): string | null {
+    const now = this.current;
+    if (now === null || now.file.mode !== "lan" || now.link.notKnown?.() !== true) return null;
+    return now.file.fingerprint ?? null;
+  }
+
   status(): CloudStatus {
     if (this.current !== null) {
       return {
@@ -711,9 +727,14 @@ export class CloudLink {
         skew_ms: this.current.link.skew(),
         mode: this.current.file.mode ?? "cloud",
         last_connected_at: this.lastConnectedIso(this.current.file),
+        last_failure:
+          this.current.link.state === "connected"
+            ? null
+            : (this.current.link.lastFailure?.() ?? null),
         not_followed: this.current.link.state === "connected" ? null : this.notFollowed,
         hub_waiting:
           this.current.link.state !== "connected" && this.current.link.hubWaits?.() === true,
+        not_known: this.knownNotBy() !== null,
         other_hubs:
           this.current.link.state === "connected"
             ? []
@@ -731,8 +752,10 @@ export class CloudLink {
         skew_ms: null,
         mode: this.unusableFile?.mode ?? null,
         last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
+        last_failure: null,
         not_followed: null,
         hub_waiting: false,
+        not_known: false,
         other_hubs: [],
         hub_followed: null,
       };
@@ -745,8 +768,10 @@ export class CloudLink {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
     };

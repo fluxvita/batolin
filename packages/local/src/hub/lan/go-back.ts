@@ -103,12 +103,12 @@ function open(path: string, readOnly: boolean): DatabaseSync {
   return db;
 }
 
-/** The version before this one: what a computer whose data is as it was goes back to. */
-export const BEFORE_THIS = "0.6.1";
+/** The last release whose data this version changes: where a copy does not say of which it is. */
+export const OLDER_DATA = "0.6.1";
 
 /** Whether `from` can restore a hub it is given: `hub restore` came with 0.5.0. */
 export function restores(from: string | null): boolean {
-  const [major = 0, minor = 0] = (from ?? BEFORE_THIS).split(".").map(Number);
+  const [major = 0, minor = 0] = (from ?? OLDER_DATA).split(".").map(Number);
   return major > 0 || minor >= 5;
 }
 
@@ -120,7 +120,7 @@ export const typed = (word: string) =>
 export function commandsAfter(plan: Plan): string[] {
   const { path, options } = plan.restore;
   return [
-    `npm install --global @fluxvita/batolin@${plan.about.from ?? BEFORE_THIS}`,
+    `npm install --global @fluxvita/batolin@${plan.about.from ?? OLDER_DATA}`,
     "batolin start",
     ["batolin hub restore", ...[path, ...options].map(typed)].join(" "),
   ];

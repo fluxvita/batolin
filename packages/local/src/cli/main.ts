@@ -58,6 +58,7 @@ import { hubRestore } from "./commands/hub-restore.ts";
 import { hubSuperseded } from "./commands/hub-superseded.ts";
 import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
 import { inviteAdmit } from "./commands/invite-admit.ts";
+import { inviteCancel, inviteNew } from "./commands/invite-new.ts";
 import {
   inviteAccept,
   inviteDecline,
@@ -213,6 +214,8 @@ export const COMMANDS: readonly Command[] = [
   subRm,
   wait,
   inviteCreate,
+  inviteNew,
+  inviteCancel,
   inviteRevoke,
   inviteLs,
   inviteAccept,
@@ -488,6 +491,21 @@ async function explainRefusal(e: unknown, io: Io): Promise<void> {
 const languageOf = async (command: Command, ctx: CommandContext): Promise<Language> =>
   command.chinese === true ? ctx.language("stderr") : "en";
 
+/**
+ * What the local process refuses to a session, by the name of a request it was sent
+ * (`cloud.control is for operators`): said of the command, whose request means nothing to whoever
+ * ran it, and with where to run it instead (#1099). Anything else as it is.
+ */
+export function ofCommand(message: string, name: string): string {
+  const m =
+    /^[a-z]+(?:\.[a-z_]+)+(?: with ([a-z_]+))? is for operators(?: \([^)]*\))?(;.*)?$/s.exec(
+      message,
+    );
+  if (m === null) return message;
+  const option = m[1] === undefined ? "" : ` --${m[1].replaceAll("_", "-")}`;
+  return `batolin ${name}${option} is for operators: run it in your own terminal${m[2] ?? ""}`;
+}
+
 /** Maps an error to its message and exit code (4.13). */
 function report(
   e: unknown,
@@ -509,9 +527,10 @@ function report(
     return EXIT.usage;
   }
   if (e instanceof RequestError) {
-    if (json) asJson(e.code, e.message, e.details);
+    const message = e.code === "not_allowed" ? ofCommand(e.message, command.name) : e.message;
+    if (json) asJson(e.code, message, e.details);
     // A message may come from the hub, through the local process: shown as data.
-    else err(failed(visible(e.code), visible(e.message)));
+    else err(failed(visible(e.code), visible(message)));
     if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {

@@ -138,6 +138,8 @@ export class CloudSync {
   private readonly changed = new Map<string, string>();
   /** The lines pulled on this connection, the hub having told of no other version since. */
   private readonly current = new Set<string>();
+  /** The lines the hub had this device on by its last word on this connection; null: none yet. */
+  private listed: ReadonlySet<string> | null = null;
   /** The version ensureVersion last pulled for, by line. */
   private readonly ensured = new Map<string, string>();
   /** Moves on each time a line is joined: a pull from before does not forget it. */
@@ -168,6 +170,7 @@ export class CloudSync {
     }
     const named = this.lineNames(hello["lines"], "hello");
     if (named === null) return;
+    this.listed = new Set(named);
     // The leaves this device made while the hub was away, told first (0035). Hello's lines were
     // written before the hub had them: a line being left now is not taken from them even once
     // its record goes (the hub's lines.changed came while it was there, and changed nothing).
@@ -293,6 +296,7 @@ export class CloudSync {
     if (f["event"] === "lines.changed") {
       const lines = this.lineNames(f["lines"], "lines.changed");
       if (lines === null) return true;
+      this.listed = new Set(lines);
       const added = this.join(lines, true);
       if (added.length > 0) void this.pullJoined(added);
       return true;
@@ -351,6 +355,11 @@ export class CloudSync {
     return this.current.has(line) && !this.pulling.has(line);
   }
 
+  /** Whether the hub has said on this connection which lines this device is on, without `line`. */
+  isOff(line: string): boolean {
+    return this.listed?.has(line) === false;
+  }
+
   /** Pulls `line`; if a pull of it is going, once more after that one. */
   pull(line: string): Promise<void> {
     const running = this.pulling.get(line);
@@ -387,6 +396,7 @@ export class CloudSync {
     this.helloSteps = false;
     this.changed.clear();
     this.current.clear();
+    this.listed = null;
     this.ensured.clear();
     for (const r of this.retries.values()) this.timers.clearTimeout(r.timer);
     this.retries.clear();

@@ -85,6 +85,13 @@ export const en = {
 
   no_hub:
     "Not asked yet: {from}'s hub cannot be reached. You have to be on the same network, and their computer has to be on. Then click again",
+  kept_off:
+    "If you are on the same network and their computer is on, this Mac may be keeping batolin off the local network. In System Settings, Privacy & Security, Local Network, turn on every app you run sessions in; then, in one of them, run batolin local stop and batolin start: the switch alone changes nothing. {after}",
+  kept_off_page:
+    "This page closes with it: go back to that session, and have it run the command again",
+  kept_off_here: "Once that is done, run this command again",
+  kept_off_unlisted:
+    "If your app is not in that list, run the two commands in the system's own Terminal: that holds until the computer is restarted",
   failed:
     "Not asked yet, and nothing has changed. Click again; if it goes on, show this page to {from}",
   full: "Others are asking with this invitation already. Call {from} and say so",
@@ -94,6 +101,8 @@ export const en = {
     "This computer has joined the hub at {address} already, and cannot join another. Tell {from}, and do not leave that one by yourself",
   this_hub:
     'This computer is on {from}\'s hub already, and need not join again. Have them invite you to "{line}"',
+  not_known:
+    "{from}'s hub does not know this computer any more: they have probably restored an earlier backup. Ask them first. If so, have them invite you again with a pairing code (an invitation like this one does not work here). In your own terminal, run batolin device reset-key --force first, then join with the code. If another computer of yours is on their hub, you need no code: after reset-key, join with batolin device join --lan, and approve it there",
   this_line:
     'You are in already, on "{line}". To let a session get the messages, tell it: run batolin join {line}:{prefix}desk',
   elsewhere: "This computer joined another hub meanwhile, and this request has ended",
@@ -200,6 +209,16 @@ export const zh: Chinese<typeof en> = {
     "03a80e50",
     "还没有申请成：连不上 {from} 的中枢。你们要在同一个网络里，对方的电脑也要开着。好了以后再点一次",
   ],
+  kept_off: [
+    "e7a7747b",
+    "你们在同一个网络、对方的电脑也开着的话，可能是这台 Mac 没有让 batolin 访问本地网络。在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开，再在其中一个里面依次执行 batolin local stop、batolin start：只打开开关不管用。{after}",
+  ],
+  kept_off_page: ["39e41070", "这一页会跟着关掉：回到那个会话，让它把命令再执行一次"],
+  kept_off_here: ["a2acdc72", "做完以后，把这条命令再执行一次"],
+  kept_off_unlisted: [
+    "e83fbdec",
+    "列表里没有你的程序，就在系统自带的「终端」里执行这两条，管到下次重启电脑",
+  ],
   failed: ["365dc12f", "还没有申请成，什么都没变。再点一次试试；还是不行，把这一页给 {from} 看"],
   full: ["86032c76", "已经有别人用这份邀请在申请了。打电话告诉 {from}"],
   same_line: [
@@ -213,6 +232,10 @@ export const zh: Chinese<typeof en> = {
   this_hub: [
     "6f6a08dc",
     "这台电脑已经在 {from} 的中枢上了，不用再加入。请 TA 直接邀请你参加「{line}」",
+  ],
+  not_known: [
+    "9bb08596",
+    "{from} 的中枢已经不认识这台电脑，多半是 TA 恢复过以前的备份。先问 TA 一句；是的话，请 TA 用配对码重新请你（这样的邀请这次用不了），你在自己的终端里先执行 batolin device reset-key --force，再用配对码加入。你另有电脑连着 TA 的中枢的，不用配对码：执行完 reset-key，用 batolin device join --lan 加入，在那台上批准",
   ],
   this_line: [
     "5a7021e6",

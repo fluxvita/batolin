@@ -179,6 +179,30 @@ describe("a text given as an argument (#776)", () => {
   });
 });
 
+describe("batolin reply <id> - (#1239)", () => {
+  // Fails if the dash that send wants is refused here, or changes what is sent; or if the answer given
+  // as an argument is taken for one.
+  it("as without the dash; anything else after the id: nothing is sent", async () => {
+    const answers = () => ({
+      "msg.get": { id: ID, subject: "seat.dev", from: { kind: "seat", name: "orch" } },
+      "msg.publish": { id: ID, duplicate: false, deliveries: [] },
+    });
+    const [plain, dash] = [rig(answers()), rig(answers())];
+    await run(plain.ctx);
+    await reply.run(dash.ctx, { values: {}, positionals: [ID, "-"] });
+    assert.ok(dash.asked.some((a) => a.op === "msg.publish"));
+    assert.deepEqual(dash.asked, plain.asked);
+    for (const more of [["done"], ["-", "done"], ["-", "-"]]) {
+      const r = rig(answers());
+      await assert.rejects(
+        reply.run(r.ctx, { values: {}, positionals: [ID, ...more] }) as Promise<unknown>,
+        /read from standard input, not given as an argument/,
+      );
+      assert.deepEqual(r.asked, [], more.join(" "));
+    }
+  });
+});
+
 describe("an empty body (4.6)", () => {
   // Fails if send or reply sends a message whose body on standard input is empty (no bytes, or
   // white space only: a command that went wrong in the shell), instead of a usage error that says

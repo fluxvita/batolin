@@ -15,6 +15,7 @@
 // passphrases at its own pace without batolin ui.
 
 import type { KeyObject } from "node:crypto";
+import { whyNoKey } from "../cli/no-confirm-key.ts";
 import { RequestError } from "../client.ts";
 import {
   type ConfirmKeyFile,
@@ -69,8 +70,11 @@ export class Presence {
     if (file === null) {
       throw new RequestError({
         code: "no_confirm_key",
-        message:
+        message: whyNoKey(
+          dir,
+          "en",
           "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
+        ),
       });
     }
     // The wait after this session's wrong passphrases, before the turn is taken: another

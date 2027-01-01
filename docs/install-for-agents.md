@@ -1,8 +1,8 @@
 # Installing batolin for your user
 
-For an agent whose user asked it to install or set up batolin. For people: [the README](https://github.com/fluxvita/batolin#readme) and [Getting started](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md).
+For an agent whose user asked it to install or set up batolin. For people: [the README](https://github.com/fluxvita/batolin#readme) and [Getting started](https://github.com/fluxvita/batolin/blob/v0.7.2/docs/getting-started.md).
 
-If your user asked you to install or set up batolin, follow these steps in order. Run each command yourself, read its output, and stop where a step says to ask. Your user may be asked by Claude Code to allow each command.
+If your user asked you to install or set up batolin, follow these steps in order. Run each command yourself, read its output, and stop where a step says to ask. Do not ask your user what this page settles: which line, which account, what a session is called. Take what it says, and tell them at the end what you took and that it can be changed. Your user may be asked by Claude Code to allow each command.
 
 Two rules first:
 
@@ -16,7 +16,36 @@ node --version     # must print v24 or later
 claude --version   # Claude Code must be on PATH
 ```
 
-If either fails, stop and tell your user what is missing. Do not install Node.js or Claude Code yourself unless they ask you to.
+If `claude` is missing, stop and tell your user.
+
+If Node.js is missing or older than 24, ask your user once whether you may install it, and install nothing without their yes. Ask so that somebody who has never heard of it can answer: "batolin needs a program called Node.js, and this computer does not have it. May I install it? It goes into your own folder, one line is added to the settings of your terminal, and no password is needed." (With what is there already, say what is so.) What you use and where it goes, say once they have said yes. Where there is an older one, say in the same question, as plainly, what changes: the new one becomes the default, projects that need the old one have to choose it, and, with a version manager, what was installed with npm under the old one has to be installed again. Name those (`npm ls --global --depth 0`), Claude Code above all if it is one of them.
+
+- Use what is on the computer already: the Node.js version manager they use (fnm, nvm, volta, mise), or else Homebrew. With a version manager, make the new version the default: batolin belongs to the version it was installed with, and other sessions would not find it. Do not remove the old one.
+- With neither, unpack Node.js from nodejs.org into your user's home directory, as below. It needs no password and no other tool. Run the block whole, as it is: the shell of its own is what makes it stop where something fails. To remove it, delete that directory and that line; what npm installed globally, batolin too, is in there and goes with it. Do not use the `.pkg` installer from nodejs.org: npm cannot install globally after it without `sudo`.
+- Never use `sudo`.
+
+```sh
+ZDOTDIR="${ZDOTDIR:-$HOME}" /bin/sh -e <<'EOF'
+to="$HOME/.local/share/node-26"
+if [ -e "$to" ]; then echo "$to is there already: look at it, do not overwrite it"; exit 1; fi
+cd "$(mktemp -d)"
+case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+from=https://nodejs.org/dist/latest-v26.x
+curl -fsSLO "$from/SHASUMS256.txt"
+file=$(awk -v end="-darwin-$arch.tar.gz" 'index($2, end) { print $2 }' SHASUMS256.txt)
+curl -fsSLO "$from/$file"
+grep " $file\$" SHASUMS256.txt | shasum -a 256 -c -     # must print OK: if not, stop and tell your user
+mkdir node
+tar -xzf "$file" -C node --strip-components 1
+node/bin/node --version
+mkdir -p "$HOME/.local/share"
+mv node "$to"
+printf '\n%s\n' 'export PATH="$HOME/.local/share/node-26/bin:$PATH"' >> "$ZDOTDIR/.zshrc"
+EOF
+```
+
+(In the last line, the file your user's shell reads, if that is not zsh.)
+Then run both checks again. This session may not see the new version by itself: put `export PATH="<the directory the new node is in>:$PATH" &&` before each command from here on, `$HOME/.local/share/node-26/bin` for the one unpacked above, and go on. Only if it is not found even so, ask your user to close this session, open it again and tell you to go on. If `claude` is not found any more, stop and tell them.
 
 **2. Install the package.**
 
@@ -28,26 +57,23 @@ npm view @fluxvita/batolin version --prefer-online   # the version that should b
 
 If the two versions differ, npm installed from metadata it had cached: install the exact version, `npm install --global @fluxvita/batolin@<the version npm view printed>`, and check again.
 
-If npm fails with a permission error (`EACCES`), stop and tell your user. Do not retry with `sudo`. A Node.js version manager (fnm, nvm) avoids the problem. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
+If npm fails with a permission error (`EACCES`), as it does where your user installed Node.js with the nodejs.org installer, do not retry with `sudo`. Stop, and give your user this line to run in their own terminal if they want to: `sudo -H npm install --global @fluxvita/batolin`. Go on once they say that it is done. Updates need the same line, `-H` too: without it npm leaves files of root's in their `~/.npm`. If `btl --version` is not found afterwards, npm's global bin directory is not on `PATH`; tell your user.
 
-**3. Ask your user two things before setting up.** Ask both in one message, and wait for the answers:
+**3. What to set up with.** Nothing to ask here, unless your user has said something else:
 
-- *Which line should this computer use?* A line is a group of agent sessions that can message each other. If they have no preference, use `default`.
-- *Should batolin take in other Claude accounts besides the default one (`~/.claude`)?* If yes, ask for each account's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
+- *The line* is the one this computer uses already, or `default` where there is none: `btl start` sees to that. A line is a group of agent sessions that can message each other. Only if your user named one, add `--line <line>`.
+- *The account* is this session's own, and no other: installing a hook changes that account's settings file, so your user has to know which. Pass it with `--account`, as step 4 has it. Reading your own `CLAUDE_CONFIG_DIR` is not choosing for your user.
 
 What you need to know about accounts:
 
-- Without `--account`, batolin takes in the default account, the accounts taken in before, and the accounts that running Claude Code sessions use.
-- With `--account`, it takes in only the accounts you list plus those taken in before. So list every account your user wants besides the default one.
-- This session's own account counts: if `CLAUDE_CONFIG_DIR` is set in your environment, that is this session's account, and you can pass it without asking. `btl start` does not take it in by itself (it shows up as `home`, not selected), so pass it with `--account`. If it is not set, this session uses the default account. Reading your own environment is not choosing for your user.
-- Do not search their home directory and pick accounts for them.
+- With `--account`, batolin takes in only the accounts you list, plus those taken in before. Without it, it would also take in the default account and those that running Claude Code sessions use: do not leave it out.
+- Do not search their home directory and pick accounts for them. If they named other accounts, list those too: each one's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
 - An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
 **4. Set up.**
 
 ```sh
-btl start --yes --line <line> --json                        # default account only
-btl start --yes --line <line> --account <dir> --json        # plus another account; repeat --account
+btl start --yes --account "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" --json   # repeat --account for others your user named
 ```
 
 Read the exit code and the JSON:
@@ -64,30 +90,36 @@ In the JSON:
 
 - `accounts` lists each account batolin found.
   - `found_by` says how it was found: `default` (the default account), `scan` (taken in before), `resident` (a running Claude Code session uses it), `home` (a directory under the home directory that looks like an account), or `given` (you passed it with `--account`).
-  - `selected` says whether it was taken in. An account with `selected: false` was not taken in. To take it in, ask your user, then run `btl start` again with `--account` for it and every other account they want.
+  - `selected` says whether it was taken in. An account with `selected: false` was not taken in: name it to your user at the end, do not ask now. To take it in later, `btl start` again with `--account` for it and every other account they want.
   - `hook` and `skill` are the results of installing batolin's hook and its skill into the account.
 - `line` is the line now in use.
 - `doctor` is the check's result.
 
-**5. Tell your user how sessions join.** A session becomes a *seat* (a named member of a line) when your user asks it to join: "Join batolin's line `<line>` as `<name>`". The agent in it then runs `btl join <line>:<name>`. Closed and opened again, the session is that seat again. A shortcut in Claude Code: your user renames the session, `/rename <line>:<name>`.
+**5. Have this session take part.** A session that takes part is a *seat*, a named member of a line, and others write to it by that name. Asking you to set batolin up covers this session, unless your user says otherwise.
 
-Ask your user whether this session should become a seat, and under what name.
+1. Choose a short name from the directory and the work: `shop` or `docs`, say (lowercase letters, digits, `-` and `_`).
+2. Run `btl join <name>` and read what it says. It takes the line itself, and refuses a name some seat has: choose another. If it says that other people are on the line, ask your user first. A batolin older than 0.7.1 wants the line too: `btl join <line>:<name>`, `<line>` being the `line` of step 4.
+3. If `btl join` asked for it, say what the seat is for, for people and for other sessions that look for whom to ask. Nothing secret. If it did not ask, skip this: what you write would go to a hub that may be somebody else's. (A batolin older than 0.7.1 never asks: skip it there too.)
 
-If they want that, run `btl join <line>:<name>` and tell them what it says:
+```sh
+btl seat describe --name "<a name for people>" - <<'E'
+<what this session works on, in one sentence>
+E
+```
 
-- batolin then knows this session as that seat. The `batolin` commands you run in this session afterwards need nothing more, and you do not rename the session.
-- If another session is that seat, this one waits, and takes it once that one closes.
-- Its state may show as `unknown` at first. That is normal until the session reports its next turn.
+batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
+
+**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directory>. I am <seat> on <line>; tell me if you want that changed. No other Claude account was taken in; to take one in: `batolin account add <directory>`." Go by what `btl start` printed: where it lists more accounts, also ones from before, name them all instead of the last sentence. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
-Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`, not on the current line your user chose.
+Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.6.1/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.7.2/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
-- take in an account they did not name;
+- take in an account that is neither this session's nor one they named;
 - run `btl ui`. It opens a web page, and your user must run it in their own terminal: batolin refuses it from a session.
 - run anything with `sudo`.
 

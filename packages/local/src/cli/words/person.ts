@@ -36,13 +36,21 @@ export const en = {
     "the account may have been added, and invited to {line}, but its pairing code did not arrive: batolin hub user add {name} gives a new one",
   lost_reset:
     "the account may have been reset, but its code did not arrive: batolin hub user reset {name} gives a new one",
+  // Each of the three is followed by what to do, below: what is lost by it first (#1246).
   in_use: {
-    one: "{account} is in use already, on {n} device. Another computer of theirs joins with the check code, approved on that one. If somebody else used the pairing code: batolin hub user remove {name}, then add them again. If that device is not left to them, a new pairing code is not possible yet",
+    one: "{account} is in use already, on {n} computer. Another computer of theirs joins with the check code, approved on that one. If that computer is not left to them, or somebody else used the pairing code, the account can be removed. {remove}",
     other:
-      "{account} is in use already, on {n} devices. Another computer of theirs joins with the check code, approved on one of those. If somebody else used the pairing code: batolin hub user remove {name}, then add them again. If none of those devices is left to them, a new pairing code is not possible yet",
+      "{account} is in use already, on {n} computers. Another computer of theirs joins with the check code, approved on one of those. If none of those is left to them, or somebody else used the pairing code, the account can be removed. {remove}",
   },
   in_use_none:
-    "{account} was in use, and has no device left: a new pairing code for it is not possible yet. If somebody else used the pairing code: batolin hub user remove {name}, then add them again",
+    "{account} was in use and has no computer left, so it gets no new pairing code. {remove}",
+  remove_owner:
+    "Removing the account deletes the lines it owns ({lines}), with other people's seats on them, takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add with another name, as this one cannot be used again. To keep those lines, remove nothing, and only add them under another name: others go on using the lines, but nobody can manage them any more, and the new account cannot get into them",
+  remove_plain:
+    "Removing the account takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more",
+  // A hub before 0.7.3 does not say which lines.
+  remove_unknown:
+    "Removing the account deletes the lines it owns, if any, with other people's seats on them, takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more. To keep such lines, remove nothing, and only add them under another name: others go on using the lines, but nobody can manage them any more, and the new account cannot get into them",
   // The hub's own refusals, by the word for each it gives beside its English (`why`).
   add_admin: "lan:{name} is this hub's administrator",
   add_kept:
@@ -61,8 +69,7 @@ export const en = {
   reset_none: "there is no account lan:{name}",
   reset_admin:
     "you are the administrator: with a passphrase you know on one device, revoke the other device and have it join again; with none, reset on the hub's machine (batolin hub user reset <name> --local)",
-  reset_no_device:
-    "lan:{name} has no device left to use a code on, and bringing the account back is not possible yet: for now, give the person an account with another name (batolin hub user add)",
+  reset_no_device: "lan:{name} has no computer left to use a code on. {remove}",
   with_line: "--prefix, --expires, --open and --wake are about an invitation: they go with --line",
   line_form: "--line is a line's name",
   still_invited: "Their invitation to {line} is still there, until {time}.",
@@ -260,12 +267,21 @@ export const zh: Chinese<typeof en> = {
     "账号可能已经重设，但是重设码没有收到。要一个新的：batolin hub user reset {name}",
   ],
   in_use: [
-    "f53e3db6",
-    "{account} 已经在用，有 {n} 台电脑。对方的另一台电脑用核对码加入，在其中一台上批准。要是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加。对方一台电脑都不剩的，现在还给不了新的配对码",
+    "911c0c0e",
+    "{account} 已经在用，有 {n} 台电脑。对方的另一台电脑用核对码加入，在其中一台上批准。对方一台都不剩了，或者是别人抢先用了配对码，可以删掉这个账号。{remove}",
   ],
-  in_use_none: [
-    "361558e9",
-    "{account} 用过，现在一台电脑都不剩：现在还给不了新的配对码。要是别人抢先用了配对码：先 batolin hub user remove {name}，再重新添加",
+  in_use_none: ["8a6a9356", "{account} 用过，现在一台电脑都不剩，给不了新的配对码。{remove}"],
+  remove_owner: [
+    "a61b6197",
+    "删除账号会带走它自己的 line（{lines}），连同别人在上面的席位；它参加的别人的 line，要由那边的所有者重新邀请新账号。删了撤不回。要删：先 batolin hub user remove {name}，再用别的名字 batolin hub user add，原来的名字不能再用。想留着这些 line，就不要删，只用别的名字再加一个：这些 line 别人照常用，但是再没有人能管，新账号也进不去",
+  ],
+  remove_plain: [
+    "ce092a68",
+    "删除账号撤不回；它参加的别人的 line，要由那边的所有者重新邀请新账号。要删：先 batolin hub user remove {name}，再 batolin hub user add {name}，这个名字不能再用的就换一个",
+  ],
+  remove_unknown: [
+    "363ffb5b",
+    "它要是有自己的 line，删除账号会一起带走，连同别人在上面的席位；它参加的别人的 line，要由那边的所有者重新邀请新账号。删了撤不回。要删：先 batolin hub user remove {name}，再 batolin hub user add {name}，这个名字不能再用的就换一个。想留着它的 line，就不要删，只用别的名字再加一个：这些 line 别人照常用，但是再没有人能管，新账号也进不去",
   ],
   add_admin: ["07f903ab", "lan:{name} 是这个中枢的管理员"],
   add_kept: [
@@ -293,10 +309,7 @@ export const zh: Chinese<typeof en> = {
     "cc2e1569",
     "你就是管理员。还有一台电脑记得口令的：在那台上吊销另一台，让它重新加入。都不记得的：在中枢那台电脑上重设（batolin hub user reset <name> --local）",
   ],
-  reset_no_device: [
-    "8c243403",
-    "lan:{name} 一台电脑都不剩，没有地方用重设码，现在还不能把账号找回来：先给对方开一个别的名字的账号（batolin hub user add）",
-  ],
+  reset_no_device: ["9b61e24f", "lan:{name} 一台电脑都不剩，没有地方用重设码。{remove}"],
   with_line: ["512707c3", "--prefix、--expires、--open、--wake 是邀请用的，要和 --line 一起用"],
   line_form: ["5d2a46bf", "--line 写 line 的名字"],
   still_invited: ["4522483b", "以前给对方的邀请还在：line {line}，{time} 之前有效。"],

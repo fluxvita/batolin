@@ -40,7 +40,12 @@ export function colleagueText(c: Colleague, language: Language): string {
     "",
     say("keep"),
     "",
-    say("step_check", { host: c.at.host ?? unknown, port: String(c.at.port), line }),
+    say("step_check", {
+      host: c.at.host ?? unknown,
+      port: String(c.at.port),
+      line,
+      version: VERSION,
+    }),
     say("step_install", { version: VERSION }),
     say("step_start", { line }),
     say("step_join"),

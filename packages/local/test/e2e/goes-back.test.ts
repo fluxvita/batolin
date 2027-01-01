@@ -5,7 +5,7 @@ import { describe, it, type TestContext } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { LATEST, released, withoutTag } from "./release.ts";
+import { OLDER_DATA, released, withoutTag } from "./release.ts";
 import {
   CONFIRMED,
   cloud,
@@ -48,7 +48,7 @@ interface Listed {
 /** box, the hub's computer, and the others, all with the release before. */
 async function before(t: TestContext, names: string[]) {
   const all = devices(t);
-  const old = released(all.root, LATEST);
+  const old = released(all.root, OLDER_DATA);
   const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
   const port = await freePort("127.0.0.1", on);
   const network = { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) };
@@ -59,14 +59,14 @@ async function before(t: TestContext, names: string[]) {
   }
   await localsUp(all, [box, ...others]);
   await hubUp(all, box, port, LAN);
-  const next = () => {
-    box.runs(null);
-    box.also("./next-on-one-lan.ts", network);
+  const next = (d = box) => {
+    d.runs(null);
+    d.also("./next-on-one-lan.ts", network);
   };
   const version = async () =>
     (await box.json<{ version?: string | null }>(["hub", "status"])).version;
   return {
-    ...{ all, box, others, port, version, next },
+    ...{ all, box, others, old, port, network, version, next },
     upgrade: (more: string[] = []) =>
       all.step("this version's start on box", async () => {
         next();
@@ -81,7 +81,7 @@ async function before(t: TestContext, names: string[]) {
     follow: (commands: string[]) =>
       all.step("the commands run in turn", async () => {
         const [install, start, restore, more] = commands;
-        assert.equal(install, `npm install --global @fluxvita/batolin@${LATEST.slice(1)}`);
+        assert.equal(install, `npm install --global @fluxvita/batolin@${OLDER_DATA.slice(1)}`);
         assert.equal(start, "batolin start");
         assert.equal(more, undefined);
         box.runs(old);
@@ -90,7 +90,7 @@ async function before(t: TestContext, names: string[]) {
         const argv = (restore as string).split(" ").slice(1);
         assert.deepEqual(argv.slice(0, 2), ["hub", "restore"]);
         const back = await box.ok([...argv, "--same-user"], { answers: [], ms: 90_000 });
-        assert.equal(await version(), LATEST.slice(1));
+        assert.equal(await version(), OLDER_DATA.slice(1));
         await connected(all, box);
         return { started, back };
       }),
@@ -130,7 +130,7 @@ const goBack = async (box: Device, answers = [GO_BACK]) => {
 };
 
 describe("back to the release before, which restores the hub itself", {
-  skip: NOT_AMONG_FEW || withoutTag(LATEST),
+  skip: NOT_AMONG_FEW || withoutTag(OLDER_DATA),
 }, () => {
   // Fails if the release before cannot start on the data, or restore the hub it is given; if laptop
   // does not come back by itself; or if anybody put out since the upgrade is in again: spare, a
@@ -204,7 +204,7 @@ describe("back to the release before, which restores the hub itself", {
     });
 
     const { said, going } = await goBack(box);
-    assert.equal(going.from, LATEST.slice(1));
+    assert.equal(going.from, OLDER_DATA.slice(1));
     assert.match(said, /computers you revoked: "?spare"?/);
     assert.match(said, /people taken off a line: bob \(team\)/);
     assert.match(said, /lines that were removed: own/);
@@ -347,6 +347,59 @@ describe("back to the release before, which restores the hub itself", {
       assert.match(no.stderr, /nothing to undo/);
       assert.equal(existsSync(join(box.home, "hub", "hub.json")), false);
       assert.ok(existsSync(going.aside), "until its time is over");
+    });
+    all.done();
+  });
+
+  // Fails if whoever upgraded box and then handed its hub to laptop is sent back into the dead end of
+  // #1226: the copy, with the key in it, still there; go-back begun, or giving a command that makes a
+  // second hub; start or doctor naming it; or if box, the release before installed again as it says,
+  // is not with laptop's hub.
+  it("upgraded, then handed over: nothing to go back to, and none is made", {
+    timeout: 300_000,
+  }, async (t) => {
+    const b = await before(t, ["laptop"]);
+    const { all, box, port } = b;
+    const [laptop] = b.others as [Device];
+    await joined(all, box, laptop, port, LAN);
+    await b.upgrade();
+    const to = await freePort("127.0.0.1");
+    await all.step("laptop upgraded too; the hub handed over to it", async () => {
+      b.next(laptop);
+      await laptop.ok(["start", "--yes"], { ms: 90_000 });
+      for (const d of [box, laptop]) await connected(all, d);
+      await box.ok(["hub", "handover", "laptop"], { answers: CONFIRMED });
+      await laptop.ok(["hub", "accept", "--listen", `${LAN}:${to}`, "--same-user"], {
+        answers: CONFIRMED.slice(1),
+        ms: 60_000,
+      });
+    });
+    const follows = () =>
+      all.wait("box at laptop's hub", async () => {
+        const { cloud } = await box.json<{ cloud: { origin: string } }>(["local", "status"]);
+        return cloud.origin.endsWith(`:${to}`) ? true : null;
+      });
+    await follows();
+    await connected(all, box);
+    const copy = join(box.home, "before-upgrade", "hub");
+    await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
+    const r = await box.ok(["local", "go-back", "--yes"]);
+    assert.match(r.stdout, /handed over to laptop and goes on there.*npm install --global/);
+    assert.doesNotMatch(r.all, /hub restore|--stale/);
+    for (const command of [["start", "--yes"], ["doctor"]]) {
+      assert.doesNotMatch((await box.cli(command, { ms: 90_000 })).all, /go-back/);
+    }
+    await all.step("the release before installed on box", async () => {
+      box.runs(b.old);
+      box.also("./one-lan.ts", b.network);
+      await box.cli(["start", "--yes"], { ms: 90_000 });
+      await follows();
+      await connected(all, box);
+      // The old one only points the way.
+      assert.notEqual(
+        (await box.json<{ moved_away: unknown }>(["hub", "status"])).moved_away,
+        null,
+      );
     });
     all.done();
   });

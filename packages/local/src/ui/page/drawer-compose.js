@@ -1431,3 +1431,26 @@ export function renderDrawerRefPopover(doc, hostEl, state, onPick) {
   });
   hostEl.replaceChildren(...rows);
 }
+
+/** Concise Send button tooltip matching Enter-to-send / Shift+Enter-for-newline behavior. */
+export const COMPOSE_SEND_SHORTCUT_HINT = "Send (Enter · Shift+Enter for new line)";
+
+/**
+ * Returns true when a keydown inside a message textarea should submit immediately:
+ * - Plain `Enter` (without `Shift` or `Alt`), or `Cmd/Ctrl+Enter`
+ * - Never during IME composition (`isComposing === true` or `keyCode === 229`)
+ * @param {{
+ *   key?: string,
+ *   shiftKey?: boolean,
+ *   altKey?: boolean,
+ *   metaKey?: boolean,
+ *   ctrlKey?: boolean,
+ *   isComposing?: boolean,
+ *   keyCode?: number,
+ * }} ke
+ * @returns {boolean}
+ */
+export function shouldSendOnComposeKeydown(ke) {
+  if (ke.isComposing === true || ke.keyCode === 229) return false;
+  return ke.key === "Enter" && !ke.shiftKey && !ke.altKey;
+}

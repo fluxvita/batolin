@@ -49,6 +49,7 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
   }),
   "offered-another-session": () => ({ view: { ...OFFERED, changed: true } }),
   "not-asked-no-hub": () => ({ view: OFFERED, failure: "no_hub" }),
+  "not-asked-kept-off": () => ({ view: OFFERED, failure: "kept_off" }),
   "not-asked-full": () => ({ view: OFFERED, failure: "full" }),
   "not-asked-failed": () => ({ view: OFFERED, failure: "failed" }),
   waiting: () => ({ view: ask() }),
@@ -91,12 +92,14 @@ const STATES: Record<string, () => { view: JoinView; failure?: JoinFailure }> = 
   "not-in-no-reason": () => ({ view: ask({ state: "refused" }) }),
   "not-in-expired": () => ({ view: ask({ state: "expired" }) }),
   ...Object.fromEntries(
-    (["other_hub", "this_hub", "this_line", "same_line", "expired"] as const).map((h) => [
-      `no-way-${h.replaceAll("_", "-")}`,
-      () => ({
-        view: { ...OFFERED, hindrance: h, ...(h === "other_hub" ? { joined: "10.0.0.9" } : {}) },
-      }),
-    ]),
+    (["other_hub", "this_hub", "not_known", "this_line", "same_line", "expired"] as const).map(
+      (h) => [
+        `no-way-${h.replaceAll("_", "-")}`,
+        () => ({
+          view: { ...OFFERED, hindrance: h, ...(h === "other_hub" ? { joined: "10.0.0.9" } : {}) },
+        }),
+      ],
+    ),
   ),
 };
 

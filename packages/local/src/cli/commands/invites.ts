@@ -40,6 +40,7 @@ import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
 import { nextWords } from "../words/next-step.ts";
 import { personWords } from "../words/person.ts";
+import { admissionLines, admissions } from "./invite-new.ts";
 
 /** What a hub of an earlier batolin answers: it knows neither the kinds nor the operations. */
 export const fromOldHub = (e: RequestError) =>
@@ -292,7 +293,8 @@ export const inviteLs: Command = {
     const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
     const say = personWords(out);
     if (positionals.length > 0) throw new UsageError(personWords(language)("no_arguments"));
-    const all = await listed(await lanDevice(ctx, "batolin invite ls", language, false), language);
+    const device = await lanDevice(ctx, "batolin invite ls", language, false);
+    const all = await listed(device, language);
     const rows = (who: string, of: (Sent | WaitingInvite)[]) =>
       table(
         [say("h_line"), who, say("h_names"), say("h_until")],
@@ -303,7 +305,8 @@ export const inviteLs: Command = {
           personTime(i.expires / 1000),
         ]),
       );
-    ctx.emit(all, () =>
+    const invited = await admissions(device);
+    ctx.emit({ ...all, ...(invited === null ? {} : { invited }) }, () =>
       [
         ...(all.received.length === 0
           ? [say("none_to_you")]
@@ -312,6 +315,7 @@ export const inviteLs: Command = {
           ? [say("none_by_you")]
           : [say("by_you"), rows(say("h_to"), all.sent)]),
         ...all.opening.map((o) => waitingOpeningLine(o, out)),
+        ...admissionLines(invited ?? [], out),
       ].join("\n"),
     );
     return EXIT.ok;
@@ -500,19 +504,13 @@ async function doesNot(ctx: CommandContext, i: WaitingInvite, language: Language
   ].join("\n");
 }
 
-/**
- * What an invitation opens, asked of a person at a terminal (4.13): none of their seats by default,
- * and not to wake. Null: nothing. Their seats on the line, without the names of collaborators'.
- */
-export async function askedToOpen(
+/** This person's seats on a line, without those whose names begin as a collaborator's do. */
+export async function ownSeats(
   ctx: CommandContext,
   client: Pick<Client, "request">,
   line: string,
-  name: string,
   prefix: string,
-  language: Language,
-): Promise<{ match: (string | { prefix: string })[]; wake: boolean } | null> {
-  const say = personWords(language);
+): Promise<string[]> {
   const states = (await client.request("status.get", {}, { signal: ctx.signal })) as {
     line?: unknown;
     seat?: unknown;
@@ -528,7 +526,23 @@ export async function askedToOpen(
     .filter((s) => s.line === line && isName(s.seat) && "instance" in s)
     .map((s) => s.seat as string)
     .filter((s) => !theirs.some((p) => s.startsWith(p)));
-  const mine = [...new Set(seats)].sort();
+  return [...new Set(seats)].sort();
+}
+
+/**
+ * What an invitation opens, asked of a person at a terminal (4.13): none of their seats by default,
+ * and not to wake. Null: nothing. Their seats on the line, without the names of collaborators'.
+ */
+export async function askedToOpen(
+  ctx: CommandContext,
+  client: Pick<Client, "request">,
+  line: string,
+  name: string,
+  prefix: string,
+  language: Language,
+): Promise<{ match: (string | { prefix: string })[]; wake: boolean } | null> {
+  const say = personWords(language);
+  const mine = await ownSeats(ctx, client, line, prefix);
   if (mine.length === 0) return null;
   const title = say("which_open", { line, name });
   const term = terminalOf(ctx);
