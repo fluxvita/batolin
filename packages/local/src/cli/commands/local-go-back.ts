@@ -21,12 +21,14 @@ import {
   undoGoBack,
 } from "../../hub/lan/go-back.ts";
 import { type HandedOver, handingOver } from "../../hub/lan/handed-over.ts";
+import { readHub } from "../../hub/lan/hub-data.ts";
 import { stopLocalProcess } from "../../local/stop.ts";
 import { compareVersions } from "../../semver.ts";
 import { RELEASE_BEFORE } from "../../version.ts";
 import { yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
+import { startAgain } from "../hub-renew.ts";
 import { short } from "../names.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
@@ -36,6 +38,15 @@ import { goingBackWords } from "../words/going-back.ts";
 import { operatorHubDir } from "./hub.ts";
 
 const DAY_MS = 24 * 3600_000;
+
+/** Whether the hub was started with --allow-idle-sleep; no when its files cannot be read. */
+function idleSleepAllowed(dir: string): boolean {
+  try {
+    return readHub(dir)?.file.allow_idle_sleep === true;
+  } catch {
+    return false;
+  }
+}
 
 /** Replaced by tests. */
 export const goBackHooks = { stopHubProcess, stopLocalProcess, before: RELEASE_BEFORE };
@@ -142,10 +153,18 @@ export const localGoBack: Command = {
         const from = visible(aboutCopies(home).hub?.from ?? OLDER_DATA);
         throw new RequestError({ code: "not_found", message: say("too_old", { from }) });
       }
-      // With no hub here nothing has changed its form (0.7.0): the version before reads it.
-      if (!existsSync(join(dir, "hub.json"))) {
-        const from = goBackHooks.before;
-        ctx.emit({ state: "not_needed", from }, () => out("not_needed", { from }));
+      // With no hub here nothing has changed its form (0.7.0), and a hub's data only since OLDER_DATA:
+      // the version before reads it.
+      const from = goBackHooks.before;
+      const hub = existsSync(join(dir, "hub.json"));
+      if (!hub || (compareVersions(from, OLDER_DATA) ?? 0) > 0) {
+        const start = ours(startAgain({ allow_idle_sleep: hub && idleSleepAllowed(dir) }));
+        ctx.emit({ state: "not_needed", from }, () =>
+          [
+            out("not_needed", { from }),
+            ...(!hub ? [] : [out("hub_too", { from, start, older: OLDER_DATA })]),
+          ].join("\n"),
+        );
         return EXIT.ok;
       }
       const days = String(COPY_KEPT_MS / DAY_MS);

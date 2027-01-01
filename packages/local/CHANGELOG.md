@@ -1,5 +1,18 @@
 # @fluxvita/batolin
 
+## 0.7.3
+
+### Patch Changes
+
+- 4b6f440: On a computer with a hub, `batolin local go-back` says that it is not needed where the version before reads the data as it is, and how to have that version run the hub; it said that there is no data to go back to (#1254).
+- 4b6f440: Where Node.js 24 is missing, the agent that sets batolin up asks its person once and installs it on a yes, with the version manager or Homebrew that is there already, or else into the home directory, without a password (#1248). It stopped and left them with that. The texts for a colleague's agent say the same.
+- 4b6f440: `batolin hub user add` and `batolin hub user reset` for somebody who has no computer left on the hub say how to let them in again: remove the account and add it anew. Where the account owns lines, they are named first, as removing it deletes them for good, and so is the way that keeps them, and what it costs: only add the person under another name, and nobody can manage those lines any more. It said that there was no way yet (#1246).
+- 4b6f440: Show the latest reply in the seat transcript even while the seat stays marked as working (for example when a background task keeps running after the reply), while keeping earlier steps collapsed above it.
+- 4b6f440: `batolin seat start`, `stop`, `clear`, `rebind`, `unregister` and `rm`, for a seat that is on another computer, say whose it is or which computer of yours has it; they said that there is no such seat, or offered to make it (#1135).
+  
+  `batolin seat start` of a declared seat whose name this computer cannot have says so, with an error; it said that the seat was resumed (#1103).
+- @fluxvita/batolin-protocol@0.7.3
+
 ## 0.7.2
 
 ### Patch Changes
