@@ -305,7 +305,10 @@ describe("hub remove (5.11)", () => {
     const mute = await cli(t, h.home, ["hub", "remove"]);
     assert.equal(mute.code, EXIT.usage, mute.text);
     const no = await cli(t, h.home, ["hub", "remove"], [""]);
-    assert.match(no.text, /2 devices registered.*\n.*nothing changed/s);
+    assert.match(
+      no.text,
+      /no hub any more\. .*2 computers registered.*\nNothing is deleted: .*nothing changed/s,
+    );
     assert.ok(existsSync(join(h.dir, "key.pem")));
     const yes = await cli(t, h.home, ["hub", "remove", "--yes"]);
     assert.equal(yes.code, EXIT.ok, yes.text);

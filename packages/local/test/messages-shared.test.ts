@@ -909,4 +909,31 @@ describe("a person on a shared line (0042)", () => {
     );
     assert.equal(s.store.messaging.queueOf("ops", "b-dev", ["queued"]).length, 0);
   });
+
+  // Fails if who sent what a seat leaves behind is told otherwise than seat rm says before it asks
+  // (4.13, #965): a sender on this computer is; one on another is not, nor is the hub.
+  it("a seat gone with messages waiting: only senders here are told", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    await s.seat("b-dev");
+    const here = await s.seat("b-near");
+    const own = ok(await here.request("msg.publish", { subject: "seat.b-dev", body: "near" }))[
+      "id"
+    ];
+    const id = "01JK0000000000000000000009";
+    assert.deepEqual(receive(s, relayed("b-two", id, "seat.b-dev"), ["b-dev"]), []);
+    assert.equal(s.store.messaging.queueOf("ops", "b-dev", ["queued"]).length, 2);
+    const asked: [string, unknown][] = [];
+    const request = s.link.request;
+    s.link.request = async (op: string, p: Record<string, unknown> = {}) => {
+      asked.push([op, p]);
+      return request(op, p);
+    };
+    ok(await s.op.request("seat.unregister", { seat: "b-dev" }));
+    const told = s.store.messaging
+      .queueOf("ops", "b-near", ["queued"])
+      .map((d) => s.store.getMessage(d.messageId)?.body ?? "");
+    assert.equal(told.length, 1);
+    assert.match(told[0] ?? "", new RegExp(`^message ${own} was not delivered`));
+    assert.ok(!JSON.stringify(asked).includes(id));
+  });
 });
