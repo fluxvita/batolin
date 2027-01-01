@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
+import { type AdapterLink, RequestError } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import {
   CodexAdapter,
@@ -668,6 +668,148 @@ test("context signals: unchanged >16 MiB unpacked zstd rollout is read at most o
       used_percentage: 80,
       context_window_size: 258_400,
       used_tokens: 206_720,
+      source: "rollout",
+    },
+  });
+});
+
+test("context signals: instance switch backfills unchanged rollout, not_allowed resets on reconnect, and batchDone reports context", async (t) => {
+  const codexHome = realpathSync(mkdtempSync(join(tmpdir(), "bl-codex-ctx-reg-")));
+  t.after(() => rmSync(codexHome, { recursive: true, force: true }));
+  const dayDir = join(codexHome, "sessions", "2026", "12", "31");
+  mkdirSync(dayDir, { recursive: true });
+  const rolloutPath = join(dayDir, `rollout-2026-12-31T03-00-00-${S1}.jsonl`);
+  const tc = (used: number, window: number) =>
+    `${JSON.stringify({
+      timestamp: "2026-12-31T03:00:00.000Z",
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: used, output_tokens: 0, total_tokens: used },
+          model_context_window: window,
+        },
+      },
+    })}\n`;
+  writeFileSync(rolloutPath, tc(51_680, 258_400));
+
+  const sent: { op: string; params: Record<string, unknown> }[] = [];
+  let rejectContext = true;
+  let closed: () => void = () => {};
+  const link: AdapterLink = {
+    request: async (op, params) => {
+      sent.push({ op, params });
+      if (
+        op === "seat.report" &&
+        rejectContext &&
+        "context_window" in (params["observed"] as Record<string, unknown>)
+      ) {
+        throw new RequestError("not_allowed", "an adapter does not report observed.context_window");
+      }
+      return op === "adapter.started" ? { instance: "1.1" } : {};
+    },
+    attach: async (onEvent) => {
+      await onEvent({
+        event: "instances",
+        instances: [
+          {
+            ...ref,
+            launch: {
+              ...launch({
+                env: { PATH: "/usr/bin", CODEX_HOME: codexHome, BATOLIN_SEAT: "review" },
+              }),
+              seat_socket: null,
+            },
+          },
+        ],
+        scan: [{}],
+      });
+    },
+    closed: new Promise((resolve) => {
+      closed = resolve;
+    }),
+    close: () => closed(),
+  };
+  const adapter = new CodexAdapter({
+    connect: () => Promise.resolve(link),
+    version: "0.0.0",
+    pid: 1,
+    log: () => {},
+    scanIntervalMs: 3_600_000,
+    runBatch: async (o) => {
+      o.onRead?.(S1);
+      appendFileSync(rolloutPath, tc(129_200, 258_400));
+      return ok();
+    },
+  });
+  const running = adapter.run();
+  t.after(async () => {
+    adapter.stop();
+    await running;
+  });
+  await until(() => sent.some((s) => s.op === "adapter.sessions"));
+  const ctxSent = () =>
+    sent.filter(
+      (s) =>
+        s.op === "seat.report" &&
+        "context_window" in (s.params["observed"] as Record<string, unknown>),
+    );
+  // First scan hit not_allowed -> latched; subsequent scan emits no extra context_window report.
+  const afterFirst = ctxSent().length;
+  await adapter.scanOnce();
+  assert.equal(ctxSent().length, afterFirst);
+
+  // Reconnect (`instances`) clears contextUnsupported so next scan reports cleanly.
+  rejectContext = false;
+  sent.length = 0;
+  await adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          ...launch({
+            env: { PATH: "/usr/bin", CODEX_HOME: codexHome, BATOLIN_SEAT: "review" },
+          }),
+          seat_socket: null,
+        },
+      },
+    ],
+    scan: [{}],
+  });
+  await adapter.scanOnce();
+  assert.equal(ctxSent().length, 1);
+  assert.equal(ctxSent()[0]?.params["instance"], "1.1");
+
+  // Same session_id reassigned to a new instance (1.2) clears cache and backfills unchanged file.
+  await adapter.onEvent({
+    event: "assigned",
+    line: "default",
+    seat: "review",
+    instance: "1.2",
+    session_id: S1,
+    pid: 0,
+  });
+  await adapter.scanOnce();
+  assert.equal(ctxSent().length, 2);
+  assert.equal(ctxSent()[1]?.params["instance"], "1.2");
+  assert.deepEqual(ctxSent()[1]?.params["observed"], {
+    context_window: {
+      used_percentage: 20,
+      context_window_size: 258_400,
+      used_tokens: 51_680,
+      source: "rollout",
+    },
+  });
+
+  // batchDone triggers reportContext automatically without waiting for scanOnce.
+  await adapter.onEvent({ ...deliver("m1"), instance: "1.2" });
+  await until(() => ctxSent().length === 3);
+  assert.deepEqual(ctxSent()[2]?.params["observed"], {
+    context_window: {
+      used_percentage: 50,
+      context_window_size: 258_400,
+      used_tokens: 129_200,
       source: "rollout",
     },
   });

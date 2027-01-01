@@ -122,6 +122,9 @@ function context(v: unknown): Record<string, unknown> {
   if (v["state"] === "unknown") {
     const base = unknownSignal(v, "signals.context");
     if (v["used_tokens"] === undefined) return base;
+    if (base["reason"] !== "no_window_size") {
+      throw bad("signals.context.used_tokens requires reason no_window_size when state is unknown");
+    }
     return {
       ...base,
       used_tokens: count(v["used_tokens"], "signals.context.used_tokens"),

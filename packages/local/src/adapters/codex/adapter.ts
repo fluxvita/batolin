@@ -111,9 +111,11 @@ export class CodexAdapter {
   /** Cached rollout path, stat, and last reported context JSON per session id. */
   private readonly contextCache = new Map<
     string,
-    { record: CodexRecord | null; stat?: RolloutStat; lastKey: string | null }
+    { instance: string; record: CodexRecord | null; stat?: RolloutStat; lastKey: string | null }
   >();
-  /** True once an older local process refuses adapter context_window reports (logged once). */
+  /** Per-session serialization chain so batchDone and scanOnce never overlap context reads. */
+  private readonly contextInFlight = new Map<string, Promise<void>>();
+  /** True once an older local process refuses adapter context_window reports (reset on reconnect). */
   private contextUnsupported = false;
 
   /** The records being followed for the local process (4.14 `transcript.open`). */
@@ -225,6 +227,7 @@ export class CodexAdapter {
       return;
     }
     this.link = link;
+    this.contextUnsupported = false;
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
@@ -250,6 +253,7 @@ export class CodexAdapter {
         this.reported.clear();
         this.lastSeq.clear();
         this.contextCache.clear();
+        this.contextUnsupported = false;
         for (const ref of event.instances) {
           this.own(ref);
           if (ref.launch === undefined) continue;
@@ -282,12 +286,22 @@ export class CodexAdapter {
   }
 
   private own(ref: InstanceRef): void {
-    this.owned.set(ref.session_id, {
+    this.setOwned({
       line: ref.line,
       seat: ref.seat,
       instance: ref.instance,
       session_id: ref.session_id,
     });
+  }
+
+  private setOwned(next: Instance): void {
+    const prev = this.owned.get(next.session_id);
+    this.owned.set(next.session_id, next);
+    if (prev === undefined || prev.instance !== next.instance) {
+      this.reported.delete(next.session_id);
+      this.lastSeq.delete(next.session_id);
+      this.contextCache.delete(next.session_id);
+    }
   }
 
   private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -387,7 +401,7 @@ export class CodexAdapter {
       capabilities: { push: [...PUSH], confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance !== "string") return;
-    this.owned.set(sessionId, {
+    this.setOwned({
       line: event.line,
       seat: event.seat,
       instance: r.instance,
@@ -605,14 +619,31 @@ export class CodexAdapter {
    * Reads the session's newest `token_count` event from its rollout and reports it as a
    * signal-only `seat.report` (`observed.context_window`, 4.7, 0033). Zero file reads when the
    * rollout's `(mtimeMs, size)` is unchanged; backfills idle sessions immediately after restart.
+   * Serialized per session so `batchDone` and `scanOnce` never overlap reads or reports.
    */
-  private async reportContext(id: string): Promise<void> {
+  private reportContext(id: string): Promise<void> {
+    const prev = this.contextInFlight.get(id) ?? Promise.resolve();
+    const tracked = prev
+      .catch(() => {})
+      .then(() => this.runReportContext(id))
+      .finally(() => {
+        if (this.contextInFlight.get(id) === tracked) {
+          this.contextInFlight.delete(id);
+        }
+      });
+    this.contextInFlight.set(id, tracked);
+    return tracked;
+  }
+
+  private async runReportContext(id: string): Promise<void> {
     if (this.contextUnsupported) return;
     const i = this.owned.get(id);
     const env = this.launched.get(id)?.env;
-    if (i === undefined || env === undefined || this.link === null) return;
+    const link = this.link;
+    if (i === undefined || env === undefined || link === null) return;
     const home = env["CODEX_HOME"] || join(env["HOME"] || homedir(), ".codex");
-    const cached = this.contextCache.get(id);
+    const rawCached = this.contextCache.get(id);
+    const cached = rawCached?.instance === i.instance ? rawCached : undefined;
     let record = cached?.record ?? null;
     let stat = cached?.stat;
     if (record === null) {
@@ -630,19 +661,21 @@ export class CodexAdapter {
       try {
         record = await this.o.findRecord(home, id);
       } catch {
-        this.contextCache.delete(id);
+        if (this.contextCache.get(id)?.instance === i.instance) this.contextCache.delete(id);
         return;
       }
       if (record === null) {
-        this.contextCache.delete(id);
+        if (this.contextCache.get(id)?.instance === i.instance) this.contextCache.delete(id);
         return;
       }
       read = await this.o.readLatestContext(record);
       if (read === null) return;
     }
+    if (this.owned.get(id)?.instance !== i.instance || this.link !== link) return;
     if (read.unchanged) return;
     if (read.context === null) {
       this.contextCache.set(id, {
+        instance: i.instance,
         record,
         stat: read.stat,
         lastKey: cached?.lastKey ?? null,
@@ -650,11 +683,11 @@ export class CodexAdapter {
       return;
     }
     const key = JSON.stringify(read.context);
-    this.contextCache.set(id, { record, stat: read.stat, lastKey: key });
+    this.contextCache.set(id, { instance: i.instance, record, stat: read.stat, lastKey: key });
     if (cached?.lastKey === key) return;
     const seq = this.nextSeq(id);
     try {
-      await this.link.request("seat.report", {
+      await link.request("seat.report", {
         line: i.line,
         seat: i.seat,
         instance: i.instance,
@@ -663,10 +696,12 @@ export class CodexAdapter {
       });
     } catch (error) {
       if (error instanceof RequestError && error.code === "not_found") {
-        this.owned.delete(id);
-        this.reported.delete(id);
-        this.lastSeq.delete(id);
-        this.contextCache.delete(id);
+        if (this.owned.get(id)?.instance === i.instance) {
+          this.owned.delete(id);
+          this.reported.delete(id);
+          this.lastSeq.delete(id);
+          this.contextCache.delete(id);
+        }
         return;
       }
       if (error instanceof RequestError && error.code === "not_allowed") {
@@ -676,7 +711,8 @@ export class CodexAdapter {
         this.contextUnsupported = true;
         return;
       }
-      if (this.contextCache.get(id)?.lastKey === key) this.contextCache.delete(id);
+      const cur = this.contextCache.get(id);
+      if (cur?.instance === i.instance && cur.lastKey === key) this.contextCache.delete(id);
       this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
     }
   }

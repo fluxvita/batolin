@@ -257,7 +257,8 @@ export async function readLatestContext(
     if (st.size === 0) return { stat, context: null };
     if (record.framing === "zstd") {
       if (st.size > CONTEXT_MAX_ZSTD_BYTES) return { stat, context: null };
-      const raw = await fh.readFile();
+      const raw = await readBounded(fh, CONTEXT_MAX_ZSTD_BYTES);
+      if (raw === null) return { stat, context: null };
       let text: string;
       try {
         text = zstdDecompressSync(raw, { maxOutputLength: CONTEXT_MAX_ZSTD_BYTES }).toString(
@@ -285,19 +286,15 @@ export async function readLatestContext(
       const len = Math.min(CONTEXT_CHUNK_BYTES, pos, CONTEXT_MAX_BACK_BYTES - scanned);
       const start = pos - len;
       const chunk = Buffer.allocUnsafe(len);
-      const { bytesRead } = await fh.read(chunk, 0, len, start);
-      if (bytesRead <= 0) break;
-      const combined =
-        carry.length > 0
-          ? Buffer.concat([chunk.subarray(0, bytesRead), carry])
-          : chunk.subarray(0, bytesRead);
+      if (!(await readExact(fh, chunk, len, start))) return null;
+      const combined = carry.length > 0 ? Buffer.concat([chunk, carry]) : chunk;
       let sliceStart = 0;
       if (start > 0) {
         const nl = combined.indexOf(0x0a);
         if (nl < 0) {
           carry = combined;
           pos = start;
-          scanned += bytesRead;
+          scanned += len;
           continue;
         }
         carry = Buffer.from(combined.subarray(0, nl));
@@ -313,7 +310,7 @@ export async function readLatestContext(
         if (parsed !== null) return { stat, context: parsed };
       }
       pos = start;
-      scanned += bytesRead;
+      scanned += len;
     }
     return { stat, context: null };
   } catch {
@@ -321,6 +318,39 @@ export async function readLatestContext(
   } finally {
     await fh?.close().catch(() => {});
   }
+}
+
+async function readBounded(
+  fh: Awaited<ReturnType<typeof open>>,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (total <= maxBytes) {
+    const toRead = Math.min(CONTEXT_CHUNK_BYTES, maxBytes + 1 - total);
+    const buf = Buffer.allocUnsafe(toRead);
+    const { bytesRead } = await fh.read(buf, 0, toRead, total);
+    if (bytesRead <= 0) break;
+    total += bytesRead;
+    if (total > maxBytes) return null;
+    chunks.push(buf.subarray(0, bytesRead));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function readExact(
+  fh: Awaited<ReturnType<typeof open>>,
+  buf: Buffer,
+  len: number,
+  offset: number,
+): Promise<boolean> {
+  let read = 0;
+  while (read < len) {
+    const { bytesRead } = await fh.read(buf, read, len - read, offset + read);
+    if (bytesRead <= 0) return false;
+    read += bytesRead;
+  }
+  return true;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
