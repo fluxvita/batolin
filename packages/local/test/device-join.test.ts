@@ -402,7 +402,17 @@ describe("batolin device join", () => {
             assert.ok(o.signal, "local.status asked with the command's signal");
             if (o.signal.aborted) throw new AbortedError("local.status", o.signal.reason);
             const state = states.length > 1 ? states.shift() : states[0];
-            return { cloud: { state, origin: ORIGIN, device_id: null } };
+            const file = join(ctx.env["BATOLIN_HOME"] as string, "cloud.json");
+            const { device_id } = JSON.parse(readFileSync(file, "utf8")) as { device_id: string };
+            const cloud = { state, origin: ORIGIN, device_id };
+            // Of the registration before: the new one is not read yet.
+            if (state === "before") {
+              return { cloud: { ...cloud, state: "revoked", device_id: "x", not_known: true } };
+            }
+            return {
+              cloud:
+                state === "not_known" ? { ...cloud, state: "offline", not_known: true } : cloud,
+            };
           },
         }) as unknown as Client,
       emit: (result, text) => {
@@ -471,6 +481,18 @@ describe("batolin device join", () => {
       cmd.run(revoked.ctx, { values: {}, positionals: [ORIGIN] }),
       (err: unknown) => err instanceof RequestError && err.code === "revoked",
     );
+    // Nor is a hub waited for that has no such device: said as it is, with what to do.
+    const unknown = context(t, ["connecting", "not_known"]);
+    unknown.ctx.env = ok.ctx.env;
+    await assert.rejects(
+      cmd.run(unknown.ctx, { values: {}, positionals: [ORIGIN] }),
+      (err: unknown) =>
+        err instanceof RequestError && /does not know this computer/.test(err.message),
+    );
+    // Fails too if what is said of the device registered here before is taken for this one's.
+    const before = context(t, ["before", "connected"]);
+    before.ctx.env = ok.ctx.env;
+    assert.equal(await cmd.run(before.ctx, { values: {}, positionals: [ORIGIN] }), 0);
     // Never connecting: a timeout.
     const slow = context(t, ["connecting"]);
     slow.ctx.env = ok.ctx.env;

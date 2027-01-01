@@ -61,6 +61,7 @@ interface DemoProposal {
   expires_at: string;
   may_confirm: boolean;
   handover_to_me?: boolean;
+  rejoin?: boolean;
   page: {
     title: string;
     widens: string[];
@@ -3489,6 +3490,7 @@ const backend: UiBackend = {
           kind: p.kind,
           may_confirm: p.may_confirm,
           target_here: p.kind === "hub.handover" ? Boolean(p.handover_to_me) : null,
+          rejoin: p.kind === "device.approve" ? Boolean(p.rejoin) : null,
           expires_at: p.expires_at,
           content_sha256: proposalContentHash(p),
           page: {
@@ -3532,20 +3534,36 @@ const backend: UiBackend = {
         const pid = makeProposalId(`join-${j.index}-${j.device_name}-${Date.now()}`);
         demoProposals.unshift({
           proposal_id: pid,
-          kind: "device.join",
+          kind: "device.approve",
           created: new Date().toISOString(),
           expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
           may_confirm: true,
-          page: {
-            title: `批准新设备加入局域网：${j.device_name}`,
-            widens: [`授予设备 ${j.device_name}（${j.address}）访问此局域网的成员身份`],
-            lines: [
-              `verification_code: ${j.verification_code}`,
-              "请与新设备终端显示的验证码逐字核对一致后再输入口令确认。",
-              `设备名称: ${j.device_name}`,
-              `来源地址: ${j.address}`,
-            ],
-          },
+          rejoin: j.rejoin,
+          page: j.rejoin
+            ? {
+                title: `Let the computer "${j.device_name}" of lan:${ME} join the hub again`,
+                widens: [],
+                lines: [
+                  `  a device asks to join lan:${ME} again; compare the check code`,
+                  `  a device of lan:${ME} joins again: the same device, its name, lines and confirm key kept`,
+                  "  the name it goes by:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              }
+            : {
+                title: `Make the computer "${j.device_name}" one of yours`,
+                widens: [],
+                lines: [
+                  `  a new device asks to join lan:${ME}; compare the check code`,
+                  "  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
+                  "  the name it gives itself:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              },
         });
         broadcastInbox();
         return { proposal_id: pid };

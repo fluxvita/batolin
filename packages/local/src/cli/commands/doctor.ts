@@ -101,6 +101,7 @@ import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
+import { NOT_BY_NAME, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
@@ -1544,6 +1545,13 @@ export async function doctorReport(
       host: "dsh",
       message,
     });
+  }
+
+  // Named as seats were made once, where names make none (4.2): or it looks broken.
+  for (const { host, name, reason } of unclaimedNames(local)) {
+    if (reason !== NOT_BY_NAME) continue;
+    const message = doctorWords(language)("not_by_name", { name: shown(name) });
+    checks.push({ level: "info", code: "not_by_name", host, message });
   }
 
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is

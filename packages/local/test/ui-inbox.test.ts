@@ -324,6 +324,48 @@ describe("the decision inbox (4.13)", () => {
     assert.equal(await here(), null);
   });
 
+  // Fails if the page is not told whether a device.approve proposal is a rejoin of an existing
+  // computer (5.11) vs a new computer joining, or is told a boolean for any other proposal kind.
+  it("proposal.show: rejoin, for device.approve only", async (t) => {
+    let content = contentOf();
+    const { inbox } = rig(t, { content: () => content });
+    const rejoin = async () => {
+      const shown = await inbox.request("proposal.show", { proposal_id: ID });
+      return (shown as Record<string, unknown>)["rejoin"];
+    };
+    assert.equal(await rejoin(), null, "device.revoke is not device.approve");
+    content = contentOf({
+      kind: "device.approve",
+      params: { device_name: "laptop", device: "D".repeat(43) },
+    });
+    assert.equal(await rejoin(), false, "new computer joining (no rejoin param)");
+    content = contentOf({
+      kind: "device.approve",
+      params: { device_name: "laptop", device: "D".repeat(43), rejoin: false },
+    });
+    assert.equal(await rejoin(), false, "explicit rejoin: false");
+    content = contentOf({
+      kind: "device.approve",
+      params: {
+        device_name: "laptop",
+        device: "D".repeat(43),
+        rejoin: true,
+        account: "lan:joseph",
+      },
+    });
+    assert.equal(await rejoin(), true, "rejoin of an existing computer");
+    content = contentOf({
+      kind: "device.rejoin",
+      params: { device_name: "laptop", device: "D".repeat(43), account: "lan:joseph" },
+    });
+    assert.equal(await rejoin(), null, "device.rejoin marks a computer; not device.approve");
+    content = contentOf({
+      kind: "device.revoke",
+      params: { device_name: "laptop", device: "D".repeat(43), rejoin: true },
+    });
+    assert.equal(await rejoin(), null, "non-device.approve ignores params.rejoin");
+  });
+
   // Fails if a line.rules proposal's changes that may give more than before are not given apart
   // (widens), or are repeated among the other lines.
   it("proposal.show: the widening changes apart", async (t) => {

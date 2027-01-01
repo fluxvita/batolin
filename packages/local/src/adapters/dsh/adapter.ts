@@ -1208,9 +1208,14 @@ export class DshAdapter {
     if (link === null) {
       return { ok: false, code: "offline", message: "batolin's local process is not reachable" };
     }
-    const target = /^([^:]*):([^:]*)$/.exec(p.seat ?? "");
+    // Without a line, the local process takes it (4.13 "加入").
+    const target = /^(?:([^:]*):)?([^:]+)$/.exec(p.seat ?? "");
     if (p.action === "join" && target === null) {
-      return { ok: false, code: "bad_request", message: "join needs seat: <line>:<name>" };
+      return {
+        ok: false,
+        code: "bad_request",
+        message: "join needs seat: a name, or <line>:<name>",
+      };
     }
     // Just opened, it may not have been reported yet; one running may have begun before it was.
     await this.scanOnce();
@@ -1220,7 +1225,8 @@ export class DshAdapter {
       const r = (await (p.action === "leave"
         ? link.request("adapter.leave", who)
         : link.request("adapter.join", {
-            ...{ ...who, line: target?.[1], name: target?.[2] },
+            ...{ ...who, name: target?.[2] },
+            ...(target?.[1] === undefined ? {} : { line: target[1] }),
             ...(p.newLine ? { new_line: true } : {}),
           }))) as Record<string, unknown>;
       if (p.action === "leave") {
@@ -1236,7 +1242,12 @@ export class DshAdapter {
       // What can be sent to it, at once: its messages may wait already.
       void this.scanOnce();
       const held = p.action === "join" && r["joined"] !== true;
-      const unsure = held && this.holderOutOfReach(target?.[1] ?? "", target?.[2] ?? "");
+      const unsure =
+        held &&
+        this.holderOutOfReach(
+          String(r["line"] ?? target?.[1] ?? ""),
+          String(r["seat"] ?? target?.[2] ?? ""),
+        );
       return { ok: true, id: null, status: null, more: unsure ? { ...r, may_be_open: true } : r };
     } catch (error) {
       if (error instanceof RequestError) {

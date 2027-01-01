@@ -1899,6 +1899,12 @@ body.has-depth-layer main {
   flex-direction: column;
   overflow: hidden;
 }
+.canvas-stage > .is-canvas-zoom-ghost {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
 .canvas-ambient {
   position: absolute;
   inset: 0;
@@ -7798,6 +7804,13 @@ p.tx-body {
 .tx-fold.is-live > .tx-fold-sum {
   color: var(--ink-2);
 }
+.tx-fold.is-empty > .tx-fold-sum {
+  cursor: default;
+  pointer-events: none;
+}
+.tx-fold.is-empty > .tx-fold-sum::before {
+  display: none;
+}
 .tx-live-dot {
   width: 5.5px;
   height: 5.5px;
@@ -8029,6 +8042,80 @@ p.tx-body {
   flex-direction: column;
   gap: 9px;
   padding-top: 4px;
+}
+.prop-owner-gate {
+  margin: 0;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg-well);
+  box-shadow: inset 0 0 0 1px var(--hair-mid);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.prop-owner-legend {
+  margin: 0;
+  padding: 0;
+  font: 600 12.5px / 1.45 var(--sans);
+  color: var(--ink);
+}
+.prop-owner-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prop-owner-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  cursor: pointer;
+  font: 500 12px / 1.45 var(--sans);
+  color: var(--ink);
+  transition:
+    background 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
+}
+.prop-owner-opt:hover {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--hair-mid);
+}
+.prop-owner-opt.is-selected {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1.5px var(--ink-strong);
+}
+.prop-owner-opt input[type="radio"] {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--ink-strong);
+}
+.prop-owner-note {
+  padding: 9px 11px;
+  border-radius: var(--r);
+  background: rgba(17, 19, 24, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.prop-owner-note.is-theirs {
+  background: rgba(255, 249, 229, 0.96);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.36);
+}
+.prop-owner-note-main {
+  margin: 0;
+  font: 600 12px / 1.5 var(--sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.prop-owner-note-sub {
+  margin: 0;
+  font: 400 11.5px / 1.48 var(--sans);
+  color: var(--ink-2);
 }
 .prop-pass {
   width: 100%;
@@ -12032,7 +12119,8 @@ html[data-batolin-surface="overlay"] #drawer-backdrop,
 html[data-batolin-surface="overlay"] #seat-drawer,
 html[data-batolin-surface="overlay"] #notify-popover,
 html[data-batolin-surface="overlay"] #history-popover,
-html[data-batolin-surface="overlay"] #live-nudge-bar {
+html[data-batolin-surface="overlay"] #live-nudge-bar,
+html[data-batolin-surface="overlay"] #desktop-notify-hint {
   display: none;
 }
 html[data-batolin-surface="overlay"] #proposal-backdrop {
@@ -13691,6 +13779,57 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .top-note .btn-subtle {
   margin-left: 8px;
 }
+.desktop-notify-hint {
+  position: fixed;
+  top: 54px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  width: min(376px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow:
+    var(--el-2),
+    inset 0 0 0 1px rgba(17, 19, 24, 0.09);
+  color: var(--ink);
+  transition: top 0.22s var(--ease);
+}
+.live-nudge-bar:not([hidden]) + .desktop-notify-hint {
+  top: 118px;
+}
+.desktop-notify-hint[hidden] {
+  display: none;
+}
+.dnh-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.dnh-ic {
+  flex: none;
+  margin-top: 2px;
+  color: var(--gold-ink);
+}
+.dnh-text {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.dnh-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .top-notes.has-notes {
   z-index: 20;
   max-height: 34vh;
@@ -13907,10 +14046,10 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   top: 52px;
   right: 14px;
   z-index: 65;
-  width: 288px;
+  width: min(312px, calc(100vw - 24px));
   padding: 13px 14px;
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.98);
   backdrop-filter: blur(26px) saturate(185%);
   -webkit-backdrop-filter: blur(26px) saturate(185%);
   box-shadow: var(--el-3);
@@ -13933,14 +14072,66 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   font: 700 12px var(--sans);
   color: var(--ink);
 }
+.np-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .np-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
   padding: 7px 9px;
   border-radius: var(--r);
   background: var(--bg-well);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink);
+  cursor: pointer;
+}
+.np-row input[type="checkbox"] {
+  flex: none;
+  margin: 2px 0 0;
+}
+.np-row.is-disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+.np-row.is-disabled input[type="checkbox"] {
+  cursor: not-allowed;
+}
+.np-perm-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 9px;
+  border-radius: var(--r);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  background: var(--bg-well);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.np-perm-note.is-denied {
+  background: rgba(255, 250, 234, 0.94);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.32);
+  color: var(--gold-ink);
+}
+.np-perm-ic {
+  flex: none;
+  margin-top: 1px;
+  color: inherit;
+}
+.np-tests {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hair);
+}
+.np-tests > button {
+  flex: 1;
 }
 .np-row-text {
   display: flex;
@@ -15286,6 +15477,12 @@ html[data-batolin-surface="overlay"] .undo-toast {
   .top ~ .live-nudge-bar {
     top: 94px;
   }
+  .top ~ .desktop-notify-hint {
+    top: 94px;
+  }
+  .top ~ .live-nudge-bar:not([hidden]) + .desktop-notify-hint {
+    top: 158px;
+  }
   .top ~ .toast-receipt {
     top: 98px;
   }
@@ -15349,6 +15546,7 @@ html[data-batolin-surface="overlay"] .undo-toast {
 }
 
 body.is-constellation-mode #territory-viewport,
+body.is-constellation-mode #line-rail,
 body.is-constellation-mode .canvas-stage .canvas-top-bar,
 body.is-constellation-mode .canvas-float-tr,
 body.is-constellation-mode #canvas-left-dock,
@@ -17118,6 +17316,593 @@ button.who-pill.is-seat:hover {
   .hn-text,
   .hn-not-you {
     flex-basis: 100%;
+  }
+}
+
+/* ── Full-Height Rectangular Frosted Drawer with Soft-Body Squeezed ↔ Blooming Line Spheres ─── */
+:root {
+  --line-rail-drawer-w: 56px;
+  --line-rail-w: 82px;
+  --line-rail-peek-w: 254px;
+}
+
+.line-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--line-rail-w);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--board-top-offset, 54px) 0 10px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  transition: opacity 220ms var(--ease);
+  overflow: visible;
+}
+.line-rail.is-peek {
+  z-index: 52;
+}
+.line-rail[hidden] {
+  display: none;
+}
+/* Quietly recede when Seat Drawer opens on the right; wake immediately on hover */
+body.has-seat-drawer .line-rail {
+  opacity: 0.42;
+}
+body.has-seat-drawer .line-rail:hover,
+body.has-seat-drawer .line-rail:focus-within {
+  opacity: 1;
+}
+
+.lr-defs-svg {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+/* Rectangular low-opacity warm frosted-glass drawer tray: melts into #f4f3ee canvas */
+.lr-drawer {
+  position: relative;
+  z-index: 3;
+  width: var(--line-rail-drawer-w);
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  border-radius: 0 14px 14px 0;
+  background: rgba(244, 243, 238, 0.28);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: none;
+  box-shadow: none;
+  overflow: hidden;
+  transition:
+    background 240ms var(--ease),
+    box-shadow 260ms var(--ease);
+}
+.line-rail.is-peek .lr-drawer {
+  background: linear-gradient(
+    180deg,
+    rgba(244, 243, 238, 0.36) 0%,
+    rgba(244, 243, 238, 0.3) 64%,
+    rgba(226, 241, 250, 0.3) 100%
+  );
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.54),
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    1px 0 0 rgba(17, 19, 24, 0.065),
+    16px 0 40px -16px rgba(17, 19, 24, 0.14);
+}
+
+/* Top All-lines constellation anchor inside drawer */
+.lr-head {
+  position: relative;
+  z-index: 4;
+  width: 100%;
+  display: flex;
+  padding: 6px 6px 4px;
+  flex-shrink: 0;
+  border-bottom: 1px solid transparent;
+  transition: border-color 200ms var(--ease);
+}
+.line-rail.is-peek .lr-head {
+  border-bottom-color: rgba(17, 19, 24, 0.055);
+}
+.lr-all-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  transition:
+    background 160ms var(--ease),
+    color 160ms var(--ease);
+}
+.lr-all-btn:hover {
+  background: var(--ink);
+  color: #fff;
+}
+.lr-all-ic {
+  flex-shrink: 0;
+}
+.lr-all-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 180ms var(--ease);
+}
+.lr-all-cnt {
+  margin-left: auto;
+  font: 600 10px var(--mono);
+  opacity: 0;
+  color: var(--ink-3);
+  transition: opacity 180ms var(--ease);
+}
+.line-rail.is-peek .lr-all-label,
+.line-rail.is-peek .lr-all-cnt {
+  opacity: 1;
+}
+.lr-all-btn:hover .lr-all-cnt {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* Main full-height sphere chamber inside the rectangular drawer */
+.lr-body {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.lr-scroll-zone {
+  position: relative;
+  z-index: 3;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.lr-scroll-zone::-webkit-scrollbar {
+  display: none;
+}
+.lr-orb-stage {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+/* Smooth top/bottom feathering when many spheres scroll */
+.lr-scroll-zone.has-fade-bottom:not(.has-fade-top) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 26px), transparent 100%);
+}
+.lr-scroll-zone.has-fade-top:not(.has-fade-bottom) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22px, #000 100%);
+}
+.lr-scroll-zone.has-fade-top.has-fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 22px,
+    #000 calc(100% - 26px),
+    transparent 100%
+  );
+}
+
+/* 90° Orthogonal Blueprint Bus Overlay riding right outside the drawer wall */
+.lr-bus-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+.lr-bus-origin {
+  fill: var(--ink);
+  opacity: 0.62;
+}
+.lr-bus-path {
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linecap: square;
+  stroke-linejoin: round;
+  opacity: 0.52;
+  transition:
+    opacity 160ms var(--ease),
+    stroke-width 160ms var(--ease);
+}
+.lr-bus-path.is-device {
+  stroke: var(--blue);
+}
+.lr-bus-path.is-quota {
+  stroke: #d97706;
+}
+.lr-bus-path.is-hot {
+  stroke: var(--bad);
+  opacity: 0.75;
+}
+.lr-bus-path.is-hi {
+  opacity: 0.98;
+  stroke-width: 1.9;
+}
+.lr-bus-path.is-dim {
+  opacity: 0.14;
+}
+.lr-bus-term {
+  opacity: 0.7;
+  transition: opacity 160ms var(--ease);
+}
+.lr-bus-term.is-device {
+  fill: var(--blue);
+}
+.lr-bus-term.is-quota {
+  fill: #d97706;
+}
+.lr-bus-term.is-hot {
+  fill: var(--bad);
+}
+.lr-bus-term.is-hi {
+  opacity: 1;
+}
+.lr-bus-term.is-dim {
+  opacity: 0.16;
+}
+
+/* Unified SVG Soft-Body Layer reusing exact All lines borderless frosted-grain pebble surfaces */
+.lr-bubbles-svg {
+  position: relative;
+  display: block;
+  overflow: visible;
+  z-index: 2;
+}
+
+.lr-bubble {
+  cursor: pointer;
+  outline: none;
+  transition:
+    opacity 180ms var(--ease),
+    filter 160ms var(--ease);
+}
+.lr-bubble.is-unrelated {
+  opacity: 0.86;
+}
+.lr-bubble.is-unrelated:hover,
+.lr-bubble.is-unrelated:focus-visible,
+.line-rail.is-peek .lr-bubble.is-unrelated {
+  opacity: 1;
+}
+.lr-bubble:hover .lr-pebble-surface,
+.lr-bubble:focus-visible .lr-pebble-surface {
+  filter: brightness(1.03) saturate(1.06);
+}
+
+.lr-pebble-surface {
+  pointer-events: none;
+}
+.lr-bubble-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+}
+.lr-cur-bar,
+.lr-cur-orbit {
+  pointer-events: none;
+}
+
+/* Pixel-crisp HTML Label Overlay locked to each bubble's live 2D shoelace centroid */
+.lr-label-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+.lr-label-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* Collapsed Upright Compact Face (dead-centered on live squeezed bubble centroid) */
+.lr-compact-face {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--lr-ink, var(--ink));
+  will-change: opacity;
+}
+.lr-mono-code {
+  font: 700 10.5px var(--sans);
+  letter-spacing: 0.02em;
+  line-height: 1.05;
+  opacity: 0.94;
+}
+.lr-mono-cnt {
+  font: 600 10px var(--mono);
+  line-height: 1;
+  opacity: 0.78;
+}
+.lr-label-node.is-current .lr-mono-code {
+  opacity: 1;
+}
+.lr-label-node.is-current .lr-mono-cnt {
+  opacity: 0.96;
+  font-weight: 700;
+}
+
+/* Expanded Full-Sphere Centered Face (matches All lines spheres!) */
+.lr-peek-face {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.86);
+  width: 112px;
+  padding: 4px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  text-align: center;
+  opacity: 0;
+  will-change: opacity, transform;
+}
+.lr-peek-title {
+  display: block;
+  max-width: 100%;
+  font: 700 11.5px / 1.18 var(--sans);
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lr-peek-sub {
+  display: block;
+  max-width: 100%;
+  font: 500 9px / 1.15 var(--mono);
+  letter-spacing: -0.02em;
+  color: var(--lr-ink, var(--ink-2));
+  opacity: 0.86;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lr-orb-badge {
+  margin-top: 2px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font: 600 8.5px var(--sans);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.lr-orb-badge.is-fail {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+}
+.lr-orb-badge.is-warn {
+  background: rgba(217, 119, 6, 0.18);
+  color: #b45309;
+}
+
+.lr-peek-dots {
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.lr-peek-dots i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+}
+.lr-peek-dots i.is-dev {
+  background: var(--blue);
+}
+.lr-peek-dots i.is-quota {
+  background: #d97706;
+}
+.lr-peek-dots i.is-hot {
+  background: var(--bad);
+}
+
+/* Compact status pip sitting cleanly inside the squeezed bubble interior */
+.lr-spine-pip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 99px;
+  z-index: 5;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.lr-spine-pip.is-fail {
+  background: var(--bad);
+}
+.lr-spine-pip.is-warn {
+  background: #d97706;
+}
+
+/* During soft-body flight, hide landing orbs & exterior bus wires cleanly until spheres land */
+.line-rail.is-flight-landing.is-flight-landing .lr-item,
+.line-rail.is-flight-landing.is-flight-landing .lr-label-layer,
+.line-rail.is-flight-landing.is-flight-landing .lr-bus-svg {
+  opacity: 0;
+  transition: none;
+}
+.constellation-view.is-flight-landing.is-flight-landing .c-island,
+.constellation-view.is-flight-landing.is-flight-landing .c-pebble-surface,
+.constellation-view.is-flight-landing.is-flight-landing .c-isl-outer-orbit {
+  opacity: 0;
+  transition: none;
+}
+
+.sf-soft-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* Legacy popover element kept hidden when drawer peek is active */
+.line-rail-popover {
+  display: none;
+}
+
+/* Full-height architectural drafting scanline beam on Line entry */
+.rail-scan-beam {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 1.5px;
+  pointer-events: none;
+  z-index: 56;
+  opacity: 0;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(2, 132, 199, 0.72) 14%,
+    rgba(29, 78, 216, 0.85) 50%,
+    rgba(2, 132, 199, 0.72) 86%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 12px rgba(2, 132, 199, 0.42),
+    -14px 0 22px rgba(2, 132, 199, 0.12);
+}
+
+/* Physical Soft-Body & Pool Card-Gather Flight Overlay */
+.spatial-flight-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 58;
+}
+.sf-orb {
+  position: absolute;
+  border: none;
+  will-change: transform, opacity, border-radius;
+  box-shadow: 0 6px 20px rgba(17, 19, 24, 0.08);
+}
+.sf-orb.is-wash {
+  box-shadow: none;
+  filter: none;
+}
+.sf-ring {
+  position: absolute;
+  border-radius: 999px;
+  border: 1.5px solid var(--blue);
+  background: transparent;
+  will-change: transform, opacity;
+}
+.sf-pool-card-ghost {
+  position: absolute;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(17, 19, 24, 0.1);
+  box-shadow: 0 6px 16px -4px rgba(17, 19, 24, 0.12);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  font: 600 12px var(--sans);
+  color: var(--ink-2);
+  will-change: transform, opacity;
+}
+
+/* Real-time Factory cross-highlight when hovering a sibling Line in the Left Rail */
+.t-encl-group.is-rail-shared .t-encl {
+  stroke: var(--blue);
+  stroke-width: 1.6;
+  fill: rgba(219, 234, 254, 0.28);
+}
+.ar-chip.is-rail-shared {
+  background: rgba(254, 243, 199, 0.94);
+  box-shadow: 0 0 0 1.5px rgba(217, 119, 6, 0.55);
+}
+
+/* Shift left-anchored Factory HUD cleanly past the collapsed Left Rail (peek floats OVER canvas) */
+body.has-line-rail:not(.is-constellation-mode) .canvas-top-bar {
+  left: calc(var(--line-rail-w) + 12px);
+}
+body.has-line-rail:not(.is-constellation-mode) .canvas-left-dock {
+  left: calc(var(--line-rail-w) + 14px);
+}
+body.has-line-rail:not(.is-constellation-mode) .account-rail {
+  left: calc(var(--line-rail-w) + 14px);
+}
+@media (max-width: 1140px) {
+  body.has-line-rail:not(.is-constellation-mode) .canvas-top-bar {
+    flex-direction: column;
+    justify-content: flex-start;
+  }
+  body.has-line-rail:not(.is-constellation-mode) .canvas-float-tr {
+    order: -1;
+    width: 100%;
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --line-rail-drawer-w: 48px;
+    --line-rail-w: 72px;
+    --line-rail-peek-w: 224px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .line-rail,
+  .lr-all-btn,
+  .lr-bubble,
+  .lr-bus-path,
+  .lr-bus-term {
+    transition: none;
   }
 }
 

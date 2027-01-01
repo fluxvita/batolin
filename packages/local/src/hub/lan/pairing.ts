@@ -31,7 +31,7 @@ import {
 } from "./confirm-keys.ts";
 import { tellWaiting } from "./invites.ts";
 import { forgetKnown, linesOpenTo, waitAgain } from "./openings.ts";
-import { refuseKept } from "./removal.ts";
+import { linesOwned, refuseKept, removeFirst } from "./removal.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -122,11 +122,12 @@ function mayPair(db: DatabaseSync, name: string): string | null {
     const { n } = db
       .prepare("SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL")
       .get(user) as { n: number };
-    // The command line says it in the person's language, by in_use.
+    const lines = linesOwned(db, user);
+    // The command line says it in the person's language, by in_use and lines.
     throw new ControlError(
       "not_allowed",
-      `lan:${name} is in use already: another computer of theirs joins with the check code, approved on one of theirs. If somebody else used the pairing code: batolin hub user remove ${name}, then add them again`,
-      { in_use: n },
+      `lan:${name} is in use already: another computer of theirs joins with the check code, approved on one of theirs. If none is left to them, or somebody else used the pairing code, the account can be removed. ${removeFirst(name, lines)}`,
+      { in_use: n, lines },
     );
   }
   // Let in by a line's rules already: whoever used the code would reach its owner's seats at once,

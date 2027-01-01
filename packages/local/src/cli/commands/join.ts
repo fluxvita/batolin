@@ -70,13 +70,46 @@ export interface Joined {
     reply_blocked?: true;
     queued: number;
   };
+  /** Of a session that chose its own seat: what the line was taken by; */
+  line_by?: "current" | "default";
+  /** its name makes it no seat on this computer; */
+  by_name?: false;
+  /** it had a seat already, and stays that; */
+  kept?: true;
+  /** what the seat has not, for the session to write. */
+  to_describe?: ("title" | "about")[];
+}
+
+/** Said to a session that chose its seat itself: what it is to write, and to tell its user (0057). */
+export function choseItself(r: Joined): string[] {
+  if (r.line_by === undefined && r.kept !== true) return [];
+  const missing = r.to_describe ?? [];
+  const name = missing.includes("title") ? ' --name "<a name for people>"' : "";
+  const about = missing.includes("about") ? " - <<'E'\n<what this session works on>\nE" : "";
+  return [
+    ...(r.line_by === undefined
+      ? ["this session was that seat already, and stays it, whatever it is named"]
+      : [
+          r.line_by === "current"
+            ? `line ${r.line} is the current line of this computer`
+            : `line ${r.line}: no other was chosen on this computer (batolin line use)`,
+        ]),
+    ...(missing.length === 0
+      ? []
+      : [
+          "say what this seat is, one line each; no secrets, nothing about a person, no customer's name:",
+          `batolin seat describe${name}${about}`,
+        ]),
+    "then tell your user in one sentence which line and name it has, and that they can have both changed",
+  ];
 }
 
 /** What an Antigravity conversation has to know of its messages, now that it is a seat (4.11). */
 function antigravityLines(r: Joined, listens: boolean): string[] {
   if (r.push === undefined) return [];
   if (r.push.length > 0) return listens ? [] : WOKEN_APART;
-  return r.recorded === null ? [LOOKED_FOR, ...NOT_WOKEN] : NOT_WOKEN;
+  const not = r.by_name === false ? NOT_WOKEN.slice(0, 1) : NOT_WOKEN;
+  return r.recorded === null ? [LOOKED_FOR, ...not] : not;
 }
 /** batolin wakes it with an agy of its own: research/antigravity-probes §5, §10. */
 const WOKEN_APART = [
@@ -183,13 +216,13 @@ export function hasLeft({ left, asked_no_more: no, was }: Left): string {
 export const join: Command = {
   name: "join",
   summary: "make this session a seat on a line (run by the session itself)",
-  usage: "batolin join <line>:<name> [--new-line] [--listen]",
+  usage: "batolin join [<line>:]<name> [--new-line] [--listen]",
   options: { "new-line": { type: "boolean" }, listen: { type: "boolean" } },
   chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length !== 1) throw new UsageError("give <line>:<name>");
+    if (positionals.length !== 1) throw new UsageError("give a name, or <line>:<name>");
     const { line, name } = seatTarget(positionals[0] as string);
-    if (line === null || ctx.line !== undefined) {
+    if (ctx.line !== undefined || (line === null && values["new-line"] === true)) {
       throw new UsageError("give the line with the name, <line>:<name>, not by --line");
     }
     const listens = values["listen"] === true;
@@ -198,7 +231,7 @@ export const join: Command = {
     if (byPerson(client)) {
       // Somebody new, as a rule: what to say, and where (#1114).
       const say = nextWords(await ctx.language("stderr"));
-      const given = { line, name: visible(name) };
+      const given = { line: line ?? "default", name: visible(name) };
       throw new UsageError(
         (await noClaudeCode(client, ctx.signal))
           ? say("in_conversation_any", given)
@@ -209,19 +242,25 @@ export const join: Command = {
     try {
       r = (await client.request(
         "session.join",
-        { line, name, ...(values["new-line"] === true ? { new_line: true } : {}) },
+        {
+          ...(line === null ? {} : { line }),
+          name,
+          ...(values["new-line"] === true ? { new_line: true } : {}),
+        },
         { signal: ctx.signal },
       )) as Joined;
     } catch (err) {
-      throw noSuchLine(err, line, `batolin join ${line}:${name} --new-line`);
+      throw line === null ? err : noSuchLine(err, line, `batolin join ${line}:${name} --new-line`);
     }
+    // Its own seat, where it chose none: not always by the name it gave.
+    const seat = `${r.line ?? line}:${r.seat ?? name}`;
     if (!r.joined) {
-      ctx.emit(r, () => waitsFor(`${line}:${name}`, r, "batolin leave"));
+      ctx.emit(r, () => waitsFor(seat, r, "batolin leave"));
       return EXIT.ok;
     }
     const its = ctx.json
       ? { others: null, words: null }
-      : await theLine(() => ctx.connect({ autospawn: false }), name, ctx.signal);
+      : await theLine(() => ctx.connect({ autospawn: false }), r.seat ?? name, ctx.signal);
     const account = ctx.json || r.recorded === true ? null : await outside(ctx);
     const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
@@ -229,10 +268,11 @@ export const join: Command = {
         ...isNow(r, its),
         ...(agy ? antigravityLines(r, listens) : []),
         ...(account !== null
-          ? [notTakenIn(account, `${line}:${name}`)]
+          ? [notTakenIn(account, seat)]
           : r.recorded === false && !(agy && r.push?.length === 0)
             ? [NOT_REMEMBERED]
             : []),
+        ...choseItself(r),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );

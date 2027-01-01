@@ -171,6 +171,10 @@ class CdpSession {
       deviceScaleFactor: 2,
       mobile: false,
     });
+    const cpuThrottle = Number(process.env["BATOLIN_E2E_CPU_THROTTLE"] ?? 0);
+    if (cpuThrottle > 1) {
+      await session.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
+    }
     return session;
   }
 
@@ -287,16 +291,39 @@ class CdpSession {
   }
 
   /**
-   * A press and release of the mouse where `selector` is. After a line switch or initial load,
-   * asynchronous `rules.show` / `log.query` / `status.get` replies and the 250 ms timeline settle
-   * `fitToView()` glide can shift seats across the board: pressing before the target settles and
-   * passes `elementFromPoint` can click a neighbouring seat and open `#seat-drawer` over the
-   * target. Wait until in-flight layout RPCs settle, `selector`'s box holds steady across
+   * A press and release of the mouse where `selector` is. After a line switch, initial load, or
+   * sheet/drawer opening, asynchronous layout RPCs, `fitToView()` camera glides, and finite CSS
+   * transitions on ancestors (such as `#seat-drawer`'s `0.21s` `scaleX(0.72 -> 1)` expansion) can
+   * keep moving the target: pressing early can hit a neighbouring control (e.g. a `Remove` button
+   * next to `#drawer-close`, opening `#seat-form-backdrop`, #1253). Wait until layout RPCs and
+   * finite ancestor animations/transitions finish, `selector`'s box holds steady across
    * consecutive animation frames, and `elementFromPoint` hits `whole` before dispatching mouse
-   * input; retry cleanly if a concurrent update still moves it.
+   * input; stop immediately if a missed click opens another overlay surface.
    */
   async clickReal(selector: string): Promise<void> {
     const q = JSON.stringify(selector);
+    const OVERLAY_SURFACES = [
+      "#seat-drawer",
+      "#drawer-backdrop",
+      "#proposal-sheet",
+      "#proposal-backdrop",
+      "#link-confirm-sheet",
+      "#link-confirm-backdrop",
+      "#seat-form-sheet",
+      "#seat-form-backdrop",
+      "#seat-rebind-sheet",
+      "#seat-rebind-backdrop",
+      "#line-describe-sheet",
+      "#line-describe-backdrop",
+      "#cmd-palette",
+      "#palette-backdrop",
+      "#bg-popover",
+      "#history-popover",
+      "#notify-popover",
+      "#avatar-popover",
+      "#ui-menu",
+    ];
+    const overlayListJson = JSON.stringify(OVERLAY_SURFACES);
     let firstDiag = "";
     let lastDiag = "";
     const noteDiag = (detail: string) => {
@@ -304,20 +331,15 @@ class CdpSession {
       lastDiag = detail;
     };
 
-    const drawerClosedAtStart = await this.eval<boolean>(`(() => {
-      const drawer = document.getElementById("seat-drawer");
-      if (!drawer || !drawer.hidden) return false;
-      const n = document.querySelector(${q});
-      return n?.closest("#seat-drawer") == null;
-    })()`);
-
     for (let attempt = 0; attempt < 5; attempt++) {
       const settleMs = attempt === 0 ? 4500 : 1800;
       const probe = await this.eval<{
-        status: "ready" | "invisible" | "covered";
+        status: "ready" | "invisible" | "moving" | "covered";
         x: number;
         y: number;
         topName: string;
+        movingReason: string;
+        openOverlays: string[];
       }>(`(async () => {
         const describeNode = (t) => {
           if (!t) return "nothing";
@@ -327,6 +349,39 @@ class CdpSession {
             "." +
             (t.getAttribute?.("class") ?? "")
           );
+        };
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        const findMovingAncestor = (el) => {
+          const SCALED_SURFACE_SEL =
+            ".seat-drawer, .cmd-palette, .perm-inspector, .proposal-sheet, .link-confirm-sheet, .seat-form-sheet";
+          for (let cur = el; cur; cur = cur.parentElement) {
+            if (cur.matches?.(SCALED_SURFACE_SEL)) {
+              if (!cur.classList.contains("is-open") || cur.classList.contains("is-closing")) {
+                return describeNode(cur) + "[not-open]";
+              }
+              const m = new DOMMatrixReadOnly(getComputedStyle(cur).transform);
+              if (Math.abs(m.a - 1) > 0.002 || Math.abs(m.d - 1) > 0.002) {
+                return describeNode(cur) + "[scale=" + m.a.toFixed(3) + "," + m.d.toFixed(3) + "]";
+              }
+            }
+            const anims = cur.getAnimations?.() ?? [];
+            if (anims.some(isFiniteRunningAnim)) {
+              return describeNode(cur) + "[animating]";
+            }
+          }
+          return "";
+        };
+        const listOpenOverlays = () => {
+          const open = [];
+          for (const sel of ${overlayListJson}) {
+            const el = document.querySelector(sel);
+            if (el && !el.hidden && !el.classList.contains("is-closing")) open.push(sel);
+          }
+          return open;
         };
         const CANDIDATES = [
           [0.5, 0.5],
@@ -340,9 +395,11 @@ class CdpSession {
         const deadline = t0 + ${settleMs};
         const rpcDeadline = t0 + 3500;
         let prevRect = null;
+        let prevWorldTransform = null;
         let stableFrames = 0;
         let lastVisible = false;
         let lastTopName = "nothing";
+        let lastMovingReason = "";
         let bestX = 0;
         let bestY = 0;
 
@@ -350,6 +407,7 @@ class CdpSession {
           const n = document.querySelector(${q});
           if (!n) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -359,6 +417,7 @@ class CdpSession {
           const r = n.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -378,8 +437,12 @@ class CdpSession {
               document
                 .getElementById("timeline-dock")
                 ?.getAnimations?.()
-                .some((a) => a.playState === "running"),
+                .some(isFiniteRunningAnim),
             );
+          const ancestorMoving = findMovingAncestor(n);
+          const curWorldTransform = inBoard
+            ? (document.getElementById("territory-world")?.style.transform ?? "")
+            : "";
 
           let hitPt = null;
           for (const [rx, ry] of CANDIDATES) {
@@ -394,22 +457,37 @@ class CdpSession {
             if (rx === 0.5 && ry === 0.5) lastTopName = describeNode(topEl);
           }
 
-          if (rpcBusy || bootFitPending || dockAnimating || hitPt === null) {
+          if (rpcBusy || bootFitPending || dockAnimating || ancestorMoving !== "") {
+            lastMovingReason =
+              ancestorMoving ||
+              (dockAnimating ? "#timeline-dock[animating]" : rpcBusy ? "layout-rpc" : "boot-fit");
             prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
           }
+          if (hitPt === null) {
+            lastMovingReason = "";
+            prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+          lastMovingReason = "";
 
           bestX = hitPt.x;
           bestY = hitPt.y;
           const sameRect =
             prevRect !== null &&
-            Math.abs(r.left - prevRect.left) < 0.5 &&
-            Math.abs(r.top - prevRect.top) < 0.5 &&
-            Math.abs(r.width - prevRect.width) < 0.5 &&
-            Math.abs(r.height - prevRect.height) < 0.5;
+            prevWorldTransform === curWorldTransform &&
+            Math.abs(r.left - prevRect.left) < 0.25 &&
+            Math.abs(r.top - prevRect.top) < 0.25 &&
+            Math.abs(r.width - prevRect.width) < 0.25 &&
+            Math.abs(r.height - prevRect.height) < 0.25;
           prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          prevWorldTransform = curWorldTransform;
           stableFrames = sameRect ? stableFrames + 1 : 1;
 
           if (stableFrames >= 3) {
@@ -435,26 +513,55 @@ class CdpSession {
               capture: true,
               once: true,
             });
-            return { status: "ready", x: bestX, y: bestY, topName: "" };
+            return {
+              status: "ready",
+              x: bestX,
+              y: bestY,
+              topName: "",
+              movingReason: "",
+              openOverlays: listOpenOverlays(),
+            };
           }
           await new Promise((r) => requestAnimationFrame(r));
         }
 
         if (!lastVisible) {
-          return { status: "invisible", x: 0, y: 0, topName: "nothing" };
+          return {
+            status: "invisible",
+            x: 0,
+            y: 0,
+            topName: "nothing",
+            movingReason: "",
+            openOverlays: [],
+          };
         }
-        return { status: "covered", x: bestX, y: bestY, topName: lastTopName };
+        if (lastMovingReason !== "") {
+          return {
+            status: "moving",
+            x: bestX,
+            y: bestY,
+            topName: lastTopName,
+            movingReason: lastMovingReason,
+            openOverlays: [],
+          };
+        }
+        return {
+          status: "covered",
+          x: bestX,
+          y: bestY,
+          topName: lastTopName,
+          movingReason: "",
+          openOverlays: [],
+        };
       })()`);
 
       assert.notEqual(probe.status, "invisible", `clickReal target not visible: ${selector}`);
       if (probe.status !== "ready") {
-        noteDiag(`attempt#${attempt + 1} covered-by=${probe.topName}`);
-        if (drawerClosedAtStart) {
-          await this.eval(`(() => {
-            const drawer = document.getElementById("seat-drawer");
-            if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-          })()`);
-        }
+        noteDiag(
+          probe.status === "moving"
+            ? `attempt#${attempt + 1} moving=${probe.movingReason}`
+            : `attempt#${attempt + 1} covered-by=${probe.topName}`,
+        );
         await new Promise((r) => setTimeout(r, 200));
         continue;
       }
@@ -464,21 +571,35 @@ class CdpSession {
       const left = { ...at, button: "left", clickCount: 1 };
       await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
       await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
-      const pressed = await this.eval<{
-        down: boolean;
-        up: boolean;
-        downName: string;
-        upName: string;
-      } | null>("window.__pressed ?? null");
+      const afterMiss = await this.eval<{
+        pressed: {
+          down: boolean;
+          up: boolean;
+          downName: string;
+          upName: string;
+        } | null;
+        newlyOpened: string[];
+      }>(`(async () => {
+        const pressed = window.__pressed ?? null;
+        if (pressed?.down && pressed?.up) return { pressed, newlyOpened: [] };
+        await new Promise((r) => requestAnimationFrame(r));
+        const before = new Set(${JSON.stringify(probe.openOverlays)});
+        const newlyOpened = [];
+        for (const sel of ${overlayListJson}) {
+          if (before.has(sel)) continue;
+          const el = document.querySelector(sel);
+          if (el && !el.hidden && !el.classList.contains("is-closing")) newlyOpened.push(sel);
+        }
+        return { pressed, newlyOpened };
+      })()`);
+      const pressed = afterMiss.pressed;
       if (pressed?.down && pressed?.up) return;
-      noteDiag(
-        `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`,
-      );
-      if (drawerClosedAtStart) {
-        await this.eval(`(() => {
-          const drawer = document.getElementById("seat-drawer");
-          if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-        })()`);
+      const attemptDiag = `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`;
+      noteDiag(attemptDiag);
+      if (afterMiss.newlyOpened.length > 0) {
+        assert.fail(
+          `clickReal missed ${selector} and opened ${afterMiss.newlyOpened.join(", ")} (${attemptDiag})`,
+        );
       }
       await new Promise((r) => setTimeout(r, 200));
     }
@@ -621,6 +742,235 @@ class CdpSession {
     })()`);
     throw new Error(
       `hoverForUiTooltip timed out for ${selector} (${expectedText}): ${finalDiag}\npageErrors=${JSON.stringify(this.pageErrors)}\nconsoleErrors=${JSON.stringify(this.consoleErrors)}`,
+    );
+  }
+
+  /**
+   * Moves the pointer onto a board SVG target (`selector`), waiting for in-flight layout RPCs and
+   * re-measuring / re-moving whenever asynchronous board layout (`rules.show`, `log.query`,
+   * `#timeline-dock`, or `fitToView` camera animation) shifts or rebuilds `#territory-graph`,
+   * until `#canvas-tooltip` remains visible on a stationary target (and matches optional
+   * `expectedText`, #1253).
+   */
+  async hoverForCanvasTooltip(
+    selector: string,
+    opts: {
+      expectedText?: string;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<{ x: number; y: number; text: string }> {
+    const q = JSON.stringify(selector);
+    const want = JSON.stringify(opts.expectedText ?? "");
+    const startedAt = Date.now();
+    const rpcGraceUntil = startedAt + 2000;
+    const deadline = startedAt + (opts.timeoutMs ?? 8000);
+    let lastX = -1;
+    let lastY = -1;
+    let lastRectKey = "";
+    let jitter = 0;
+
+    while (Date.now() < deadline) {
+      const allowRpcWait = Date.now() < rpcGraceUntil;
+      const probe = await this.eval<{
+        layoutBusy: boolean;
+        ready: boolean;
+        satisfied: boolean;
+        tipShowingForTarget: boolean;
+        tipText: string;
+        rectKey: string;
+        hx: number;
+        hy: number;
+        pointerInside: boolean;
+      }>(`(async () => {
+        const CANDIDATES = [
+          [0.45, 0.5],
+          [0.3, 0.5],
+          [0.65, 0.5],
+          [0.45, 0.32],
+          [0.45, 0.68],
+          [0.72, 0.32],
+          [0.72, 0.68],
+        ];
+        const subBadgeSel = ".t-port, .t-dream-cloud, .t-rescue-flame, .t-seat-rule-btn";
+        const el = document.querySelector(${q});
+        const tip = document.getElementById("canvas-tooltip");
+        if (!el) {
+          return {
+            layoutBusy: false,
+            ready: false,
+            satisfied: false,
+            tipShowingForTarget: false,
+            tipText: "",
+            rectKey: "",
+            hx: -1,
+            hy: -1,
+            pointerInside: false,
+          };
+        }
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        let ancestorAnimating = false;
+        for (let cur = el; cur; cur = cur.parentElement) {
+          if ((cur.getAnimations?.() ?? []).some(isFiniteRunningAnim)) {
+            ancestorAnimating = true;
+            break;
+          }
+        }
+        const inBoard = el.closest("#territory-viewport") !== null;
+        const rpcBusy = (window.__btlLayoutRpcInFlight || 0) > 0;
+        const bootFitPending = inBoard && performance.now() < 280;
+        const dockAnimating =
+          inBoard &&
+          Boolean(
+            document
+              .getElementById("timeline-dock")
+              ?.getAnimations?.()
+              .some(isFiniteRunningAnim),
+          );
+        const layoutBusy =
+          ancestorAnimating || (${allowRpcWait} && (rpcBusy || bootFitPending || dockAnimating));
+
+        const box = el.querySelector(":scope > .t-node-box") ?? el;
+        const r = box.getBoundingClientRect();
+        const ownSubBadge = el.closest(subBadgeSel);
+        const isCleanHit = (node) =>
+          node !== null && el.contains(node) && node.closest(subBadgeSel) === ownSubBadge;
+
+        let hx = r.left + r.width * 0.45;
+        let hy = r.top + r.height * 0.5;
+        let unobstructed = false;
+        if (r.width > 0 && r.height > 0) {
+          for (const [rx, ry] of CANDIDATES) {
+            const px = r.left + r.width * rx;
+            const py = r.top + r.height * ry;
+            if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
+            if (isCleanHit(document.elementFromPoint(px, py))) {
+              hx = px;
+              hy = py;
+              unobstructed = true;
+              break;
+            }
+          }
+        }
+
+        const rectKeyOf = (b) =>
+          Math.round(b.left) + "," + Math.round(b.top) + "," + Math.round(b.width) + "," + Math.round(b.height);
+        const rectKey = r.width > 0 && r.height > 0 ? rectKeyOf(r) : "";
+        const lastHit = ${lastX} >= 0 ? document.elementFromPoint(${lastX}, ${lastY}) : null;
+        const pointerInside = isCleanHit(lastHit);
+        const wantText = ${want};
+        const tipVisibleNow = () => {
+          const curTip = document.getElementById("canvas-tooltip");
+          if (!curTip || curTip.hidden) return false;
+          const txt = curTip.textContent ?? "";
+          return wantText === "" || txt.includes(wantText);
+        };
+
+        const initialOk = !layoutBusy && unobstructed && pointerInside && tipVisibleNow();
+        if (!initialOk) {
+          return {
+            layoutBusy,
+            ready: !layoutBusy && r.width > 0 && r.height > 0 && unobstructed,
+            satisfied: false,
+            tipShowingForTarget: tipVisibleNow(),
+            tipText: tip?.textContent ?? "",
+            rectKey,
+            hx,
+            hy,
+            pointerInside,
+          };
+        }
+
+        // Confirm across one animation frame that fitToView / SVG rebuild did not move the node
+        // or hide #canvas-tooltip immediately after mouseMoved.
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const el2 = document.querySelector(${q});
+        const box2 = el2?.querySelector(":scope > .t-node-box") ?? el2;
+        const r2 = box2 ? box2.getBoundingClientRect() : null;
+        const settledRectKey = r2 && r2.width > 0 && r2.height > 0 ? rectKeyOf(r2) : "";
+        const stillHit =
+          el2 === el &&
+          settledRectKey === rectKey &&
+          isCleanHit(document.elementFromPoint(${lastX}, ${lastY})) &&
+          tipVisibleNow();
+        return {
+          layoutBusy: false,
+          ready: r2 !== null && r2.width > 0 && r2.height > 0 && unobstructed,
+          satisfied: stillHit,
+          tipShowingForTarget: tipVisibleNow(),
+          tipText: document.getElementById("canvas-tooltip")?.textContent ?? "",
+          rectKey: settledRectKey || rectKey,
+          hx,
+          hy,
+          pointerInside: stillHit,
+        };
+      })()`);
+
+      if (probe.satisfied) {
+        return {
+          x: lastX >= 0 ? lastX : probe.hx,
+          y: lastY >= 0 ? lastY : probe.hy,
+          text: probe.tipText,
+        };
+      }
+
+      if (probe.ready) {
+        if (!probe.pointerInside || probe.rectKey !== lastRectKey || !probe.tipShowingForTarget) {
+          lastRectKey = probe.rectKey;
+          const dx = jitter % 2 === 0 ? 0 : 1;
+          jitter++;
+          lastX = Math.round(probe.hx) + dx;
+          lastY = Math.round(probe.hy);
+          await this.send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: lastX,
+            y: lastY,
+          });
+        }
+      }
+
+      await new Promise((r) => setTimeout(r, 70));
+    }
+
+    const finalDiag = await this.eval<string>(`(() => {
+      const el = document.querySelector(${q});
+      const box = el?.querySelector(":scope > .t-node-box") ?? el;
+      const tip = document.getElementById("canvas-tooltip");
+      const r = box ? box.getBoundingClientRect() : null;
+      const hitAt = (x, y) => {
+        if (x < 0 || y < 0) return "none";
+        const h = document.elementFromPoint(x, y);
+        if (!h) return "null";
+        const cls = typeof h.className === "string" ? h.className : (h.getAttribute("class") ?? "");
+        return h.tagName + (h.id ? "#" + h.id : "") + "." + cls;
+      };
+      return JSON.stringify({
+        tipHidden: tip?.hidden ?? null,
+        tipTransform: tip?.style.transform ?? null,
+        tipText: tip?.textContent ?? null,
+        layoutRpcInFlight: window.__btlLayoutRpcInFlight || 0,
+        targetRect: r
+          ? {
+              left: Math.round(r.left),
+              top: Math.round(r.top),
+              width: Math.round(r.width),
+              height: Math.round(r.height),
+            }
+          : null,
+        pointerAt: {
+          x: Math.round(${lastX}),
+          y: Math.round(${lastY}),
+          elementFromPoint: hitAt(${lastX}, ${lastY}),
+        },
+        targetCenterHit: r ? hitAt(r.left + r.width * 0.45, r.top + r.height * 0.5) : "no-rect",
+      });
+    })()`);
+    const label = opts.expectedText ? ` (${opts.expectedText})` : "";
+    throw new Error(
+      `hoverForCanvasTooltip timed out for ${selector}${label}: ${finalDiag}\npageErrors=${JSON.stringify(this.pageErrors)}\nconsoleErrors=${JSON.stringify(this.consoleErrors)}`,
     );
   }
 
@@ -1485,6 +1835,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         tailFoldLabel: string;
         foldInitiallyOpen: boolean;
         hasFinalReply: boolean;
+        finalReplyText: string;
+        hasFinalCopyBtn: boolean;
       }>(`(() => {
         const pane = document.getElementById("drawer-transcript-pane");
         const list = document.getElementById("drawer-tx-list");
@@ -1492,6 +1844,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const folds = Array.from(list.querySelectorAll("details.tx-fold"));
         const tailFold = folds[folds.length - 1];
         const batolinRow = list.querySelector(".tx-row.tx-batolin");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
         return {
           activeFilter: activeBtn?.getAttribute("data-tx-filter") ?? "",
           resultHidden: Boolean(document.getElementById("drawer-result-sec")?.hidden),
@@ -1506,7 +1859,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           hasLiveDot: list.querySelector(".tx-live-dot") !== null,
           tailFoldLabel: tailFold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
           foldInitiallyOpen: Boolean(tailFold?.open),
-          hasFinalReply: list.querySelector(".tx-row.is-agent.is-final") !== null,
+          hasFinalReply: finalRow !== null,
+          finalReplyText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasFinalCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
         };
       })()`);
       assert.equal(workingTx.activeFilter, "chat", "default transcript filter must be chat");
@@ -1521,9 +1876,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(workingTx.isLiveTailFold, true, "working seat shows live progress fold");
       assert.equal(workingTx.hasLiveDot, true, "working fold renders live indicator dot");
       assert.ok(
-        workingTx.tailFoldLabel.includes("2 messages") &&
+        workingTx.tailFoldLabel.includes("Working") &&
+          workingTx.tailFoldLabel.includes("1 message") &&
           workingTx.tailFoldLabel.includes("1 tool call"),
-        `fold label must expose both messages and tool calls: ${workingTx.tailFoldLabel}`,
+        `fold label must keep prior steps under Working while surfacing the latest reply: ${workingTx.tailFoldLabel}`,
       );
       assert.equal(
         workingTx.foldInitiallyOpen,
@@ -1532,8 +1888,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(
         workingTx.hasFinalReply,
-        false,
-        "working seat must not promote trailing assistant message as final reply",
+        true,
+        "working seat must surface its trailing assistant reply visibly below the Working fold",
+      );
+      assert.ok(
+        workingTx.finalReplyText.includes("已替换 structuredClone transfer 选项"),
+        `visible working reply must show the latest assistant message: ${workingTx.finalReplyText}`,
+      );
+      assert.equal(
+        workingTx.hasFinalCopyBtn,
+        true,
+        "visible latest reply on a working seat exposes copy button",
       );
 
       // Expanding the progress fold reveals nested tool/progress rows; switching filters keeps unknown gaps visible
@@ -2327,43 +2692,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           return hit !== null && (hit === f || f.contains(hit));
         })()`,
       );
-      const hoverPts732 = await cdp.eval<{
-        fx: number;
-        fy: number;
-        cx: number;
-        cy: number;
-      }>(`(() => {
-        const mid = (sel) => {
-          const r = document.querySelector(sel).getBoundingClientRect();
-          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        };
-        const f = mid('#territory-graph .t-src[data-source="feishu"]');
-        const c = mid('#territory-graph .t-src[data-source="cron"]');
-        return { fx: f.x, fy: f.y, cx: c.x, cy: c.y };
-      })()`);
-
       // Pointing at feishu (connected) and cron (not connected) explains what a source is and its connection state.
-      // Re-dispatch mouseMoved if a concurrent backfill re-render replaces the SVG before tooltip settles.
-      const hoverSourceForTip = async (pt: { x: number; y: number }, name: string) => {
-        for (let attempt = 0; attempt < 15; attempt++) {
-          await cdp.send("Input.dispatchMouseEvent", {
-            type: "mouseMoved",
-            x: pt.x + (attempt % 2 === 0 ? 0 : 1),
-            y: pt.y,
-          });
-          const ok = await cdp.eval<boolean>(
-            `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
-          );
-          if (ok) return;
-          await new Promise((r) => setTimeout(r, 120));
-        }
-        await cdp.waitFor(
-          `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
-        );
-      };
-      await hoverSourceForTip({ x: hoverPts732.fx, y: hoverPts732.fy }, "feishu");
-      const feishuTip = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      const { text: feishuTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph .t-src[data-source="feishu"]',
+        { expectedText: "feishu" },
       );
       assert.ok(
         feishuTip.includes("feishu · connected") &&
@@ -2373,9 +2705,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           !feishuTip.includes("Connected."),
         `unexpected feishu source tooltip: ${feishuTip}`,
       );
-      await hoverSourceForTip({ x: hoverPts732.cx, y: hoverPts732.cy }, "cron");
-      const cronTip = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      const { text: cronTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph .t-src[data-source="cron"]',
+        { expectedText: "cron" },
       );
       assert.ok(
         cronTip.includes("cron · not connected") &&
@@ -4851,18 +5183,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board
-      const cardPt = await cdp.eval<{ seat: string; x: number; y: number }>(`(() => {
-        const n = document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
+      const cardSeat = await cdp.eval<string>(`(() => {
+        const n =
+          document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
           document.querySelector("#territory-graph .t-node[data-seat]:not(.is-hub)");
-        const r = n.querySelector(".t-node-box").getBoundingClientRect();
-        return {
-          seat: n.getAttribute("data-seat") ?? "",
-          x: Math.round(r.left + r.width * 0.45),
-          y: Math.round(r.top + r.height * 0.5),
-        };
+        return n?.getAttribute("data-seat") ?? "";
       })()`);
-      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPt.x, y: cardPt.y });
-      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      assert.notEqual(cardSeat, "", "expected a non-hub seat card on the board");
+      const hoveredCard = await cdp.hoverForCanvasTooltip(
+        `#territory-graph .t-node[data-seat=${JSON.stringify(cardSeat)}]`,
+      );
+      const cardPt = {
+        seat: cardSeat,
+        x: Math.round(hoveredCard.x),
+        y: Math.round(hoveredCard.y),
+      };
       const compositorCheck = await cdp.eval<{
         tipTransform: string;
         nodeFilter: string;
@@ -5537,18 +5872,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.screenshot("0065-board-open-unasked");
 
       // 2. Hover @spec card -> tooltip names peers and bypassPermissions mode
-      const pt = await cdp.eval<{ x: number; y: number }>(`(() => {
-        const r = document.querySelector('#territory-graph [data-seat="spec"]').getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      })()`);
-      await cdp.send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: pt.x,
-        y: pt.y,
-      });
-      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
-      const tipText = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip")?.textContent ?? ""',
+      const { text: tipText } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="spec"]',
+        { expectedText: "Open, runs unasked" },
       );
       assert.match(tipText, /Open, runs unasked/);
       assert.match(tipText, /Sam \(passive\), Mia \(turn\)/);
@@ -8492,6 +8818,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       lines: () => ["default"],
       takesPart: () => false,
       place: () => "here",
+      knownNotBy: () => null,
       registered: () => null,
       deviceName: () => "bogon",
       assets: joinAssets,
@@ -9039,6 +9366,340 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("prompts once when a seat first needs you with desktop notifications off, remembers dismissal, and shows denied state in Notifications popover (#1199)", async () => {
+    const installBoardAndNotifShim = async (
+      cdp: CdpSession,
+      initialPerm: "default" | "denied",
+      nextResult: "granted" | "denied" | "default",
+    ) => {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const RealWS = window.WebSocket;
+          const RealFetch = window.fetch.bind(window);
+          window.__wsInFlight = new Set();
+          window.__fetchInFlight = 0;
+          window.fetch = (...args) => {
+            window.__fetchInFlight += 1;
+            return RealFetch(...args).finally(() => {
+              window.__fetchInFlight = Math.max(0, window.__fetchInFlight - 1);
+            });
+          };
+          window.WebSocket = class extends RealWS {
+            constructor(...args) {
+              super(...args);
+              this.addEventListener("message", (ev) => {
+                try {
+                  const d = JSON.parse(ev.data);
+                  if (d && d.id !== undefined && (d.ok !== undefined || d.type === "following")) {
+                    window.__wsInFlight.delete(d.id);
+                  }
+                } catch {}
+              });
+            }
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+                if (m.id !== undefined && (m.op !== undefined || m.follow === "board.follow")) {
+                  window.__wsInFlight.add(m.id);
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+          let perm = ${JSON.stringify(initialPerm)};
+          window.__notifReqCalls = 0;
+          window.__notifNextResult = ${JSON.stringify(nextResult)};
+          class FakeNotification {
+            static get permission() {
+              return perm;
+            }
+            static requestPermission() {
+              window.__notifReqCalls += 1;
+              perm = window.__notifNextResult;
+              return Promise.resolve(perm);
+            }
+            constructor(title, opts) {
+              this.title = title;
+              this.opts = opts;
+            }
+            close() {}
+          }
+          Object.defineProperty(window, "Notification", {
+            value: FakeNotification,
+            configurable: true,
+            writable: true,
+          });
+        })();`,
+      });
+    };
+
+    const waitLineSettled = async (cdp: CdpSession) => {
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"api\"]') !== null && window.__wsInFlight.size === 0 && window.__fetchInFlight === 0",
+      );
+      await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      await cdp.waitFor("window.__wsInFlight.size === 0 && window.__fetchInFlight === 0");
+      await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    };
+
+    const pushBlockedSeat = (seat: string, waitingFor: string) => `(() => {
+      window.__pushBoard({
+        type: "status",
+        line: "team-line",
+        status: {
+          seat: ${JSON.stringify(seat)},
+          user: "alice",
+          state: "blocked",
+          waiting_for: ${JSON.stringify(waitingFor)},
+          host: "codex",
+          instance: "2.1",
+          device_name: "alice-desktop",
+          remote_reason: null,
+          signals: {
+            question: {
+              kind: "permission",
+              text: ${JSON.stringify(waitingFor)},
+              since: "2026-12-30T02:00:00Z",
+            },
+          },
+        },
+      });
+    })()`;
+
+    // 1. First need -> hint appears -> clicking Turn on notifications requests permission & turns prefs on
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "granted");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "hint stays hidden before something newly needs the person",
+        );
+
+        await cdp.eval(pushBlockedSeat("api", "Approve deploy command"));
+        await cdp.waitFor('!document.getElementById("desktop-notify-hint").hidden');
+        await cdp.screenshot("pr1199-hint-visible");
+
+        // Verify placement below header and zero horizontal overflow at desktop and narrow widths
+        for (const width of [1280, 420]) {
+          await cdp.send("Emulation.setDeviceMetricsOverride", {
+            width,
+            height: 860,
+            deviceScaleFactor: 2,
+            mobile: false,
+          });
+          await cdp.waitFor(`window.innerWidth === ${width}`);
+          const layoutBad = await cdp.eval<string[]>(`(() => {
+            const issues = [];
+            if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+              issues.push("horizontal overflow " + document.documentElement.scrollWidth + " > " + window.innerWidth);
+            }
+            const headBottom = Math.max(
+              ...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom),
+            );
+            const hint = document.getElementById("desktop-notify-hint").getBoundingClientRect();
+            if (hint.top < headBottom - 1) issues.push("hint overlaps header: " + hint.top + " < " + headBottom);
+            if (hint.left < -1 || hint.right > window.innerWidth + 1) issues.push("hint outside viewport");
+            return issues;
+          })()`);
+          assert.deepEqual(layoutBad, [], `hint layout issues at ${width}px`);
+        }
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: 1280,
+          height: 860,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+
+        await cdp.click("#desktop-notify-hint .dnh-enable-btn");
+        await cdp.waitFor('document.getElementById("desktop-notify-hint").hidden');
+        assert.equal(await cdp.eval<number>("window.__notifReqCalls"), 1);
+
+        // Open Notifications popover: both desktop toggles are now checked & enabled
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.screenshot("pr1199-popover-granted");
+        const grantedBoxes = await cdp.eval<{
+          desktopChecked: boolean;
+          forYouChecked: boolean;
+          hasDeniedNote: boolean;
+        }>(`({
+          desktopChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.checked),
+          forYouChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="forYouDesktop"]')?.checked),
+          hasDeniedNote: document.querySelector('#notify-popover [data-perm-state="denied"]') !== null,
+        })`);
+        assert.deepEqual(grantedBoxes, {
+          desktopChecked: true,
+          forYouChecked: true,
+          hasDeniedNote: false,
+        });
+
+        // Another fresh alert does not re-show the hint
+        await cdp.eval(pushBlockedSeat("worker", "Confirm rollback"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+        );
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 2. Dismiss persists across further alerts and tab reload
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "granted");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+
+        await cdp.eval(pushBlockedSeat("api", "Need review"));
+        await cdp.waitFor('!document.getElementById("desktop-notify-hint").hidden');
+        await cdp.click("#desktop-notify-hint .dnh-dismiss-btn");
+        await cdp.waitFor('document.getElementById("desktop-notify-hint").hidden');
+
+        await cdp.eval(pushBlockedSeat("worker", "Second blocker"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "dismissed hint must not reappear on subsequent alerts",
+        );
+
+        await cdp.send("Page.reload", {});
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        await cdp.eval(pushBlockedSeat("api", "Post-reload blocker"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "dismissed hint must stay dismissed across reloads in this tab",
+        );
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 3. Browser refused permission: no one-time hint, and Notifications popover clearly shows blocked state
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "denied", "denied");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board !== undefined && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await waitLineSettled(cdp);
+        await cdp.eval(pushBlockedSeat("api", "Blocked while permission denied"));
+        await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "hint must not show when browser already refused notifications",
+        );
+
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.screenshot("pr1199-popover-denied");
+        const deniedAudit = await cdp.eval<{
+          noteText: string;
+          desktopDisabled: boolean;
+          desktopChecked: boolean;
+          forYouDisabled: boolean;
+          forYouChecked: boolean;
+          overflow: boolean;
+        }>(`(() => {
+          const d = document.querySelector('#notify-popover input[data-notify-pref="desktop"]');
+          const fy = document.querySelector('#notify-popover input[data-notify-pref="forYouDesktop"]');
+          const note = document.querySelector('#notify-popover [data-perm-state="denied"]');
+          return {
+            noteText: note?.textContent ?? "",
+            desktopDisabled: Boolean(d?.disabled),
+            desktopChecked: Boolean(d?.checked),
+            forYouDisabled: Boolean(fy?.disabled),
+            forYouChecked: Boolean(fy?.checked),
+            overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          };
+        })()`);
+        assert.match(deniedAudit.noteText, /blocked notifications/i);
+        assert.match(deniedAudit.noteText, /site settings/i);
+        assert.equal(deniedAudit.desktopDisabled, true);
+        assert.equal(deniedAudit.desktopChecked, false);
+        assert.equal(deniedAudit.forYouDisabled, true);
+        assert.equal(deniedAudit.forYouChecked, false);
+        assert.equal(deniedAudit.overflow, false);
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 4. Live denial when ticking desktop checkbox in #notify-popover immediately reflects blocked state
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "denied");
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.click("#notify-toggle-btn");
+        await cdp.waitFor('!document.getElementById("notify-popover").hidden');
+        await cdp.click('#notify-popover input[data-notify-pref="desktop"]');
+        await cdp.waitFor(
+          "document.querySelector('#notify-popover [data-perm-state=\"denied\"]') !== null",
+        );
+        const liveDenied = await cdp.eval<{
+          calls: number;
+          desktopDisabled: boolean;
+          desktopChecked: boolean;
+        }>(`({
+          calls: window.__notifReqCalls,
+          desktopDisabled: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.disabled),
+          desktopChecked: Boolean(document.querySelector('#notify-popover input[data-notify-pref="desktop"]')?.checked),
+        })`);
+        assert.deepEqual(liveDenied, {
+          calls: 1,
+          desktopDisabled: true,
+          desktopChecked: false,
+        });
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+  });
+
   it("shows #drawer-sent-list inside right-hand Chat pane (and falls back on no-transcript hosts) while supporting Enter-to-send, Shift+Enter newline, IME guard, @ popover priority, and receipt dismiss", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
@@ -9255,6 +9916,546 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(noTxAudit.text.includes("Ping headless seat"), noTxAudit.text);
 
       await cdp.screenshot("drawer-sent-no-tx-fallback");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows the latest reply visibly while a working seat runs background tasks, folds it back when a new tool starts, and renders a non-interactive Working indicator when step-free", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const bgToolEntries: Array<Record<string, unknown>> = [
+        {
+          at: "2026-12-31T03:30:00Z",
+          kind: "user",
+          text: "Review the latest inbox batch and stay listening.",
+        },
+      ];
+      for (let i = 0; i < 12; i++) {
+        bgToolEntries.push(
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 1).padStart(2, "0")}Z`,
+            kind: "tool_call",
+            tool: "run_command",
+            text: `check-item-${i + 1}`,
+          },
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 2).padStart(2, "0")}Z`,
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
+          },
+        );
+      }
+      bgToolEntries.push({
+        at: "2026-12-31T03:30:40Z",
+        kind: "assistant",
+        text: "Finished checking all 12 items. Background inbox watcher remains active.",
+      });
+
+      const stepFreeEntries = [
+        { at: "2026-12-31T03:35:00Z", kind: "user", text: "Status check?" },
+        {
+          at: "2026-12-31T03:35:02Z",
+          kind: "assistant",
+          text: "Ready and waiting on the background watcher.",
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const modes = {
+            bg_reply: ${JSON.stringify(bgToolEntries)},
+            step_free: ${JSON.stringify(stepFreeEntries)},
+          };
+          window.__workingTxMode = "bg_reply";
+          window.__pushWorkingTxEntry = null;
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "ui") {
+                  const ws = this;
+                  const subId = m.id;
+                  const entries = modes[window.__workingTxMode] ?? [];
+                  window.__pushWorkingTxEntry = (entry) => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                    }));
+                  };
+                  setTimeout(() => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: subId, result: { line_breaks: true } }),
+                    }));
+                    for (const entry of entries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+
+      // 1. Working seat with 12 tool calls + latest reply surfaces reply below collapsed Working fold
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Finished checking all 12 items")',
+      );
+
+      const bgAudit = await cdp.eval<{
+        foldTag: string;
+        foldOpen: boolean;
+        foldLabel: string;
+        hasLiveDot: boolean;
+        finalVisible: boolean;
+        finalText: string;
+        hasCopyBtn: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const fold = list.querySelector(".tx-fold");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
+        const rect = finalRow?.getBoundingClientRect();
+        return {
+          foldTag: fold?.tagName.toLowerCase() ?? "",
+          foldOpen: Boolean(fold?.open),
+          foldLabel: fold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: fold?.querySelector(".tx-live-dot") !== null,
+          finalVisible: Boolean(rect && rect.height > 16 && rect.width > 100),
+          finalText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
+        };
+      })()`);
+      assert.equal(bgAudit.foldTag, "details");
+      assert.equal(bgAudit.foldOpen, false);
+      assert.equal(bgAudit.foldLabel, "Working · 12 tool calls");
+      assert.equal(bgAudit.hasLiveDot, true);
+      assert.equal(bgAudit.finalVisible, true);
+      assert.ok(bgAudit.finalText.includes("Finished checking all 12 items"));
+      assert.equal(bgAudit.hasCopyBtn, true);
+      await cdp.screenshot("working-seat-latest-reply");
+
+      // 2. Streaming a new tool_call folds the previous reply back into Working
+      await cdp.eval(`window.__pushWorkingTxEntry({
+        at: "2026-12-31T03:31:00Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "check-item-13",
+      })`);
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final") === null && (document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? "").includes("13 tool calls")',
+      );
+      const midToolLabel = await cdp.eval<string>(
+        'document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? ""',
+      );
+      assert.equal(midToolLabel, "Working · 1 message · 13 tool calls");
+
+      // 3. Step-free working seat reply renders non-interactive div indicator + visible reply
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval('window.__workingTxMode = "step_free"');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Ready and waiting")',
+      );
+
+      const stepFreeAudit = await cdp.eval<{
+        detailsCount: number;
+        indicatorTag: string;
+        indicatorClass: string;
+        label: string;
+        hasLiveDot: boolean;
+        beforeDisplay: string;
+        finalText: string;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const ind = list.querySelector(".tx-fold");
+        const sum = ind?.querySelector(".tx-fold-sum");
+        return {
+          detailsCount: list.querySelectorAll("details.tx-fold").length,
+          indicatorTag: ind?.tagName.toLowerCase() ?? "",
+          indicatorClass: ind?.className ?? "",
+          label: ind?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: ind?.querySelector(".tx-live-dot") !== null,
+          beforeDisplay: sum ? getComputedStyle(sum, "::before").display : "",
+          finalText: list.querySelector(".tx-row.is-agent.is-final .tx-body")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(stepFreeAudit.detailsCount, 0);
+      assert.equal(stepFreeAudit.indicatorTag, "div");
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-live"));
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-empty"));
+      assert.equal(stepFreeAudit.label, "Working");
+      assert.equal(stepFreeAudit.hasLiveDot, true);
+      assert.equal(stepFreeAudit.beforeDisplay, "none");
+      assert.ok(stepFreeAudit.finalText.includes("Ready and waiting"));
+      await cdp.screenshot("working-seat-step-free-reply");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("asks whose a new computer is before passphrase and approval, blocks approval without the first answer, shows somebody-else guidance, and skips the gate on rejoin (#1132)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const SHA_NEW = "n".repeat(43);
+      const SHA_REJOIN = "r".repeat(43);
+      const PID_NEW = "newDeviceApproveProp01";
+      const PID_REJOIN = "rejoinDeviceApproveP02";
+      const nowIso = new Date().toISOString();
+      const expSec = Math.floor(Date.now() / 1000) + 900;
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__rpcOps = [];
+          const realFetch = window.fetch.bind(window);
+          const joins = [
+            {
+              index: 101,
+              device_name: "colleague-book",
+              address: "192.168.1.88",
+              created: ${JSON.stringify(nowIso)},
+              rejoin: false,
+            },
+            {
+              index: 102,
+              device_name: "alice-mini",
+              address: "192.168.1.89",
+              created: ${JSON.stringify(nowIso)},
+              rejoin: true,
+            },
+          ];
+          const proposals = new Map();
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            addEventListener(type, listener, opts) {
+              if (type === "message" && typeof listener === "function") {
+                const wrapped = (ev) => {
+                  try {
+                    const m = JSON.parse(String(ev.data));
+                    if (m.type === "following" && m.result && m.result.inbox) {
+                      m.result.inbox = {
+                        ...m.result.inbox,
+                        joins: [...joins],
+                        proposals: [...proposals.values()].map((p) => ({
+                          proposal_id: p.proposal_id,
+                          kind: p.kind,
+                          created: ${JSON.stringify(nowIso)},
+                          expires_at: ${expSec} * 1000,
+                          may_confirm: true,
+                          title: p.page.title,
+                        })),
+                      };
+                      listener.call(this, new MessageEvent("message", { data: JSON.stringify(m) }));
+                      return;
+                    }
+                    if (m.type === "event" && m.event && m.event.type === "inbox") {
+                      m.event = {
+                        ...m.event,
+                        joins: [...joins],
+                        proposals: [...proposals.values()].map((p) => ({
+                          proposal_id: p.proposal_id,
+                          kind: p.kind,
+                          created: ${JSON.stringify(nowIso)},
+                          expires_at: ${expSec} * 1000,
+                          may_confirm: true,
+                          title: p.page.title,
+                        })),
+                      };
+                      listener.call(this, new MessageEvent("message", { data: JSON.stringify(m) }));
+                      return;
+                    }
+                  } catch {}
+                  listener.call(this, ev);
+                };
+                return super.addEventListener(type, wrapped, opts);
+              }
+              return super.addEventListener(type, listener, opts);
+            }
+          };
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+            if ((url === "api" || url.endsWith("/api")) && init?.body) {
+              try {
+                const body = JSON.parse(String(init.body));
+                window.__rpcOps.push({ op: body.op, params: body.params });
+                const ok = (result) => new Response(JSON.stringify({ ok: true, result }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+                if (body.op === "joins.list") return ok([...joins]);
+                if (body.op === "proposals.list") return ok([...proposals.values()].map((p) => ({
+                  proposal_id: p.proposal_id,
+                  kind: p.kind,
+                  created: ${JSON.stringify(nowIso)},
+                  expires_at: ${expSec} * 1000,
+                  may_confirm: true,
+                  title: p.page.title,
+                })));
+                if (body.op === "join.claim") {
+                  const idx = Number(body.params?.index);
+                  const j = joins.find((x) => x.index === idx);
+                  if (j) {
+                    const isRejoin = j.rejoin === true;
+                    const pid = isRejoin ? ${JSON.stringify(PID_REJOIN)} : ${JSON.stringify(PID_NEW)};
+                    proposals.set(pid, {
+                      proposal_id: pid,
+                      kind: "device.approve",
+                      may_confirm: true,
+                      target_here: null,
+                      rejoin: isRejoin,
+                      expires_at: ${expSec},
+                      content_sha256: isRejoin ? ${JSON.stringify(SHA_REJOIN)} : ${JSON.stringify(SHA_NEW)},
+                      page: isRejoin
+                        ? {
+                            title: 'Let the computer "alice-mini" of lan:alice join the hub again',
+                            widens: [],
+                            lines: [
+                              "  a device of lan:alice joins again: the same device, its name, lines and confirm key kept",
+                              "  check code: B4C9-7712 (refuse if the device is not at hand)",
+                            ],
+                          }
+                        : {
+                            title: 'Make the computer "colleague-book" one of yours',
+                            widens: [],
+                            lines: [
+                              "  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
+                              "  check code: F91A-30E8 (refuse if the device is not at hand)",
+                            ],
+                          },
+                    });
+                    return ok({ proposal_id: pid });
+                  }
+                }
+                if (body.op === "proposal.show") {
+                  const p = proposals.get(String(body.params?.proposal_id ?? ""));
+                  if (p) return ok(p);
+                }
+                if (body.op === "proposal.confirm") {
+                  proposals.delete(String(body.params?.proposal_id ?? ""));
+                  return ok({ state: "confirmed" });
+                }
+                if (body.op === "proposal.reject") {
+                  proposals.delete(String(body.params?.proposal_id ?? ""));
+                  return ok({ state: "rejected" });
+                }
+              } catch {}
+            }
+            return realFetch(input, init);
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.getElementById("needs-pill") !== null');
+      await cdp.click("#needs-pill");
+      await cdp.waitFor('document.querySelectorAll("#triage-dock [data-triage-join]").length >= 2');
+
+      // 1. Open new computer join (#101) and claim it -> 3-choice ownership gate appears before passphrase
+      await cdp.click('#triage-dock [data-triage-join="101"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.click('#proposal-sheet [data-join-claim="1"]');
+      await cdp.waitFor('document.getElementById("prop-owner-gate") !== null');
+
+      const initialAudit = await cdp.eval<{
+        labels: string[];
+        checkedValues: string[];
+        gateBeforePass: boolean;
+        passHidden: boolean;
+        passDisabled: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+        overflowX: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const gate = document.getElementById("prop-owner-gate");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        const form = sheet.querySelector("form");
+        const labels = Array.from(gate.querySelectorAll("label.prop-owner-opt")).map((l) => l.textContent.trim());
+        const checkedValues = Array.from(gate.querySelectorAll('input[type="radio"]:checked')).map((i) => i.value);
+        const children = Array.from(form.children);
+        return {
+          labels,
+          checkedValues,
+          gateBeforePass: children.indexOf(gate) >= 0 && children.indexOf(gate) < children.indexOf(pass),
+          passHidden: Boolean(pass?.hidden),
+          passDisabled: Boolean(pass?.disabled),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+          overflowX: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.deepEqual(initialAudit.labels, [
+        "The same, and it is mine",
+        "It is somebody else's",
+        "It is not the same, or I am not adding a computer",
+      ]);
+      assert.deepEqual(initialAudit.checkedValues, ["no"]);
+      assert.equal(initialAudit.gateBeforePass, true);
+      assert.equal(initialAudit.passHidden, true);
+      assert.equal(initialAudit.passDisabled, true);
+      assert.equal(initialAudit.confirmHidden, true);
+      assert.equal(initialAudit.confirmDisabled, true);
+      assert.ok(initialAudit.overflowX <= 1, `horizontal overflow: ${initialAudit.overflowX}`);
+      await cdp.screenshot("device-approve-owner-default");
+
+      // Dispatching submit on the form while option 3 is chosen cannot trigger proposal.confirm
+      await cdp.eval(`(() => {
+        const form = document.querySelector("#proposal-sheet form");
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        await cdp.eval<boolean>('window.__rpcOps.some((x) => x.op === "proposal.confirm")'),
+        false,
+        "approving must be unreachable while option 3 is selected",
+      );
+
+      // 2. Choose option 2 ("It is somebody else's") -> verbatim guidance shown, approving still unreachable
+      await cdp.click('#prop-owner-gate input[data-owner-choice="theirs"]');
+      await cdp.waitFor(
+        '(document.getElementById("prop-owner-note")?.textContent ?? "").includes("batolin hub user add <name>")',
+      );
+      const theirsAudit = await cdp.eval<{
+        noteText: string;
+        passHidden: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        return {
+          noteText: document.getElementById("prop-owner-note")?.textContent ?? "",
+          passHidden: Boolean(pass?.hidden),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+        };
+      })()`);
+      assert.ok(
+        theirsAudit.noteText.includes(
+          "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code",
+        ),
+        theirsAudit.noteText,
+      );
+      assert.equal(theirsAudit.passHidden, true);
+      assert.equal(theirsAudit.confirmHidden, true);
+      assert.equal(theirsAudit.confirmDisabled, true);
+      await cdp.screenshot("device-approve-owner-theirs");
+
+      await cdp.eval(`(() => {
+        const form = document.querySelector("#proposal-sheet form");
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        await cdp.eval<boolean>('window.__rpcOps.some((x) => x.op === "proposal.confirm")'),
+        false,
+        "approving must be unreachable while option 2 is selected",
+      );
+
+      // 3. Choose option 1 ("The same, and it is mine") -> unlocks passphrase and Approve
+      await cdp.click('#prop-owner-gate input[data-owner-choice="mine"]');
+      await cdp.waitFor(
+        '!document.getElementById("prop-passphrase").hidden && !document.querySelector(\'#proposal-sheet [data-prop-confirm="1"]\').disabled',
+      );
+      await cdp.screenshot("device-approve-owner-mine");
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("prop-passphrase");
+        inp.value = "my-local-passphrase";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click('#proposal-sheet [data-prop-confirm="1"]');
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+      const confirmedOp = await cdp.eval<{ op: string; proposal_id: string; sha: string } | null>(
+        `(() => {
+          const hit = window.__rpcOps.find((x) => x.op === "proposal.confirm");
+          return hit ? { op: hit.op, proposal_id: hit.params?.proposal_id ?? "", sha: hit.params?.content_sha256 ?? "" } : null;
+        })()`,
+      );
+      assert.deepEqual(confirmedOp, {
+        op: "proposal.confirm",
+        proposal_id: PID_NEW,
+        sha: SHA_NEW,
+      });
+
+      // 4. Open rejoining computer (#102, rejoin: true) -> NO 3-choice ownership gate, passphrase & Approve immediately visible
+      await cdp.waitFor(
+        "document.querySelector('#triage-dock [data-triage-join=\"102\"]') !== null",
+      );
+      await cdp.click('#triage-dock [data-triage-join="102"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.click('#proposal-sheet [data-join-claim="1"]');
+      await cdp.waitFor(
+        '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("B4C9-7712")',
+      );
+      const rejoinAudit = await cdp.eval<{
+        hasOwnerGate: boolean;
+        passHidden: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        return {
+          hasOwnerGate: document.getElementById("prop-owner-gate") !== null,
+          passHidden: Boolean(pass?.hidden),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+        };
+      })()`);
+      assert.equal(
+        rejoinAudit.hasOwnerGate,
+        false,
+        "rejoin must not render ownership 3-choice gate",
+      );
+      assert.equal(rejoinAudit.passHidden, false);
+      assert.equal(rejoinAudit.confirmHidden, false);
+      assert.equal(rejoinAudit.confirmDisabled, false);
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

@@ -1826,10 +1826,14 @@ function isSubstantiveEarlierMessage(text, finalText) {
  *   without a seen result are marked `"unanswered"` (`"No answer seen"`).
  * - Intermediate tool calls, tool results, and mid-turn assistant notes collapse into `fold`
  *   segments with explicit `messageCount` and `toolCount` counts.
- * - On completed/non-working turns, the trailing assistant reply after the last tool becomes
- *   `finalReply`, and if the trailing reply is brief (< 80 chars) or absent while an earlier
- *   mid-turn assistant message is longer and substantive, the last such message is promoted inline
- *   as `promotedReply`.
+ * - The trailing assistant reply after the last tool becomes `finalReply` even when the last turn
+ *   is still `working` (for example, when a background task keeps the seat working after it already
+ *   replied), while earlier steps collapse into the preceding `fold` (`active: true` when working).
+ *   When tools are still the latest activity (`lastToolIdx > lastAssistantIdx`), they stay folded
+ *   together under `Working`.
+ * - On completed/non-working turns, if the trailing reply is brief (< 80 chars) or absent while an
+ *   earlier mid-turn assistant message is longer and substantive, the last such message is promoted
+ *   inline as `promotedReply`.
  *
  * @param {TranscriptItem[]} entries
  * @param {{ isWorking?: boolean }} [opts]
@@ -1867,9 +1871,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
     }
 
     const finalIdx =
-      lastAssistantIdx >= 0 && lastAssistantIdx > lastToolIdx && !turnActive
-        ? lastAssistantIdx
-        : -1;
+      lastAssistantIdx >= 0 && lastAssistantIdx > lastToolIdx ? lastAssistantIdx : -1;
 
     let promotedIdx = -1;
     if (!turnActive) {
@@ -1912,6 +1914,8 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
       askMetaByIdx.set(i, { status, answered: status === "answered", answerText });
     }
+
+    const hasPendingAsk = [...askMetaByIdx.values()].some((m) => m.status === "pending");
 
     /** @type {TranscriptSegment[]} */
     const segments = [];
@@ -1984,7 +1988,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
         askQuestions.push(askSeg);
         segments.push(askSeg);
       } else if (i === finalIdx) {
-        flushFold(false);
+        flushFold(turnActive && !hasPendingAsk);
         segments.push({ type: "final", entry: it });
       } else if (i === promotedIdx) {
         flushFold(false);
@@ -2000,7 +2004,6 @@ export function groupTranscriptTurns(entries, opts = {}) {
       }
     }
 
-    const hasPendingAsk = askQuestions.some((a) => a.status === "pending");
     if (pendingSteps.length > 0 || (turnActive && finalIdx < 0 && !hasPendingAsk)) {
       flushFold(turnActive && finalIdx < 0 && !hasPendingAsk);
     }
@@ -2018,7 +2021,7 @@ export function groupTranscriptTurns(entries, opts = {}) {
       toolCount: totalToolCount,
       messageCount: totalMessageCount,
       toolNames: [...turnToolNameSet].slice(0, 4),
-      active: turnActive && finalIdx < 0,
+      active: turnActive,
     });
   }
   return turns;

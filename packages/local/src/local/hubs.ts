@@ -24,7 +24,10 @@ export type NamesPort = Pick<
   CloudNames,
   "isJoined" | "holds" | "holderOf" | "named" | "register" | "unregister"
 > & { readonly locks: Pick<NameLocks, "run"> };
-export type DeclaredSeatsPort = Pick<DeclaredSeats, "notRegistered" | "lastError" | "reconcile">;
+export type DeclaredSeatsPort = Pick<
+  DeclaredSeats,
+  "notRegistered" | "lastError" | "tryNow" | "reconcile"
+>;
 export type ExistingSeatsPort = Pick<
   ExistingSeats,
   "pending" | "unanswered" | "source" | "registering"
@@ -176,6 +179,7 @@ export class Hubs<H extends OneHub = OneHub> {
       notRegistered: (line, seat) =>
         this.on(line)?.declaredSeats.notRegistered(line, seat) === true,
       lastError: (line, seat) => this.on(line)?.declaredSeats.lastError(line, seat) ?? null,
+      tryNow: async (line, seat) => (await this.on(line)?.declaredSeats.tryNow(line, seat)) ?? true,
       reconcile: async () => {
         await Promise.all(this.all.map((h) => h.declaredSeats.reconcile()));
       },
