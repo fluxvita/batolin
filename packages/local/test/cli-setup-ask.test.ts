@@ -101,6 +101,11 @@ describe("setup ask in a session", () => {
     assert.deepEqual([closed.code, closed.now], [EXIT.error, 0]);
     assert.match(closed.out, /no page open in your user's browser.*terminal/);
     assert.doesNotMatch(closed.out + closed.err, /A page is open/);
+    // A terminal is no place to answer about the permission: nothing would be waiting there.
+    const left = { state: "asked", helper: "there", allow: "asked", opened: false };
+    const only = await run("unclaimed", () => reply(left));
+    assert.match(only.out, /own terminal: batolin account allow-batolin\./);
+    assert.doesNotMatch(only.out, /batolin setup ask/);
     const broken = await run("unclaimed", () => reply({ state: "nothing", helper: "unreadable" }));
     assert.match(broken.out, /cannot be read.*batolin doctor/);
     assert.doesNotMatch(broken.out, /want no helper/);
@@ -179,7 +184,10 @@ describe("setup ask in the person's terminal", () => {
 it("a note of its own", () => {
   const note = (o: Partial<SetupView>) => setupPageOf({ ...VIEW, ...o }, "en").note;
   assert.equal(note({}), null);
-  assert.match(note({ failed: "other" }) ?? "", /could not be set up, and nothing was changed/);
+  assert.match(note({ failed: "helper" }) ?? "", /could not be set up, and nothing was changed/);
+  const allow = note({ failed: "allow", registered: true }) ?? "";
+  assert.match(allow, /^Your fingerprint is registered\. The permission could not be written/);
+  assert.doesNotMatch(allow + note({ failed: "both" }), /nothing was changed/);
   assert.match(note({ changed: true }) ?? "", /Something changed while this page was open/);
 });
 

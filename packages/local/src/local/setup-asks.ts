@@ -92,8 +92,13 @@ export interface SetupView extends Items {
   trusted: boolean | null;
   /** When the passkey was made that the permission takes; null: this touch makes it. */
   passkey: number | null | "unreadable";
-  /** The answer just given could not be carried out, and nothing was changed: for want of a touch? */
-  failed?: "touch" | "other";
+  /**
+   * The answer just given could not be carried out: for want of a touch, or what was ticked could
+   * not be done. None of it counts as answered.
+   */
+  failed?: "touch" | SetupItem | "both";
+  /** With `failed`: the touch was given, and registered its passkey. */
+  registered?: true;
   /** It was to something else than there is now, or too soon: nothing was done. */
   changed?: true;
   shown: string;
@@ -292,12 +297,14 @@ export class SetupAsks {
         ...{ command: "setup ask", files, outcome },
         ...{ answered: where, asked_by: r.session.asked_by },
       });
+    let registered = false;
     if (wanted.includes("allow")) {
       try {
         const passkey = this.touched(r, ticked, shown, given);
         if (before.passkey === null) {
           tell([this.passkeyPath]);
           keepPasskey(this.o.home, passkey);
+          registered = true;
         }
       } catch (err) {
         this.o.log(`the page after setup: no touch: ${(err as Error).message}`);
@@ -308,16 +315,19 @@ export class SetupAsks {
       ...{ helper: before.helper, allow: before.allow, line: before.line },
     };
     for (const i of ["helper", "allow"] as const) {
-      // In a terminal the permission was not asked about.
-      if (before[i] !== "asked" || (i === "allow" && where === "terminal")) continue;
-      end[i] = !wanted.includes(i)
-        ? this.refuse(r, i)
-        : i === "helper"
-          ? this.helper(r, before.line, tell)
-          : await this.permit(r, tell);
+      if (!wanted.includes(i)) continue;
+      end[i] = i === "helper" ? this.helper(r, before.line, tell) : await this.permit(r, tell);
     }
-    if (wanted.length > 0 && wanted.every((i) => end[i] === "failed")) {
-      return { ...this.view(r), failed: "other" };
+    const [first] = wanted;
+    if (first !== undefined && wanted.every((i) => end[i] === "failed")) {
+      const failed = wanted.length > 1 ? "both" : first;
+      return { ...this.view(r), failed, ...(registered ? { registered } : {}) };
+    }
+    // Only now is it an answer: what was left unticked is a no, and kept.
+    for (const i of ["helper", "allow"] as const) {
+      // In a terminal the permission was not asked about.
+      if (before[i] !== "asked" || wanted.includes(i)) continue;
+      if (i === "helper" || where === "page") end[i] = this.refuse(r, i);
     }
     r.end = end;
     return this.view(r);

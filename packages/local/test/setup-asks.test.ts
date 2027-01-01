@@ -3,7 +3,7 @@
 // here (setup-helper.test.ts has the real one). Each test says what makes it fail.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -256,7 +256,7 @@ describe("the person's answer", () => {
     await r.asks.ask(r.session(), {});
     const person = await r.browser();
     const first = await person.answer(true);
-    assert.deepEqual([first.page.state, first.page.failed, r.declared], ["asked", "other", []]);
+    assert.deepEqual([first.page.state, first.page.failed, r.declared], ["asked", "helper", []]);
     full = false;
     assert.equal((await person.answer(true)).page.helper, "done");
 
@@ -269,7 +269,7 @@ describe("the person's answer", () => {
       },
     });
     await w.asks.ask(w.session(), {});
-    assert.equal((await (await w.browser()).answer(true)).page.failed, "other");
+    assert.equal((await (await w.browser()).answer(true)).page.failed, "helper");
     assert.deepEqual(
       events.map((e) => e.outcome),
       ["intended", "failed"],
@@ -427,6 +427,32 @@ describe("the permission, with a touch", () => {
     assert.equal(person.page.passkey, "unreadable");
     const made = await person.touch(["allow"], (c, o) => authenticator().make(c, o));
     assert.deepEqual([made.page.failed, broken.allowed], ["touch", []]);
+  });
+
+  // Fails if what was left unticked is kept as a no though nothing that was ticked could be done, so
+  // that it is gone from the page; or the wrong one is said to have failed.
+  it("nothing of it done: not an answer, and no no is kept", async (t) => {
+    const a = authenticator();
+    const r = rig(t, { ...both, allow: async () => "disk full" });
+    await r.asks.ask(r.session(), {});
+    const person = await r.browser();
+    const first = (await person.touch(["allow"], (c, o) => a.make(c, o))).page;
+    assert.deepEqual([first.state, first.failed, first.registered], ["asked", "allow", true]);
+    assert.deepEqual([first.helper, first.allow], ["asked", "asked"]);
+    const again = (await person.touch(["allow"], (c, o) => a.sign(c, o), first.shown)).page;
+    assert.deepEqual([again.failed, again.registered], ["allow", undefined]);
+
+    const w = rig(t, {
+      ...both,
+      declare: (_seat, sha256) => {
+        if (sha256 !== undefined) throw new Error("disk full");
+        return { sha256: "a" };
+      },
+    });
+    await w.asks.ask(w.session(), {});
+    const { page } = await (await w.browser()).answer(true);
+    assert.deepEqual([page.failed, page.helper, page.allow], ["helper", "asked", "asked"]);
+    for (const { home } of [r, w]) assert.ok(!existsSync(join(home, "setup-answers.json")));
   });
 
   // Fails if the permission can be had by answering in a terminal, or is taken for refused there.

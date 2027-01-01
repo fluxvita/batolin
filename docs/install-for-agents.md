@@ -124,7 +124,7 @@ It waits for their answer, for 10 minutes at most: give the command that long, o
 - Either is `failed`: the page told them so, and what to do. Mention it at the end.
 - Anything else: go on. Do not ask again, and do not declare a helper or change that setting yourself instead.
 
-If the command says that no browser could be opened, ask your user to run `btl setup ask` in their own terminal and answer there. Do not click on that page for them.
+If the command says that there is no page, or that nobody came to it, tell your user what it says to do in their own terminal. Do not click on that page for them.
 
 **7. Tell your user** what you did, in their language: "batolin is set up. It took in <account directories>, and changed the settings file of each. I am <seat> on <line>; tell me if you want that changed. To take in another Claude account: `batolin account add <directory>`." Name every account that `btl start` printed with `selected: true` and a `hook` that is not `absent`, the default one and ones from before too. Do not say that nothing else was changed. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 

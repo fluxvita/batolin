@@ -31,7 +31,7 @@ export interface SetupPage {
 export const SEAT_ADD = "btl seat add helper --host claude-code";
 
 /** `account allow-batolin` for that account; its directory left to fill in where it is not what it looks like. */
-function allowCommand(account: string | null, undo = false): string {
+export function allowCommand(account: string | null, undo = false): string {
   const dir = account === null ? "" : allSeen(account) ? ` ${quoteWord(account)}` : " <directory>";
   return `batolin account allow-batolin${dir}${undo ? " --undo" : ""}`;
 }
@@ -113,8 +113,8 @@ export function setupPageOf(view: SetupView, language: Language, terminal = fals
     note:
       view.failed === "touch"
         ? say(view.helper === "asked" ? "failed_touch_both" : "failed_touch") + failed
-        : view.failed === "other"
-          ? say("failed")
+        : view.failed !== undefined
+          ? (view.registered === true ? say("registered_now") : "") + say(`failed_${view.failed}`)
           : view.changed === true
             ? say("changed")
             : null,
