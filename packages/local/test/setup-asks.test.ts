@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import {
   SETUP_AGAIN_MS,
-  SETUP_ANSWERS,
   SETUP_ASK_MS,
   SETUP_EARLY_MS,
   SetupAsks,
@@ -18,6 +17,7 @@ import {
   type SetupView,
 } from "../src/local/setup-asks.ts";
 import type { RunEvent } from "../src/local/store/store.ts";
+import { SETUP_ANSWERS } from "../src/setup-answers.ts";
 import { CHANGES, INBOX, READ_ONLY } from "../src/ui/server.ts";
 
 const T0 = 1_800_000_000_000;
@@ -89,7 +89,14 @@ describe("a session asks", () => {
   // before the person agreed, or otherwise than they were shown.
   it("the page is not the session's; agreed to, the helper is declared", async (t) => {
     const r = rig(t);
-    const asked = { state: "asked", line: "default", name: "helper", cwd: r.home, page: false };
+    const asked = {
+      state: "asked",
+      line: "default",
+      name: "helper",
+      cwd: r.home,
+      opened: true,
+      page: false,
+    };
     assert.deepEqual(await r.asks.ask(r.session(), {}), asked);
     assert.deepEqual(r.declared, []);
     const person = await r.browser();
@@ -147,7 +154,27 @@ describe("a session asks", () => {
     const { state, why } = await again.asks.ask(r.session(2), {});
     assert.deepEqual([state, why, again.opened.length], ["nothing", "declined", 0]);
     writeFileSync(join(r.home, SETUP_ANSWERS), "{");
-    assert.equal((await again.asks.ask(r.session(2), {})).state, "nothing");
+    const broken = await again.asks.ask(r.session(2), {});
+    assert.deepEqual([broken.state, broken.why], ["nothing", "unreadable"]);
+  });
+
+  // Fails if a session is told that a page is open where the browser could not be.
+  it("no browser: said at once", async (t) => {
+    const r = rig(t, { open: async () => null });
+    const { state, opened, page } = await r.asks.ask(r.session(), {});
+    assert.deepEqual([state, opened, page], ["asked", false, false]);
+    assert.equal(r.asks.waiting().length, 1, "to be answered in a terminal");
+  });
+
+  // Fails if the page of a request that is over goes on being served once it is forgotten.
+  it("over, and told so: its page is gone", async (t) => {
+    const r = rig(t);
+    await r.asks.ask(r.session(), {});
+    const at = new URL(r.opened[0] ?? "");
+    assert.equal((await fetch(`${at.origin}${at.pathname}`)).status, 200);
+    r.world.now += SETUP_ASK_MS;
+    assert.equal((await r.asks.ask(r.session(), {})).state, "expired");
+    await assert.rejects(fetch(`${at.origin}${at.pathname}`), "nothing listens there");
   });
 
   // Fails if a page is opened where there is a helper, or where the helper could not start.
@@ -172,6 +199,8 @@ describe("the person's answer", () => {
       const { page } = await person.answer(true);
       assert.deepEqual([page.state, page.changed, r.declared], ["asked", true, []]);
       assert.equal(page.line, what === "line" ? "other" : "default");
+      const looked = await person.api({ op: "look", shown: person.page.shown });
+      assert.equal(looked.page.changed, true, "said to whoever only looks, too");
       const again = await person.api({ op: "answer", answer: true, shown: page.shown });
       assert.equal(again.page.state, "added");
     });

@@ -11,7 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { readOwnFile, replaceOwnFile } from "../files.ts";
+import { declineHelper, helperDeclined, SETUP_ANSWERS } from "../setup-answers.ts";
 import {
   type Asset,
   type PageAnswer,
@@ -29,7 +29,6 @@ export const SETUP_ASK_MS = 10 * 60_000;
 export const SETUP_AGAIN_MS = 5 * 60_000;
 /** An answer this soon after the page was first looked at is none (initial value). */
 export const SETUP_EARLY_MS = 1000;
-export const SETUP_ANSWERS = "setup-answers.json";
 
 /** The session that asks, by what batolin itself knows of it. */
 export interface SetupSession {
@@ -49,9 +48,11 @@ export interface SetupReply {
   line: string;
   name: string;
   cwd: string;
-  /** Of `nothing`: there is a helper, or the person said that they want none. */
-  why?: "there" | "declined";
-  /** Of `asked`: whether somebody came to the page. */
+  /** Of `nothing`: there is a helper; the person wants none; what they said cannot be read. */
+  why?: "there" | "declined" | "unreadable";
+  /** Of `asked`: whether there is a page in the browser to answer it on. */
+  opened?: boolean;
+  /** Of `asked`: whether somebody came to it. */
   page?: boolean;
 }
 
@@ -146,15 +147,16 @@ export class SetupAsks {
       if (r.session.key !== session.key || r.name !== name || r.cwd !== cwd) continue;
       const reply = this.reply(r);
       // Told once: after that it may ask anew.
-      if (reply.state === "expired") this.requests.delete(r.id);
+      if (reply.state === "expired") await this.drop(r);
       return reply;
     }
     const line = this.o.lineOf(session);
-    const nothing = (why: "there" | "declined"): SetupReply => {
+    const nothing = (why: NonNullable<SetupReply["why"]>): SetupReply => {
       return { state: "nothing", line, name, cwd, why };
     };
     if (this.o.hasHelper(line, session.host, session.account)) return nothing("there");
-    if (this.saidNo()) return nothing("declined");
+    const no = helperDeclined(this.o.home);
+    if (no !== false) return nothing(no === true ? "declined" : "unreadable");
     if (this.o.trusted(session.account, cwd) === false) {
       throw new ProtocolError(
         "not_allowed",
@@ -205,8 +207,7 @@ export class SetupAsks {
     if (!yes) {
       r.end = { state: "declined", line: before.line };
       try {
-        const text = `${JSON.stringify({ version: 1, helper: "declined" })}\n`;
-        replaceOwnFile(this.o.home, SETUP_ANSWERS, text);
+        declineHelper(this.o.home);
       } catch (err) {
         this.o.log(`${SETUP_ANSWERS} could not be written: ${(err as Error).message}`);
       }
@@ -256,24 +257,12 @@ export class SetupAsks {
     return this.now() - r.asked >= SETUP_ASK_MS;
   }
 
-  /** One that cannot be read is taken for a no: a person is not asked over it. */
-  private saidNo(): boolean {
-    try {
-      const text = readOwnFile(join(this.o.home, SETUP_ANSWERS));
-      return (
-        text !== null && (JSON.parse(text) as { helper?: unknown } | null)?.helper !== undefined
-      );
-    } catch {
-      return true;
-    }
-  }
-
   private reply(r: Request): SetupReply {
     const line = r.end?.line ?? this.o.lineOf(r.session);
     const base = { line, name: r.name, cwd: r.cwd };
     if (r.end !== null) return { state: r.end.state, ...base };
     if (this.isOver(r)) return { state: "expired", ...base };
-    return { state: "asked", ...base, page: r.page !== null && r.page.seen !== null };
+    return { state: "asked", ...base, opened: r.page !== null, page: r.page?.seen != null };
   }
 
   private view(r: Request): SetupView {
@@ -344,14 +333,19 @@ export class SetupAsks {
     await page?.host.stop();
   }
 
+  /** The one way a request goes: its page with it. */
+  private async drop(r: Request): Promise<void> {
+    this.requests.delete(r.id);
+    await this.shut(r);
+  }
+
   /** Requests that are over go, a while after: a command may still ask what came of one. */
   private sweep(): void {
     this.timers.clearTimeout(this.timer);
     this.timer = this.timers.setTimeout(() => {
       for (const r of this.requests.values()) {
         if (this.now() - r.asked < 2 * SETUP_ASK_MS) continue;
-        this.requests.delete(r.id);
-        void this.shut(r).catch(() => {});
+        void this.drop(r).catch(() => {});
       }
       if (this.requests.size > 0) this.sweep();
     }, SETUP_ASK_MS);
@@ -365,7 +359,13 @@ export class SetupAsks {
     const { page } = r;
     if (page === null) return refusal(403, "not_listed");
     page.seen ??= this.now();
-    if (value["op"] === "look") return ok(this.view(r));
+    if (value["op"] === "look") {
+      // What it shows is given back: a person reading it is told that it is another now.
+      const view = this.view(r);
+      const was = value["shown"];
+      const other = view.state === "asked" && typeof was === "string" && was !== view.shown;
+      return ok(other ? { ...view, changed: true } : view);
+    }
     if (value["op"] !== "answer") return refusal(403, "not_listed");
     // A key that was being typed, or a click meant for something else.
     if (this.now() - page.seen < SETUP_EARLY_MS) return ok({ ...this.view(r), changed: true });
