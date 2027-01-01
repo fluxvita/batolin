@@ -71,6 +71,7 @@ interface FakeEl {
   getAttribute: (k: string) => string | null;
   setAttribute: (k: string, v: string) => void;
   removeAttribute: (k: string) => void;
+  contains: (other: FakeEl | null) => boolean;
   focus: () => void;
   scrollIntoView: () => void;
   querySelector: (sel: string) => FakeEl | null;
@@ -79,6 +80,7 @@ interface FakeEl {
 
 function installFakeDom(ids: string[]) {
   const byId = new Map<string, FakeEl>();
+  let activeEl: FakeEl | null = null;
 
   const matchesSel = (node: FakeEl, sel: string): boolean => {
     if (sel.startsWith("#")) return node.id === sel.slice(1);
@@ -100,7 +102,12 @@ function installFakeDom(ids: string[]) {
       id,
       className: "",
       textContent: "",
-      title: "",
+      get title() {
+        return node.attrs["title"] ?? "";
+      },
+      set title(v: string) {
+        node.attrs["title"] = v;
+      },
       type: "",
       value: "",
       placeholder: "",
@@ -190,7 +197,17 @@ function installFakeDom(ids: string[]) {
       removeAttribute: (k) => {
         delete node.attrs[k];
       },
-      focus: () => {},
+      contains: (other) => {
+        let cur = other;
+        while (cur !== null) {
+          if (cur === node) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      focus: () => {
+        activeEl = node;
+      },
       scrollIntoView: () => {},
       querySelector: (sel) => node.querySelectorAll(sel)[0] ?? null,
       querySelectorAll: (sel) => {
@@ -239,6 +256,9 @@ function installFakeDom(ids: string[]) {
   const prevHtmlEl = (globalThis as Record<string, unknown>)["HTMLElement"];
   const doc = {
     body: root,
+    get activeElement() {
+      return activeEl;
+    },
     getElementById: (id: string) => {
       const existing = byId.get(id);
       if (existing !== undefined) return existing;
@@ -261,6 +281,7 @@ function installFakeDom(ids: string[]) {
 
   return {
     root,
+    activeElement: () => activeEl,
     el: (id: string) => {
       const found = doc.getElementById(id);
       if (found === null) throw new Error(`missing fake element #${id}`);
@@ -1352,5 +1373,392 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
       false,
       "operator removing a seat must remove its per-seat hours automatically",
     );
+  });
+
+  it("keeps <input type=time> mounted and focused during keyboard edits in both computer and seat span editors (P0)", async () => {
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const calls: { op: string; params: Record<string, unknown> }[] = [];
+      let backendView: Record<string, unknown> = {
+        closed: false,
+        until: null,
+        why: null,
+        spans: [{ days: ["mon", "tue", "wed", "thu", "fri"], from: "22:00", to: "08:00" }],
+        own_seats: false,
+        tell_others: false,
+        seats: [
+          {
+            line: "default",
+            seat: "worker",
+            spans: [{ days: ["sat", "sun"], from: "12:00", to: "18:00" }],
+            closed: false,
+            until: null,
+          },
+        ],
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      };
+      const page: Record<string, unknown> = { hoursPopoverOpen: false, line: "default" };
+      const ctrl = createHoursController({
+        page,
+        ask: async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params: params ?? {} });
+          if (op === "hours.get") return { ok: true, result: backendView };
+          if (op === "hours.set") {
+            if (params?.["line"] !== undefined) {
+              backendView = {
+                ...backendView,
+                seats: [
+                  {
+                    line: params["line"],
+                    seat: params["seat"],
+                    spans: params["spans"],
+                    closed: false,
+                    until: null,
+                  },
+                ],
+              };
+            } else if (params?.["spans"] !== undefined) {
+              backendView = { ...backendView, spans: params["spans"] };
+            }
+            return { ok: true, result: backendView };
+          }
+          return { ok: true, result: backendView };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const panel = dom.el("ops-hours-panel");
+      const spansList = dom.el("hours-spans-list");
+      const timeInputs = spansList.querySelectorAll("input");
+      assert.equal(timeInputs.length, 2);
+      const [fromInp, toInp] = timeInputs;
+      assert.ok(fromInp !== undefined && toInp !== undefined);
+      const saveBtn = dom.el("hours-save-spans-btn");
+      assert.equal(saveBtn.disabled, true);
+      assert.ok(spansList.querySelector('[data-hours-overnight="true"]') !== null);
+
+      // Edit From: 22:00 -> 06:00 (06:00 -> 08:00 is daytime, no longer overnight; same DOM nodes & focus preserved)
+      fromInp.focus();
+      fromInp.value = "06:00";
+      fromInp.listeners["input"]?.[0]?.({});
+      assert.equal(spansList.querySelectorAll("input")[0], fromInp);
+      assert.equal(dom.activeElement(), fromInp);
+      assert.equal(fromInp.parentNode !== null, true);
+      assert.equal(spansList.querySelector('[data-hours-overnight="true"]'), null);
+      assert.equal(saveBtn.disabled, false);
+
+      // Edit To: 08:00 -> 05:30 (06:00 -> 05:30 crosses midnight again; From stays 06:00, not stale 22:00!)
+      toInp.focus();
+      toInp.value = "05:30";
+      toInp.listeners["input"]?.[0]?.({});
+      assert.equal(dom.activeElement(), toInp);
+      assert.ok(spansList.querySelector('[data-hours-overnight="true"]') !== null);
+
+      saveBtn.listeners["click"]?.[0]?.({});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(calls.at(-1), {
+        op: "hours.set",
+        params: {
+          spans: [{ days: ["mon", "tue", "wed", "thu", "fri"], from: "06:00", to: "05:30" }],
+        },
+      });
+
+      // Verify per-seat override editor keeps <input type="time"> mounted and submits live times
+      const editSeatBtn = panel.querySelectorAll("button").find((b) => b.textContent === "Edit");
+      assert.ok(editSeatBtn !== undefined);
+      editSeatBtn.listeners["click"]?.[0]?.({});
+
+      const seatEditor = dom.el("hours-seat-editor");
+      const seatTimeInputs = seatEditor.querySelectorAll(".hrs-time-input");
+      assert.equal(seatTimeInputs.length, 2);
+      const [seatFrom, seatTo] = seatTimeInputs;
+      assert.ok(seatFrom !== undefined && seatTo !== undefined);
+      assert.equal(seatEditor.querySelector('[data-hours-overnight="true"]'), null);
+
+      seatFrom.focus();
+      seatFrom.value = "23:00";
+      seatFrom.listeners["input"]?.[0]?.({});
+      assert.equal(dom.activeElement(), seatFrom);
+      assert.equal(seatFrom.parentNode !== null, true);
+      assert.ok(seatEditor.querySelector('[data-hours-overnight="true"]') !== null);
+
+      seatTo.focus();
+      seatTo.value = "06:15";
+      seatTo.listeners["input"]?.[0]?.({});
+      assert.equal(dom.activeElement(), seatTo);
+
+      dom.el("hours-seat-save-btn").listeners["click"]?.[0]?.({});
+      await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual(calls.at(-1), {
+        op: "hours.set",
+        params: {
+          line: "default",
+          seat: "worker",
+          spans: [{ days: ["sat", "sun"], from: "23:00", to: "06:15" }],
+        },
+      });
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("reports own remote computer (elsewhere) with until=null as resume time not shared (P1-1)", () => {
+    const nowMs = Date.parse("2026-12-30T10:00:00.000Z");
+    const closedNoTime = { until: null, others_only: true };
+
+    // Own remote computer (`isForeign=false, elsewhere=true`): must NOT claim "until changed back"
+    const remoteOwnBanner = formatSeatClosedBanner(closedNoTime, false, nowMs, true);
+    assert.equal(remoteOwnBanner.headline, "Not taking work (resume time not shared)");
+    assert.match(remoteOwnBanner.detail, /What you write yourself goes through as usual/);
+    assert.equal(
+      formatSeatClosedTooltip(closedNoTime, false, nowMs, true),
+      "Not taking work (resume time not shared)",
+    );
+
+    // Local own computer (`isForeign=false, elsewhere=false`): keeps "until changed back"
+    const localOwnBanner = formatSeatClosedBanner(closedNoTime, false, nowMs, false);
+    assert.equal(localOwnBanner.headline, "Not taking work until changed back");
+    assert.equal(
+      formatSeatClosedTooltip(closedNoTime, false, nowMs, false),
+      "Closed · until changed back",
+    );
+
+    // seatRow metadata reflects `elsewhere` accurately
+    const remoteRow = seatRow(
+      { seat: "remote-worker", instance: "1.1", state: "idle", closed: closedNoTime },
+      { isForeign: false, elsewhere: true },
+    );
+    assert.deepEqual(
+      remoteRow.cells.find(([k]) => k === "hours"),
+      ["hours", "Not taking work (resume time not shared)"],
+    );
+    const localRow = seatRow(
+      { seat: "local-worker", instance: "1.1", state: "idle", closed: closedNoTime },
+      { isForeign: false, elsewhere: false },
+    );
+    assert.deepEqual(
+      localRow.cells.find(([k]) => k === "hours"),
+      ["hours", "Closed · until changed back"],
+    );
+  });
+
+  it("prevents stale hours.get/write races, blocks save re-entrancy, and retries same rev after transient failure (P1-2)", async () => {
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const baseView = {
+        closed: false,
+        until: null,
+        why: null,
+        spans: [] as { days: string[]; from: string; to: string }[],
+        own_seats: false,
+        tell_others: false,
+        seats: [],
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      };
+      type Pending = {
+        op: string;
+        params: Record<string, unknown>;
+        resolve: (v: unknown) => void;
+      };
+      const pending: Pending[] = [];
+      const page: Record<string, unknown> = { hoursPopoverOpen: false, line: "default" };
+      const ctrl = createHoursController({
+        page,
+        ask: (op: string, params?: Record<string, unknown>) =>
+          new Promise((resolve) => {
+            pending.push({ op, params: params ?? {}, resolve });
+          }),
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      const nextPending = (): Pending => {
+        const item = pending.shift();
+        assert.ok(item !== undefined, "expected a pending RPC");
+        return item;
+      };
+
+      // 1. Transient failure on rev=1 must NOT lock lastFetchedRev=1
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0]?.op, "hours.get");
+      nextPending().resolve({ ok: false, error: { code: "transient", message: "timed out" } });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.currentView(), null);
+
+      // Same rev=1 pushed again -> retries hours.get cleanly!
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0]?.op, "hours.get");
+      nextPending().resolve({ ok: true, result: baseView });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.currentView()?.closed, false);
+
+      // 2. Stale in-flight hours.get resolving AFTER applyNow must NOT overwrite newer write view
+      const slowGet = ctrl.refresh(2);
+      assert.equal(pending.length, 1);
+      const staleGetReq = nextPending();
+      const nowPromise = ctrl.applyNow("closed", null);
+      assert.equal(pending.length, 1);
+      const nowReq = nextPending();
+      nowReq.resolve({ ok: true, result: { ...baseView, closed: true, why: "now" } });
+      await nowPromise;
+      assert.equal(ctrl.currentView()?.closed, true);
+
+      // Now the stale hours.get from before applyNow resolves with closed=false -> MUST be ignored!
+      staleGetReq.resolve({ ok: true, result: { ...baseView, closed: false, why: null } });
+      await slowGet;
+      assert.equal(ctrl.currentView()?.closed, true);
+
+      // 3. Re-entrancy guard on saveComputerSpans and saveSeatSpans
+      const span = [{ days: ["mon" as const], from: "22:00", to: "08:00" }];
+      const p1 = ctrl.saveComputerSpans(span);
+      const p2 = ctrl.saveComputerSpans(span);
+      assert.equal(pending.length, 1, "concurrent saveComputerSpans must be guarded");
+      nextPending().resolve({ ok: true, result: { ...baseView, closed: true, spans: span } });
+      await Promise.all([p1, p2]);
+
+      const s1 = ctrl.saveSeatSpans("default", "worker", span);
+      const s2 = ctrl.saveSeatSpans("default", "worker", span);
+      assert.equal(pending.length, 1, "concurrent saveSeatSpans must be guarded");
+      nextPending().resolve({ ok: true, result: { ...baseView, closed: true, spans: span } });
+      await Promise.all([s1, s2]);
+
+      // 4. Out-of-order concurrent writes (applyNow starts first, saveFlag starts second & finishes
+      //    first): older applyNow result must NOT clobber saveFlag's view and triggers reconcile refresh
+      const olderWrite = ctrl.applyNow("normal", null);
+      const newerWrite = ctrl.saveFlag("own_seats", true);
+      assert.equal(pending.length, 2);
+      const reqOlder = nextPending();
+      const reqNewer = nextPending();
+      reqNewer.resolve({
+        ok: true,
+        result: { ...baseView, closed: true, own_seats: true },
+      });
+      await newerWrite;
+      assert.equal(ctrl.currentView()?.own_seats, true);
+
+      reqOlder.resolve({
+        ok: true,
+        result: { ...baseView, closed: false, own_seats: false },
+      });
+      await olderWrite;
+      // Older write did not overwrite own_seats back to false; queued a reconciling hours.get
+      assert.equal(ctrl.currentView()?.own_seats, true);
+      assert.equal(pending.length, 1);
+      assert.equal(pending[0]?.op, "hours.get");
+      nextPending().resolve({
+        ok: true,
+        result: { ...baseView, closed: false, own_seats: true },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.currentView()?.closed, false);
+      assert.equal(ctrl.currentView()?.own_seats, true);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("suppresses #1094 native title tooltip while open/hovered, refreshes stale waiting on open, and explains connected services when sources is null (P1-3, P1-4, P1-5)", async () => {
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      let hideTipCalls = 0;
+      let getCalls = 0;
+      let backendView: Record<string, unknown> = {
+        closed: true,
+        until: null,
+        why: "now",
+        spans: [],
+        own_seats: false,
+        tell_others: false,
+        seats: [],
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      };
+      const page: Record<string, unknown> = { hoursPopoverOpen: false, line: "default" };
+      const ctrl = createHoursController({
+        page,
+        ask: async (op: string) => {
+          if (op === "hours.get") {
+            getCalls += 1;
+            return { ok: true, result: backendView };
+          }
+          return { ok: true, result: backendView };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        hideUiTooltip: () => {
+          hideTipCalls += 1;
+        },
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: true, until: null, why: "now", rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(getCalls, 1);
+
+      const btn = dom.el("hours-btn");
+      assert.ok(btn.getAttribute("title") !== null && btn.getAttribute("title") !== "");
+
+      // P1-5: When view.sources === null, own_seats card explicitly explains connected services / scheduled sources
+      const ownSeatsCard = dom.el("ops-hours-panel").querySelector('[data-hours-flag="own_seats"]');
+      assert.ok(ownSeatsCard !== null);
+      const ownSeatsText = ownSeatsCard
+        .querySelectorAll("span")
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(ownSeatsText, /connected services/i);
+
+      // P1-3: While custom tooltip holds data-ui-tip on hover, renderHeaderButton updates data-ui-tip without re-adding native title
+      btn.dataset["uiTip"] = btn.getAttribute("title") ?? "";
+      btn.removeAttribute("title");
+      ctrl.renderHeaderButton();
+      assert.equal(btn.getAttribute("title"), null);
+      assert.ok((btn.dataset["uiTip"] ?? "").length > 0);
+
+      // P1-4: Queue grows (waiting & waiting_long) while rev stays 1 -> opening popover refreshes!
+      backendView = {
+        ...backendView,
+        waiting: 3,
+        waiting_long: [{ line: "default", seat: "worker", count: 1 }],
+      };
+      ctrl.togglePopover();
+      assert.equal(hideTipCalls, 1);
+      assert.equal(
+        btn.getAttribute("title"),
+        null,
+        "native title must stay stripped while popover is open",
+      );
+      assert.ok((btn.dataset["uiTip"] ?? "").length > 0);
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(
+        getCalls,
+        2,
+        "opening #hours-popover must refresh waiting/waiting_long even when rev did not change",
+      );
+      const popText = dom.textOf(dom.el("hours-popover"));
+      assert.match(popText, /3 messages waiting while closed/);
+      assert.match(popText, /Waiting >7d: default:worker \(1\)/);
+
+      // Closing popover with restoreFocus calls hideUiTooltip, restores native title, and focuses #hours-btn
+      ctrl.closePopover({ restoreFocus: true });
+      assert.equal(hideTipCalls, 2);
+      assert.equal(btn.dataset["uiTip"], undefined);
+      assert.ok(btn.getAttribute("title") !== null && btn.getAttribute("title") !== "");
+      assert.equal(dom.activeElement(), btn);
+    } finally {
+      dom.restore();
+    }
   });
 });

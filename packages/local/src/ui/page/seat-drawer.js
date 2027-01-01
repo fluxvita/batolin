@@ -4769,7 +4769,7 @@ export function createSeatDrawerController(deps) {
         closedSec.hidden = true;
         closedSec.replaceChildren();
       } else {
-        const copy = formatSeatClosedBanner(closedInfo, isForeign);
+        const copy = formatSeatClosedBanner(closedInfo, isForeign, Date.now(), elsewhere);
         closedSec.hidden = false;
         closedSec.className = `drawer-sec drawer-closed-sec${isForeign ? " is-foreign" : ""}`;
         const head = document.createElement("div");
@@ -5286,6 +5286,7 @@ export function createSeatDrawerController(deps) {
         wildcardSeats: wildcardSeatsList(),
         replyBlockedCause: rbCause,
         isForeign,
+        elsewhere,
       });
       for (const [k, v] of row.cells) {
         detailDl.append(t("dt", k), t("dd", v));

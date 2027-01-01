@@ -484,15 +484,17 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
 
 /**
  * Honest seat-drawer closed notice copy (Decision 0061, #1151):
- * - Foreign seat with `until === null` MUST say `"Not taking work (resume time not shared)"`
- *   (never "permanently closed" or "indefinitely").
+ * - Foreign seat or own seat on another computer (`elsewhere`) with `until === null` MUST say
+ *   `"Not taking work (resume time not shared)"` (aligned with `spec.md` `status.report` and
+ *   `cli/words/hours.ts`, never "permanently closed" or "until changed back").
  * - Local/own seat makes clear that what the owner writes themselves goes through as usual.
  * @param {SeatClosedInfo} closed
  * @param {boolean} isForeign
  * @param {number} [nowMs]
+ * @param {boolean} [elsewhere]
  * @returns {{ headline: string, detail: string }}
  */
-export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now()) {
+export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now(), elsewhere = false) {
   const untilTxt = formatHoursUntil(closed.until, nowMs);
   if (isForeign) {
     if (untilTxt === "") {
@@ -507,7 +509,11 @@ export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now()) {
     };
   }
   const headline =
-    untilTxt !== "" ? `Not taking work until ${untilTxt}` : "Not taking work until changed back";
+    untilTxt !== ""
+      ? `Not taking work until ${untilTxt}`
+      : elsewhere
+        ? "Not taking work (resume time not shared)"
+        : "Not taking work until changed back";
   const detail = closed.others_only
     ? "Other users' messages wait. What you write yourself goes through as usual."
     : "Other users' and your own seats' messages wait. What you write yourself goes through as usual.";
@@ -519,29 +525,36 @@ export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now()) {
  * @param {SeatClosedInfo} closed
  * @param {boolean} isForeign
  * @param {number} [nowMs]
+ * @param {boolean} [elsewhere]
  * @returns {string}
  */
-export function formatSeatClosedTooltip(closed, isForeign, nowMs = Date.now()) {
+export function formatSeatClosedTooltip(closed, isForeign, nowMs = Date.now(), elsewhere = false) {
   const untilTxt = formatHoursUntil(closed.until, nowMs);
   if (isForeign) {
     return untilTxt !== ""
       ? `Not taking work until ${untilTxt}`
       : "Not taking work (resume time not shared)";
   }
-  return untilTxt !== "" ? `Closed · until ${untilTxt}` : "Closed · until changed back";
+  if (untilTxt !== "") return `Closed · until ${untilTxt}`;
+  return elsewhere ? "Not taking work (resume time not shared)" : "Closed · until changed back";
 }
 
 /**
  * Creates a day-picker + From/To span editor row with live overnight (`to < from`) badge.
+ * Typing into `<input type="time">` updates the draft and the row's overnight badge in place via
+ * `onTimeChange` so the Ops panel never tears down and steals keyboard focus mid-edit.
  * @param {HoursSpan} span
  * @param {{
  *   onChange: (next: HoursSpan) => void,
+ *   onTimeChange?: (next: HoursSpan) => void,
  *   onRemove: () => void,
  *   disabled?: boolean,
  * }} opts
  * @returns {HTMLElement}
  */
 function renderSpanEditorRow(span, opts) {
+  /** @type {HoursSpan} */
+  const cur = { days: [...span.days], from: span.from, to: span.to };
   const row = document.createElement("div");
   row.className = "hrs-span-row";
 
@@ -551,7 +564,7 @@ function renderSpanEditorRow(span, opts) {
   daysGroup.setAttribute("aria-label", "Days of week");
 
   for (const day of HOURS_DAYS) {
-    const active = span.days.includes(day);
+    const active = cur.days.includes(day);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `hrs-day-btn${active ? " is-on" : ""}`;
@@ -561,9 +574,10 @@ function renderSpanEditorRow(span, opts) {
     btn.disabled = opts.disabled === true;
     btn.addEventListener("click", () => {
       const nextDays = active
-        ? span.days.filter((d) => d !== day)
-        : HOURS_DAYS.filter((d) => d === day || span.days.includes(d));
-      opts.onChange({ ...span, days: nextDays });
+        ? cur.days.filter((d) => d !== day)
+        : HOURS_DAYS.filter((d) => d === day || cur.days.includes(d));
+      cur.days = nextDays;
+      opts.onChange({ days: [...cur.days], from: cur.from, to: cur.to });
     });
     daysGroup.append(btn);
   }
@@ -577,11 +591,12 @@ function renderSpanEditorRow(span, opts) {
   ])) {
     const pBtn = document.createElement("button");
     pBtn.type = "button";
-    pBtn.className = `hrs-preset-btn${sameDays(span.days, list) ? " is-on" : ""}`;
+    pBtn.className = `hrs-preset-btn${sameDays(cur.days, list) ? " is-on" : ""}`;
     pBtn.textContent = label;
     pBtn.disabled = opts.disabled === true;
     pBtn.addEventListener("click", () => {
-      opts.onChange({ ...span, days: [...list] });
+      cur.days = [...list];
+      opts.onChange({ days: [...cur.days], from: cur.from, to: cur.to });
     });
     presets.append(pBtn);
   }
@@ -589,17 +604,41 @@ function renderSpanEditorRow(span, opts) {
   const timeGroup = document.createElement("div");
   timeGroup.className = "hrs-time-group";
 
+  /** @type {HTMLElement | null} */
+  let overnightEl = null;
+  const syncOvernightBadge = () => {
+    const overnightNow = isOvernightSpan(cur.from, cur.to);
+    if (overnightNow && overnightEl === null) {
+      overnightEl = t("span", "Next day · crosses midnight", {
+        className: "hrs-overnight-pill",
+      });
+      overnightEl.setAttribute("data-hours-overnight", "true");
+      timeGroup.append(overnightEl);
+    } else if (!overnightNow && overnightEl !== null) {
+      overnightEl.remove();
+      overnightEl = null;
+    }
+  };
+
+  const emitTimeChange = () => {
+    syncOvernightBadge();
+    const snapshot = { days: [...cur.days], from: cur.from, to: cur.to };
+    if (opts.onTimeChange !== undefined) opts.onTimeChange(snapshot);
+    else opts.onChange(snapshot);
+  };
+
   const fromLabel = document.createElement("label");
   fromLabel.className = "hrs-time-field";
   fromLabel.append(t("span", "From", { className: "hrs-time-lbl" }));
   const fromInp = document.createElement("input");
   fromInp.type = "time";
   fromInp.className = "hrs-time-input mono";
-  fromInp.value = span.from;
+  fromInp.value = cur.from;
   fromInp.disabled = opts.disabled === true;
   fromInp.setAttribute("aria-label", "Closed from");
   fromInp.addEventListener("input", () => {
-    opts.onChange({ ...span, from: fromInp.value });
+    cur.from = fromInp.value;
+    emitTimeChange();
   });
   fromLabel.append(fromInp);
 
@@ -609,23 +648,17 @@ function renderSpanEditorRow(span, opts) {
   const toInp = document.createElement("input");
   toInp.type = "time";
   toInp.className = "hrs-time-input mono";
-  toInp.value = span.to;
+  toInp.value = cur.to;
   toInp.disabled = opts.disabled === true;
   toInp.setAttribute("aria-label", "Closed until");
   toInp.addEventListener("input", () => {
-    opts.onChange({ ...span, to: toInp.value });
+    cur.to = toInp.value;
+    emitTimeChange();
   });
   toLabel.append(toInp);
 
   timeGroup.append(fromLabel, t("span", "→", { className: "hrs-time-arrow" }), toLabel);
-
-  if (isOvernightSpan(span.from, span.to)) {
-    const overnight = t("span", "Next day · crosses midnight", {
-      className: "hrs-overnight-pill",
-    });
-    overnight.setAttribute("data-hours-overnight", "true");
-    timeGroup.append(overnight);
-  }
+  syncOvernightBadge();
 
   const rmBtn = document.createElement("button");
   rmBtn.type = "button";
@@ -655,6 +688,7 @@ function renderSpanEditorRow(span, opts) {
  *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<any>,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   closeOtherTopPopovers: () => void,
+ *   hideUiTooltip?: () => void,
  *   openOpsHours: () => void,
  *   listLocalSeats?: () => { line: string, seat: string }[],
  *   now?: () => number,
@@ -670,6 +704,8 @@ export function createHoursController(deps) {
   let localSummary = null;
   /** @type {number | null} */
   let lastFetchedRev = null;
+  /** @type {number | null} */
+  let inFlightRev = null;
   /** @type {HoursViewState | null} */
   let view = null;
   /** @type {boolean} */
@@ -703,6 +739,8 @@ export function createHoursController(deps) {
 
   /** @type {number} */
   let fetchSeq = 0;
+  /** @type {number} */
+  let writeSeq = 0;
 
   /** @returns {boolean} */
   function isSupported() {
@@ -723,13 +761,17 @@ export function createHoursController(deps) {
     supported = false;
     localSummary = null;
     lastFetchedRev = null;
+    inFlightRev = null;
     view = null;
+    loading = false;
     openNoticeActive = false;
     page.hoursPopoverOpen = false;
+    deps.hideUiTooltip?.();
     const btn = document.getElementById("hours-btn");
     if (btn !== null) {
       btn.hidden = true;
       btn.setAttribute("aria-expanded", "false");
+      delete btn.dataset["uiTip"];
     }
     const pop = document.getElementById("hours-popover");
     if (pop !== null) {
@@ -743,12 +785,29 @@ export function createHoursController(deps) {
     }
   }
 
-  function closePopover() {
-    page.hoursPopoverOpen = false;
+  /** @param {{ restoreFocus?: boolean }} [opts] */
+  function closePopover(opts = {}) {
     const pop = document.getElementById("hours-popover");
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusInsidePopover =
+      pop !== null && active !== null && typeof pop.contains === "function" && pop.contains(active);
+    page.hoursPopoverOpen = false;
     if (pop !== null) pop.hidden = true;
+    deps.hideUiTooltip?.();
     const btn = document.getElementById("hours-btn");
-    if (btn !== null) btn.setAttribute("aria-expanded", "false");
+    if (btn !== null) {
+      delete btn.dataset["uiTip"];
+      btn.setAttribute("aria-expanded", "false");
+    }
+    renderHeaderButton();
+    if (
+      (opts.restoreFocus === true || focusInsidePopover) &&
+      btn !== null &&
+      !btn.hidden &&
+      typeof btn.focus === "function"
+    ) {
+      btn.focus();
+    }
   }
 
   function togglePopover() {
@@ -756,11 +815,17 @@ export function createHoursController(deps) {
     const next = !page.hoursPopoverOpen;
     if (next) deps.closeOtherTopPopovers();
     page.hoursPopoverOpen = next;
+    deps.hideUiTooltip?.();
     const btn = document.getElementById("hours-btn");
-    if (btn !== null) btn.setAttribute("aria-expanded", String(next));
+    if (!next && btn !== null) {
+      delete btn.dataset["uiTip"];
+    }
+    renderHeaderButton();
     if (next) {
       popoverError = null;
-      if (view === null && !loading) void refresh();
+      // `hours.rev` intentionally stays unchanged when queue depth (`waiting` / `waiting_long`)
+      // changes (`hours.ts:203`), so opening the popover triggers an event-driven refresh.
+      if (!loading) void refresh();
     }
     renderPopover();
   }
@@ -777,7 +842,14 @@ export function createHoursController(deps) {
     }
     const st = formatHoursHeaderState(localSummary, view, nowFn());
     btn.hidden = false;
-    btn.title = st.title;
+    // #1094: While `#hours-popover` is open or custom `#ui-tooltip` holds `data-ui-tip`, never
+    // rewrite a native `title` attribute that could bleed through the open popover.
+    if (page.hoursPopoverOpen === true || btn.dataset["uiTip"] !== undefined) {
+      btn.dataset["uiTip"] = st.title;
+      btn.removeAttribute("title");
+    } else {
+      btn.title = st.title;
+    }
     btn.setAttribute("aria-label", st.title);
     btn.setAttribute("aria-expanded", String(Boolean(page.hoursPopoverOpen)));
     btn.className = st.elevated
@@ -824,9 +896,11 @@ export function createHoursController(deps) {
   async function refresh(targetRev = localSummary?.rev ?? null) {
     const seq = ++fetchSeq;
     loading = true;
+    inFlightRev = targetRev;
     const r = await deps.ask("hours.get", {});
     if (seq !== fetchSeq) return;
     loading = false;
+    if (inFlightRev === targetRev) inFlightRev = null;
     if (!r.ok) {
       if (isHoursUnsupportedError(r.error?.code)) {
         hideAll();
@@ -852,7 +926,8 @@ export function createHoursController(deps) {
   /**
    * Handles `local.status.hours` / `local.follow` updates with zero polling.
    * When absent (e.g. `0.6.x` daemon), hides all Hours controls cleanly.
-   * When `rev` changes, immediately calls `hours.get`.
+   * When `rev` changes, immediately calls `hours.get`. `lastFetchedRev` only advances once
+   * `refresh()` succeeds so a transient error never locks out retries for the same `rev`.
    * @param {unknown} rawHours
    */
   function applyLocalHours(rawHours) {
@@ -861,15 +936,26 @@ export function createHoursController(deps) {
       hideAll();
       return;
     }
-    const revChanged = lastFetchedRev !== parsed.rev;
+    const needsFetch = lastFetchedRev !== parsed.rev && inFlightRev !== parsed.rev;
     localSummary = parsed;
     supported = true;
     renderHeaderButton();
     if (page.hoursPopoverOpen) renderPopover();
-    if (revChanged) {
-      lastFetchedRev = parsed.rev;
+    if (needsFetch) {
       void refresh(parsed.rev);
     }
+  }
+
+  /**
+   * Invalidates any in-flight `hours.get` and allocates a write sequence token so concurrent
+   * mutations cannot overwrite newer state out of order.
+   * @returns {number}
+   */
+  function beginWrite() {
+    fetchSeq += 1;
+    loading = false;
+    inFlightRev = null;
+    return ++writeSeq;
   }
 
   /**
@@ -880,6 +966,7 @@ export function createHoursController(deps) {
   async function applyNow(state, untilIso = null) {
     if (savingNow) return;
     savingNow = true;
+    const myWriteSeq = beginWrite();
     popoverError = null;
     renderPopover();
     renderOpsPanel();
@@ -896,6 +983,13 @@ export function createHoursController(deps) {
       renderOpsPanel();
       return;
     }
+    if (myWriteSeq !== writeSeq) {
+      void refresh();
+      return;
+    }
+    fetchSeq += 1;
+    loading = false;
+    inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
     if (parsed !== null) {
       localSummary = {
@@ -932,6 +1026,7 @@ export function createHoursController(deps) {
    * @param {HoursSpan[]} nextSpans
    */
   async function saveComputerSpans(nextSpans) {
+    if (savingSpans) return;
     const err = validateHoursSpans(nextSpans);
     if (err !== null) {
       opsError = err;
@@ -939,6 +1034,7 @@ export function createHoursController(deps) {
       return;
     }
     savingSpans = true;
+    const myWriteSeq = beginWrite();
     opsError = null;
     renderOpsPanel();
     const r = await deps.ask("hours.set", buildHoursSetPayload({ spans: nextSpans }));
@@ -955,6 +1051,14 @@ export function createHoursController(deps) {
       return;
     }
     draftSpansDirty = false;
+    if (myWriteSeq !== writeSeq) {
+      void refresh();
+      deps.showReceipt(nextSpans.length === 0 ? "Cleared work-hours schedule" : "Saved work hours");
+      return;
+    }
+    fetchSeq += 1;
+    loading = false;
+    inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
     if (parsed !== null) applyView(parsed);
     deps.showReceipt(nextSpans.length === 0 ? "Cleared work-hours schedule" : "Saved work hours");
@@ -968,6 +1072,7 @@ export function createHoursController(deps) {
   async function saveFlag(key, value) {
     if (savingFlag !== null) return;
     savingFlag = key;
+    const myWriteSeq = beginWrite();
     opsError = null;
     renderOpsPanel();
     const r = await deps.ask("hours.set", buildHoursSetPayload({ [key]: value }));
@@ -981,6 +1086,14 @@ export function createHoursController(deps) {
       renderOpsPanel();
       return;
     }
+    if (myWriteSeq !== writeSeq) {
+      void refresh();
+      deps.showReceipt("Updated work-hours setting");
+      return;
+    }
+    fetchSeq += 1;
+    loading = false;
+    inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
     if (parsed !== null) applyView(parsed);
     deps.showReceipt("Updated work-hours setting");
@@ -993,6 +1106,7 @@ export function createHoursController(deps) {
    * @param {HoursSpan[]} nextSpans
    */
   async function saveSeatSpans(line, seat, nextSpans) {
+    if (savingSeat) return;
     if (!NAME_RE.test(line) || !NAME_RE.test(seat)) {
       seatError = "Line and seat names must use lowercase letters, digits, _ or -.";
       renderOpsPanel();
@@ -1005,6 +1119,7 @@ export function createHoursController(deps) {
       return;
     }
     savingSeat = true;
+    const myWriteSeq = beginWrite();
     seatError = null;
     renderOpsPanel();
     const r = await deps.ask("hours.set", buildHoursSetPayload({ line, seat, spans: nextSpans }));
@@ -1021,6 +1136,18 @@ export function createHoursController(deps) {
       return;
     }
     seatDraft = null;
+    if (myWriteSeq !== writeSeq) {
+      void refresh();
+      deps.showReceipt(
+        nextSpans.length === 0
+          ? `Cleared hours override for ${line}:${seat}`
+          : `Saved hours override for ${line}:${seat}`,
+      );
+      return;
+    }
+    fetchSeq += 1;
+    loading = false;
+    inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
     if (parsed !== null) applyView(parsed);
     deps.showReceipt(
@@ -1335,39 +1462,10 @@ export function createHoursController(deps) {
 
     const currentDraft =
       draftSpans ?? view.spans.map((s) => ({ days: [...s.days], from: s.from, to: s.to }));
+    const liveSpans = () => draftSpans ?? currentDraft;
     const spansList = document.createElement("div");
     spansList.className = "hrs-spans-list";
     spansList.id = "hours-spans-list";
-
-    if (currentDraft.length === 0) {
-      spansList.append(
-        t("p", "No closed hours scheduled. This computer takes work at any hour.", {
-          className: "hint hrs-empty",
-        }),
-      );
-    } else {
-      currentDraft.forEach((sp, idx) => {
-        spansList.append(
-          renderSpanEditorRow(sp, {
-            disabled: savingSpans,
-            onChange: (next) => {
-              const copy = currentDraft.map((x, i) => (i === idx ? next : x));
-              draftSpans = copy;
-              draftSpansDirty = true;
-              opsError = null;
-              renderOpsPanel();
-            },
-            onRemove: () => {
-              draftSpans = currentDraft.filter((_, i) => i !== idx);
-              draftSpansDirty = true;
-              opsError = null;
-              renderOpsPanel();
-            },
-          }),
-        );
-      });
-    }
-    spansSec.append(spansList);
 
     const spansActions = document.createElement("div");
     spansActions.className = "hrs-spans-actions";
@@ -1378,7 +1476,7 @@ export function createHoursController(deps) {
     addSpanBtn.disabled = savingSpans || currentDraft.length >= MAX_HOURS_SPANS;
     addSpanBtn.append(iconEl(document, "plus", { size: 12 }), t("span", "Add time span"));
     addSpanBtn.addEventListener("click", () => {
-      draftSpans = [...currentDraft, { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }];
+      draftSpans = [...liveSpans(), { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }];
       draftSpansDirty = true;
       opsError = null;
       renderOpsPanel();
@@ -1391,7 +1489,7 @@ export function createHoursController(deps) {
     saveSpansBtn.disabled = savingSpans || (!draftSpansDirty && view.ignored.length === 0);
     saveSpansBtn.textContent = savingSpans ? "Saving…" : "Save schedule";
     saveSpansBtn.addEventListener("click", () => {
-      void saveComputerSpans(currentDraft);
+      void saveComputerSpans(liveSpans());
     });
 
     const clearSpansBtn = document.createElement("button");
@@ -1405,6 +1503,46 @@ export function createHoursController(deps) {
     clearSpansBtn.addEventListener("click", () => {
       void saveComputerSpans([]);
     });
+
+    if (currentDraft.length === 0) {
+      spansList.append(
+        t("p", "No closed hours scheduled. This computer takes work at any hour.", {
+          className: "hint hrs-empty",
+        }),
+      );
+    } else {
+      currentDraft.forEach((sp, idx) => {
+        spansList.append(
+          renderSpanEditorRow(sp, {
+            disabled: savingSpans,
+            onTimeChange: (next) => {
+              const base = liveSpans();
+              draftSpans = base.map((x, i) => (i === idx ? next : x));
+              draftSpansDirty = true;
+              opsError = null;
+              saveSpansBtn.disabled = savingSpans;
+              clearSpansBtn.disabled = savingSpans;
+              const errNode = panel.querySelector('[data-hours-ops-error="true"]');
+              if (errNode !== null) errNode.remove();
+            },
+            onChange: (next) => {
+              const base = liveSpans();
+              draftSpans = base.map((x, i) => (i === idx ? next : x));
+              draftSpansDirty = true;
+              opsError = null;
+              renderOpsPanel();
+            },
+            onRemove: () => {
+              draftSpans = liveSpans().filter((_, i) => i !== idx);
+              draftSpansDirty = true;
+              opsError = null;
+              renderOpsPanel();
+            },
+          }),
+        );
+      });
+    }
+    spansSec.append(spansList);
 
     spansActions.append(addSpanBtn, saveSpansBtn, clearSpansBtn);
     if (currentDraft.length >= MAX_HOURS_SPANS) {
@@ -1459,8 +1597,10 @@ export function createHoursController(deps) {
       mkFlagRow(
         "own_seats",
         "hours-own-seats-toggle",
-        "Hold my own seats too",
-        "By default only other people's seats wait. What you write yourself always goes through.",
+        view.sources === null ? "Hold my own seats & connected services" : "Hold my own seats too",
+        view.sources === null
+          ? "By default only other people's seats wait — your own seats and messages from connected services or scheduled sources still go through. Turn this on to hold both back too. What you write yourself always goes through."
+          : "By default only other people's seats wait. What you write yourself always goes through.",
         view.own_seats,
       ),
     );
@@ -1491,6 +1631,7 @@ export function createHoursController(deps) {
     if (opsError !== null) {
       const err = t("p", opsError, { className: "hrs-err" });
       err.setAttribute("role", "alert");
+      err.setAttribute("data-hours-ops-error", "true");
       flagsSec.append(err);
     }
 
@@ -1596,7 +1737,8 @@ export function createHoursController(deps) {
         }
         pick.addEventListener("change", () => {
           const [ln = "", st = ""] = pick.value.split(":");
-          seatDraft = { ...draft, line: ln, seat: st };
+          const latest = seatDraft ?? draft;
+          seatDraft = { ...latest, line: ln, seat: st };
           seatError = null;
           renderOpsPanel();
         });
@@ -1611,7 +1753,8 @@ export function createHoursController(deps) {
         lineInp.disabled = !draft.isNew || savingSeat;
         lineInp.setAttribute("aria-label", "Line name");
         lineInp.addEventListener("input", () => {
-          seatDraft = { ...draft, line: lineInp.value.trim() };
+          const latest = seatDraft ?? draft;
+          seatDraft = { ...latest, line: lineInp.value.trim() };
         });
         const seatInp = document.createElement("input");
         seatInp.type = "text";
@@ -1622,7 +1765,8 @@ export function createHoursController(deps) {
         seatInp.disabled = !draft.isNew || savingSeat;
         seatInp.setAttribute("aria-label", "Seat name");
         seatInp.addEventListener("input", () => {
-          seatDraft = { ...draft, seat: seatInp.value.trim() };
+          const latest = seatDraft ?? draft;
+          seatDraft = { ...latest, seat: seatInp.value.trim() };
         });
         targetRow.append(
           t("span", "Seat", { className: "hrs-time-lbl" }),
@@ -1633,33 +1777,6 @@ export function createHoursController(deps) {
       }
       editor.append(targetRow);
 
-      const sList = document.createElement("div");
-      sList.className = "hrs-spans-list";
-      draft.spans.forEach((sp, idx) => {
-        sList.append(
-          renderSpanEditorRow(sp, {
-            disabled: savingSeat,
-            onChange: (next) => {
-              seatDraft = { ...draft, spans: draft.spans.map((x, i) => (i === idx ? next : x)) };
-              seatError = null;
-              renderOpsPanel();
-            },
-            onRemove: () => {
-              seatDraft = { ...draft, spans: draft.spans.filter((_, i) => i !== idx) };
-              seatError = null;
-              renderOpsPanel();
-            },
-          }),
-        );
-      });
-      editor.append(sList);
-
-      if (seatError !== null) {
-        const err = t("p", seatError, { className: "hrs-err" });
-        err.setAttribute("role", "alert");
-        editor.append(err);
-      }
-
       const foot = document.createElement("div");
       foot.className = "hrs-spans-actions";
       const addRowBtn = document.createElement("button");
@@ -1668,9 +1785,10 @@ export function createHoursController(deps) {
       addRowBtn.disabled = savingSeat || draft.spans.length >= MAX_HOURS_SPANS;
       addRowBtn.textContent = "+ Add span";
       addRowBtn.addEventListener("click", () => {
+        const latest = seatDraft ?? draft;
         seatDraft = {
-          ...draft,
-          spans: [...draft.spans, { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }],
+          ...latest,
+          spans: [...latest.spans, { days: [...HOURS_DAYS], from: "22:00", to: "08:00" }],
         };
         renderOpsPanel();
       });
@@ -1681,7 +1799,8 @@ export function createHoursController(deps) {
       saveBtn.disabled = savingSeat;
       saveBtn.textContent = savingSeat ? "Saving…" : "Save seat hours";
       saveBtn.addEventListener("click", () => {
-        void saveSeatSpans(draft.line, draft.seat, draft.spans);
+        const latest = seatDraft ?? draft;
+        void saveSeatSpans(latest.line, latest.seat, latest.spans);
       });
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
@@ -1694,6 +1813,51 @@ export function createHoursController(deps) {
         renderOpsPanel();
       });
       foot.append(addRowBtn, saveBtn, cancelBtn);
+
+      const sList = document.createElement("div");
+      sList.className = "hrs-spans-list";
+      draft.spans.forEach((sp, idx) => {
+        sList.append(
+          renderSpanEditorRow(sp, {
+            disabled: savingSeat,
+            onTimeChange: (next) => {
+              const latest = seatDraft ?? draft;
+              seatDraft = {
+                ...latest,
+                spans: latest.spans.map((x, i) => (i === idx ? next : x)),
+              };
+              seatError = null;
+              saveBtn.disabled = savingSeat;
+              const errNode = editor.querySelector('[data-hours-seat-error="true"]');
+              if (errNode !== null) errNode.remove();
+            },
+            onChange: (next) => {
+              const latest = seatDraft ?? draft;
+              seatDraft = {
+                ...latest,
+                spans: latest.spans.map((x, i) => (i === idx ? next : x)),
+              };
+              seatError = null;
+              renderOpsPanel();
+            },
+            onRemove: () => {
+              const latest = seatDraft ?? draft;
+              seatDraft = { ...latest, spans: latest.spans.filter((_, i) => i !== idx) };
+              seatError = null;
+              renderOpsPanel();
+            },
+          }),
+        );
+      });
+      editor.append(sList);
+
+      if (seatError !== null) {
+        const err = t("p", seatError, { className: "hrs-err" });
+        err.setAttribute("role", "alert");
+        err.setAttribute("data-hours-seat-error", "true");
+        editor.append(err);
+      }
+
       if (draft.spans.length >= MAX_HOURS_SPANS) {
         const lim = t("span", `Limit reached: at most ${MAX_HOURS_SPANS} spans per list.`, {
           className: "hrs-span-limit",

@@ -46,6 +46,7 @@ import {
   clip,
   contextHealth,
   formatSeatHeading,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   shortUserHandle,
@@ -3058,6 +3059,7 @@ export function renderTerritoryCanvas(ctx) {
       // Pure lineless flat puffy silhouette (zero stroke/border) matching Batolin's flat shape critters.
       const seatBg = !n.isBlackbox ? seatBackground(n.obj) : null;
       const seatClosed = parseSeatClosed(n.obj["closed"]);
+      const seatElsewhere = !isSeatOnThisComputer(n.obj, ctx.localDevice ?? null);
       if (seatBg !== null) {
         const allPaused = seatBg.count === 0 && seatBg.pausedCount > 0;
         const cloudRight = n.x + n.w - 6 - (isEphemeral ? 24 : 0);
@@ -3166,7 +3168,12 @@ export function renderTerritoryCanvas(ctx) {
           "data-closed-seat": n.name,
         });
         const closedTitle = svgEl(doc, "title", {});
-        closedTitle.textContent = formatSeatClosedTooltip(seatClosed, n.isForeign);
+        closedTitle.textContent = formatSeatClosedTooltip(
+          seatClosed,
+          n.isForeign,
+          Date.now(),
+          seatElsewhere,
+        );
         closedG.append(
           closedTitle,
           svgEl(doc, "rect", {
@@ -3672,7 +3679,9 @@ export function renderTerritoryCanvas(ctx) {
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         const ownerPrefix = lay.team ? `${ownerTooltipTag} · ` : "";
         const closedTip =
-          seatClosed !== null ? `${formatSeatClosedTooltip(seatClosed, n.isForeign)} · ` : "";
+          seatClosed !== null
+            ? `${formatSeatClosedTooltip(seatClosed, n.isForeign, Date.now(), seatElsewhere)} · `
+            : "";
         if (rb !== null) {
           nodeTipHead =
             unaskedOpen !== null

@@ -333,6 +333,7 @@ function formatOpenCommand(raw) {
  *   wildcardSeats?: readonly Record<string, unknown>[] | null,
  *   replyBlockedCause?: string | null,
  *   isForeign?: boolean,
+ *   elsewhere?: boolean,
  * }} [opts]
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
  */
@@ -380,7 +381,14 @@ export function seatRow(o, opts = {}) {
   const aboutRows = rawAbout === null ? [] : [["about", aboutCell]];
   const closedInfo = parseSeatClosed(o["closed"]);
   const closedCell =
-    closedInfo !== null ? formatSeatClosedTooltip(closedInfo, opts.isForeign === true) : null;
+    closedInfo !== null
+      ? formatSeatClosedTooltip(
+          closedInfo,
+          opts.isForeign === true,
+          Date.now(),
+          opts.elsewhere === true,
+        )
+      : null;
   /** @type {[string, string][]} */
   const cells = [
     ["state", String(o["state"])],

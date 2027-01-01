@@ -1718,6 +1718,7 @@ function startBrowserApp() {
     ask,
     showReceipt,
     closeOtherTopPopovers: () => popoversCtrl.closeAllTopPopovers("hours"),
+    hideUiTooltip: () => popoversCtrl.hideUiTooltip(),
     openOpsHours: () => {
       showView("dev");
       hoursCtrl.renderOpsPanel();
@@ -1730,7 +1731,7 @@ function startBrowserApp() {
       /** @param {string} ln @param {Map<string, Record<string, unknown>>} objs */
       const collect = (ln, objs) => {
         for (const [name, o] of objs) {
-          if (!isSeat(o) || isForeignSeat(o, page.me)) continue;
+          if (!isSeat(o) || isForeignSeat(o, page.me, page.localDevice)) continue;
           if (!isSeatOnThisComputer(o, page.localDevice)) continue;
           const k = `${ln}:${name}`;
           if (seen.has(k)) continue;
@@ -4113,6 +4114,7 @@ function startBrowserApp() {
     if (view === "dev") {
       void opsStatsCtrl.refresh();
       hoursCtrl.renderOpsPanel();
+      if (hoursCtrl.isSupported()) void hoursCtrl.refresh();
     }
     draw();
   }
@@ -4895,7 +4897,7 @@ function startBrowserApp() {
           popoversCtrl.closeAvatarPopover();
         } else if (hoursCtrl.isPopoverOpen()) {
           e.preventDefault();
-          hoursCtrl.closePopover();
+          hoursCtrl.closePopover({ restoreFocus: true });
         } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();

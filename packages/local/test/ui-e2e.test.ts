@@ -11210,4 +11210,138 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("hours without work: suppresses #1094 tooltip over open popover, restores Escape focus, and preserves <input type=time> focus in Ops (#1151)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("hours-btn") !== null && !document.getElementById("hours-btn").hidden',
+      );
+
+      // 1. Open #hours-popover and hover #hours-btn: #ui-tooltip stays hidden and native title stays removed (#1094)
+      await cdp.click("#hours-btn");
+      await cdp.waitFor('!document.getElementById("hours-popover").hidden');
+      const btnBox = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const r = document.getElementById("hours-btn").getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...btnBox });
+      await new Promise((r) => setTimeout(r, 80));
+      const tipState = await cdp.eval<{
+        tipHidden: boolean;
+        nativeTitle: string | null;
+        ariaExpanded: string | null;
+      }>(`(() => {
+        const btn = document.getElementById("hours-btn");
+        const tip = document.getElementById("ui-tooltip");
+        return {
+          tipHidden: tip ? tip.hidden : true,
+          nativeTitle: btn.getAttribute("title"),
+          ariaExpanded: btn.getAttribute("aria-expanded"),
+        };
+      })()`);
+      assert.equal(
+        tipState.tipHidden,
+        true,
+        "#ui-tooltip must stay hidden while #hours-popover is open",
+      );
+      assert.equal(
+        tipState.nativeTitle,
+        null,
+        "#hours-btn must not keep native title while popover is open",
+      );
+      assert.equal(tipState.ariaExpanded, "true");
+
+      // 2. Escape closes #hours-popover and returns focus to #hours-btn
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await cdp.waitFor('document.getElementById("hours-popover").hidden');
+      const afterEsc = await cdp.eval<{ activeId: string; hasTitle: boolean }>(`(() => {
+        const btn = document.getElementById("hours-btn");
+        return {
+          activeId: document.activeElement?.id ?? "",
+          hasTitle: btn.getAttribute("title") !== null && btn.getAttribute("title") !== "",
+        };
+      })()`);
+      assert.equal(afterEsc.activeId, "hours-btn", "Escape must return focus to #hours-btn");
+      assert.equal(afterEsc.hasTitle, true, "native title must be restored after closing popover");
+
+      // 3. Open Ops -> Hours and edit <input type="time">: focus & DOM node identity must survive input events (P0)
+      await cdp.click("#hours-btn");
+      await cdp.waitFor('!document.getElementById("hours-popover").hidden');
+      await cdp.click("#hours-open-ops-btn");
+      await cdp.waitFor('!document.getElementById("ops-hours-panel").hidden');
+      const hasSpanInputs = await cdp.eval<boolean>(
+        'document.querySelectorAll("#hours-spans-list input[type=time]").length >= 2',
+      );
+      if (!hasSpanInputs) {
+        await cdp.click("#hours-add-span-btn");
+        await cdp.waitFor(
+          'document.querySelectorAll("#hours-spans-list input[type=time]").length >= 2',
+        );
+      }
+
+      const editRes = await cdp.eval<{
+        sameNode: boolean;
+        stillFocused: boolean;
+        overnightAfterDaytime: boolean;
+        overnightAfterNight: boolean;
+        saveEnabled: boolean;
+      }>(`(() => {
+        const inputs = document.querySelectorAll('#hours-spans-list input[type="time"]');
+        const fromInp = inputs[0];
+        const toInp = inputs[1];
+        fromInp.focus();
+        fromInp.value = "09:00";
+        fromInp.dispatchEvent(new Event("input", { bubbles: true }));
+        toInp.value = "17:00";
+        toInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const overnightAfterDaytime = document.querySelector('#hours-spans-list [data-hours-overnight="true"]') !== null;
+        fromInp.focus();
+        fromInp.value = "22:30";
+        fromInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const overnightAfterNight = document.querySelector('#hours-spans-list [data-hours-overnight="true"]') !== null;
+        const stillSame = document.querySelectorAll('#hours-spans-list input[type="time"]')[0] === fromInp;
+        const saveBtn = document.getElementById("hours-save-spans-btn");
+        return {
+          sameNode: stillSame,
+          stillFocused: document.activeElement === fromInp,
+          overnightAfterDaytime,
+          overnightAfterNight,
+          saveEnabled: saveBtn ? !saveBtn.disabled : false,
+        };
+      })()`);
+      assert.equal(
+        editRes.sameNode,
+        true,
+        "time input must stay the exact same DOM node during edits",
+      );
+      assert.equal(editRes.stillFocused, true, "time input must keep keyboard focus during edits");
+      assert.equal(editRes.overnightAfterDaytime, false);
+      assert.equal(editRes.overnightAfterNight, true);
+      assert.equal(editRes.saveEnabled, true);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

@@ -2,4 +2,4 @@
 "@fluxvita/batolin": minor
 ---
 
-Add work-hours controls to the web workspace: a top-bar status pill with a quick Close / Normal / Open override popover, a schedule and per-seat override editor in Ops, closed indicators on seats that preserve their real running status, and a distinct Waiting (closed) queue label with single-message removal.
+Show and manage hours without work directly in the web page: switch this computer between closed, normal, and open for a set duration from the header, edit daily schedules, scope toggles, and per-seat hours in Ops, see when a seat is closed without hiding whether its session is running, and view or drop individual messages waiting because a seat is closed.
