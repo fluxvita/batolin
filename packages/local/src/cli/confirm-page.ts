@@ -18,12 +18,14 @@ import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
+import { admitPage, admitsWhom } from "./admit-page.ts";
 import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
 import { offLinePage } from "./off-line-page.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { userRemovePage } from "./user-remove-page.ts";
+import { admitWords } from "./words/admit.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
@@ -126,6 +128,10 @@ export function confirmPage(content: Record<string, unknown>, language: Language
   // device.approve (5.11): its initiator is the device asking to join, its name its own say, no
   // device of the account yet: never shown as one the account proposed it from.
   const joins = content["kind"] === "device.approve";
+  if (content["kind"] === "user.admit") {
+    const { name } = admitsWhom(content, language);
+    return [admitWords(language)("title", { name }), ...admitPage(content, language)];
+  }
   const lines = [
     proposalWhat(content, language),
     ...(!joins
@@ -320,6 +326,8 @@ export function proposalWhat(content: Record<string, unknown>, language: Languag
       return say("what_invite", { user: user(params["bind"]), line: on });
     case "invite.open":
       return say("what_open", { user: user(params["user"]), line: on });
+    case "user.admit":
+      return say("what_admit", { name: text(params["name"]), line: on });
     case "invite.accept": {
       const inviter = params["inviter"] as { user?: unknown } | undefined;
       return say("what_accept", { user: user(inviter?.user), line: on });

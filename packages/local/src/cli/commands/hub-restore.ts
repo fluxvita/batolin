@@ -19,8 +19,9 @@ import { parseListen } from "../../hub/lan/addresses.ts";
 import { type Backup, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
 import { BackupError, RestoreError } from "../../hub/lan/backup-says.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
-import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
+import { type HubStatus, hubDir, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
+import { readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Hub, type Listen, readHub } from "../../hub/lan/hub-data.ts";
 import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
@@ -36,6 +37,7 @@ import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountGoes } from "../confirm-page.ts";
+import { endingIn, endingSaid } from "../invitations-end.ts";
 import { short } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { localTime } from "../person-time.ts";
@@ -165,6 +167,10 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     `${summary(backup, devices, key.thumbprint, a.putAside, language).join("\n")}\n`,
   );
   const now = hubRestoreHooks.now();
+  // A backup's file has none of them: known where the hub they are of is on this computer.
+  const ofHub = a.putAside ? a.path : here === null ? null : dir;
+  const ending = ofHub === null ? null : endingIn(ofHub, now.getTime());
+  for (const line of endingSaid(ending, language)) ctx.stderr.write(`${line}\n`);
   if (now < backup.at) {
     await agreed(
       ctx,
@@ -243,19 +249,23 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     ...{ revoked: revoke, names_kept: since.unknown.map((n) => `lan:${n}`) },
     removed_users: since.going.map((g, i) => ({ account: `lan:${g.name}`, ...made.removed[i] })),
     ...{ devices: others.map(({ id, name }) => ({ id, name })), lines_to_add: none.lines },
+    invitations_ended: ending,
   };
   ctx.emit(result, () =>
-    restoredLines(
-      {
-        ...{ address, port: file.port, epoch: file.epoch, code, aside, taken },
-        ...{ from: a.putAside ? a.path : null, others: others.map((d) => d.name) },
-        ...{ removed: since.going.map((g, i) => [g, made.removed[i] as RemovedUser]) },
-        ...{ unknown: since.unknown, noLine: none.said },
-        revoked: revoke.map((id) => devices.find((d) => d.id === id)?.name ?? id),
-        toStop: taken && old?.lost === false ? old.name : null,
-      },
-      outLanguage,
-    ).join("\n"),
+    [
+      ...restoredLines(
+        {
+          ...{ address, port: file.port, epoch: file.epoch, code, aside, taken },
+          ...{ from: a.putAside ? a.path : null, others: others.map((d) => d.name) },
+          ...{ removed: since.going.map((g, i) => [g, made.removed[i] as RemovedUser]) },
+          ...{ unknown: since.unknown, noLine: none.said },
+          revoked: revoke.map((id) => devices.find((d) => d.id === id)?.name ?? id),
+          toStop: taken && old?.lost === false ? old.name : null,
+        },
+        outLanguage,
+      ),
+      ...endingSaid(ending, outLanguage),
+    ].join("\n"),
   );
   return EXIT.ok;
 }
@@ -595,6 +605,12 @@ function memberOf(
   }
   if ((file.epoch ?? 0) > backup.hub.epoch && !stale) {
     const [now, then] = [String(file.epoch), String(backup.hub.epoch)];
+    const over = readHandedOver(hubDir(home));
+    // Where the later one is is known (#1226): not that this is the only one left.
+    if (over?.network_id === file.network_id) {
+      const to = visible(over.to.device_name ?? over.to.address ?? "?");
+      throw refused(say("handed_over", { to }), [say("later_backup")]);
+    }
     throw refused(say("later_hub", { now, then }), [say("later_backup"), say("only_one_left")]);
   }
   return { place, cloud: file };

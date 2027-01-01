@@ -19,6 +19,7 @@ import { nextStep, readAcceptRecord } from "./accept-record.ts";
 import { initNetwork } from "./accounts.ts";
 import type { AwakeState } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
+import { refuseGoingBack } from "./go-back.ts";
 import { lockHolder } from "./holder.ts";
 import {
   CERT_FILE,
@@ -117,8 +118,10 @@ export async function spawnHub(
   home: string,
   env: NodeJS.ProcessEnv = process.env,
   waitMs = 10_000,
+  /** batolin start --no-copy: its storage takes its new form with no copy kept (4.13). */
+  noCopy = false,
 ): Promise<{ ok: true; pid: number } | { ok: false; reason: string; pid?: number }> {
-  const child = spawn(process.execPath, [HUB_MAIN], {
+  const child = spawn(process.execPath, [HUB_MAIN, ...(noCopy ? ["--no-copy"] : [])], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
     env: withoutSessionVariables({ ...env, [HOME_ENV]: home }),
@@ -192,6 +195,8 @@ export async function stopHubProcess(
   dir: string,
   waitMs = STOP_WAIT_MS,
   agreed?: number,
+  /** Called once it has been told to. */
+  told: () => void = () => {},
 ): Promise<StopResult> {
   let pid = await runningHub(dir);
   let sure = pid !== null;
@@ -208,18 +213,25 @@ export async function stopHubProcess(
     ({ pid, sure } = holder);
   }
   signal(pid, "SIGTERM");
+  told();
   return (await gone(pid, waitMs)) ? { state: "stopped", pid } : { state: "timeout", pid, sure };
 }
 
 /**
  * Ends the hub's process `pid` that SIGTERM did not (SIGKILL): only while it is still the one that
  * holds the lock. Its storage is written in transactions; what was on its way is sent again by the
- * devices. False when it is there still, or is not the hub's any more.
+ * devices. `asked`: a person said to; else only one that is certainly this hub's (holder.ts `sure`).
+ * False when it is there still, or is not the hub's any more.
  */
-export async function killHubProcess(dir: string, pid: number, waitMs = 5_000): Promise<boolean> {
+export async function killHubProcess(
+  dir: string,
+  pid: number,
+  asked: boolean,
+  waitMs = 5_000,
+): Promise<boolean> {
   const holder = await lockHolder(dir);
   if (holder?.pid !== pid) return !processAlive(pid);
-  if (holder.is !== "hub") return false;
+  if (holder.is !== "hub" || !(holder.sure || asked)) return false;
   signal(pid, "SIGKILL");
   return gone(pid, waitMs);
 }
@@ -641,6 +653,8 @@ export interface FirstStart {
 export function initializeHub(home: string, o: FirstStart): { dir: string; networkId: string } {
   const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
   if (readHub(dir) !== null) throw new Error(`${dir} has a hub already`);
+  // The one there was is put aside, not gone (4.13).
+  refuseGoingBack(home);
   const networkId = newNetworkId();
   try {
     initHub(dir, { networkId, port: o.port, listen: o.listen });

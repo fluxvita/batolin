@@ -16,7 +16,9 @@ import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { endingOn, endingSaid } from "../invitations-end.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import { note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { rekeyWords } from "../words/hub-rekey.ts";
 import { operator } from "./account.ts";
@@ -57,6 +59,10 @@ export const hubRekey: Command = {
       throw new RequestError({ code: "internal", message: say("not_shown") });
     }
     const id = submitted.proposal_id;
+    const ending = await endingOn((operation) =>
+      viaHub(ctx, client, "cloud.control", { operation }, language),
+    );
+    for (const line of endingSaid(ending, language)) await note(ctx, line);
     const file = values["passphrase-file"];
     const done = await confirmHere(ctx, {
       command: "batolin hub rekey",
@@ -98,10 +104,12 @@ export const hubRekey: Command = {
       {
         ...{ state: "rekeyed", epoch: file2.epoch, fingerprint: file2.fingerprint, code },
         not_back_yet: off.map(({ id, name }) => ({ id, name })),
+        invitations_ended: ending,
       },
       () =>
         [
           out("done", { epoch: String(file2.epoch), code }),
+          ...endingSaid(ending, outLanguage),
           ...(off.length === 0
             ? []
             : [

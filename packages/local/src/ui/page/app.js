@@ -7,7 +7,11 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
-import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
+import {
+  collectMarqueeContainedKeys,
+  pruneStaleSelectedNodes,
+  transitionCanvasModePlane,
+} from "./canvas-camera.js";
 import {
   describeReplyBlocked,
   extractHandedLogRecord,
@@ -28,7 +32,7 @@ import {
   parseBoardThreadsWidthPref,
   syncBoardThreadsDrawerLayout,
 } from "./collab-view.js";
-import { isSupportedPlainTextFile } from "./drawer-compose.js";
+import { isSupportedPlainTextFile, shouldSendOnComposeKeydown } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
@@ -42,6 +46,7 @@ import {
   isForeignSeat,
   isSeat,
   isSeatOnThisComputer,
+  MORANDI_HUE_KEYS,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -57,13 +62,25 @@ import {
   normalizeLineMeta,
   renderLineAboutBar,
 } from "./line-describe.js";
+import {
+  captureConstellationOrbs,
+  capturePoolFlipSnapshot,
+  captureRailOrbs,
+  playPoolFlipAnimation,
+  playSpatialOrbFlight,
+  renderLineRail,
+  resetRailPeek,
+} from "./line-rail.js";
 import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
+  beginStatusFetch,
+  createStatusLiveTracker,
   evictRemovedSeat,
   latestOnly,
   lineRows,
   logParams,
+  markSeatLiveTouched,
   reconcileStatusObjects,
   refresher,
   statusView,
@@ -84,9 +101,13 @@ import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
   fireForYouDesktopNotification,
+  getDesktopNotificationPermission,
   isSnoozed,
   makeAlertSeatOpener,
   recordDecisionHistory,
+  renderDesktopNotifyHintBar,
+  requestDesktopNotificationPermission,
+  shouldShowDesktopNotifyHint,
   showLiveNudgeBar,
 } from "./notify.js";
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
@@ -124,6 +145,7 @@ import {
   nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
+  resolveSeatUser,
   STATUS_TEXT,
   sharedResourceGraph,
   shouldNudgeInQuietMode,
@@ -139,6 +161,7 @@ const MSG_FETCH_CONCURRENCY = 4;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
 const PREF_NOTIFY = "batolin.ui.notifyPrefs";
+const PREF_DESKTOP_NOTIFY_HINT_DISMISSED = "batolin.ui.desktopNotifyHintDismissed";
 const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
 const PREF_COSMOS_POS = "batolin.ui.cosmos.pos.v1";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
@@ -313,6 +336,7 @@ function normalizeAttachmentName(file, isImage) {
  *   msgRev: number,
  *   objRev: number,
  *   threadCacheKey: string,
+ *   live: import("./model.js").StatusLiveTracker,
  * }} LineSnapshot
  */
 
@@ -335,10 +359,60 @@ export function ensureLineSnapshot(allLines, line) {
       msgRev: 0,
       objRev: 0,
       threadCacheKey: "",
+      live: createStatusLiveTracker(),
     };
     allLines.set(line, snap);
+  } else if (!snap.live) {
+    snap.live = createStatusLiveTracker();
   }
   return snap;
+}
+
+/**
+ * Applies a live `board.follow` `status` event for `line`, marking the seat as live-touched so
+ * in-flight `status.get` replies never overwrite it (#1207).
+ * @param {{
+ *   line: string | null,
+ *   status: { objects: Map<string, Record<string, unknown>> },
+ *   allLines: Map<string, LineSnapshot>,
+ * }} targetPage
+ * @param {string} line
+ * @param {Record<string, unknown>} status
+ * @returns {string}
+ */
+export function applyLiveBoardStatus(targetPage, line, status) {
+  const seat = typeof status["seat"] === "string" ? status["seat"] : "";
+  if (seat === "") return "";
+  const snap = ensureLineSnapshot(targetPage.allLines, line);
+  snap.objects.set(seat, status);
+  markSeatLiveTouched(snap.live, seat);
+  bumpLineObjectsRev(targetPage.allLines, line);
+  if (line === targetPage.line) {
+    targetPage.status.objects.set(seat, status);
+  }
+  return seat;
+}
+
+/**
+ * Applies a live `board.follow` `gone` event for `(line, seat)`, marking the seat as live-touched
+ * so an earlier in-flight `status.get` reply never puts it back (#1207).
+ * @param {{
+ *   line: string | null,
+ *   status: { objects: Map<string, Record<string, unknown>> },
+ *   allLines: Map<string, LineSnapshot>,
+ * }} targetPage
+ * @param {string} line
+ * @param {string} seat
+ */
+export function applyLiveBoardGone(targetPage, line, seat) {
+  if (seat === "") return;
+  const snap = ensureLineSnapshot(targetPage.allLines, line);
+  snap.objects.delete(seat);
+  markSeatLiveTouched(snap.live, seat);
+  bumpLineObjectsRev(targetPage.allLines, line);
+  if (line === targetPage.line) {
+    targetPage.status.objects.delete(seat);
+  }
 }
 
 /**
@@ -389,7 +463,7 @@ function computeThreadStatesStamp(states) {
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
     const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
-    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const dev = o !== undefined && "device_name" in o ? String(o["device_name"] ?? "null") : "";
     const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
     out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
@@ -402,6 +476,7 @@ function computeThreadStatesStamp(states) {
  * @param {{
  *   line: string | null,
  *   me?: string,
+ *   localDevice?: string | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -414,6 +489,7 @@ function computeThreadStatesStamp(states) {
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
   const me = typeof targetPage.me === "string" ? targetPage.me : "";
+  const localDevice = typeof targetPage.localDevice === "string" ? targetPage.localDevice : null;
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -441,12 +517,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(activeLine),
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -462,12 +540,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fallbackFyStamp ?? "",
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -483,12 +563,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(snap.line),
       me,
+      localDevice ?? "",
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -520,19 +602,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
  */
 export async function backfillLineState(ctx, line) {
   const snap = ensureLineSnapshot(ctx.page.allLines, line);
-  const knownSnapBefore = new Set(snap.objects.keys());
-  const knownActiveBefore = line === ctx.page.line ? new Set(ctx.page.status.objects.keys()) : null;
+  const fetchTicket = beginStatusFetch(snap.live);
 
   const stTask = ctx.ask("status.get", {}, line).then((stRes) => {
     if (stRes?.ok && Array.isArray(stRes.result)) {
       const curSnap = ensureLineSnapshot(ctx.page.allLines, line);
-      reconcileStatusObjects(curSnap.objects, stRes.result, knownSnapBefore);
+      reconcileStatusObjects(curSnap.objects, stRes.result, fetchTicket);
       if (line === ctx.page.line) {
-        reconcileStatusObjects(
-          ctx.page.status.objects,
-          stRes.result,
-          knownActiveBefore ?? knownSnapBefore,
-        );
+        reconcileStatusObjects(ctx.page.status.objects, stRes.result, fetchTicket);
       }
       bumpLineObjectsRev(ctx.page.allLines, line);
       rebuildAllLineThreads(ctx.page, ctx.getForYouThreadState?.() ?? null);
@@ -848,6 +925,65 @@ export function buildPaletteEntries(opts) {
   };
 }
 
+const MAX_DELIVERY_STATUS_ENTRIES = 900;
+const MAX_SNAP_MESSAGES = 2400;
+const TRIM_SNAP_MESSAGES_TO = 1800;
+
+/**
+ * Inserts `(key, value)` into `map` and evicts oldest FIFO entries past `maxSize`.
+ * @template K, V
+ * @param {Map<K, V>} map
+ * @param {K} key
+ * @param {V} value
+ * @param {number} [maxSize]
+ */
+function setBoundedMap(map, key, value, maxSize = MAX_DELIVERY_STATUS_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+/**
+ * Bounds `turnEndedMessages` (`Map<messageId, ...>`) to `MAX_DELIVERY_STATUS_ENTRIES` FIFO.
+ * @param {Map<string, unknown>} map
+ */
+function trimTurnEndedStore(map) {
+  while (map.size > MAX_DELIVERY_STATUS_ENTRIES) {
+    const oldest = map.keys().next();
+    if (oldest.done) break;
+    map.delete(oldest.value);
+  }
+}
+
+/**
+ * Evicts oldest completed/unreferenced messages when a line snapshot grows past `MAX_SNAP_MESSAGES`,
+ * pinning every message belonging to an `active` or `needs_you` thread so live causal chains stay intact.
+ * @param {{ messages: Map<string, import("./threads.js").Envelope>, threads: Map<string, import("./threads.js").Thread> }} snap
+ */
+function trimLineMessagesIfNeeded(snap) {
+  if (snap.messages.size <= MAX_SNAP_MESSAGES) return false;
+  /** @type {Set<string>} */
+  const pinned = new Set();
+  for (const th of snap.threads.values()) {
+    if (th.status === "active" || th.status === "needs_you") {
+      pinned.add(th.id);
+      for (const m of th.messages) pinned.add(m.id);
+    }
+  }
+  let removed = false;
+  for (const msgId of snap.messages.keys()) {
+    if (snap.messages.size <= TRIM_SNAP_MESSAGES_TO) break;
+    if (pinned.has(msgId)) continue;
+    snap.messages.delete(msgId);
+    removed = true;
+  }
+  return removed;
+}
+
 function startBrowserApp() {
   const page = {
     credential: "",
@@ -936,11 +1072,19 @@ function startBrowserApp() {
     bgPopoverOpen: false,
     hoursPopoverOpen: false,
     notifyPrefs: loadNotifyPrefs(),
+    desktopNotifyHintDismissed: readPref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED) === "1",
+    desktopNotifyHintTriggered: false,
+    desktopNotifyHintRequesting: false,
     quietMode: readPref(PREF_QUIET_MODE) === "1",
     liveNudgeState: { liveNudgeTimer: 0, liveNudgeSeq: 0 },
     /** @type {Set<string>} */
     seenNudgeKeys: new Set(),
     seenNudgesSeeded: false,
+    /** @type {Set<string>} */
+    seenBoardNeedKeys: new Set(),
+    seenBoardNeedsSeeded: false,
+    pendingLineSnapshots: 0,
+    boardFollowingReceived: false,
     backfillDone: false,
     lineActivatedAt: Date.now(),
     /** @type {number | null} */
@@ -1013,11 +1157,15 @@ function startBrowserApp() {
     cosmosPositions: loadCosmosPositions(),
     /** @type {string | null} */
     cosmosFocusKey: null,
+    lineRailExpanded: false,
+    pendingRailAnimateBus: false,
     showRules: true,
     activeOnly: false,
     showMiniMap: true,
     triageOpen: false,
     triageFocusForYou: false,
+    /** @type {"all" | "for_you" | "attention" | "account"} */
+    triageTab: "all",
     /** @type {"all" | "needs" | "mine"} */
     timelineFilter: "all",
     /** @type {"normal" | "compact" | "expanded"} */
@@ -1098,13 +1246,21 @@ function startBrowserApp() {
    * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
    */
   const sentOn = new Map();
-  /** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
-  const flowLine = (from, to) =>
-    /** @type {SVGPathElement | null} */ (
+  /** The single merged line between two cards on the board now, forward or reverse (#1149). @param {string} from @param {string} to */
+  const flowLine = (from, to) => {
+    const fwd = /** @type {SVGPathElement | null} */ (
       document.querySelector(
         `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
       )
     );
+    if (fwd !== null) return { path: fwd, reverse: false };
+    const rev = /** @type {SVGPathElement | null} */ (
+      document.querySelector(
+        `#territory-graph .t-flow[data-from="${CSS.escape(to)}"][data-to="${CSS.escape(from)}"]`,
+      )
+    );
+    return rev !== null ? { path: rev, reverse: true } : null;
+  };
   let quietTimer = 0;
   /** Draws the board again when the next line on it is to fade. */
   function drawWhenQuiet() {
@@ -1112,9 +1268,44 @@ function startBrowserApp() {
     const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
     if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
   }
+  let occludedDirty = false;
+  const isWindowOccluded = () =>
+    !isOverlaySurface && document.documentElement.dataset["batolinOccluded"] === "1";
+
+  function syncTopNotesClasses() {
+    const topNotesEl = document.querySelector(".top-notes");
+    if (topNotesEl === null) return;
+    let hasAny = false;
+    for (const child of topNotesEl.children) {
+      if (child instanceof HTMLElement && !child.hidden) {
+        hasAny = true;
+        break;
+      }
+    }
+    topNotesEl.classList.toggle("has-notes", hasAny);
+    topNotesEl.classList.toggle("is-board-active", page.view === "now");
+  }
+
   const syncFlights = () =>
-    flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
-  document.addEventListener("visibilitychange", syncFlights);
+    flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden || isWindowOccluded()));
+  const handleVisibilityChange = () => {
+    syncFlights();
+    if (!document.hidden) {
+      syncDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
+    if (!isWindowOccluded()) {
+      if (occludedDirty) {
+        occludedDirty = false;
+        draw();
+      }
+      if (page.queueSeat !== null) {
+        void drawerCtrl.loadQueue();
+      }
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  window.addEventListener("batolin:visibility", handleVisibilityChange);
 
   function draw() {
     if (drawPending) return;
@@ -1241,6 +1432,100 @@ function startBrowserApp() {
   function saveNotifyPrefs(patch) {
     page.notifyPrefs = { ...page.notifyPrefs, ...patch };
     writePref(PREF_NOTIFY, JSON.stringify(page.notifyPrefs));
+    if (Object.hasOwn(patch, "desktop") || Object.hasOwn(patch, "forYouDesktop")) {
+      syncDesktopNotifyHint();
+    }
+  }
+
+  function dismissDesktopNotifyHint() {
+    page.desktopNotifyHintDismissed = true;
+    page.desktopNotifyHintTriggered = false;
+    page.desktopNotifyHintRequesting = false;
+    writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+    syncDesktopNotifyHint();
+  }
+
+  function syncDesktopNotifyHint() {
+    const canShow = shouldShowDesktopNotifyHint({
+      isOverlay: isOverlaySurface,
+      desktopEnabled: Boolean(page.notifyPrefs.desktop),
+      forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+      dismissed: page.desktopNotifyHintDismissed,
+    });
+    if (!canShow) {
+      if (
+        (page.notifyPrefs.desktop || page.notifyPrefs.forYouDesktop) &&
+        !page.desktopNotifyHintDismissed
+      ) {
+        page.desktopNotifyHintDismissed = true;
+        writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+      }
+      page.desktopNotifyHintTriggered = false;
+      page.desktopNotifyHintRequesting = false;
+    }
+    renderDesktopNotifyHintBar({
+      el: document.getElementById("desktop-notify-hint"),
+      visible: canShow && page.desktopNotifyHintTriggered,
+      requesting: page.desktopNotifyHintRequesting,
+      onEnable: () => void enableDesktopNotificationsFromHint(),
+      onDismiss: dismissDesktopNotifyHint,
+    });
+  }
+
+  function maybeTriggerDesktopNotifyHint() {
+    if (page.desktopNotifyHintTriggered || page.desktopNotifyHintDismissed) {
+      syncDesktopNotifyHint();
+      return;
+    }
+    if (
+      shouldShowDesktopNotifyHint({
+        isOverlay: isOverlaySurface,
+        desktopEnabled: Boolean(page.notifyPrefs.desktop),
+        forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+        dismissed: page.desktopNotifyHintDismissed,
+      })
+    ) {
+      page.desktopNotifyHintTriggered = true;
+      syncDesktopNotifyHint();
+    }
+  }
+
+  async function enableDesktopNotificationsFromHint() {
+    if (page.desktopNotifyHintRequesting) return;
+    const current = getDesktopNotificationPermission();
+    if (current === "unsupported" || current === "denied") {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      return;
+    }
+    if (current === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+      return;
+    }
+    page.desktopNotifyHintRequesting = true;
+    syncDesktopNotifyHint();
+    const res = await requestDesktopNotificationPermission();
+    page.desktopNotifyHintRequesting = false;
+    if (res === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+    } else if (res === "denied") {
+      saveNotifyPrefs({ desktop: false, forYouDesktop: false });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt(
+        "Browser blocked notifications for this site. Allow them in browser site settings.",
+        true,
+      );
+    } else {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
   }
 
   /** @param {boolean} urgent */
@@ -1412,6 +1697,7 @@ function startBrowserApp() {
     el,
     isOverlaySurface,
     saveNotifyPrefs,
+    onDesktopNotifyChange: () => syncDesktopNotifyHint(),
     playNotificationChime,
     showLiveNudge: (cfg) =>
       showLiveNudgeBar({ isOverlay: isOverlaySurface, state: page.liveNudgeState, cfg }),
@@ -1568,6 +1854,7 @@ function startBrowserApp() {
       draw();
     },
     onNotifyQuestion: (item) => {
+      maybeTriggerDesktopNotifyHint();
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
         enabled: Boolean(page.notifyPrefs.forYouDesktop),
@@ -1580,6 +1867,7 @@ function startBrowserApp() {
           setEntryMode(false);
           setConstellationMode(false);
           page.triageOpen = true;
+          page.triageTab = "for_you";
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
           void forYouCtrl.refreshNotDelivered();
@@ -1595,6 +1883,8 @@ function startBrowserApp() {
     ask,
     topEl: () => document.getElementById("hub-notices"),
     opsEl: () => document.getElementById("hub-notices-panel"),
+    pillEl: () =>
+      /** @type {HTMLButtonElement | null} */ (document.getElementById("hub-notices-pill")),
     showReceipt,
   });
 
@@ -1778,59 +2068,72 @@ function startBrowserApp() {
 
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
-    const snap = ensureLineSnap(line);
-    const knownBefore = new Set(snap.objects.keys());
-    const stTask = ask("status.get", {}, line).then((stRes) => {
-      if (stRes.ok && Array.isArray(stRes.result)) {
-        reconcileStatusObjects(snap.objects, stRes.result, knownBefore);
-        bumpLineObjectsRev(page.allLines, line);
+    page.pendingLineSnapshots++;
+    try {
+      const snap = ensureLineSnap(line);
+      const fetchTicket = beginStatusFetch(snap.live);
+      const stTask = ask("status.get", {}, line).then((stRes) => {
+        if (stRes.ok && Array.isArray(stRes.result)) {
+          reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
+          if (line === page.line) {
+            reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+          }
+          bumpLineObjectsRev(page.allLines, line);
+        }
+      });
+      const [, rulesRes, logRes] = await Promise.all([
+        stTask,
+        ask("rules.show", { line }, line),
+        ask("log.query", { limit: 80 }, line),
+      ]);
+      if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
+        const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
+        snap.rules = rObj.rules ?? null;
+        page.lineRoles.set(line, classifyLineRole(rulesRes.result));
+        const cannot = parseCannotAnswer(rulesRes.result);
+        if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+      } else {
+        page.lineRoles.set(line, "unknown");
       }
-    });
-    const [, rulesRes, logRes] = await Promise.all([
-      stTask,
-      ask("rules.show", { line }, line),
-      ask("log.query", { limit: 80 }, line),
-    ]);
-    if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
-      const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
-      snap.rules = rObj.rules ?? null;
-      page.lineRoles.set(line, classifyLineRole(rulesRes.result));
-      const cannot = parseCannotAnswer(rulesRes.result);
-      if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
-    } else {
-      page.lineRoles.set(line, "unknown");
-    }
-    if (logRes.ok) {
-      const events = logQueryEvents(logRes.result);
-      for (const rec of events) {
-        const rej = extractRejectedLogRecord(rec);
-        if (rej !== null)
-          page.rejectedMessages.set(rej.messageId, { ...rej, line: rej.line || line });
-        const handed = extractHandedLogRecord(rec);
-        if (handed !== null) {
-          page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
-        }
-        const ended = extractTurnEndedLogRecord(rec);
-        if (ended !== null) {
-          recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
-        }
-        if (
-          rec["type"] === "degraded" &&
-          rec["reason"] === "reply_blocked" &&
-          typeof rec["seat"] === "string" &&
-          rec["seat"] !== "" &&
-          typeof rec["message"] === "string" &&
-          rec["message"].trim() !== ""
-        ) {
-          page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
-        }
-        const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
-        if (msgId !== null && !snap.messages.has(msgId)) {
-          queueMsgFetch(msgId, line);
+      if (logRes.ok) {
+        const events = logQueryEvents(logRes.result);
+        for (const rec of events) {
+          const rej = extractRejectedLogRecord(rec);
+          if (rej !== null) {
+            setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
+          }
+          const handed = extractHandedLogRecord(rec);
+          if (handed !== null) {
+            setBoundedMap(page.handedMessages, handed.messageId, {
+              ...handed,
+              line: handed.line || line,
+            });
+          }
+          const ended = extractTurnEndedLogRecord(rec);
+          if (ended !== null) {
+            recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+            trimTurnEndedStore(page.turnEndedMessages);
+          }
+          if (
+            rec["type"] === "degraded" &&
+            rec["reason"] === "reply_blocked" &&
+            typeof rec["seat"] === "string" &&
+            rec["seat"] !== "" &&
+            typeof rec["message"] === "string" &&
+            rec["message"].trim() !== ""
+          ) {
+            page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
+          }
+          const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
+          if (msgId !== null && !snap.messages.has(msgId)) {
+            queueMsgFetch(msgId, line);
+          }
         }
       }
+      rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
+    } finally {
+      page.pendingLineSnapshots = Math.max(0, page.pendingLineSnapshots - 1);
     }
-    rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
   }
 
   async function loadLines() {
@@ -1954,6 +2257,9 @@ function startBrowserApp() {
               page.messages = snap.messages;
             }
             rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
+            if (trimLineMessagesIfNeeded(snap)) {
+              bumpLineMessagesRev(page.allLines, job.line);
+            }
             if (job.line === (page.queueLine ?? page.line)) drawerCtrl.syncComposer();
             draw();
           }
@@ -1997,16 +2303,17 @@ function startBrowserApp() {
       addLogRow: opsCtrl.addLogRow,
       queueMsgFetch,
       onRejected: (rej) => {
-        page.rejectedMessages.set(rej.messageId, rej);
+        setBoundedMap(page.rejectedMessages, rej.messageId, rej);
         drawerCtrl.syncComposer();
         draw();
       },
       onHanded: (handed) => {
-        page.handedMessages.set(handed.messageId, handed);
+        setBoundedMap(page.handedMessages, handed.messageId, handed);
         drawerCtrl.syncComposer();
       },
       onTurnEnded: (ended) => {
         recordTurnEnded(page.turnEndedMessages, ended);
+        trimTurnEndedStore(page.turnEndedMessages);
         drawerCtrl.syncComposer();
         draw();
       },
@@ -2055,6 +2362,7 @@ function startBrowserApp() {
     if (page.capabilities.supportsApiV1) {
       if (page.boardId !== null) sendWs({ unfollow: page.boardId });
       page.boardEndReason = null;
+      page.boardFollowingReceived = false;
       page.boardId = page.nextId++;
       sendWs({ follow: "board.follow", id: page.boardId, params: { lines: "all" } });
 
@@ -2076,6 +2384,7 @@ function startBrowserApp() {
     const id = m["id"];
 
     if (type === "following" && id === page.boardId) {
+      page.boardFollowingReceived = true;
       const res =
         /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown, notices?: unknown } | null} */ (
           m["result"] ?? null
@@ -2133,14 +2442,8 @@ function startBrowserApp() {
       ) {
         const ln = ev["line"];
         const st = /** @type {Record<string, unknown>} */ (ev["status"]);
-        const seat = typeof st["seat"] === "string" ? st["seat"] : "";
+        const seat = applyLiveBoardStatus(page, ln, st);
         if (seat !== "") {
-          const snap = ensureLineSnap(ln);
-          snap.objects.set(seat, st);
-          bumpLineObjectsRev(page.allLines, ln);
-          if (ln === page.line) {
-            page.status.objects.set(seat, st);
-          }
           if (ln === (page.queueLine ?? page.line) && page.queueSeat === seat) {
             drawerCtrl.renderSeatDrawer();
           }
@@ -2151,10 +2454,7 @@ function startBrowserApp() {
         typeof ev["line"] === "string" &&
         typeof ev["seat"] === "string"
       ) {
-        const snap = ensureLineSnap(ev["line"]);
-        snap.objects.delete(ev["seat"]);
-        bumpLineObjectsRev(page.allLines, ev["line"]);
-        if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
+        applyLiveBoardGone(page, ev["line"], ev["seat"]);
         // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
         // another session's by then.
         forYouCtrl.lookAtSeats();
@@ -2197,9 +2497,9 @@ function startBrowserApp() {
     }
 
     if (id === page.statusId) {
-      applyStatus(page.status, /** @type {never} */ (ev));
-      if (page.line !== null) {
-        const snap = ensureLineSnap(page.line);
+      const snap = page.line !== null ? ensureLineSnap(page.line) : null;
+      applyStatus(page.status, /** @type {never} */ (ev), snap?.live ?? null);
+      if (snap !== null && page.line !== null) {
         snap.objects = new Map(page.status.objects);
         bumpLineObjectsRev(page.allLines, page.line);
       }
@@ -2368,7 +2668,94 @@ function startBrowserApp() {
     });
   }
 
-  // --- Entry Desk & Quick Jump Palette -----------------------------------------------------------
+  // --- Entry Desk, Left Line Rail & Quick Jump Palette -------------------------------------------
+
+  /** @type {(() => void) | null} */
+  let finishCanvasModeTransition = null;
+  /** @type {(() => void) | null} */
+  let finishSpatialFlight = null;
+
+  /**
+   * Builds ordered Left Line-Relation Rail entries with deterministic hues matching `All lines`.
+   * @param {ReturnType<typeof collectAllLineSnapshots>} snaps
+   */
+  function buildRailEntries(snaps) {
+    return snaps.map((s, idx) => {
+      const objs = [...s.objects.values()];
+      const seats = objs.filter(isSeat);
+      const roots = [...s.threads.values()].filter(
+        (th) => th.parent === null && !isSystemNoticeThread(th),
+      );
+      const users = new Set(
+        seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
+      );
+      let failedCount = 0;
+      let blockedCount = 0;
+      for (const o of seats) {
+        if (isForeignSeat(o, page.me)) continue;
+        const st = stateClass(o["state"]);
+        if (st === "failed" || st === "start_failed") failedCount += 1;
+        else if (st === "blocked") blockedCount += 1;
+      }
+      const lMeta = page.lineMeta.get(s.line) ?? null;
+      const hueKey = MORANDI_HUE_KEYS[idx % MORANDI_HUE_KEYS.length] ?? "sky";
+      return {
+        line: s.line,
+        ...(lMeta?.title ? { displayName: lMeta.title } : {}),
+        hueKey,
+        seatCount: seats.length,
+        workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
+        failedCount,
+        blockedCount,
+        waitCount: roots.filter((r) => r.status === "needs_you").length,
+        team: users.size > 1,
+      };
+    });
+  }
+
+  /**
+   * Highlights shared device enclosures and quota chips inside the Factory board when hovering
+   * a sibling line in the Left Line-Relation Rail.
+   * @param {string[]} sharedDevices
+   * @param {string[]} sharedQuotas
+   */
+  function highlightRailSharedResources(sharedDevices, sharedQuotas) {
+    const graphHost = document.getElementById("territory-graph");
+    if (graphHost !== null) {
+      const devSet = new Set(sharedDevices);
+      for (const g of graphHost.querySelectorAll(".t-encl-group[data-encl]")) {
+        const name = g.getAttribute("data-encl") ?? "";
+        g.classList.toggle("is-rail-shared", devSet.size > 0 && devSet.has(name));
+      }
+    }
+    const acctRail = document.getElementById("account-rail");
+    if (acctRail !== null) {
+      const qSet = new Set(sharedQuotas);
+      for (const chip of acctRail.querySelectorAll(".ar-chip[data-acct-label]")) {
+        const lbl = chip.getAttribute("data-acct-label") ?? "";
+        chip.classList.toggle("is-rail-shared", qSet.size > 0 && qSet.has(lbl));
+      }
+    }
+  }
+
+  /** @param {string | null} lineName @returns {{ x: number, y: number } | null} */
+  function resolveLineIslandCenter(lineName) {
+    if (lineName === null || lineName === "") return null;
+    const constEl = document.getElementById("constellation-view");
+    if (constEl === null || typeof constEl.querySelector !== "function") return null;
+    const esc =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(lineName)
+        : lineName;
+    const isl = constEl.querySelector(`[data-const-line="${esc}"]`);
+    if (isl !== null && typeof isl.getBoundingClientRect === "function") {
+      const r = isl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+    }
+    return null;
+  }
 
   function renderEntryDesk() {
     const desk = el("entry-desk");
@@ -2465,12 +2852,28 @@ function startBrowserApp() {
   }
 
   function syncCanvasModeVisibility() {
+    if (finishCanvasModeTransition !== null) {
+      finishCanvasModeTransition();
+      finishCanvasModeTransition = null;
+    }
+    if (finishSpatialFlight !== null) {
+      finishSpatialFlight();
+      finishSpatialFlight = null;
+    }
     const cosmos = page.constellationMode;
     el("constellation-view").hidden = !cosmos;
     el("territory-viewport").hidden = cosmos;
     el("overview-toggle-btn").classList.toggle("is-on", cosmos);
     el("zoom-const-btn").classList.toggle("is-on", cosmos);
     document.body.classList.toggle("is-constellation-mode", cosmos);
+    if (cosmos) {
+      const railEl = document.getElementById("line-rail");
+      const popEl = document.getElementById("line-rail-popover");
+      resetRailPeek(railEl);
+      if (railEl !== null) railEl.hidden = true;
+      if (popEl !== null) popEl.hidden = true;
+      document.body.classList.remove("has-line-rail");
+    }
     syncLinePickerButton();
   }
 
@@ -2575,11 +2978,42 @@ function startBrowserApp() {
     draw();
   }
 
-  /** @param {boolean} on */
-  function setConstellationMode(on) {
-    page.constellationMode = on;
-    if (on) {
+  /**
+   * @param {boolean} on
+   * @param {{ animate?: boolean, originPoint?: { x: number, y: number } | null, startScale?: number }} [opts]
+   */
+  function setConstellationMode(on, opts = {}) {
+    const next = Boolean(on);
+    const wasConstellation = page.constellationMode;
+    const wantAnimate =
+      Boolean(opts.animate) && wasConstellation !== next && page.view === "now" && !page.entryMode;
+
+    let resolvedOrigin = opts.originPoint ?? null;
+    const preSnaps = wantAnimate ? collectAllLineSnapshots() : [];
+    const preEntries = wantAnimate ? buildRailEntries(preSnaps) : [];
+    const fromOrbs = wantAnimate
+      ? !next
+        ? captureConstellationOrbs(document.getElementById("constellation-view"), preEntries)
+        : captureRailOrbs(document.getElementById("line-rail"))
+      : new Map();
+    if (wantAnimate && !next && resolvedOrigin === null) {
+      resolvedOrigin = resolveLineIslandCenter(page.line);
+    }
+
+    if (finishCanvasModeTransition !== null) {
+      finishCanvasModeTransition();
+      finishCanvasModeTransition = null;
+    }
+    if (finishSpatialFlight !== null) {
+      finishSpatialFlight();
+      finishSpatialFlight = null;
+    }
+
+    page.constellationMode = next;
+    page.pendingRailAnimateBus = wantAnimate && !next;
+    if (next) {
       page.entryMode = false;
+      resetRailPeek(document.getElementById("line-rail"));
       if (page.canvasLens === "perm") setCanvasLens("flow");
       if (page.boardThreadsOpen) {
         page.boardThreadsOpen = false;
@@ -2588,10 +3022,64 @@ function startBrowserApp() {
     } else {
       page.cosmosFocusKey = null;
     }
-    syncCanvasModeVisibility();
+
     syncBoardThreadsVisibility();
-    if (on) renderAll();
-    else draw();
+
+    if (!wantAnimate) {
+      syncCanvasModeVisibility();
+      if (next) renderAll();
+      else draw();
+      return;
+    }
+
+    const constViewEl = el("constellation-view");
+    const viewportEl = el("territory-viewport");
+    const railEl = document.getElementById("line-rail");
+    el("overview-toggle-btn").classList.toggle("is-on", next);
+    el("zoom-const-btn").classList.toggle("is-on", next);
+    document.body.classList.toggle("is-constellation-mode", next);
+    syncLinePickerButton();
+
+    constViewEl.hidden = !next;
+    viewportEl.hidden = next;
+    // Render synchronously so `#line-rail` / `#constellation-view` layout geometry is live for
+    // exact shared-element FLIP orb flight measurements and self-drawing orthogonal bus lines.
+    renderAll();
+    syncFlights();
+    page.pendingRailAnimateBus = false;
+
+    if (!next) {
+      panZoom?.fitToView({}, false);
+    }
+
+    const toOrbs = !next
+      ? captureRailOrbs(railEl)
+      : captureConstellationOrbs(constViewEl, preEntries);
+
+    finishCanvasModeTransition = transitionCanvasModePlane({
+      stageEl: document.getElementById("canvas-stage"),
+      viewportEl,
+      constViewEl,
+      toConstellation: next,
+      animate: true,
+      originPoint: resolvedOrigin,
+      ...(opts.startScale !== undefined ? { startScale: opts.startScale } : {}),
+    });
+
+    if (fromOrbs.size > 0 && toOrbs.size > 0) {
+      finishSpatialFlight = playSpatialOrbFlight({
+        doc: document,
+        flightLayerEl: document.getElementById("spatial-flight-layer"),
+        scanBeamEl: document.getElementById("rail-scan-beam"),
+        railEl,
+        constViewEl,
+        viewportEl,
+        toConstellation: next,
+        activeLine: page.line,
+        fromOrbs,
+        toOrbs,
+      });
+    }
   }
 
   /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
@@ -2919,13 +3407,51 @@ function startBrowserApp() {
       alerts: lineItems,
       doneThreads,
     });
+    const wasSeeded = page.seenNudgesSeeded;
     page.seenNudgesSeeded = nudgeEval.nextSeeded;
     if (nudgeEval.changed && page.line !== null) {
       writePref(`${PREF_SEEN_NUDGES_PREFIX}${page.line}`, JSON.stringify([...page.seenNudgeKeys]));
     }
+    const boardNeedKeys = [
+      ...otherBlockers.map((b) => `other:${b.line}:${b.seat}:${b.kind}`),
+      ...gov.proposals.map((p) => `proposal:${p.proposal_id}`),
+      ...gov.joins.map((j) => `join:${j.index}`),
+    ];
+    let hasFreshBoardNeed = false;
+    const readyToSeedBoardNeeds =
+      page.connected &&
+      page.seenNudgesSeeded &&
+      page.pendingLineSnapshots === 0 &&
+      page.msgFetching.size === 0 &&
+      page.msgFetchQueue.length === 0 &&
+      (page.boardFollowingReceived || !page.capabilities.supportsApiV1);
+    if (
+      !wasSeeded ||
+      !page.seenBoardNeedsSeeded ||
+      page.pendingLineSnapshots > 0 ||
+      page.msgFetching.size > 0 ||
+      page.msgFetchQueue.length > 0
+    ) {
+      for (const k of boardNeedKeys) page.seenBoardNeedKeys.add(k);
+      if (readyToSeedBoardNeeds) {
+        page.seenBoardNeedsSeeded = true;
+      }
+    } else {
+      for (const k of boardNeedKeys) {
+        if (!page.seenBoardNeedKeys.has(k)) {
+          page.seenBoardNeedKeys.add(k);
+          hasFreshBoardNeed = true;
+        }
+      }
+    }
     const notifyLine = page.line;
+    let triggeredHintFromNudge = false;
     for (const it of nudgeEval.freshAlerts) {
       if (!shouldNudgeInQuietMode(it.priority, page.quietMode)) continue;
+      if (!triggeredHintFromNudge) {
+        triggeredHintFromNudge = true;
+        maybeTriggerDesktopNotifyHint();
+      }
       playChime(it.priority === "P0", page.notifyPrefs.sound);
       const openAlertSeat = it.seat
         ? makeAlertSeatOpener(drawerCtrl.openSeatDrawer, it.seat, notifyLine)
@@ -2954,6 +3480,15 @@ function startBrowserApp() {
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
     }
+    if (
+      !triggeredHintFromNudge &&
+      hasFreshBoardNeed &&
+      (!page.quietMode || alertState.tone === "alert")
+    ) {
+      maybeTriggerDesktopNotifyHint();
+    } else if (!triggeredHintFromNudge) {
+      syncDesktopNotifyHint();
+    }
     if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
       const freshDone = nudgeEval.freshDone[0];
       if (freshDone !== undefined) {
@@ -2977,14 +3512,21 @@ function startBrowserApp() {
 
     renderBackgroundPill();
     popoversCtrl.syncHistoryDot();
+    syncTopNotesClasses();
 
     if (isOverlaySurface) {
       overlayCtrl.render(false);
       return;
     }
 
-    // Line summary badges
+    if (isWindowOccluded()) {
+      occludedDirty = true;
+      return;
+    }
+
+    // Line summary badges (single-line Board renders topology chips inside `syncHudChrome` instead)
     const badgesEl = el("line-badges");
+    const badgesEmpty = (badgesEl.children?.length ?? badgesEl.childNodes?.length ?? 0) === 0;
     if (page.constellationMode) {
       const snaps = collectAllLineSnapshots();
       let totalWorking = 0;
@@ -2994,20 +3536,28 @@ function startBrowserApp() {
         }
       }
       const lineCount = Math.max(page.lineOrder.length, snaps.length);
-      badgesEl.replaceChildren(
-        ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
-        ...(totalWorking > 0
-          ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
-          : []),
-      );
-    } else {
+      const badgeSig = `constellation:${lineCount}:${totalWorking}`;
+      if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
+        badgesEl.dataset["badgeSig"] = badgeSig;
+        badgesEl.replaceChildren(
+          ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+          ...(totalWorking > 0
+            ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+            : []),
+        );
+      }
+    } else if (page.view !== "now" || page.entryMode) {
       const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-      badgesEl.replaceChildren(
-        t("span", `${seatCount} seats`, { className: "badge-muted" }),
-        ...(workingCount > 0
-          ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
-          : []),
-      );
+      const badgeSig = `summary:${seatCount}:${workingCount}`;
+      if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
+        badgesEl.dataset["badgeSig"] = badgeSig;
+        badgesEl.replaceChildren(
+          t("span", `${seatCount} seats`, { className: "badge-muted" }),
+          ...(workingCount > 0
+            ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+            : []),
+        );
+      }
     }
 
     // Triage dock & top-bar needs pill
@@ -3036,9 +3586,17 @@ function startBrowserApp() {
       notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
+      activeTab: page.triageTab,
+      onSelectTab: (tab) => {
+        page.triageTab = tab;
+        page.triageFocusForYou = tab === "for_you";
+        if (tab === "for_you") void forYouCtrl.refreshNotDelivered();
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
       priorityOverrides: page.priorityOverrides,
       triageOpen: page.triageOpen,
-      suppressDock: page.entryMode || page.constellationMode,
+      suppressDock: page.entryMode || (page.constellationMode && !page.triageOpen),
       activeIndex: 0,
       now,
       onToggleOpen: () => {
@@ -3108,6 +3666,89 @@ function startBrowserApp() {
         collabCtrl.renderCollabView(now);
       }
 
+      const activeLineRole = page.lineRoles.get(page.line ?? "") ?? "unknown";
+      const activeRuleOpts = {
+        localDevice: page.localDevice,
+        ...(activeLineRole === "owner" || activeLineRole === "collaborator"
+          ? { role: activeLineRole }
+          : {}),
+      };
+
+      document.body.classList.toggle("has-seat-drawer", page.queueSeat !== null);
+
+      const allSnaps = collectAllLineSnapshots();
+      const lineRailEl = document.getElementById("line-rail");
+      const lineRailPopEl = document.getElementById("line-rail-popover");
+      const showLineRail =
+        !page.constellationMode &&
+        !page.entryMode &&
+        !isOverlaySurface &&
+        allSnaps.length >= 2 &&
+        page.line !== null;
+      document.body.classList.toggle("has-line-rail", showLineRail);
+      if (lineRailEl !== null) {
+        if (showLineRail) {
+          const railEntries = buildRailEntries(allSnaps);
+          const railResources = sharedResourceGraph(
+            allSnaps,
+            page.localDevice,
+            page.me,
+            liveQuotaAccounts,
+          );
+          renderLineRail({
+            doc: document,
+            railEl: lineRailEl,
+            popoverEl: lineRailPopEl,
+            currentLine: page.line,
+            lines: railEntries,
+            resources: railResources,
+            expandedAll: page.lineRailExpanded,
+            animateBus: page.pendingRailAnimateBus,
+            onToggleExpandedAll: () => {
+              page.lineRailExpanded = !page.lineRailExpanded;
+              draw();
+            },
+            onSelectLine: (ln, dir) => {
+              highlightRailSharedResources([], []);
+              selectLine(ln);
+              const worldEl = document.getElementById("territory-world");
+              if (
+                dir !== 0 &&
+                worldEl !== null &&
+                typeof worldEl.animate === "function" &&
+                !(
+                  typeof globalThis.matchMedia === "function" &&
+                  globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+                )
+              ) {
+                const base = worldEl.style.transform || "";
+                worldEl.animate(
+                  [
+                    { opacity: 0.38, transform: `${base} translateY(${dir * 26}px)` },
+                    { opacity: 1, transform: base || "translateY(0px)" },
+                  ],
+                  { duration: 270, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+                );
+              }
+              requestAnimationFrame(() => panZoom?.fitToView({}, true));
+            },
+            onBackToAllLines: () => {
+              highlightRailSharedResources([], []);
+              setConstellationMode(true, { animate: true });
+            },
+            onHoverLine: (_ln, sharedDevs, sharedQuotas) => {
+              highlightRailSharedResources(sharedDevs, sharedQuotas);
+            },
+          });
+        } else {
+          resetRailPeek(lineRailEl);
+          lineRailEl.hidden = true;
+          lineRailEl.dataset["railSig"] = "";
+          if (lineRailPopEl !== null) lineRailPopEl.hidden = true;
+          highlightRailSharedResources([], []);
+        }
+      }
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -3119,9 +3760,7 @@ function startBrowserApp() {
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
           const users = new Set(
-            seats
-              .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
-              .filter((u) => u !== ""),
+            seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
@@ -3137,7 +3776,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
-              if (isForeignSeat(o, page.me)) return false;
+              if (isForeignSeat(o, page.me, page.localDevice)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3153,6 +3792,7 @@ function startBrowserApp() {
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
           me: page.me,
+          localDevice: page.localDevice,
           islands,
           resources,
           offsets: page.cosmosOffsets,
@@ -3165,13 +3805,16 @@ function startBrowserApp() {
           onFocusChange: (k) => {
             page.cosmosFocusKey = k;
           },
-          onSelectLine: (ln) => {
+          onSelectLine: (ln, origin) => {
             selectLine(ln);
-            setConstellationMode(false);
+            setConstellationMode(false, {
+              animate: true,
+              originPoint: origin ? { x: origin.cx, y: origin.cy } : null,
+            });
           },
           onQuickDispatchLine: (ln) => {
             selectLine(ln);
-            setConstellationMode(false);
+            setConstellationMode(false, { animate: true });
             openPalette();
           },
           onEditProject: (ln) => {
@@ -3201,10 +3844,12 @@ function startBrowserApp() {
           messages: page.messages,
           threads: page.threads,
           seenPairs: page.seenPairs,
+          rejectedMessages: page.rejectedMessages.values(),
           sent: sentOn.get(page.line ?? "")?.values() ?? [],
           localDevice: page.localDevice,
           me: page.me,
           localAccounts: liveQuotaAccounts,
+          lineRole: activeLineRole,
           lens: page.canvasLens,
           permActor: page.permActor,
           permActorMembers: page.permActorMembers,
@@ -3247,6 +3892,7 @@ function startBrowserApp() {
                 actor,
                 dryTarget,
                 "turn",
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             } else {
@@ -3279,13 +3925,40 @@ function startBrowserApp() {
             drawerCtrl.openSeatDrawer(toSeat);
           },
           onTogglePool: (poolKey) => {
-            if (page.expandedPools.has(poolKey)) page.expandedPools.delete(poolKey);
-            else page.expandedPools.add(poolKey);
-            draw();
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            const isExpanding = !page.expandedPools.has(poolKey);
+            if (isExpanding) page.expandedPools.add(poolKey);
+            else page.expandedPools.delete(poolKey);
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey,
+              isExpanding,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
           },
           onCollapseAllPools: () => {
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
             page.expandedPools.clear();
-            draw();
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey: null,
+              isExpanding: false,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
           },
           onToggleCollabVis: (user) => {
             const cur = page.collabVisibility.get(user) ?? "blackbox";
@@ -3306,6 +3979,8 @@ function startBrowserApp() {
           rules: page.rules,
           objects: page.status.objects,
           me: page.me,
+          localDevice: page.localDevice,
+          lineRole: activeLineRole,
           actor: page.permActor,
           dryTarget: page.permDryTarget,
           dryTier: page.permDryTier,
@@ -3318,6 +3993,7 @@ function startBrowserApp() {
               page.permActor,
               tgt,
               page.permDryTier,
+              activeRuleOpts,
             );
             page.permDryVerdict = v.verdict;
             draw();
@@ -3332,6 +4008,7 @@ function startBrowserApp() {
                 page.permActor,
                 page.permDryTarget,
                 tier,
+                activeRuleOpts,
               );
               page.permDryVerdict = v.verdict;
             }
@@ -3424,6 +4101,7 @@ function startBrowserApp() {
     for (const v of /** @type {const} */ (["now", "dev"])) {
       el(`view-${v}`).hidden = v !== view;
     }
+    syncTopNotesClasses();
     syncBoardThreadsVisibility();
     for (const b of document.querySelectorAll("nav.views button[data-view]")) {
       b.classList.toggle("selected", b.getAttribute("data-view") === view);
@@ -3609,13 +4287,15 @@ function startBrowserApp() {
     // Brand & top controls
     el("brand-home-btn").addEventListener("click", () => {
       showView("now");
-      setConstellationMode(!page.constellationMode);
+      setConstellationMode(!page.constellationMode, { animate: true });
     });
     el("overview-toggle-btn").addEventListener("click", () => {
       showView("now");
-      setConstellationMode(!page.constellationMode);
+      setConstellationMode(!page.constellationMode, { animate: true });
     });
-    el("const-exit-btn").addEventListener("click", () => setConstellationMode(false));
+    el("const-exit-btn").addEventListener("click", () =>
+      setConstellationMode(false, { animate: true }),
+    );
     el("entry-plus-btn").addEventListener("click", () => {
       showView("now");
       setEntryMode(!page.entryMode);
@@ -3710,13 +4390,14 @@ function startBrowserApp() {
     // Topbar popovers
     document.getElementById("for-you-pill")?.addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      if (page.triageOpen && page.triageFocusForYou) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab === "for_you") {
         page.triageOpen = false;
         page.triageFocusForYou = false;
       } else {
         page.triageOpen = true;
+        page.triageTab = "for_you";
         page.triageFocusForYou = true;
         void forYouCtrl.refreshNotDelivered();
       }
@@ -3730,11 +4411,15 @@ function startBrowserApp() {
     });
     el("needs-pill").addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      page.triageOpen = !page.triageOpen;
-      page.triageFocusForYou = false;
-      if (page.triageOpen) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab !== "for_you") {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+      } else {
+        page.triageOpen = true;
+        page.triageTab = "all";
+        page.triageFocusForYou = false;
         popoversCtrl.hideUiTooltip();
         void forYouCtrl.refreshNotDelivered();
       }
@@ -3958,7 +4643,9 @@ function startBrowserApp() {
       el("canvas-minimap").hidden = !page.showMiniMap;
       el("zoom-map-btn").classList.toggle("is-on", page.showMiniMap);
     });
-    el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
+    el("zoom-const-btn").addEventListener("click", () =>
+      setConstellationMode(true, { animate: true }),
+    );
 
     // Timeline dock collapse / expand controls
     syncTimelineDockSize(
@@ -4010,7 +4697,7 @@ function startBrowserApp() {
       const ke = /** @type {KeyboardEvent} */ (e);
       if (isImeComposing(ke)) return;
       if (drawerCtrl.handleComposeKeydown(ke)) return;
-      if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
+      if (shouldSendOnComposeKeydown(ke)) {
         ke.preventDefault();
         void drawerCtrl.sendSeatMessage();
       }
@@ -4179,6 +4866,9 @@ function startBrowserApp() {
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }
+      if (hubNoticesCtrl.isTopListOpen() && target.closest("#hub-notices") === null) {
+        hubNoticesCtrl.collapseTopList();
+      }
     });
 
     // Global keyboard shortcuts
@@ -4240,6 +4930,9 @@ function startBrowserApp() {
           page.triageFocusForYou = false;
           el("triage-dock").removeAttribute("data-sig");
           draw();
+        } else if (hubNoticesCtrl.isTopListOpen()) {
+          e.preventDefault();
+          hubNoticesCtrl.collapseTopList();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();
@@ -4258,7 +4951,7 @@ function startBrowserApp() {
       }
       if (isEditableTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === "g") setConstellationMode(!page.constellationMode);
+      if (k === "g") setConstellationMode(!page.constellationMode, { animate: true });
       else if (k === "p") setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm");
       else if (k === "f") panZoom?.fitToView();
       else if (k === "0") panZoom?.resetView();
@@ -4284,10 +4977,12 @@ function startBrowserApp() {
           isConstellation: () => page.constellationMode,
           getToolMode: () => page.canvasTool,
           onEnterConstellation: () => {
-            if (!page.constellationMode && page.lineOrder.length > 1) setConstellationMode(true);
+            if (!page.constellationMode && page.lineOrder.length > 1) {
+              setConstellationMode(true, { animate: true });
+            }
           },
           onExitConstellation: () => {
-            if (page.constellationMode) setConstellationMode(false);
+            if (page.constellationMode) setConstellationMode(false, { animate: true });
           },
           onCameraChange: (cam) => {
             ambient?.setCamera(cam.tx, cam.ty, cam.scale);
@@ -4313,6 +5008,15 @@ function startBrowserApp() {
       );
     }
 
+    const topNotesEl = document.querySelector(".top-notes");
+    if (topNotesEl !== null && typeof MutationObserver !== "undefined") {
+      const topNotesObserver = new MutationObserver(() => syncTopNotesClasses());
+      for (const child of topNotesEl.children) {
+        topNotesObserver.observe(child, { attributes: true, attributeFilter: ["hidden"] });
+      }
+      syncTopNotesClasses();
+    }
+
     page.queueRefresh = refresher(
       {
         setTimeout: (fn, ms) => window.setTimeout(fn, ms),
@@ -4321,7 +5025,7 @@ function startBrowserApp() {
         clearInterval: (h) => window.clearInterval(/** @type {number} */ (h)),
       },
       () => {
-        if (page.queueSeat !== null) void drawerCtrl.loadQueue();
+        if (page.queueSeat !== null && !isWindowOccluded()) void drawerCtrl.loadQueue();
       },
     );
     if (!isOverlaySurface) {

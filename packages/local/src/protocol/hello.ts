@@ -75,6 +75,12 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   skip_permission_modes: string[];
   /**
+   * 4.14 `asks`, optional, each in `permission_modes` and in one of the two at most: the modes in
+   * which a session runs commands without asking a person, and those in which its host decides
+   * whether to ask (5.11). Absent: not known of any. Kept absent when the declaration leaves it out.
+   */
+  asks?: { never: string[]; host_decides: string[] };
+  /**
    * 4.14 `read_only_permission_modes`, optional, each in `permission_modes`: a seat batolin
    * started in one of them does not change batolin's configuration (4.13). Absent means none;
    * kept absent when the declaration leaves it out.
@@ -405,6 +411,25 @@ function oneOf<T extends string>(
   return value as T;
 }
 
+function asksIn(value: unknown, modes: readonly string[]): AdapterDeclaration["asks"] {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw bad("adapter.asks must be an object with never and host_decides");
+  const asks = {
+    never: stringArray(value["never"], "adapter.asks.never"),
+    host_decides: stringArray(value["host_decides"], "adapter.asks.host_decides"),
+  };
+  for (const [part, list] of Object.entries(asks)) {
+    const unknown = list.find((mode) => !modes.includes(mode));
+    if (unknown !== undefined)
+      throw bad(
+        `adapter.asks.${part} has ${echo(unknown)}, which adapter.permission_modes does not list`,
+      );
+  }
+  const both = asks.never.find((mode) => asks.host_decides.includes(mode));
+  if (both !== undefined) throw bad(`adapter.asks has ${echo(both)} in never and in host_decides`);
+  return asks;
+}
+
 /**
  * An adapter's declaration (4.14 `adapter`), strictly: every field required (`bad_request`
  * names the first one missing or malformed); `host` non-empty; `host_process` with `exe`,
@@ -475,6 +500,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const asks = asksIn(value["asks"], lists.permission_modes);
   const socketModes = optionalStrings(value, "seat_socket_modes", "adapter.seat_socket_modes");
   const notOne = socketModes?.find((mode) => !lists.permission_modes.includes(mode));
   if (notOne !== undefined) {
@@ -580,6 +606,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ),
     ...lists,
     ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
+    ...(asks === undefined ? {} : { asks }),
     ...(socketModes === undefined ? {} : { seat_socket_modes: socketModes }),
     ...(socketFor === undefined ? {} : { seat_socket_for: socketFor }),
     ...(writeModes === undefined ? {} : { sandbox_write_modes: writeModes }),

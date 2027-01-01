@@ -228,11 +228,15 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "join.reject",
   "device.withdraw",
   "confirm_key.reset",
+  "confirm_key.first",
   // A leave changes the device's lines (0035): the new hub's snapshot must have it.
   "device.lines.leave",
   // As that, of all the devices of the person (0063).
   "line.leave",
   "invite.decline",
+  // An invitation is bound to this hub's certificate: the next hub has another (0063).
+  "admission.create",
+  "admission.cancel",
   "name.register",
   "name.unregister",
   "name.hold",

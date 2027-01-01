@@ -47,6 +47,7 @@ import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { AdoptionRecord } from "./rules-store.ts";
 import { type Guarded, sandboxCovers } from "./sandbox-cover.ts";
 import { defaultArgv, defaultPrompt } from "./seat-defaults.ts";
+import { notHere, type SeatElsewhere } from "./seat-elsewhere.ts";
 import {
   asTakenIn,
   builtinSeatFacts,
@@ -87,6 +88,8 @@ export interface AccountsOptions {
   defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
   /** What there is of a declared seat now, for who is about to take its declaration out (4.14). */
   seatNow?: (line: string, name: string) => SeatNow;
+  /** The seats other devices have, for what a person is told of one (#1135). */
+  elsewhere?: SeatElsewhere;
   /** A person took the declaration out, or confirmed that it is (seat.remove). */
   seatReleased?: (line: string, name: string) => void;
   /** Called between reading config.json and checking it again before writing (tests). */
@@ -384,6 +387,21 @@ export function configEditor(o: ConfigEditOptions) {
 }
 
 export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] {
+  return accountRequests(o).handlers;
+}
+
+/** What a helper's declaration is made of (4.13 "装好以后的一页"). */
+export interface HelperSeat {
+  line: string;
+  name: string;
+  host: string;
+  cwd: string;
+  /** Its account's directory; absent: the host's own. */
+  account?: string;
+}
+
+/** The same, with what only the local process itself may do. */
+export function accountRequests(o: AccountsOptions) {
   /**
    * A session taking an account in (4.13 "接入命令"): the directory must be there and outside
    * any version-controlled working tree, as the command line checks; here too for a caller that
@@ -530,7 +548,22 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       throw bad("limited must be true or false");
     }
     const seen = sha256Of(sha256);
-    const dry = check === true;
+    const page = ctx.caller.kind === "operator" && limited === true;
+    const who = page ? "page" : ctx.caller.kind === "operator" ? "operator" : "session";
+    return declareSeat(f, who, check === true, seen);
+  };
+
+  /**
+   * The seat `f` describes, for whom it is. `helper`: one a session had its person asked about
+   * (4.13 "装好以后的一页"), held to a session's limits, whose command alone goes further: batolin's
+   * commands run unasked in it. No request comes here with that word.
+   */
+  const declareSeat = (
+    f: Record<string, unknown>,
+    who: "operator" | "session" | "page" | "helper",
+    dry: boolean,
+    seen: string | undefined,
+  ) => {
     const { name, host, account } = f;
     const line = f["line"] ?? "default";
     if (typeof name !== "string" || typeof host !== "string" || typeof line !== "string") {
@@ -539,8 +572,8 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     if (account !== undefined && (typeof account !== "string" || !isAbsolute(account))) {
       throw bad("account must be an absolute path");
     }
-    const page = ctx.caller.kind === "operator" && limited === true;
-    const session = ctx.caller.kind !== "operator" || page;
+    const page = who === "page" || who === "helper";
+    const session = who !== "operator";
     const refuse = (why: string) =>
       new ProtocolError("not_allowed", `${why}: run batolin seat add in your own terminal`);
     const facts = o.seatFacts?.(host) ?? builtinSeatFacts(host);
@@ -583,7 +616,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       }
       if (named.written !== null) accountEnv[variable] = named.written;
     }
-    const argv = f["argv"] ?? defaultArgv(host, undefined, session);
+    const argv = f["argv"] ?? defaultArgv(host, undefined, session && who !== "helper");
     if (argv === null) throw bad(`${host} has no default command: argv must be given`);
     if (session && host === "dsh" && (!dry || page)) {
       const dir = join(accountDir(host, accountEnv) ?? "", "profiles", (argv as string[])[2] ?? "");
@@ -652,7 +685,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
    * of config.json's `seats`, written as seat.add writes. What becomes of the seat then is
    * undeclared.ts's. `check`: nothing written, only what would go.
    */
-  const seatRemove = (ctx: RequestContext) => {
+  const seatRemove = async (ctx: RequestContext) => {
     if (ctx.caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", "seat.remove is for operators");
     }
@@ -662,9 +695,11 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       throw bad("name and line must be names");
     if (check !== undefined && typeof check !== "boolean") throw bad("check must be true or false");
     const seen = sha256Of(sha256);
+    const there = await notHere(o.elsewhere, line, name, "remove it");
     const now = o.seatNow?.(line, name) ?? NOTHING_NOW;
     const none = (read: Config | null) => {
       const made = read?.wildcards.find((w) => w.line === line && wildcardMatches(w, name));
+      if (made === undefined && there !== null) return there;
       return new ProtocolError(
         "not_found",
         made === undefined
@@ -703,7 +738,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
     return { ...done, ...now, sha256: hash };
   };
 
-  return [
+  const handlers: [string, RequestHandler][] = [
     ["seat.add", seatAdd],
     ["seat.remove", seatRemove],
     [
@@ -743,6 +778,12 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       },
     ],
   ];
+
+  /** Looked at only (no `sha256`), or written as it was looked at (4.14 seat.add's `sha256`). */
+  const helper = (seat: HelperSeat, sha256?: string) =>
+    declareSeat({ ...seat, permission_mode: "manual" }, "helper", sha256 === undefined, sha256);
+
+  return { handlers, helper };
 
   /** The adapter's declared default_account of `host`, as explicitDefault reads it. */
   function declaredDefault(host: string): { default_account?: "implicit" | "explicit" } {

@@ -14,6 +14,7 @@ import { colleagueText, type HubAt, withCode } from "../colleague-text.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { copyGoesToo } from "../kept-copy.ts";
 import { localTime, personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
@@ -95,12 +96,20 @@ function undone(err: RequestError, language: Language): RequestError {
     : new RequestError({ ...err.details, code: err.code, message });
 }
 
+/** How to remove the account `name`, after what goes with it: `lines`, those it owns, as the hub said. */
+function removeFirst(name: string, lines: unknown, language: Language): string {
+  const say = personWords(language);
+  if (!Array.isArray(lines)) return say("remove_unknown", { name });
+  if (lines.length === 0) return say("remove_plain", { name });
+  return say("remove_owner", { name, lines: inARow(lines, language) });
+}
+
 /** The hub's refusal in the person's language, by the word for it; null: as the hub says it. */
 function hubSaid(err: RequestError, name: string, language: Language): string | null {
   const say = personWords(language);
   const { in_use: n, why, lines } = err.details;
   if (typeof n === "number") {
-    const given = { account: `lan:${name}`, name };
+    const given = { account: `lan:${name}`, remove: removeFirst(name, lines, language) };
     return n === 0 ? say("in_use_none", given) : say("in_use", { ...given, n });
   }
   switch (why) {
@@ -112,8 +121,9 @@ function hubSaid(err: RequestError, name: string, language: Language): string | 
     case "remove_admin":
     case "remove_hub_there":
     case "reset_none":
-    case "reset_no_device":
       return say(why, { name });
+    case "reset_no_device":
+      return say(why, { name, remove: removeFirst(name, lines, language) });
     case "admin_adds":
     case "admin_removes":
     case "admin_resets":
@@ -458,6 +468,9 @@ export const hubUserRemove: Command = {
       });
     }
     const id = submitted.proposal_id;
+    // Before the page, whose last line is the question.
+    const too = await copyGoesToo(ctx, client, language);
+    if (too !== null) ctx.stderr.write(`${too}\n`);
     let answer: Record<string, unknown> = {};
     let page: Record<string, unknown> = {};
     const ask = inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, language) : null;

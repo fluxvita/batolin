@@ -22,6 +22,7 @@ const LEFT: readonly string[] = [
   // They carry this hub's certificate, which the new hub does not have: it gives new ones.
   "control.lan_pair_codes",
   "control.lan_reset_codes",
+  "control.lan_admissions",
   // Learnt again from each hello.
   "control.lan_device_schemas",
   // The hand-over's own.
@@ -64,7 +65,7 @@ it("every table of a hub is handed over, or left behind by name", async (t) => {
  * is refused before (decision 0040). So when the list changes, a migration goes with it, one that
  * changes no table if need be (storage.ts NAME_HOLDS_HANDED_OVER), and both are written here.
  */
-const SINCE = { core: 20, lan: 10, relay: 5 };
+const SINCE = { core: 20, lan: 11, relay: 5 };
 const LIST: readonly string[] = [
   "control.users",
   "control.user_ids",
@@ -79,6 +80,7 @@ const LIST: readonly string[] = [
   "control.invites",
   "control.lan_invite_opens",
   "control.lan_known_devices",
+  "control.lan_admitted",
   "control.device_lines",
   "control.names",
   "control.name_holders",

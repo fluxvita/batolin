@@ -232,7 +232,12 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     await r.offline(3);
     await r.pass(11 * MIN);
     assert.deepEqual(r.at(), [THERE, 2]);
-    const page = new PersonNotices({ store: r.store, link: () => r.link, budget: () => 1e6 });
+    const page = new PersonNotices({
+      store: r.store,
+      link: () => r.link,
+      opening: () => null,
+      budget: () => 1e6,
+    });
     const ask = (op: string, frame: Record<string, unknown> = {}) =>
       new Map(page.handlers()).get(op)?.({
         caller: { kind: "operator" },

@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { LAN_CHAIN } from "../../src/hub/lan/accounts.ts";
+import { OLDER_DATA as GOES_BACK_TO } from "../../src/hub/lan/go-back.ts";
 import { CONTROL_MIGRATIONS } from "../../src/hub/storage.ts";
 import { MIGRATIONS } from "../../src/local/store/schema.ts";
 import { removeTree } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { LATEST, released, withoutTag } from "./release.ts";
+import { LATEST, OLDER_DATA, released, withoutTag } from "./release.ts";
 import { connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // batolin updated on the hub's computer (upgrade.test.ts), and the computer going off in the middle
@@ -115,13 +116,18 @@ const waiting = async (d: Device, name: string) =>
  * from the first. With no step to run there is nothing to be killed in.
  */
 const KILLED: readonly (readonly [string, readonly Chain[]])[] = [
+  // The invitations of joining with one text (0063). Once a release has the step, the check below
+  // asks for the last one without it by name.
+  [OLDER_DATA, ["control.db, LAN"]],
   ["v0.5.1", ["local.db"]],
   ["v0.4.2", ["control.db", "control.db, LAN"]],
   ["v0.2.0", ["local.db", "control.db", "control.db, LAN"]],
 ];
 
 // Fails if a chain has a step more than the last release's and is not killed in from there: the
-// update everybody makes next would be the one that is not tried. Or if one is that has none.
+// update everybody makes next would be the one that is not tried. Or if one is that has none. Or if
+// `batolin local go-back` is not told of the step: with no copy kept, it would have the last release
+// installed again over data that release cannot read (#1254).
 it(`KILLED has, from ${LATEST}, the chains that changed since`, {
   skip: withoutTag(LATEST),
 }, async (t) => {
@@ -143,6 +149,12 @@ it(`KILLED has, from ${LATEST}, the chains that changed since`, {
   const changed = NAMES.filter((c) => CHAINS[c].steps.length > then[c]);
   const listed = KILLED.find(([tag]) => tag === LATEST)?.[1] ?? [];
   assert.deepEqual([...listed], changed);
+  assert.equal(`v${GOES_BACK_TO}`, OLDER_DATA, "OLDER_DATA of go-back.ts and of release.ts differ");
+  if (changed.length > 0) {
+    const both = `${changed} changed since ${LATEST}: OLDER_DATA is ${LATEST}, in both places`;
+    const local = "; and with local.db, go-back is needed on a computer without a hub too";
+    assert.equal(OLDER_DATA, LATEST, changed.includes("local.db") ? both + local : both);
+  }
 });
 
 describe("start, killed while it brings a store up to date", { skip: NOT_AMONG_FEW }, () => {

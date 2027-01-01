@@ -15,6 +15,7 @@ import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { addLanUser, LAN, LanAccountError, lanAdmin, lanUser } from "./account-rows.ts";
+import { LAN_ADMISSIONS } from "./admissions.ts";
 import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_DEVICE_SCHEMAS } from "./device-schemas.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
@@ -54,6 +55,7 @@ export const LAN_CHAIN: MetaChain = {
     LAN_RESET_CODES,
     LAN_OPENINGS,
     LAN_KEPT_NAMES,
+    LAN_ADMISSIONS,
   ],
 };
 

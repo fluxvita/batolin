@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
+import { localParts } from "../src/local/process.ts";
 import { uiAssets } from "../src/ui/assets.ts";
+import { CliBackend, connectorFor } from "../src/ui/backend.ts";
 import { canDropQueueStage } from "../src/ui/page/capabilities.js";
 import { queueRows, seatRow } from "../src/ui/page/model.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
@@ -15,12 +19,18 @@ import {
   formatSeatClosedTooltip,
   HOURS_DAYS,
   isOvernightSpan,
+  MAX_HOURS_SPANS,
   normalizeHoursView,
   parseLocalHoursSummary,
   parseSeatClosed,
   stillClosedSeatsAfterOpen,
   validateHoursSpans,
 } from "../src/ui/page/work-hours.js";
+import { UiServer } from "../src/ui/server.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox, until } from "./helpers.ts";
+import { ok } from "./world.ts";
+
+assertNotRoot();
 
 type FakeListener = (e: Record<string, unknown>) => unknown;
 
@@ -43,6 +53,7 @@ interface FakeEl {
   style: Record<string, string>;
   attrs: Record<string, string>;
   children: FakeEl[];
+  readonly childNodes: FakeEl[];
   parentNode: FakeEl | null;
   listeners: Record<string, FakeListener[]>;
   classList: {
@@ -103,6 +114,9 @@ function installFakeDom(ids: string[]) {
       style: {},
       attrs: {},
       children: [],
+      get childNodes() {
+        return node.children;
+      },
       parentNode: null,
       listeners: {},
       classList: {
@@ -929,5 +943,414 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
     } finally {
       dom.restore();
     }
+  });
+
+  it("renders hours.get ignored entries safely as pure data (escaping XSS, control, and bidi characters) and clears them when saving schedule", async () => {
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const xssRaw = '{"future":"<img src=x onerror=alert(1)>\\u0007\\u202e"}';
+      const controlRaw = '{"v2":"\x07\u202e<script>boom()</script>"}';
+      let currentIgnored = [xssRaw, controlRaw];
+      const calls: { op: string; params: Record<string, unknown> }[] = [];
+      const page: Record<string, unknown> = { line: "default", hoursPopoverOpen: false };
+      const ctrl = createHoursController({
+        page,
+        ask: async (op, params = {}) => {
+          calls.push({ op, params });
+          if (op === "hours.get") {
+            return {
+              ok: true,
+              result: {
+                closed: false,
+                until: null,
+                why: null,
+                own_seats: false,
+                tell_others: false,
+                spans: [{ days: ["mon", "tue"], from: "22:00", to: "08:00" }],
+                seats: [],
+                waiting: 0,
+                waiting_long: [],
+                ignored: [...currentIgnored],
+              },
+            };
+          }
+          if (op === "hours.set") {
+            if (Array.isArray(params["spans"])) currentIgnored = [];
+            return {
+              ok: true,
+              result: {
+                closed: false,
+                until: null,
+                why: null,
+                own_seats: false,
+                tell_others: false,
+                spans: Array.isArray(params["spans"])
+                  ? params["spans"]
+                  : [{ days: ["mon", "tue"], from: "22:00", to: "08:00" }],
+                seats: [],
+                waiting: 0,
+                waiting_long: [],
+                ignored: [...currentIgnored],
+              },
+            };
+          }
+          return { ok: true, result: null };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Header button elevates calmly so someone counting on those hours notices
+      const btn = dom.el("hours-btn");
+      assert.equal(btn.hidden, false);
+      assert.ok(btn.className.includes("is-elevated"));
+      assert.ok(dom.textOf(btn).includes("2 hours warnings"));
+
+      // Header popover shows ignored summary preview as pure data
+      ctrl.togglePopover();
+      const pop = dom.el("hours-popover");
+      const popSummary = dom.findAll(
+        pop,
+        (n) => n.getAttribute("data-hours-ignored-summary") === "true",
+      )[0];
+      assert.ok(popSummary !== undefined, "expected ignored summary in header popover");
+      const previewCode = dom.findAll(popSummary, (n) => n.tag === "code")[0];
+      assert.ok(previewCode !== undefined);
+      assert.equal(previewCode.children.length, 0, "ignored preview must be pure text, no HTML");
+      assert.equal(previewCode.textContent, xssRaw);
+
+      // Ops -> Hours renders every ignored string as escaped pure data inside <code>
+      const ops = dom.el("ops-hours-panel");
+      const igBox = dom.findAll(ops, (n) => n.getAttribute("data-hours-ignored") === "true")[0];
+      assert.ok(igBox !== undefined, "expected ignored notice box in Ops -> Hours");
+      const items = dom.findAll(igBox, (n) => n.tag === "code");
+      assert.equal(items.length, 2);
+      assert.equal(items[0]?.children.length, 0);
+      assert.equal(items[0]?.textContent, xssRaw);
+      assert.equal(items[1]?.children.length, 0);
+      assert.ok(
+        items[1]?.textContent.includes("␇"),
+        "C0 control char must be rendered as visible picture",
+      );
+      assert.ok(
+        items[1]?.textContent.includes("⟨U+202E⟩"),
+        "bidi override must be rendered as visible U+202E mark",
+      );
+      assert.ok(
+        items[1]?.textContent.includes("<script>boom()</script>"),
+        "HTML tags stay literal textContent",
+      );
+
+      // Save schedule button is enabled even before dirtying spans so operator can clear ignored entries
+      const saveBtn = dom.el("hours-save-spans-btn");
+      assert.equal(saveBtn.disabled, false);
+      saveBtn.listeners["click"]?.[0]?.({});
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(
+        calls.some((c) => c.op === "hours.set" && Array.isArray(c.params["spans"])),
+        true,
+      );
+      assert.equal(
+        dom.findAll(ops, (n) => n.getAttribute("data-hours-ignored") === "true").length,
+        0,
+        "ignored box disappears once backend clears ignored entries",
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("enforces the 32-span cap and preserves user draft without saving on bad_request errors", async () => {
+    const thirtyThree = Array.from({ length: MAX_HOURS_SPANS + 1 }, () => ({
+      days: ["mon"],
+      from: "22:00",
+      to: "08:00",
+    }));
+    const capErr = validateHoursSpans(thirtyThree);
+    assert.ok(capErr !== null && capErr.includes("32"));
+
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const receipts: { msg: string; isError: boolean }[] = [];
+      const thirtyTwo = Array.from({ length: MAX_HOURS_SPANS }, (_, i) => ({
+        days: ["mon"],
+        from: `${String(i % 23).padStart(2, "0")}:00`,
+        to: `${String((i % 23) + 1).padStart(2, "0")}:00`,
+      }));
+      const page: Record<string, unknown> = { line: "default", hoursPopoverOpen: false };
+      const ctrl = createHoursController({
+        page,
+        ask: async (op) => {
+          if (op === "hours.get") {
+            return {
+              ok: true,
+              result: {
+                closed: false,
+                until: null,
+                why: null,
+                own_seats: false,
+                tell_others: false,
+                spans: thirtyTwo,
+                seats: [],
+                waiting: 0,
+                waiting_long: [],
+                ignored: [],
+              },
+            };
+          }
+          if (op === "hours.set") {
+            return {
+              ok: false,
+              error: { code: "bad_request", message: "at most 32 spans" },
+            };
+          }
+          return { ok: true, result: null };
+        },
+        showReceipt: (msg, isError = false) => receipts.push({ msg, isError }),
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      const ops = dom.el("ops-hours-panel");
+      const addBtn = dom.el("hours-add-span-btn");
+      assert.equal(addBtn.disabled, true, "Add span button disables at 32 spans");
+      assert.ok(
+        dom.findAll(ops, (n) => n.getAttribute("data-hours-span-limit") === "true").length === 1,
+        "renders explicit 32-span limit note",
+      );
+
+      // Modify first span (marks draft dirty), then simulate server bad_request
+      const removeBtns = dom.findAll(ops, (n) => n.className.includes("hrs-span-remove"));
+      removeBtns[0]?.listeners["click"]?.[0]?.({});
+      assert.equal(dom.findAll(ops, (n) => n.className === "hrs-span-row").length, 31);
+
+      const saveBtn = dom.el("hours-save-spans-btn");
+      assert.equal(saveBtn.disabled, false);
+      saveBtn.listeners["click"]?.[0]?.({});
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Error is shown clearly, user's 31-row draft stays intact & dirty, and NO saved receipt fires
+      const errEl = dom.findAll(ops, (n) => n.className === "hrs-err")[0];
+      assert.ok(errEl !== undefined);
+      assert.ok(errEl.textContent.includes("at most 32 spans"));
+      assert.ok(errEl.textContent.includes("nothing changed"));
+      assert.equal(dom.findAll(ops, (n) => n.className === "hrs-span-row").length, 31);
+      assert.equal(dom.el("hours-save-spans-btn").disabled, false);
+      assert.deepEqual(receipts, []);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("closes the real #1283 local process + CliBackend + UiServer loop (hours.get/set/now, ignored, bad_request, local.follow, seat.unregister, and queue.drop)", async (t) => {
+    const sb = new Sandbox(t);
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+
+    // Pre-seed the local SQLite hours store (NOT config.json) with one valid span and one future-version key
+    assert.ok(local.store !== null);
+    local.store.hours.write({
+      closed: [{ days: ["mon"], from: "22:00", to: "08:00" }],
+      own_seats: false,
+      tell_others: false,
+      seats: [],
+      future_rule: "<img src=x onerror=alert(1)>",
+    });
+
+    const ctx = {
+      env: { BATOLIN_HOME: sb.home },
+      stdin: Readable.from([]),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      signal: new AbortController().signal,
+      json: true,
+    } as unknown as CommandContext;
+    const backend = new CliBackend({ ctx, home: sb.home, connect: connectorFor(ctx) });
+    backend.begin(null);
+    t.after(() => backend.stop());
+
+    const srv = new UiServer({ port: 0, backend, assets: new Map(), say: () => {} });
+    const port = await srv.listen();
+    t.after(() => srv.stop());
+
+    const origin = `http://127.0.0.1:${port}`;
+    const token = new URL(srv.url).hash.slice("#token=".length);
+    const ex = (await (
+      await fetch(`${origin}/${srv.prefix}/session`, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      })
+    ).json()) as { ok: boolean; credential: string };
+    assert.equal(ex.ok, true);
+
+    const api = async (
+      op: string,
+      params: Record<string, unknown> = {},
+      line?: string,
+    ): Promise<{ ok: boolean; result?: unknown; error?: { code: string; message?: string } }> => {
+      const res = await fetch(`${origin}/${srv.prefix}/api`, {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Authorization: `Bearer ${ex.credential}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ op, params, ...(line === undefined ? {} : { line }) }),
+      });
+      return (await res.json()) as {
+        ok: boolean;
+        result?: unknown;
+        error?: { code: string; message?: string };
+      };
+    };
+
+    // Wait until CliBackend establishes its connection to the real local daemon
+    let initialStatus: Record<string, unknown> = {};
+    await until(async () => {
+      const st = await api("local.status");
+      if (st.ok && st.result !== null && typeof st.result === "object") {
+        initialStatus = st.result as Record<string, unknown>;
+        return true;
+      }
+      return false;
+    }, 5_000);
+
+    const initialHours = parseLocalHoursSummary(initialStatus["hours"]);
+    assert.ok(initialHours !== null, "real #1283 local.status must include hours summary");
+    assert.equal(initialHours.closed, false);
+
+    // 1. Real hours.get returns ignored future_rule; UI controller renders it safely as pure data
+    const get1 = await api("hours.get");
+    assert.equal(get1.ok, true);
+    const view1 = normalizeHoursView(get1.result);
+    assert.ok(view1 !== null);
+    assert.equal(view1.spans.length, 1);
+    assert.equal(view1.ignored.length, 1);
+    assert.match(view1.ignored[0] ?? "", /future_rule/);
+
+    // 2. Real hours.set rejects >32 spans and from===to with bad_request without mutating store
+    const tooMany = Array.from({ length: 33 }, () => ({
+      days: ["mon"],
+      from: "22:00",
+      to: "08:00",
+    }));
+    const badCap = await api("hours.set", { spans: tooMany });
+    assert.equal(badCap.ok, false);
+    assert.equal(badCap.error?.code, "bad_request");
+
+    const badEqual = await api("hours.set", {
+      spans: [{ days: ["mon"], from: "09:00", to: "09:00" }],
+    });
+    assert.equal(badEqual.ok, false);
+    assert.equal(badEqual.error?.code, "bad_request");
+
+    const afterBad = normalizeHoursView((await api("hours.get")).result);
+    assert.equal(afterBad?.spans.length, 1, "bad_request must leave stored spans untouched");
+    assert.equal(afterBad?.ignored.length, 1, "bad_request must leave ignored intact");
+
+    // 3. Subscribe to real local.follow and verify saving computer spans bumps hours.rev & clears ignored
+    const followRevs: number[] = [];
+    const lf = await backend.follow("local.follow", {}, null, (ev) => {
+      const st = ev["status"] as Record<string, unknown> | undefined;
+      const h = parseLocalHoursSummary(st?.["hours"]);
+      if (h !== null) followRevs.push(h.rev);
+    });
+    t.after(() => lf.close());
+
+    const setComp = await api("hours.set", {
+      spans: [{ days: ["mon", "tue"], from: "22:00", to: "08:00" }],
+    });
+    assert.equal(setComp.ok, true);
+    const view2 = normalizeHoursView(setComp.result);
+    assert.ok(view2 !== null);
+    assert.deepEqual(view2.ignored, [], "saving computer spans clears unrecognized entries");
+    assert.deepEqual(view2.spans, [{ days: ["mon", "tue"], from: "22:00", to: "08:00" }]);
+    await until(() => followRevs.some((r) => r > initialHours.rev), 5_000);
+
+    // 4. Register two real seats on default line, set per-seat override, hold own-seat message in stage=closed,
+    //    drop it via UiServer queue.drop, then confirm operator seat.unregister deletes seat hours automatically.
+    const op = await sb.raw();
+    t.after(() => op.close());
+    await op.hello({ line: "default" });
+    const regWorker = ok(await op.request("seat.register", { name: "worker" }));
+    const regSender = ok(await op.request("seat.register", { name: "sender" }));
+    const workerConn = await sb.raw();
+    const senderConn = await sb.raw();
+    t.after(() => {
+      workerConn.close();
+      senderConn.close();
+    });
+    await workerConn.hello({ credential: regWorker["credential"] });
+    await senderConn.hello({ credential: regSender["credential"] });
+
+    // Enable own_seats and set a per-seat override on default:worker, then close computer via hours.now
+    assert.equal((await api("hours.set", { own_seats: true })).ok, true);
+    assert.equal(
+      (
+        await api("hours.set", {
+          line: "default",
+          seat: "worker",
+          spans: [{ days: ["mon"], from: "22:00", to: "08:00" }],
+        })
+      ).ok,
+      true,
+    );
+    const closedNow = await api("hours.now", { state: "closed" });
+    assert.equal(closedNow.ok, true);
+    assert.equal(normalizeHoursView(closedNow.result)?.closed, true);
+
+    // Message from @sender to @worker waits in stage="closed" while closed with own_seats=true
+    ok(
+      await senderConn.request("msg.publish", {
+        subject: "seat.worker",
+        body: "held while closed",
+        deliver: "turn",
+      }),
+    );
+
+    const qRes = await api("queue.list", { seat: "worker" }, "default");
+    assert.equal(qRes.ok, true);
+    const rows = queueRows(qRes.result as never);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.stage, "closed");
+    assert.equal(canDropQueueStage(rows[0]?.stage), true);
+
+    // Take out the held message through UiServer queue.drop
+    const msgId = rows[0]?.messageId ?? "";
+    assert.notEqual(msgId, "");
+    const dropRes = await api("queue.drop", { seat: "worker", message_ids: [msgId] }, "default");
+    assert.equal(dropRes.ok, true);
+    assert.equal(
+      queueRows((await api("queue.list", { seat: "worker" }, "default")).result as never).length,
+      0,
+    );
+
+    // Reopen via hours.now normal
+    const normalRes = await api("hours.now", { state: "normal" });
+    assert.equal(normalRes.ok, true);
+    assert.equal(normalizeHoursView(normalRes.result)?.closed, false);
+
+    // Operator seat.unregister removes default:worker's per-seat hours automatically (#1283)
+    const beforeUnreg = normalizeHoursView((await api("hours.get")).result);
+    assert.equal(
+      beforeUnreg?.seats.some((s) => s.line === "default" && s.seat === "worker"),
+      true,
+    );
+    ok(await op.request("seat.unregister", { seat: "worker" }));
+    const afterUnreg = normalizeHoursView((await api("hours.get")).result);
+    assert.equal(
+      afterUnreg?.seats.some((s) => s.line === "default" && s.seat === "worker"),
+      false,
+      "operator removing a seat must remove its per-seat hours automatically",
+    );
   });
 });

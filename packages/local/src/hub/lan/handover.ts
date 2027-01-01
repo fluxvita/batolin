@@ -27,6 +27,7 @@ import { ControlError } from "../control/errors.ts";
 import type { DeviceConnection, LanStreamPort } from "../device/server.ts";
 import { canonicalize } from "../proposals/jcs.ts";
 import type { HandoverParams, LanKinds, Proposals } from "../proposals/proposals.ts";
+import { endAllAdmissions } from "./admissions.ts";
 import { certificateProblem } from "./certificate.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { namedDevice } from "./device-param.ts";
@@ -100,6 +101,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "invites" },
   { db: "control", table: "lan_invite_opens" },
   { db: "control", table: "lan_known_devices" },
+  { db: "control", table: "lan_admitted" },
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },
@@ -157,6 +159,8 @@ export interface HandoverOptions {
   keyPem: string;
   /** Pushes hub.moved to every connection, which then ends (DeviceServer.movedAll). */
   movedAll: (event: Record<string, unknown>) => void;
+  /** It is handed over: what was kept of this hub for going back goes. Never throws. */
+  moved?: () => void;
   /** The relay pushes again (unfrozen). */
   resume: () => void;
   /** The hand-over expired: the hub removes its key and its state, and stops (start.ts). */
@@ -350,6 +354,7 @@ export class Handover {
       throw new ControlError("not_allowed", "the administrator's confirmation is not recorded");
     }
     this.o.proposals.cancelPending("hub_moved", proposalId, now);
+    endAllAdmissions(this.o.db, now);
     this.log(`hand-over ${proposalId} to ${params.device}: moving`);
   }
 
@@ -557,6 +562,7 @@ export class Handover {
     }
     if (fresh) {
       this.log(`hand-over ${id}: moved`);
+      this.o.moved?.();
       // After this reply is out: every device told, its connection ended (the target's too).
       const event = { event: "hub.moved", moved };
       setImmediate(() => this.o.movedAll(event));

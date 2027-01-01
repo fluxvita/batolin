@@ -530,7 +530,9 @@ describe("batolin ui: the lists, as the specification has them", () => {
   it("READ_ONLY, CHANGES and FOLLOWS, word for word", () => {
     assert.deepEqual([...READ_ONLY].sort(), [
       "account.list",
+      "collaborator.list",
       "doctor",
+      "hours.get",
       "line.list",
       "local.status",
       "log.query",
@@ -552,6 +554,8 @@ describe("batolin ui: the lists, as the specification has them", () => {
     assert.deepEqual([...CHANGES].sort(), [
       "account.add",
       "account.remove",
+      "hours.now",
+      "hours.set",
       "line.describe",
       "line.use",
       "msg.publish",

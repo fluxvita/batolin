@@ -14,6 +14,7 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import type { Found } from "../../src/hub/lan/mdns/service.ts";
+import { E2E_SRC_ENV } from "./root.ts";
 
 /** The made-up address, as devices.ts's tests type it. */
 const LAN = "192.168.77.1";
@@ -87,9 +88,16 @@ registerHooks({
 // JSON as it is then, none while it is not there.
 const found = process.env["BL_E2E_LAN_FOUND"];
 const { seekHooks } = await import("../../src/cloud/cloud-link.ts");
+const FOLLOW_MS = Number(process.env["BL_E2E_LAN_FOLLOW_MS"] ?? 0);
 // How long a device looks for its hub before it follows another: 10 minutes for a person's, too
 // long for a test.
-seekHooks.followAfterMs = Number(process.env["BL_E2E_LAN_FOLLOW_MS"] ?? 0);
+seekHooks.followAfterMs = FOLLOW_MS;
+// A release run from its sources (release.ts) has a module of its own; an early one does not wait.
+const release = process.env[E2E_SRC_ENV];
+if (release !== undefined && release !== "") {
+  const its = await import(new URL("cloud/cloud-link.ts", release).href);
+  if (its.seekHooks !== undefined) its.seekHooks.followAfterMs = FOLLOW_MS;
+}
 if (found !== undefined) {
   const { startHooks } = await import("../../src/hub/lan/start.ts");
   startHooks.discover = seekHooks.discover = async () =>

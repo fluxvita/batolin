@@ -37,6 +37,19 @@ function onHub<T>(d: Device, f: (db: DatabaseSync) => T): T {
   }
 }
 
+/** Somebody invited with one text to the hub on `d` (0063), as `invite new` has the hub keep it. */
+const invited = (d: Device, name: string) =>
+  onHub(d, (db) =>
+    db
+      .prepare(
+        `INSERT INTO lan_admissions
+           (id, name, line, prefix, open, user_id, device, by_session, created, expires)
+         VALUES (?1, ?1, 'team', ?1 || '-', '{}', 'u', 'd', 0, ?2, ?2 + 3600000)`,
+      )
+      .run(name, Date.now()),
+  );
+const ENDED = /Invitations not used yet end with this, and have to be sent again: (\w+) \(team\)/g;
+
 /**
  * `d` on team and nothing else. Waited for: at a hub's new address the lines are read anew, and
  * the connection is there a moment before them.
@@ -163,6 +176,10 @@ describe("a hub made again from its backup, every part a process of its own", {
           ms: 60_000,
         });
         assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
+        assert.equal(
+          r.all.match(/Invitations sent before and not used yet end with this/g)?.length,
+          2,
+        );
         assert.match(
           r.all,
           /takes part in none of the lines yet\. To have it take part: .*\. Yours: team$/m,
@@ -482,22 +499,29 @@ describe("a hub made again from its backup, every part a process of its own", {
   // Fails if the computer the hub was on, in it already, cannot restore it with options alone;
   // if the hub that was there is deleted, not put aside; if its device is asked about as lost; or
   // if laptop does not follow.
+  // And if a computer that joined after the backup is told that the hub is off, or cannot join again.
   it("box's own hub broken: again on box, with options alone", { timeout: 300_000 }, async (t) => {
     const all = devices(t);
-    const [box, laptop] = ["box", "laptop"].map((n) => all.device(n)) as [Device, Device];
+    const [box, laptop, later] = ["box", "laptop", "later"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
     const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
     const port = await freePort("127.0.0.1", on);
-    for (const d of [box, laptop]) {
+    for (const d of [box, laptop, later]) {
       d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
     }
-    await localsUp(all, [box, laptop]);
+    await localsUp(all, [box, laptop, later]);
     await hubUp(all, box, port, LAN);
     await joined(all, box, laptop, port, LAN);
     await teamShared(all, box, laptop);
     const [file, pass] = [join(all.root, "kept.backup"), join(all.root, "pass")];
     writeFileSync(pass, "a passphrase of one's own, long enough\n", { mode: 0o600 });
     await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
+    await joined(all, box, later, port, LAN);
     const before = (await box.json<{ epoch: number }>(["hub", "status"])).epoch;
+    invited(box, "mick");
     await box.ok(["hub", "stop"]);
     await all.step("restored", async () => {
       const argv = ["hub", "restore", file, "--backup-passphrase-file", pass, "--same-user"];
@@ -509,7 +533,9 @@ describe("a hub made again from its backup, every part a process of its own", {
         put_aside: string;
         address: string;
         lines_to_add: string[];
+        invitations_ended: { name: string; line: string }[];
       }>([...argv, "--old-hub-gone"]);
+      assert.deepEqual(r.invitations_ended, [{ name: "mick", line: "team" }]);
       assert.deepEqual([r.epoch, r.address], [before + 1, LAN]);
       assert.deepEqual(r.lines_to_add, [], "on team as before: nothing to say of it");
       assert.ok(readdirSync(r.put_aside).includes("control.db"), "the old one, whole");
@@ -520,6 +546,33 @@ describe("a hub made again from its backup, every part a process of its own", {
       // then 30 s apart at least. The first look may come just before the hub is back.
       await connected(all, laptop, 120_000);
       for (const d of [box, laptop]) await onTeam(all, d);
+    });
+    // Joined after the backup was made: the hub has no such device, and says so itself.
+    await all.step("later is told that the hub does not know it", async () => {
+      const said = /the hub at \S+ does not know this computer/;
+      await all.wait(
+        "later is not known",
+        async () => ((await cloud(later)) as { not_known?: boolean }).not_known === true || null,
+        120_000,
+      );
+      assert.match((await later.cli(["status"])).all, said);
+      const doctor = (await later.cli(["doctor"])).all;
+      assert.match(doctor, said);
+      assert.doesNotMatch(doctor, /asleep/);
+      const now = await later.cli(["device", "connect"]);
+      assert.notEqual(now.code, 0);
+      assert.match(now.all, said);
+      const again = await later.cli([
+        ...["device", "join", "--lan", `${LAN}:${port}`, "--account", "lan:joseph"],
+      ]);
+      assert.notEqual(again.code, 0);
+      assert.match(again.all, said, "at once, not after a minute of waiting");
+      // The way out that was named, and in again.
+      const reset = await later.ok(["device", "reset-key", "--force"]);
+      assert.match(reset.all, /there was nothing to revoke on it/);
+      assert.doesNotMatch(reset.all, /WARNING/);
+      await joined(all, box, later, port, LAN);
+      assert.equal(((await cloud(later)) as { not_known?: boolean }).not_known, false);
     });
     all.done();
   });
@@ -682,8 +735,14 @@ describe("a hub made again from its backup, every part a process of its own", {
       box.json<{ epoch: number; fingerprint: string; pid: number }>(["hub", "status"]);
     const before = await status();
     await tablet.ok(["local", "stop"]);
+    invited(box, "mick");
     await all.step("rekeyed", async () => {
       const r = await box.ok(["hub", "rekey"], { answers: CONFIRMED, ms: 90_000 });
+      // Before it is asked, and once it is done.
+      assert.deepEqual(
+        [...r.all.matchAll(ENDED)].map((m) => m[1]),
+        ["mick", "mick"],
+      );
       assert.match(r.all, /Not back yet: "tablet"\./);
     });
     const after = await status();

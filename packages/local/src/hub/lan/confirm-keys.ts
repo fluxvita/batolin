@@ -108,7 +108,7 @@ function insert(
  */
 export function addConfirmKey(
   db: DatabaseSync,
-  o: { device: string; jwk: unknown; now?: Date; by?: string | null },
+  o: { device: string; jwk: unknown; now?: Date; by?: string | null; how?: "first" },
 ): { thumbprint: string } {
   const key = checked(o.jwk);
   liveDevice(db, o.device);
@@ -118,7 +118,8 @@ export function addConfirmKey(
     );
   }
   unused(db, key);
-  insert(db, o.device, key, o.now ?? new Date(), o.by ?? null);
+  const said = o.how === undefined ? {} : { how: o.how };
+  insert(db, o.device, key, o.now ?? new Date(), o.by ?? null, said);
   return { thumbprint: key.thumbprint };
 }
 

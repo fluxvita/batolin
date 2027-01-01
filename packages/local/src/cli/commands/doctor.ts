@@ -45,6 +45,7 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { HoursView } from "../../local/hours-requests.ts";
 import {
   type Guarded,
   guardedBy,
@@ -64,6 +65,7 @@ import {
   validateConfig,
 } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
+import { helperDeclined, SETUP_ANSWERS } from "../../setup-answers.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -92,14 +94,16 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { neverSet } from "../no-confirm-key.ts";
 import { putAwayOfLate } from "../notices.ts";
-import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { opensUnasked, waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
+import { NOT_BY_NAME, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
@@ -109,6 +113,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
+import { ignoredHours, longWaits } from "./hours.ts";
 import { type CheckResult, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -359,6 +364,13 @@ export function connectsNoMore(language: Language, c: CloudStatus): Finding | nu
   return null;
 }
 
+/** Let in with an invitation, and no passphrase set yet (5.11 "第一把确认密钥"): nothing is wrong. */
+export function noPassphraseYet(home: string, language: Language): Finding[] {
+  if (!neverSet(theRegistration(home).dir)) return [];
+  const message = doctorWords(language)("no_passphrase_yet");
+  return [{ level: "info", code: "no_passphrase_yet", host: "cloud", message }];
+}
+
 /** The cloud checks of 4.13 on local.status's cloud. */
 export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
@@ -461,6 +473,9 @@ interface SeatObject {
   session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  /** An operator's object only (4.14): whether it asks, and whom it is open to. */
+  asks?: string | null;
+  opened_to?: { user: string; name: string }[] | null;
   host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
@@ -483,6 +498,34 @@ export function dayCheck(language: Language, line: string, objects: readonly obj
       }),
     },
   ];
+}
+
+/** The hours without work; null of an earlier batolin, which has none. */
+async function hoursThere(client: Client): Promise<HoursView | null> {
+  try {
+    return (await client.request("hours.get")) as HoursView;
+  } catch (err) {
+    if (err instanceof RequestError) return null;
+    throw err;
+  }
+}
+
+/** What is set of them and is not in effect (4.13, 0061): its person counts on it. */
+async function ignoredCheck(client: Client, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  return (h === null ? [] : ignoredHours(h, language)).map((message) => ({
+    ...{ level: "warning", code: "hours_ignored", host: "local", message },
+  }));
+}
+
+/** The seats of the line whose messages have waited long, as they take no work (4.13, 0061). */
+async function longCheck(client: Client, line: string, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  if (h === null) return [];
+  const waiting_long = h.waiting_long.filter((w) => w.line === line);
+  return longWaits({ ...h, waiting_long }, language).map((message) => ({
+    ...{ level: "warning", code: "hours_long", host: line, message },
+  }));
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -618,6 +661,18 @@ export function seatChecks(
             o.host ?? null,
           ),
         }),
+      });
+    }
+    // Open to somebody, and it runs commands without asking (5.11, decision 0065): until it is not.
+    if (opensUnasked(o)) {
+      const users = (o.opened_to ?? []).map((u) => shown(u.name));
+      found.push({
+        level: "warning",
+        code: "open_unasked",
+        host: o.host ?? o.line,
+        line: o.line,
+        seat: o.seat,
+        message: say("open_unasked", { seat, line, user: inARow(users, language) }),
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -1523,6 +1578,13 @@ export async function doctorReport(
     });
   }
 
+  // Named as seats were made once, where names make none (4.2): or it looks broken.
+  for (const { host, name, reason } of unclaimedNames(local)) {
+    if (reason !== NOT_BY_NAME) continue;
+    const message = doctorWords(language)("not_by_name", { name: shown(name) });
+    checks.push({ level: "info", code: "not_by_name", host, message });
+  }
+
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.
   for (const r of joinsRefused(local)) {
@@ -1589,6 +1651,13 @@ export async function doctorReport(
   for (const message of hookEntryProblems(language, own.home)) {
     checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
   }
+  // What was said no to on the page after setup (4.13): not known, nobody is asked.
+  const said = helperDeclined(own.home);
+  if (typeof said === "object") {
+    const file = seen(join(own.home, SETUP_ANSWERS));
+    const message = say("setup_answers", { file, why: shown(said.why) });
+    checks.push({ level: "warning", code: "setup_answers", host: "batolin", message });
+  }
 
   // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
   // lines on the cloud the declared seats that could not be registered (4.13).
@@ -1651,6 +1720,7 @@ export async function doctorReport(
       if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
     checks.push(...dayCheck(language, line, objects));
+    checks.push(...(await longCheck(there, line, language)));
     checks.push(
       ...seatChecks(
         language,
@@ -1703,6 +1773,8 @@ export async function doctorReport(
       }),
     });
   }
+
+  checks.push(...(await ignoredCheck(client, language)));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1814,6 +1886,7 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
+    ...noPassphraseYet(home, language),
     ...putAway.map(({ time, text, advice }) => ({
       ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
       message:

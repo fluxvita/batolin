@@ -2,6 +2,7 @@
 // PLACEHOLDER: how a person starts and stops the local process from the command line is not
 // specified yet; until then this file is run directly.
 import { resolveHome, UnsafeHomeError } from "../home.ts";
+import { GoingBackError } from "../hub/lan/go-back.ts";
 import { runLocalProcess } from "./process.ts";
 
 // A client that started this process reads stderr only until the socket answers.
@@ -19,7 +20,7 @@ try {
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 } catch (err) {
-  if (err instanceof UnsafeHomeError) {
+  if (err instanceof UnsafeHomeError || err instanceof GoingBackError) {
     process.stderr.write(`batolin: refusing to start: ${err.message}\n`);
     process.exit(1);
   }

@@ -61,6 +61,7 @@ interface DemoProposal {
   expires_at: string;
   may_confirm: boolean;
   handover_to_me?: boolean;
+  rejoin?: boolean;
   page: {
     title: string;
     widens: string[];
@@ -120,6 +121,7 @@ function knownCtx(usedPercent: number, windowTokens = 200_000): Obj {
 function seat(name: string, o: Obj = {}): Obj {
   return {
     seat: name,
+    user: ME,
     state: "idle",
     host: "claude-code",
     account: "~/.claude",
@@ -194,10 +196,19 @@ const def = line(
   "default",
   {
     version: 1,
-    grants: [
-      { seat: "alpha", publish: ["seat.beta", "seat.gamma"], subscribe: ["t.github"] },
-      { seat: "beta", publish: ["seat.alpha"], deny: ["seat.gamma"] },
+    sources: { github: { publish: ["t.github.>"] } },
+    seats: [
+      {
+        match: ["alpha"],
+        publish: { allow: ["seat.beta", "seat.gamma"] },
+        subscribe: { allow: ["t.github.>"] },
+      },
+      {
+        match: ["beta"],
+        publish: { allow: ["seat.alpha", "seat.gamma"], deny: ["seat.gamma"] },
+      },
     ],
+    subscriptions: [{ seat: "alpha", subject: "t.github.>" }],
   },
   [
     seat("alpha", {
@@ -222,42 +233,38 @@ const def = line(
   ],
 );
 
-const solo = line(
-  "solo-desk",
-  { version: 1, star: { hub: "lead" }, manage: [{ seat: "lead", start_stop: ["tests", "docs"] }] },
-  [
-    seat("lead", {
-      account: "~/.claude-work",
-      signals: { context: knownCtx(62), quota_level: "at" },
-    }),
-    seat("frontend", { host: "antigravity", account: "antigravity" }),
-    seat("backend", { account: "~/.claude" }),
-    seat("tests", {
-      host: "codex",
-      account: "~/.codex",
-      permission_mode: "workspace-write",
-      failed_deliveries: 2,
-    }),
-    seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    // The line's wake-ups of the day are used up: said at its top (#702).
-    seat("review", {
-      account: "~/.claude",
-      undelivered: 1,
-      usage: [
-        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
-        {
-          limit: "line_day",
-          left: 0,
-          max: 1000,
-          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
-        },
-      ],
-    }),
-    // This computer's @helper was refused: the name is this one's (below).
-    seat("helper", { device_name: "alice-desktop", user: ME }),
-    source("github"),
-  ],
-);
+const solo = line("solo-desk", { version: 1, star: { hub: "lead" } }, [
+  seat("lead", {
+    account: "~/.claude-work",
+    signals: { context: knownCtx(62), quota_level: "at" },
+  }),
+  seat("frontend", { host: "antigravity", account: "antigravity" }),
+  seat("backend", { account: "~/.claude" }),
+  seat("tests", {
+    host: "codex",
+    account: "~/.codex",
+    permission_mode: "workspace-write",
+    failed_deliveries: 2,
+  }),
+  seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
+  // The line's wake-ups of the day are used up: said at its top (#702).
+  seat("review", {
+    account: "~/.claude",
+    undelivered: 1,
+    usage: [
+      { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+      {
+        limit: "line_day",
+        left: 0,
+        max: 1000,
+        resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+      },
+    ],
+  }),
+  // This computer's @helper was refused: the name is this one's (below).
+  seat("helper", { device_name: "alice-desktop", user: ME }),
+  source("github"),
+]);
 
 const fleet = line(
   "my-fleet",
@@ -636,8 +643,6 @@ const scale = line(
   {
     version: 2,
     star: { hub: "dispatch" },
-    templates: { worker: {}, qa: {} },
-    manage: [{ seat: "dispatch", start_stop: ["worker-*", "qa-*"] }],
   },
   [
     seat("dispatch", {
@@ -724,19 +729,48 @@ const team = line(
   {
     version: 3,
     star: { hub: "pm" },
-    manage: [{ seat: "pm", start_stop: [] }],
     open: [
       {
-        from: { user: ME, match: "pm" },
-        to: { user: "sam", match: "sam-*" },
+        from: { match: ["pm"] },
+        to: { user: "lan:sam", match: [{ prefix: "sam-" }] },
         deliver: "passive",
       },
-      { from: { user: ME, match: "pm" }, to: { user: "mia", match: "mia-*" }, deliver: "turn" },
+      {
+        from: { user: "lan:sam", match: [{ prefix: "sam-" }] },
+        to: { match: ["pm"] },
+        deliver: "passive",
+      },
+      {
+        from: { match: ["pm"] },
+        to: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+        deliver: "turn",
+      },
+      {
+        from: { user: "lan:mia", match: [{ prefix: "mia-" }] },
+        to: { match: ["pm"] },
+        deliver: "turn",
+      },
     ],
   },
   [
-    seat("design", { user: ME, host: "antigravity", account: "antigravity" }),
-    seat("spec", { user: ME, account: "~/.claude" }),
+    seat("design", {
+      user: ME,
+      host: "antigravity",
+      account: "antigravity",
+      asks: null,
+      mode: null,
+      opened_to: [{ user: "lan:sam", name: "Sam", deliver: "passive" }],
+    }),
+    seat("spec", {
+      user: ME,
+      account: "~/.claude",
+      asks: "never",
+      mode: "bypassPermissions",
+      opened_to: [
+        { user: "lan:sam", name: "Sam", deliver: "passive" },
+        { user: "lan:mia", name: "Mia", deliver: "turn" },
+      ],
+    }),
     seat("pm", {
       user: ME,
       device_name: "alice-desktop",
@@ -754,7 +788,7 @@ const team = line(
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
     seat("sam-core", {
-      user: "sam",
+      user: "lan:sam",
       device_name: null,
       account: null,
       host: "claude-code",
@@ -778,7 +812,7 @@ const team = line(
       },
     }),
     seat("sam-review", {
-      user: "sam",
+      user: "lan:sam",
       device_name: null,
       account: null,
       host: "claude-code",
@@ -787,7 +821,7 @@ const team = line(
       transparent_preview: { device_name: "sam-laptop", host: "claude-code" },
     }),
     seat("mia-web", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       host: "antigravity",
@@ -808,7 +842,7 @@ const team = line(
       },
     }),
     seat("mia-qa", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       host: "codex",
@@ -816,7 +850,7 @@ const team = line(
       transparent_preview: { device_name: "mia-desktop", host: "codex" },
     }),
     seat("mia-docs", {
-      user: "mia",
+      user: "lan:mia",
       device_name: null,
       account: null,
       state: "starting",
@@ -1082,17 +1116,20 @@ const DEMO_NAME_RE = /^[a-z0-9_-]{1,64}$/;
 const DEMO_NOW_MAX_MS = 30 * 24 * 60 * 60_000;
 
 let demoHoursRev = 1;
+const demoHoursIgnoredEnv = (process.env["BATOLIN_DEMO_HOURS_IGNORED"] ?? "")
+  .split("\n")
+  .map((s) => s.trim())
+  .filter((s) => s !== "");
 const demoHoursState: {
   spans: DemoHoursSpan[];
   own_seats: boolean;
-  sources: boolean;
   tell_others: boolean;
   nowOverride: { state: "closed" | "open"; until: string | null } | null;
   seats: { line: string; seat: string; spans: DemoHoursSpan[] }[];
+  ignored: string[];
 } = {
   spans: [{ days: [...DEMO_HOURS_DAYS], from: "22:00", to: "08:00" }],
   own_seats: false,
-  sources: false,
   tell_others: false,
   nowOverride: {
     state: "closed",
@@ -1105,6 +1142,7 @@ const demoHoursState: {
       spans: [{ days: [...DEMO_HOURS_DAYS], from: "00:00", to: "23:59" }],
     },
   ],
+  ignored: [...demoHoursIgnoredEnv],
 };
 
 function demoClosedWaitingCount(): number {
@@ -1161,7 +1199,6 @@ function demoHoursView(): Obj {
     until: comp.until,
     why: comp.why,
     own_seats: demoHoursState.own_seats,
-    sources: demoHoursState.sources,
     tell_others: demoHoursState.tell_others,
     spans: demoHoursState.spans.map((s) => ({ days: [...s.days], from: s.from, to: s.to })),
     seats: demoHoursState.seats.map((s) => {
@@ -1177,6 +1214,7 @@ function demoHoursView(): Obj {
     }),
     waiting: demoClosedWaitingCount(),
     waiting_long: [],
+    ignored: [...demoHoursState.ignored],
   };
 }
 
@@ -2309,7 +2347,7 @@ const backend: UiBackend = {
       case "hours.get":
         return demoHoursView();
       case "hours.set": {
-        const known = ["spans", "line", "seat", "own_seats", "sources", "tell_others"];
+        const known = ["spans", "line", "seat", "own_seats", "tell_others"];
         const unknown = Object.keys(params).find((k) => !known.includes(k));
         if (unknown !== undefined) throw reqErr("bad_request", `hours.set takes no ${unknown}`);
         const { spans, line: targetLine, seat: targetSeat } = params;
@@ -2325,17 +2363,20 @@ const backend: UiBackend = {
         ) {
           throw reqErr("bad_request", "line and seat go together, as names");
         }
-        const flags = (["own_seats", "sources", "tell_others"] as const).filter(
+        const flags = (["own_seats", "tell_others"] as const).filter(
           (k) => params[k] !== undefined,
         );
         if (flags.some((k) => typeof params[k] !== "boolean")) {
-          throw reqErr("bad_request", "own_seats, sources, and tell_others must be true or false");
+          throw reqErr("bad_request", "own_seats and tell_others must be true or false");
         }
         if (ofSeat && spans === undefined) {
           throw reqErr("bad_request", "a seat's hours need spans");
         }
         if (spans === undefined && flags.length === 0) {
-          throw reqErr("bad_request", "give spans, own_seats, sources, or tell_others");
+          throw reqErr(
+            "bad_request",
+            "give spans, own_seats or tell_others: what is left out stays as it is",
+          );
         }
         if (ofSeat && flags.length > 0) {
           throw reqErr("bad_request", `${flags[0]} is the whole computer's, not a seat's`);
@@ -2353,7 +2394,10 @@ const backend: UiBackend = {
             });
           }
         } else {
-          if (spans !== undefined) demoHoursState.spans = validateDemoSpans(spans);
+          if (spans !== undefined) {
+            demoHoursState.spans = validateDemoSpans(spans);
+            demoHoursState.ignored = [];
+          }
           for (const k of flags) demoHoursState[k] = params[k] as boolean;
         }
         emitDemoHours();
@@ -3710,6 +3754,7 @@ const backend: UiBackend = {
           kind: p.kind,
           may_confirm: p.may_confirm,
           target_here: p.kind === "hub.handover" ? Boolean(p.handover_to_me) : null,
+          rejoin: p.kind === "device.approve" ? Boolean(p.rejoin) : null,
           expires_at: p.expires_at,
           content_sha256: proposalContentHash(p),
           page: {
@@ -3753,20 +3798,36 @@ const backend: UiBackend = {
         const pid = makeProposalId(`join-${j.index}-${j.device_name}-${Date.now()}`);
         demoProposals.unshift({
           proposal_id: pid,
-          kind: "device.join",
+          kind: "device.approve",
           created: new Date().toISOString(),
           expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
           may_confirm: true,
-          page: {
-            title: `批准新设备加入局域网：${j.device_name}`,
-            widens: [`授予设备 ${j.device_name}（${j.address}）访问此局域网的成员身份`],
-            lines: [
-              `verification_code: ${j.verification_code}`,
-              "请与新设备终端显示的验证码逐字核对一致后再输入口令确认。",
-              `设备名称: ${j.device_name}`,
-              `来源地址: ${j.address}`,
-            ],
-          },
+          rejoin: j.rejoin,
+          page: j.rejoin
+            ? {
+                title: `Let the computer "${j.device_name}" of lan:${ME} join the hub again`,
+                widens: [],
+                lines: [
+                  `  a device asks to join lan:${ME} again; compare the check code`,
+                  `  a device of lan:${ME} joins again: the same device, its name, lines and confirm key kept`,
+                  "  the name it goes by:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              }
+            : {
+                title: `Make the computer "${j.device_name}" one of yours`,
+                widens: [],
+                lines: [
+                  `  a new device asks to join lan:${ME}; compare the check code`,
+                  "  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
+                  "  the name it gives itself:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              },
         });
         broadcastInbox();
         return { proposal_id: pid };

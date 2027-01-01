@@ -130,6 +130,7 @@ test("the hello declaration", () => {
     ],
     permission_modes: ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"],
     skip_permission_modes: ["bypassPermissions"],
+    asks: { never: ["bypassPermissions"], host_decides: ["auto"] },
     read_only_permission_modes: ["plan"],
     session_permission_modes: ["plan", "manual"],
     open_command: ["claude", "attach", "{host_id}"],
@@ -176,9 +177,10 @@ test("the open_command check rejects what 4.14 rules out", () => {
 // Fails if the declaration leaves out a field 4.14 lists for hello.adapter (the ten required:
 // the local process refuses a hello missing one; and attach_command, optional, which this host
 // has; transcript, optional, which this adapter reads), or carries one it does not list.
-test("the hello declaration has the ten required fields 4.14 lists, and three optional ones", () => {
+test("the hello declaration has the ten required fields 4.14 lists, and four optional ones", () => {
   assert.deepEqual(Object.keys(declaration("2.1.330")).sort(), [
     "account_env",
+    "asks",
     "attach_command",
     "default_capabilities",
     "host",

@@ -44,8 +44,10 @@ import { readSecretCode, type SecretCode } from "../../hub/lan/secret-code.ts";
 import { inCurly, quoted } from "../../names.ts";
 import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { hubKnowsNot } from "../doctor-lan.ts";
 import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
+import { whyNoKey } from "../no-confirm-key.ts";
 import { askAboutOwnLines, isTheirs } from "../own-lines.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
@@ -56,6 +58,7 @@ import { emitsBroken, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
+import { type InviteDeps, joinInvited } from "./device-join-invite.ts";
 import { whoseLines } from "./device-lines.ts";
 import { type Asked, accountName, askAboutInvites } from "./invites.ts";
 
@@ -69,7 +72,7 @@ const STATUS_POLL_MS = 500;
 const GIVE_UP = ["revoked", "not_admitted", "reregister_required", "replaced"] as const;
 
 /** What the command uses that tests replace. */
-export interface JoinDeps {
+export interface JoinDeps extends Pick<InviteDeps, "pick" | "sure"> {
   fetch?: typeof fetch;
   now?: () => number;
   sleep?: JoinOptions["sleep"];
@@ -94,8 +97,11 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       "       batolin device join --lan [<address>[:<port>]] [--account lan:<name>] [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]\n" +
       "       batolin device join --lan [<address>[:<port>]] --pair <code|-> [--name <name>] " +
-      "[--passphrase-file <path>] [--timeout <seconds>]",
+      "[--passphrase-file <path>] [--timeout <seconds>]\n" +
+      "       batolin device join --invite <invitation> [--show]",
     options: {
+      invite: { type: "string" },
+      show: { type: "boolean" },
       name: { type: "string" },
       "join-key": { type: "string" },
       timeout: { type: "string" },
@@ -107,6 +113,12 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
+      if (typeof values["invite"] === "string" || values["show"] === true) {
+        // The one form a session runs too: it takes no passphrase and confirms nothing (5.11).
+        const { invite, show = false, ...others } = values;
+        const alone = positionals.length === 0 && Object.keys(others).length === 0;
+        return joinInvited(ctx, String(invite ?? ""), alone, show === true, deps);
+      }
       const emit = await emitsBroken(ctx);
       // What is asked and refused goes to the terminal by standard error, the result by the other.
       const w = await wordsOf(ctx);
@@ -170,7 +182,9 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
           await note(ctx, `batolin: ${say("name_stays", { name: w.named(deviceName) })}`);
         }
       }
-      await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
+      await waiting(ctx, say("connecting"), () =>
+        waitConnected(ctx, deviceId, timeoutS * 1000, deps, language),
+      );
       emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
         result("registered", { cloud: origin, name: w.shown(deviceName), id: deviceId }),
       );
@@ -215,15 +229,18 @@ async function wordsOf(ctx: CommandContext): Promise<Words> {
 /**
  * Waits until the local process says it is connected to the cloud (local.status's cloud.state,
  * 4.14), starting it if it is not running; `ms` 0 waits without a limit. Throws RequestError: a
- * state after which it never connects (revoked, not_admitted, reregister_required, replaced), or
- * timeout.
+ * state after which it never connects (revoked, not_admitted, reregister_required, replaced), a hub
+ * that has no such device, or timeout. Only what it says of `device`: it may not have read the
+ * registration just made, and tell of the one before.
  */
 async function waitConnected(
   ctx: CommandContext,
+  device: string,
   ms: number,
   deps: JoinDeps,
-  say: JoinWords,
+  language: Language,
 ): Promise<void> {
+  const say = joinWords(language);
   const now = deps.now ?? Date.now;
   // 0: no limit (4.13, as batolin wait).
   const deadline = ms === 0 ? Number.POSITIVE_INFINITY : now() + ms;
@@ -231,12 +248,17 @@ async function waitConnected(
   let last = "none";
   for (;;) {
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-      cloud?: { state?: unknown };
+      cloud?: { state?: unknown; origin?: unknown; device_id?: unknown; not_known?: unknown };
     };
-    const state = typeof status.cloud?.state === "string" ? status.cloud.state : "none";
+    const cloud = status.cloud?.device_id === device ? status.cloud : undefined;
+    const state = typeof cloud?.state === "string" ? cloud.state : "none";
     if (state === "connected") return;
     const gone = GIVE_UP.find((s) => s === state);
     if (gone !== undefined) throw new RequestError({ code: state, message: say(`then_${gone}`) });
+    if (cloud?.not_known === true) {
+      const at = visible(String(cloud.origin));
+      throw new RequestError({ code: "not_allowed", message: hubKnowsNot(at, language) });
+    }
     last = state;
     if (now() >= deadline) {
       throw new RequestError({
@@ -348,7 +370,8 @@ const isTerminal = (ctx: CommandContext) =>
  * What a rejoin starts from: this device's cloud.json for a LAN hub, its key the one it names,
  * and a confirm key (the one the hub has for it). Else a refusal: nothing is sent.
  */
-function rejoining(home: string, say: JoinWords): UsableRegistration {
+function rejoining(home: string, language: Language): UsableRegistration {
+  const say = joinWords(language);
   const { dir, cloud: state } = theRegistration(home);
   const key = readDeviceKey(dir);
   if (
@@ -365,7 +388,7 @@ function rejoining(home: string, say: JoinWords): UsableRegistration {
   if (readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
-      message: say("no_confirm_key"),
+      message: whyNoKey(dir, language, say("no_confirm_key")),
     });
   }
   return { dir, file: state.file };
@@ -422,7 +445,7 @@ async function joinLanCommand(
   }
   const home = prepareHome(resolveHome(ctx.env)).path;
   // A rejoin (5.11 "移交中枢"): this device as it joined, with its confirm key; nothing made.
-  const had = rejoin ? rejoining(home, say) : undefined;
+  const had = rejoin ? rejoining(home, language) : undefined;
   // Its keys with it: those of a registration there already are never another's (0043).
   const dir = had?.dir ?? newRegistrationDir(home);
   // The hub known by the code before anything is asked for or sent (5.11).
@@ -509,7 +532,9 @@ async function joinLanCommand(
   if (joined.already) {
     await note(ctx, `batolin: ${say("already_hub", { hub: origin })}`);
   }
-  await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
+  await waiting(ctx, say("connecting"), () =>
+    waitConnected(ctx, deviceId, timeoutS * 1000, deps, language),
+  );
   const own = pair === null || joined.already ? null : await ownDevices(ctx, language);
   const checked = own === null ? null : checkCode(deviceId);
   emit(

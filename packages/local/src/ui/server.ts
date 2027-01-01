@@ -57,11 +57,15 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "local.status",
   "line.list",
   "status.get",
+  // When this computer takes no work (0061): read here, and set below.
+  "hours.get",
   "queue.list",
   "msg.get",
   "msg.sent",
   // What seats wrote to the person (0055), over every line.
   "person.inbox",
+  // Who takes part in a line, with a seat or without (#705).
+  "collaborator.list",
   // What the hub or the cloud told the person (#1004).
   "notice.list",
   "log.query",
@@ -86,6 +90,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
 export const CHANGES: ReadonlySet<string> = new Set([
   "rules.write",
   "line.use",
+  "hours.set",
+  "hours.now",
   "account.add",
   "account.remove",
   "seat.start",

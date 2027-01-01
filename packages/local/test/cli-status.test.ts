@@ -11,12 +11,14 @@ import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
 import {
   followPrinter,
+  SEAT_CELL,
   showSeat,
   status,
   row as statusRow,
   WAIT_DEFAULT_MS,
 } from "../src/cli/commands/status.ts";
 import { main } from "../src/cli/main.ts";
+import { paint } from "../src/cli/waiting.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
@@ -32,6 +34,9 @@ import {
   writeFileSync,
 } from "./helpers.ts";
 import { GH, ok, world } from "./world.ts";
+
+/** hours.get of a computer that takes work at any time. */
+const OPEN_HOURS = { closed: false, waiting_long: [], ignored: [] };
 
 assertNotRoot();
 
@@ -533,6 +538,50 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     ...over,
   });
 
+  // Fails if a person is not shown the name for people first, with the seat's; if a session, which
+  // sends to what it reads there, is; or if a name passes for a state, to be painted as one.
+  it("a seat's name for people first, for a person only", () => {
+    const o = remote({ title: 'a" (x) seat ✗ failed' });
+    assert.equal(statusRow(o, "en")[0], o.seat);
+    const cell = statusRow(o, "en", true)[0] as string;
+    assert.equal(cell, `"a\\" (x) seat ✗ failed" (${o.seat})`);
+    const line = `${cell}  seat  ✗ failed`;
+    const painted = paint({}, `${SEAT_CELL} +seat +`)(line);
+    assert.equal(painted.indexOf("\u001b"), line.lastIndexOf("✗"));
+    assert.equal(statusRow(remote({}), "en", true)[0], o.seat);
+  });
+
+  // Fails if status, looked at by a person, does not colour the state of a seat that has a name for
+  // people, or shows that name to a session.
+  it("status: the name and the state's colour, for a person", async () => {
+    const seat = remote({ state: "failed", title: "Shop page" });
+    const run = async (session: boolean) => {
+      const out: string[] = [];
+      const client = {
+        caller: { kind: "operator", line: "team" },
+        request: async (op: string) =>
+          op === "status.get" ? [seat] : op === "hours.get" ? OPEN_HOURS : {},
+        close: () => {},
+      };
+      const tty = Object.assign(new PassThrough(), { isTTY: true });
+      const ctx = {
+        ...{ json: false, env: { LANG: "en_US.UTF-8", TERM: "xterm" }, stdout: tty, stderr: tty },
+        signal: new AbortController().signal,
+        ...{ language: async () => "en", connect: async () => client },
+        inHostSession: async () => session,
+        emit: (_: unknown, text: () => string, paint?: (t: string) => string) =>
+          out.push(paint === undefined ? text() : paint(text())),
+      } as never;
+      assert.equal(await status.run(ctx, { values: {} as never, positionals: [] }), EXIT.ok);
+      return out.join("");
+    };
+    const marked = (text: string) => text.replaceAll("\u001b", "ESC");
+    assert.match(marked(await run(false)), /^"Shop page" \(ops\) +seat +ESC\[\d+m✗/m);
+    const read = marked(await run(true));
+    assert.match(read, /^ops +seat +failed/m);
+    assert.doesNotMatch(read, /ESC/);
+  });
+
   // Fails if a session that was given its seat, and is named as another, is not said to stay, with
   // what moves it (0057); if that is said of one it does not work for (batolin started it, or it
   // follows its name); or if a name that is no seat's is made something to look at.
@@ -655,6 +704,7 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
               remote_wildcard_seats: [{ line: "team", prefix: "wk" }],
             };
           }
+          if (op === "hours.get") return OPEN_HOURS;
           throw new Error(op);
         },
         close: () => {},
@@ -695,6 +745,7 @@ describe("batolin status: sessions not back in the seat they joined (4.2)", () =
         request: async (op: string) => {
           if (op === "status.get") return [seat];
           if (op === "local.status" && !json) return { joins_refused: [refused] };
+          if (op === "hours.get") return OPEN_HOURS;
           throw new Error(op);
         },
         close: () => {},
@@ -727,6 +778,7 @@ describe("batolin status: proposals waiting for this device (4.13 #258)", () => 
         asked.push(op);
         if (op === "status.get") return [];
         if (op === "local.status") return { cloud };
+        if (op === "hours.get") return OPEN_HOURS;
         throw new Error(op);
       },
       close: () => {},
@@ -770,6 +822,7 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       request: async (op: string) => {
         asked.push(op);
         if (op === "status.get") return [];
+        if (op === "hours.get") return OPEN_HOURS;
         return {
           cloud: { confirmable: 1 },
           wildcard_seats: [
@@ -804,6 +857,6 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       "1 thing waits for you to confirm: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
-    assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);
+    assert.deepEqual(asked, ["status.get", "local.status", "line.describe", "hours.get"]);
   });
 });

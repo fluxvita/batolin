@@ -36,13 +36,20 @@ const DECLARATION = testDeclaration("claude-code", {
   skip_permission_modes: ["bypassPermissions"],
 });
 
+const pushing = (push: string[]) => ({
+  ...DECLARATION,
+  default_capabilities: { push, take: ["passive"], confirms: false },
+});
+
 /**
  * A local process with the adapters, a process table the test sets (`ps`: one line per
  * process, `pid ppid start`, all claude of this user), an operator and an attached adapter.
  */
 async function rig(
   t: TestContext,
-  options: { checkMs?: number; cached?: boolean; seats?: Record<string, unknown>[] } = {},
+  options: { checkMs?: number; cached?: boolean; seats?: Record<string, unknown>[] } & {
+    push?: string[];
+  } = {},
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -102,7 +109,10 @@ async function rig(
     return conn;
   };
   const op = await open();
-  const a = await open({ client: { kind: "adapter", version: "9.9" }, adapter: DECLARATION });
+  const a = await open({
+    client: { kind: "adapter", version: "9.9" },
+    adapter: options.push === undefined ? DECLARATION : pushing(options.push),
+  });
   const attached = await a.request("adapter.attach");
   assert.equal(attached["ok"], true, JSON.stringify(attached));
   const stream = attached["id"];
@@ -148,6 +158,52 @@ async function rebound(r: Awaited<ReturnType<typeof rig>>, name: string) {
   assert.equal(i?.hostPid, SESSION_PID);
   assert.equal(i?.hostEnv, null, "no adapter serves it yet");
 }
+
+describe("the session the person chose as they joined a hub (5.11)", () => {
+  const chosen = (sessionId: string, start: string) => ({
+    ...{ host: "claude-code", sessionId },
+    process: { pid: SESSION_PID, start: parseLstart(start) as number },
+  });
+
+  // Fails if one opened again counts as having begun a turn, and what is pushed to it is lost
+  // (#1154); or the one that ran batolin's command does not, and is never woken.
+  it("woken only in the process it was in", async (t) => {
+    for (const [start, begun] of [
+      [STARTED, true],
+      [LATER, false],
+    ] as const) {
+      // As a version whose turns nobody has tried: woken by what goes in at once (#1118).
+      const r = await rig(t, { push: ["now"] });
+      await r.list([{ session_id: "s5", pid: SESSION_PID }]);
+      const got = await r.local.callers.seatChosen("default", "mick-desk", chosen("s5", start));
+      assert.equal(got.already, false);
+      assert.equal((await r.event("assigned"))["session_id"], "s5");
+      assert.equal(r.store.begun.has("default", "mick-desk"), begun, start);
+      assert.equal(r.local.messages?.admittedNotice("default", "mick-desk"), begun, start);
+      const [m] = r.store.messaging.queueOf("default", "mick-desk", ["queued", "handed"]);
+      assert.equal(m?.ceiling, "turn");
+    }
+  });
+
+  // Fails if a session is displaced, or one that is a seat already is given another.
+  it("a seat or a session that is taken stays so", async (t) => {
+    const r = await rig(t);
+    await r.list([
+      { session_id: "s5", pid: SESSION_PID },
+      { session_id: "s6", pid: 5006 },
+    ]);
+    const seat = (name: string, id: string) =>
+      r.local.callers.seatChosen("default", name, chosen(id, STARTED));
+    await seat("mick-desk", "s5");
+    const { seq } = r.instance("mick-desk") as { seq: number };
+    await assert.rejects(seat("mick-desk", "s6"), { code: "instance_changed" });
+    await assert.rejects(seat("other", "s5"), { code: "taken" });
+    await assert.rejects(seat("other", "gone"), { code: "not_found" });
+    assert.equal((await seat("mick-desk", "s5")).already, true);
+    assert.equal(r.instance("mick-desk")?.seq, seq);
+    assert.equal(r.instance("other"), null);
+  });
+});
 
 describe("a registering session its adapter already lists (4.14 seat.register)", () => {
   // Fails if the seat is not its adapter's at once: no assigned event, push and confirms not the

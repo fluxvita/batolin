@@ -25,7 +25,8 @@ const AT_ONCE = 200;
 /** The fewest characters of an id that stand for it (4.6). */
 const PART_MIN = 4;
 
-const canGo = (e: Entry) => e.stage === "queued" || e.stage === "hold" || e.stage === "failed";
+const canGo = (e: Entry) =>
+  e.stage === "closed" || e.stage === "queued" || e.stage === "hold" || e.stage === "failed";
 
 /** The entries `given` stands for: a whole id, or its beginning or end. */
 function meant(given: string, all: readonly Entry[]): Entry[] {
@@ -59,14 +60,15 @@ export function goingText(
   const say = queueWords(language);
   return [
     say("going", { n: going.length, seat }),
-    ...going.map(({ message: m }) => {
+    ...going.map(({ message: m, cut }) => {
       const age = took(Math.max(0, now - Date.parse(m.ts)), statsWords(language));
       const ago = ours(say("ago", { time: ours(age) }));
       return say("row", {
         id: m.id,
         ago,
         from: ours(senderOf(m.from, say)),
-        text: firstLine(m.body),
+        // Nothing of it was given: not an empty message.
+        text: cut === true && m.body === "" ? '"…"' : firstLine(m.body),
       });
     }),
   ].join("\n");

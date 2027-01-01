@@ -27,6 +27,7 @@ import {
   NOTE,
   shortIds,
 } from "./format.ts";
+import { type HoursGate, NO_HOURS } from "./hours.ts";
 import type { LineGoneTold } from "./line-gone.ts";
 import { currentMode, type Dropped, idleMode, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
@@ -89,19 +90,21 @@ export function wakeSource(
   options: {
     capabilities: (line: string, seat: string) => Capabilities | undefined;
     usage?: UsageLimits;
+    hours?: HoursGate;
   },
 ): { canWake(line: string, seat: string): boolean } {
   const usage = options.usage ?? NO_USAGE_LIMITS;
+  const judge = { store, usage, hours: options.hours ?? NO_HOURS };
   return {
     canWake: (line, seat) => {
       // None declared for its host, no adapter of it ever here: by the messages' own ceiling. It
       // is then the adapter that is missing, and is said to be (`no_adapter`).
       const caps = options.capabilities(line, seat);
       // One answer per sender for this look (the limits may have changed since the last).
-      const cache = new Map<string, LimitName | null>();
+      const cache = newLook();
       return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
         // It is to be started: what waits is there when its first turn begins.
-        const mode = usageMode(store, usage, line, seat, d, idleMode(caps, d.ceiling, true), cache);
+        const mode = usageMode(judge, line, seat, d, idleMode(caps, d.ceiling, true), cache);
         return wakes(mode);
       });
     },
@@ -114,6 +117,8 @@ export interface DeliveryOptions {
   store: Store;
   messages: Messages;
   usage?: UsageLimits;
+  /** The hours without work (4.6 item 6). */
+  hours?: HoursGate;
   /** config.json's delivery.truncate_bytes (4.6). */
   truncateBytes?: () => number;
   now?: () => number;
@@ -183,8 +188,8 @@ export const FULL_MS = 10_000;
 
 /**
  * How long what can be pushed waits for more to go along in one batch (4.6 "攒一下再送", initial
- * values), from when the first of it was queued: while the seat is idle, and at most while it is
- * in a turn (its end sends them).
+ * values), from when the first of it was queued: while no turn of the seat is open, and at most while
+ * it is in one (its end sends them).
  */
 export interface GatherMs {
   idle: number;
@@ -219,6 +224,7 @@ export class Delivery {
   private readonly o: DeliveryOptions;
   private readonly now: () => number;
   private readonly usage: UsageLimits;
+  private readonly judge: Judge;
   /** Deliveries in a reply not yet written: not to be taken again. */
   private readonly reserved = new Set<Key>();
   /** inbox.take at: idle waiting for a wakeable message, by line and seat. */
@@ -276,6 +282,9 @@ export class Delivery {
     this.o = options;
     this.now = options.now ?? Date.now;
     this.usage = options.usage ?? NO_USAGE_LIMITS;
+    this.judge = {
+      ...{ store: options.store, usage: this.usage, hours: options.hours ?? NO_HOURS },
+    };
     this.gather = options.gather ?? GATHER_MS;
     // Once the transaction it may be in is committed.
     options.store.messaging.onUnconfirmed = () => this.tellUnknownSoon();
@@ -458,14 +467,14 @@ export class Delivery {
     if (at === "turn_start" && this.o.windows?.takesTurns(line, seat) === true) can.add("turn");
     const candidates: Candidate[] = [];
     // One answer per sender while the batch is formed (4.6 item 5).
-    const cache = new Map<string, LimitName | null>();
+    const cache = newLook();
     for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
       if (this.reserved.has(key(row.messageId, seat))) continue;
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
       // `can` holds no `now`, so a now ceiling comes out as turn at most.
       const offered = MODES.slice(MODES.indexOf(row.ceiling)).find((m) => can.has(m)) ?? "hold";
-      const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
+      const mode = usageMode(this.judge, line, seat, row, offered, cache);
       if (mode === "hold") continue;
       candidates.push({ row, message, mode });
     }
@@ -708,6 +717,11 @@ export class Delivery {
 
   // ---- the push path (4.14 "适配器" `deliver`) ----
 
+  /** The hours without work are otherwise (0061): what waits is looked at, as if it came now. */
+  hoursChanged(): void {
+    for (const { line, seat } of this.o.store.messaging.seatsQueued()) this.queued(line, [seat]);
+  }
+
   /**
    * Looks at what can be pushed to the seat now (new messages, a change of its state or
    * capabilities), and pushes it batch by batch, one at a time per seat. Nothing is pushed
@@ -762,7 +776,10 @@ export class Delivery {
    */
   reported(line: string, seat: string): void {
     const k = `${line}\u0000${seat}`;
-    if (this.woken.has(k) || this.pushedTo.has(k)) this.pushFor(line, seat);
+    // A turn ended with something still in the background: the state may be as it was (#1198).
+    if (this.woken.has(k) || this.pushedTo.has(k) || this.o.noTurnOpen?.(line, seat) === true) {
+      this.pushFor(line, seat);
+    }
   }
 
   /** Looks at the seat again in `ms`, instead of any time set before; null: at no set time. */
@@ -845,11 +862,11 @@ export class Delivery {
    */
   private newUrgent(line: string, seat: string, caps: Capabilities): boolean {
     const { store } = this.o;
-    const cache = new Map<string, LimitName | null>();
+    const cache = newLook();
     return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
       if (d.urgent !== true || d.attempts > 0) return false;
       const offered = currentMode(caps, d.ceiling);
-      return wakes(usageMode(store, this.usage, line, seat, d, offered, cache));
+      return wakes(usageMode(this.judge, line, seat, d, offered, cache));
     });
   }
 
@@ -874,6 +891,13 @@ export class Delivery {
       if (instance === null || instance.ended !== null) return;
       if (this.o.withdrawn?.(line, seat) === true) return;
       if (this.o.held?.(line, seat) === true) return;
+      // Just opened: its host would take it, and it would not get into the conversation (#1154).
+      // Urgent ones too. Its first turn, or the end of that time, has it looked at again.
+      const opening = this.o.store.begun.opening(line, seat, this.now());
+      if (opening > 0) {
+        this.lookLater(k, opening);
+        return;
+      }
       // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
       // urgent message, at once.
       const retry = this.retrying.get(k);
@@ -899,7 +923,9 @@ export class Delivery {
         this.woken.delete(k);
         if (state === "idle") this.quiet.set(k, { ...woken, at: observedAt });
       }
-      const idle = state === "idle" && !this.woken.has(k);
+      // Between turns with something still in the background is as good (#1198).
+      const between = state !== "idle" && this.o.noTurnOpen?.(line, seat) === true;
+      const idle = (state === "idle" && !this.woken.has(k)) || between;
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
       // goes once one of them is (a turn seen, an ack).
       const pending = this.pendingBatches(line, seat, instance.seq);
@@ -941,7 +967,7 @@ export class Delivery {
       if (!ok || this.stopped) return;
       // 4.14 "结束": busy is working, blocked or running; unknown is neither idle nor busy. Still
       // idle after a push that woke it: in the turn that push starts.
-      const busy = BUSY.has(state) || (state === "idle" && !idle);
+      const busy = !between && (BUSY.has(state) || (state === "idle" && !idle));
       // Taken by the socket: handed (4.14), never pushed again. If the instance it went to is no
       // longer the seat's, it went before that instance did: unconfirmed at once.
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
@@ -1059,15 +1085,15 @@ export class Delivery {
     /** Whose messages would wake it, were it not for a limit. */
     const limited = new Set<string>();
     // One answer per sender while the batch is formed (4.6 item 5).
-    const cache = new Map<string, LimitName | null>();
+    const cache = newLook();
     for (const row of store.messaging.queueOf(line, seat, ["queued"])) {
       if (this.reserved.has(key(row.messageId, seat))) continue;
       const message = store.getMessage(row.messageId);
       if (message === null) continue;
       // The state was read in this same step, so it is what it is as this goes out.
       const offered = idle ? idleMode(caps, row.ceiling, begun) : currentMode(caps, row.ceiling);
-      const mode = usageMode(store, this.usage, line, seat, row, offered, cache);
-      if (wakes(offered) && !wakes(mode)) limited.add(row.sender);
+      const mode = usageMode(this.judge, line, seat, row, offered, cache);
+      if (wakes(offered) && mode === "passive") limited.add(row.sender);
       if (mode === "hold") continue;
       // now and turn only by push (otherwise they are the taker's).
       if (mode === "passive" ? !either.has("passive") : !caps.push.includes(mode)) continue;
@@ -1614,25 +1640,46 @@ function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
 }
 
+/** What says whether a waiting message wakes a seat now. */
+interface Judge {
+  store: Store;
+  usage: UsageLimits;
+  hours: HoursGate;
+}
+
+/** The answers of one look, for each sender one. */
+interface Look {
+  held: Map<string, boolean>;
+  limited: Map<string, LimitName | null>;
+}
+
+const newLook = (): Look => ({ held: new Map(), limited: new Map() });
+
 /**
  * 4.6 item 5: `offered` after the usage limits (now and turn go as passive once a tier is used
  * up). The first time a delivery is lowered so, its `limited` entry is written (4.10: once per
  * message and seat, whether or not it is ever handed over). `cache`: one answer per sender.
  */
 function usageMode(
-  store: Store,
-  usage: UsageLimits,
+  { store, usage, hours }: Judge,
   line: string,
   seat: string,
   row: Row,
   offered: DeliveryMode,
-  cache: Map<string, LimitName | null>,
+  cache: Look,
 ): DeliveryMode {
+  // Item 6 before the limits: what waits for the hours goes along with nothing either.
+  let held = cache.held.get(row.sender);
+  if (held === undefined) {
+    held = hours.holds(line, seat, row.sender);
+    cache.held.set(row.sender, held);
+  }
+  if (held) return "hold";
   if (!wakes(offered)) return offered;
-  let limitedBy = cache.get(row.sender);
+  let limitedBy = cache.limited.get(row.sender);
   if (limitedBy === undefined) {
     limitedBy = usage.limitedBy(line, seat, row.sender);
-    cache.set(row.sender, limitedBy);
+    cache.limited.set(row.sender, limitedBy);
   }
   if (limitedBy === null) return offered;
   if (store.messaging.firstLimited(row.messageId, seat)) {

@@ -439,7 +439,60 @@ describe("refusals", () => {
     down.c.advance(1_000);
     await flush();
     assert.equal(down.dialled.length, 1);
+
+    // Fails if a hub that has no such device is not told from one that revoked it, or from a
+    // refusal of another kind; if that it is only away since takes its word back; or if the word
+    // stands once it took this device.
+    const unknown = rig();
+    const said = () => [unknown.conn.state, unknown.conn.notKnown()];
+    const next = async () => {
+      unknown.c.advance(60_000);
+      await flush();
+    };
+    unknown.renewals.push(error("bad_credential"));
+    unknown.renewals.push({ ok: false, reply: { kind: "unreachable", reason: "down" } });
+    unknown.renewals.push(error(null), error("bad_credential"), error("not_admitted"));
+    unknown.renewals.push(error("bad_credential"));
+    unknown.conn.start();
+    await flush();
+    assert.deepEqual(said(), ["offline", true]);
+    await next();
+    assert.deepEqual(said(), ["offline", true], "away: its last word stands");
+    await next();
+    assert.deepEqual(said(), ["offline", false], "another refusal");
+    await next();
+    assert.deepEqual(said(), ["offline", true]);
+    await next();
+    assert.deepEqual(said(), ["not_admitted", false]);
+    await next();
+    assert.deepEqual(said(), ["offline", true]);
+    unknown.c.advance(60_000);
+    await unknown.up();
+    assert.deepEqual(said(), ["connected", false]);
+    unknown.conn.stop();
+    assert.equal(revoked.conn.notKnown(), false);
   });
+});
+
+// Fails if why the last try failed is not the last one's: not of the handshake, or an earlier
+// one's kept though the hub answered since, or once connected (local.status `last_failure`).
+it("why the last try failed: of that one, and none once connected", async () => {
+  const r = rig();
+  const code = () => r.conn.lastFailure()?.code;
+  r.dials.push({ ok: false, kind: "failed", reason: "no route", code: "EHOSTUNREACH" });
+  r.dials.push(refused(503, {}));
+  r.conn.start();
+  await flush();
+  assert.equal(code(), "EHOSTUNREACH");
+  r.c.advance(1_500);
+  await flush();
+  assert.equal(r.dialled.length, 2);
+  assert.equal(code(), null, "it answered");
+  r.c.advance(5_000);
+  await r.up();
+  assert.equal(r.conn.state, "connected");
+  assert.equal(r.conn.lastFailure(), null);
+  r.conn.stop();
 });
 
 describe("reconnectLater", () => {

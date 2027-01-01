@@ -55,16 +55,18 @@ import { ulid } from "../ulid.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
-import { type ClaimedHow, type Notice, notice, type Unopened } from "./format.ts";
+import { type ClaimedHow, type Notice, notice, refusedIn, type Unopened } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
+import { type HoursGate, isOthers } from "./hours.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
 import { wholeParts } from "./quoted.ts";
 import type { SeatState } from "./states.ts";
+import type { WaitsFor } from "./store/begun.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
-import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
+import { isSystem, knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 import type { WasSeat } from "./was-seat.ts";
@@ -140,8 +142,12 @@ export interface MessagesOptions {
   policy: Pick<NamePolicy, "isDeclared">;
   /** A seat no longer declared, on its way out (4.8): no message is taken for it. */
   withdrawn?: (line: string, seat: string) => boolean;
+  /** Whether a queued delivery is on its way to its session at this moment (Delivery). */
+  goingOut?: (messageId: string, seat: string) => boolean;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
+  /** The hours without work: what waits for them holds half a queue at most (4.10). */
+  hours?: HoursGate;
   /**
    * A seat here whose name is not registered on the cloud its line is on (5.0): declared, or
    * there before the line was joined and being registered ("pending": a little later it is).
@@ -237,6 +243,8 @@ export interface DeliveryReport {
   seat: string;
   mode: DeliveryMode | null;
   limited_by: QueueLimitedBy | LimitName | null;
+  /** It waits, as the seat takes no work now (0061): until when, if that is by itself. */
+  closed?: { until: string | null };
 }
 
 export class Messages {
@@ -745,7 +753,14 @@ export class Messages {
       }
       const hurry = urgentHere(message, seat, parties);
       deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
-      reports.push({ seat, ...this.estimate(line, seat, top, sender) });
+      const waits = this.o.hours?.holds(line, seat, sender) === true;
+      const until = waits ? (this.o.hours?.of(line, seat).until ?? null) : null;
+      reports.push({
+        ...{ seat, ...this.estimate(line, seat, top, sender) },
+        ...(waits
+          ? { closed: { until: until === null ? null : new Date(until).toISOString() } }
+          : {}),
+      });
     }
     // 4.10: every recipient full is queue_full; for a Thread routed here while offline, unless
     // some recipients are another device's (the relay's to judge).
@@ -888,6 +903,16 @@ export class Messages {
     if (u.bytes >= limits.queue_bytes) return QUEUE_LIMITED_BY.bytes;
     if (u.senderMessages >= limits.queue_messages / 2) return QUEUE_LIMITED_BY.senderMessages;
     if (u.senderBytes >= limits.queue_bytes / 2) return QUEUE_LIMITED_BY.senderBytes;
+    // Other users' together, and what waits for the hours without work, hold half of it at most:
+    // not even several of their seats keep the owner's own out (4.10, 0061).
+    const self = this.o.relay?.user(line) ?? null;
+    const shared = (s: Sender) =>
+      isOthers(s, seat, parties, self) || this.o.hours?.holds(line, seat, s) === true;
+    if (!shared(sender)) return null;
+    const theirs = this.o.store.messaging.queueBySender(line, seat).filter((q) => shared(q.sender));
+    const sum = (of: "messages" | "bytes") => theirs.reduce((n, q) => n + q[of], 0);
+    if (sum("messages") >= limits.queue_messages / 2) return QUEUE_LIMITED_BY.senderMessages;
+    if (sum("bytes") >= limits.queue_bytes / 2) return QUEUE_LIMITED_BY.senderBytes;
     return null;
   }
 
@@ -1296,6 +1321,19 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how, unconfirmed });
   }
 
+  /**
+   * The session its user chose as they joined is told that it is this seat (5.11), and woken to go
+   * on. Whether it can be: else it is told with its next turn.
+   */
+  admittedNotice(line: string, seat: string): boolean {
+    const { store } = this.o;
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    const caps = store.identities.seat(line, seat)?.instance?.capabilities;
+    const can = caps !== undefined && wakes(idleMode(caps, "turn", store.begun.has(line, seat)));
+    this.sendNotice(line, rules, { kind: "admitted", seat, line });
+    return can;
+  }
+
   /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */
   replyClosedNotice(line: string, seat: string): void {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
@@ -1347,10 +1385,33 @@ export class Messages {
    * A system notice accepted inside the caller's open transaction (e.g. inbox.ack stopping a
    * delivery at `failed`); the caller tells onQueued after its commit.
    */
-  noticeInTransaction(line: string, n: Notice): void {
+  noticeInTransaction(line: string, n: Notice): string {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     const { message, delivery } = this.noticeMessage(line, rules, n);
-    this.o.store.acceptInTransaction(message, [delivery]);
+    return this.o.store.acceptInTransaction(message, [delivery]).id;
+  }
+
+  /**
+   * A message of `n.seat` was refused, inside the caller's transaction. One notice at most waits for
+   * the same seat with the same reason and recipient (4.6): this one takes the place of it, and
+   * tells of both. Not of one on its way to the session now, or tried already: that may be read as
+   * it is.
+   */
+  private refusedInTransaction(line: string, n: Extract<Notice, { kind: "message_rejected" }>) {
+    const { store } = this.o;
+    if (n.unopened !== undefined || n.here === true) return this.noticeInTransaction(line, n);
+    for (const d of store.messaging.queueOf(line, n.seat, ["queued"])) {
+      if (d.sender !== "system" || d.attempts > 0) continue;
+      if (this.o.goingOut?.(d.messageId, n.seat) === true) continue;
+      const was = refusedIn(store.getMessage(d.messageId)?.body ?? "");
+      if (was === null || was.reason !== n.reason || was.recipient !== n.recipient) continue;
+      store.messaging.dropDeliveries([d]);
+      const more = { count: was.count + 1, last: n.id };
+      const id = this.noticeInTransaction(line, { ...n, id: was.first, more });
+      store.messaging.queuedSince(id, n.seat, d.queuedAt);
+      return id;
+    }
+    return this.noticeInTransaction(line, n);
   }
 
   /**
@@ -1386,8 +1447,9 @@ export class Messages {
       sig: null,
     };
     // What the seat asked to be told wakes it, by whatever it set for notices (4.14 `notify`).
+    // So does being let in, which its user clicked for (5.11).
     const top =
-      n.kind === "finish"
+      n.kind === "finish" || n.kind === "admitted"
         ? "turn"
         : ceiling(
             rules,
@@ -1402,8 +1464,20 @@ export class Messages {
           );
     return {
       message,
-      delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
+      delivery: { seat: to, sender: this.causeOf(line, n, to), bytes: bytes(body), ceiling: top },
     };
+  }
+
+  /**
+   * The sender a notice is kept with: `system`; where it tells that the state of another user's seat
+   * changed, with that seat's name, and then it waits as their messages do in the hours without work
+   * (4.6 item 6), for they can change it as often as they like. What became of a message the seat sent
+   * itself never waits: it would wait all night to hear that it did not get there.
+   */
+  private causeOf(line: string, n: Notice, to: string): Sender {
+    if (n.kind !== "seat_state") return "system";
+    const parties = this.partiesOf(line);
+    return partyOf(n.seat, parties) === partyOf(to, parties) ? "system" : `system:${n.seat}`;
   }
 
   /** Throws not_registered for a seat here whose name is not on the cloud yet (5.0). */
@@ -1775,7 +1849,7 @@ export class Messages {
       });
     } else {
       for (const recipient of named) {
-        this.noticeInTransaction(m.line, {
+        this.refusedInTransaction(m.line, {
           kind: "message_rejected",
           seat: sender,
           id: m.id,
@@ -1839,14 +1913,14 @@ export class Messages {
       if (m.from.kind === "person") this.noteOfPerson(m.id, reason);
       if (seat !== null) {
         const unopened = reason === "not_allowed" ? this.notOpened(m.line, seat, m.subject) : null;
-        this.sendNotice(m.line, rules, {
-          kind: "message_rejected",
-          seat,
-          id: m.id,
-          reason,
-          ...(here ? { here } : {}),
-          ...(unopened === null ? {} : { unopened }),
-        });
+        this.o.store.transaction(() =>
+          this.refusedInTransaction(m.line, {
+            ...{ kind: "message_rejected", seat, id: m.id, reason },
+            ...(here ? { here } : {}),
+            ...(unopened === null ? {} : { unopened }),
+          }),
+        );
+        this.onQueued(m.line, [seat]);
       }
       return;
     }
@@ -2051,6 +2125,22 @@ export function waitingMode(
 }
 
 /**
+ * What a queued message for a session that has not begun a turn waits for (4.14 `waits_for`; #1154):
+ * `opening`, that a push goes at all; `first_words`, its first turn, where only that takes it and it
+ * would else wake the session. Null: for neither. `opening`: Begun.opening.
+ */
+export function waitsFor(
+  caps: Capabilities | undefined,
+  top: DeliveryMode,
+  begun: boolean,
+  opening: number,
+): WaitsFor | null {
+  if (begun) return null;
+  if (wakes(waitingMode(caps, top, false))) return opening > 0 ? "opening" : null;
+  return wakes(waitingMode(caps, top, true)) ? "first_words" : null;
+}
+
+/**
  * Whether `seat` may still receive a message on `subject` (4.4: queued messages the rules no
  * longer allow are dropped): its subscribe lists still allow the subject and do not deny it.
  * Its own inbox and notices always pass.
@@ -2101,7 +2191,7 @@ function stillReaches(
   d: { sender: Sender; seat: string },
 ): boolean {
   // A person writes to their own seats only (6.2).
-  if (d.sender === "system" || d.sender.startsWith("person:")) return true;
+  if (isSystem(d.sender) || d.sender.startsWith("person:")) return true;
   const name = d.sender.slice(d.sender.indexOf(":") + 1);
   return reachable(rules, parties, name, d.seat);
 }

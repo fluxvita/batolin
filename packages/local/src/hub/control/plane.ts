@@ -33,6 +33,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { closedIn, type SeatClosed } from "../../protocol/closed.ts";
 import { type Description, describedIn, describeProblem } from "../../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
@@ -205,6 +206,11 @@ export interface SeatStatus extends Partial<Description> {
    * collaborator's with the question as `{kind, since}` only (shown).
    */
   signals?: ShownSignals;
+  /**
+   * It takes no work for now (0061). `tell`: until when is for other users too; without it they are
+   * given none.
+   */
+  closed?: SeatClosed & { tell?: true };
   /** The command to attach to it on its device (4.14 `attach`'s argv): the user's own only. */
   attach_argv?: string[];
   /** The account it runs in (4.13, opaque): the user's own devices only. */
@@ -307,7 +313,7 @@ export interface ControlView {
    */
   onCollaboratorRemoved(listener: (line: string, devices: string[]) => void): () => void;
   /** A line was removed (5.10 line.remove): whatever the relay still holds of it goes. */
-  onLineRemoved(listener: (line: string) => void): () => void;
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void;
 }
 
 /** A released name, as it was held. */
@@ -519,7 +525,7 @@ export class ControlPlane implements ControlView {
   private readonly releaseListeners = new Set<(line: string, released: ReleasedName[]) => void>();
   private readonly revokeListeners = new Set<(device: string) => void>();
   private readonly removedListeners = new Set<(line: string, devices: string[]) => void>();
-  private readonly lineRemovedListeners = new Set<(line: string) => void>();
+  private readonly lineRemovedListeners = new Set<(line: string, owner: string) => void>();
   /** The seats' statuses, by line and seat (5.10: in memory, not kept). */
   private readonly statuses = new Map<string, SeatStatus>();
   /** By device: the accounts it reported (account.report), in memory only. */
@@ -1095,7 +1101,7 @@ export class ControlPlane implements ControlView {
           this.deliver(a.device, { event: "lines.changed", lines: a.lines });
         }
         for (const listener of [...this.lineRemovedListeners]) {
-          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line));
+          this.guard(`a line-removed listener (${p.line})`, () => listener(p.line, user));
         }
       },
     };
@@ -1663,6 +1669,7 @@ export class ControlPlane implements ControlView {
       capabilities: s.capabilities,
       ...(s.lost === true ? { lost: true } : {}),
       ...(s.signals === undefined ? {} : { signals: signalsForCollaborator(s.signals) }),
+      ...(s.closed === undefined ? {} : { closed: closedForOthers(s.closed) }),
     };
   }
 
@@ -1969,7 +1976,7 @@ export class ControlPlane implements ControlView {
     return () => this.removedListeners.delete(listener);
   }
 
-  onLineRemoved(listener: (line: string) => void): () => void {
+  onLineRemoved(listener: (line: string, owner: string) => void): () => void {
     this.lineRemovedListeners.add(listener);
     return () => this.lineRemovedListeners.delete(listener);
   }
@@ -2591,17 +2598,19 @@ export interface OpenedBetween {
   match: readonly MatchItem[];
   /** Whether messages wake the other side: `turn`, else `passive`; never `now`. */
   wake: boolean;
+  /** Their one name it is to (0063); not given: all that begin with their prefix. */
+  to?: string;
 }
 
 /** Rules with two more entries of `open`, one for each way; of version 3 at least, which has it. */
 function withOpening(
   text: string,
   them: { user: string; prefix: string },
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): string {
   const doc = JSON.parse(text) as { version?: number; open?: unknown[] };
   const ours = { match: [...o.match] };
-  const theirs = { user: them.user, match: [{ prefix: them.prefix }] };
+  const theirs = { user: them.user, match: [o.to ?? { prefix: them.prefix }] };
   const deliver = o.wake ? "turn" : "passive";
   const open = [
     ...(doc.open ?? []),
@@ -2617,7 +2626,7 @@ export function openingFits(
   db: DatabaseSync,
   line: string,
   them: Collaborator,
-  o: Pick<OpenedBetween, "match" | "wake">,
+  o: Pick<OpenedBetween, "match" | "wake" | "to">,
 ): void {
   const { text } = db.prepare("SELECT text FROM line_rules WHERE line = ?").get(line) as {
     text: string;
@@ -2905,9 +2914,23 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
     ...extra,
+    ...reportedClosed(p),
     // 0057: one that is not right is dropped, not the whole report with it.
     ...describedIn(p),
   };
+}
+
+/** 0061: whether it takes no work for now; what is not right is dropped, as with 0057's. */
+function reportedClosed(p: Record<string, unknown>): Pick<SeatStatus, "closed"> {
+  const closed = closedIn(p);
+  if (closed === null) return {};
+  const tell = (p["closed"] as Record<string, unknown>)["tell"] === true;
+  return { closed: { ...closed, ...(tell ? { tell } : {}) } };
+}
+
+/** What another user is given of it: that it takes no work, and until when only where told. */
+function closedForOthers({ tell, ...closed }: NonNullable<SeatStatus["closed"]>): SeatClosed {
+  return tell === true ? closed : { ...closed, until: null };
 }
 
 /** An instance is `<holder>.<local sequence>` (4.14, 5.4). */

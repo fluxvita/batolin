@@ -9,9 +9,11 @@
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { instanceHolder, isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { cutBytes } from "../cut-bytes.ts";
 import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
+import { closedIn, type SeatClosed } from "../protocol/closed.ts";
 import { type Description, describedIn, NOT_DESCRIBED } from "../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 import type { Upstream } from "./deployment.ts";
@@ -28,6 +30,8 @@ export interface StatusReport extends Partial<Description> {
   instance: string | null;
   waiting_for: string | null;
   capabilities: SeatStatus["capabilities"];
+  /** It takes no work for now (0061); `tell`: until when is for other users too. */
+  closed?: SeatClosed & { tell?: true };
   /**
    * 0033, each when known here: the signals (4.7; the cloud gives the question's text only to the
    * user's own devices), the command to attach to it (argv only: no env, no account's path
@@ -74,20 +78,6 @@ export function seatsHeldHere(
 
 const keyOf = (line: string, seat: string) => `${line}\u0000${seat}`;
 
-/** `text` cut to at most `max` bytes of UTF-8, never inside a character. */
-export function cutBytes(text: string, max: number): string {
-  if (Buffer.byteLength(text) <= max) return text;
-  let out = "";
-  let bytes = 0;
-  for (const ch of text) {
-    const n = Buffer.byteLength(ch);
-    if (bytes + n > max) break;
-    bytes += n;
-    out += ch;
-  }
-  return out;
-}
-
 export interface StatusReporterOptions {
   lines: OwnedLines;
   /** The device the connection is for (cloud.json's device_id), or null. */
@@ -102,6 +92,10 @@ export interface StatusReporterOptions {
    * when there is no answer.
    */
   send(report: StatusReport): Promise<Record<string, unknown>>;
+  /** Whether the hub reported to runs on this computer, and so is its owner's (0061). */
+  ownHub?(): boolean;
+  /** Whether until when no work is taken is for other users to know (4.13 `tell_others`). */
+  tellOthers?(): boolean;
   log(line: string): void;
 }
 
@@ -145,8 +139,18 @@ export class StatusReporter {
       waiting_for:
         s.waiting_for === null ? null : cutBytes(s.waiting_for, REPORT_WAITING_FOR_BYTES),
       capabilities: s.capabilities,
+      ...(s.closed == null ? {} : { closed: this.closedAsTold(s.closed) }),
       ...describedIn({ ...s }),
     };
+  }
+
+  /**
+   * Until when is told to a hub known to be one's own, which keeps it from other users; to any
+   * other only where its owner tells everybody: whoever has the hub could read it there (0061).
+   */
+  private closedAsTold(closed: SeatClosed): SeatClosed & { tell?: true } {
+    if (this.o.tellOthers?.() === true) return { ...closed, tell: true };
+    return this.o.ownHub?.() === true ? closed : { ...closed, until: null };
   }
 
   /**
@@ -392,6 +396,7 @@ export function remoteObject(
     ...describedIn(r),
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
+    closed: closedIn(r),
     // Never sent (4.16): this device's own seats only.
     attention: null,
     same_name: [],
@@ -547,6 +552,7 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     ...NOT_DESCRIBED,
     usage: [],
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: [],
     name_mismatch: null,

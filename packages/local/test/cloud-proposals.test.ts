@@ -508,6 +508,29 @@ describe("cloud.control (4.14, 5.11)", () => {
     assert.deepEqual([...r.sent, ...pub.sent, ...none.sent], [], "nothing forwarded");
   });
 
+  // Fails if a session may see or cancel invitations (0063), or one is asked for this way, where
+  // nothing says that a session asks.
+  it("invitations: listed and cancelled by operators, never asked for here", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    for (const operation of ["admission.list", "admission.cancel"]) {
+      await assert.rejects(
+        r.call("cloud.control", { operation }, SEAT),
+        refusedWith("not_allowed"),
+      );
+      await r.call("cloud.control", { operation });
+    }
+    for (const by of [SEAT, undefined]) {
+      await assert.rejects(
+        r.call("cloud.control", { operation: "admission.create" }, by),
+        refusedWith("not_allowed"),
+      );
+    }
+    assert.deepEqual(
+      r.sent.map((s) => s.op),
+      ["admission.list", "admission.cancel"],
+    );
+  });
+
   // Fails if the op or its params are not forwarded as given, or the hub's reply (a list, an
   // object, a refusal) does not come back as it is.
   it("forwarded as given; the hub's reply as it is", async (t) => {

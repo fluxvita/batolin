@@ -22,7 +22,8 @@ export function initAmbientCanvas(canvas) {
   let mood = "entry";
   let raf = 0;
   let baseDirty = true;
-  let camSettleTimer = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let camSettleTimer = null;
   const baseCanvas = document.createElement("canvas");
   const baseCtx = baseCanvas.getContext("2d");
 
@@ -161,12 +162,15 @@ export function initAmbientCanvas(canvas) {
       camTy = ty;
       camScale = scale;
       // Debounce offscreen dot-matrix re-rasterization until pan/zoom settles (0 canvas work mid-drag!)
-      if (camSettleTimer !== 0) clearTimeout(camSettleTimer);
-      camSettleTimer = window.setTimeout(() => {
-        camSettleTimer = 0;
+      if (camSettleTimer !== null) clearTimeout(camSettleTimer);
+      camSettleTimer = setTimeout(() => {
+        camSettleTimer = null;
         baseDirty = true;
         schedule();
       }, 120);
+      if (typeof (/** @type {any} */ (camSettleTimer)?.unref) === "function") {
+        /** @type {any} */ (camSettleTimer).unref();
+      }
     },
   };
 }
@@ -241,6 +245,126 @@ export function pruneStaleSelectedNodes(selectedNodes, objects, pools = null) {
 }
 
 /**
+ * Cancels any running plane-transition WAAPI animations and clears inline transform overrides.
+ * @param {HTMLElement | null} node
+ */
+export function clearCanvasPlaneAnimations(node) {
+  if (node === null) return;
+  if (typeof node.getAnimations === "function") {
+    for (const anim of node.getAnimations()) anim.cancel();
+  }
+  node.classList.remove("is-canvas-zoom-ghost");
+  node.style.opacity = "";
+  node.style.transform = "";
+  node.style.transformOrigin = "";
+}
+
+/**
+ * Runs a 60fps two-plane spatial zoom transition between `#territory-viewport` (single-line seat
+ * board) and `#constellation-view` (`All lines` Star-Island cosmos) anchored at the target
+ * Star-Island's screen coordinates (or pointer position).
+ *
+ * @param {{
+ *   stageEl: HTMLElement | null,
+ *   viewportEl: HTMLElement | null,
+ *   constViewEl: HTMLElement | null,
+ *   toConstellation: boolean,
+ *   animate?: boolean,
+ *   originPoint?: { x: number, y: number } | null,
+ *   startScale?: number,
+ * }} opts
+ * @returns {() => void}
+ */
+export function transitionCanvasModePlane(opts) {
+  const {
+    stageEl,
+    viewportEl,
+    constViewEl,
+    toConstellation,
+    animate = false,
+    originPoint = null,
+  } = opts;
+
+  clearCanvasPlaneAnimations(viewportEl);
+  clearCanvasPlaneAnimations(constViewEl);
+
+  if (viewportEl === null || constViewEl === null) return () => {};
+
+  const reduced =
+    typeof globalThis.matchMedia === "function" &&
+    globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const canAnimate =
+    animate &&
+    !reduced &&
+    stageEl !== null &&
+    typeof viewportEl.animate === "function" &&
+    typeof constViewEl.animate === "function";
+
+  if (!canAnimate) {
+    constViewEl.hidden = !toConstellation;
+    viewportEl.hidden = toConstellation;
+    return () => {};
+  }
+
+  let originCss = "50% 50%";
+  if (
+    originPoint !== null &&
+    (originPoint.x !== 0 || originPoint.y !== 0) &&
+    typeof stageEl.getBoundingClientRect === "function"
+  ) {
+    const sr = stageEl.getBoundingClientRect();
+    if (sr.width > 0 && sr.height > 0) {
+      const ox = Math.max(0, Math.min(sr.width, originPoint.x - sr.left));
+      const oy = Math.max(0, Math.min(sr.height, originPoint.y - sr.top));
+      originCss = `${Math.round(ox)}px ${Math.round(oy)}px`;
+    }
+  }
+
+  const incoming = toConstellation ? constViewEl : viewportEl;
+  const outgoing = toConstellation ? viewportEl : constViewEl;
+
+  // Hide outgoing synchronously so DOM invariants (`#territory-viewport.hidden` in Overview) hold
+  // on frame 0 while `#spatial-flight-layer` carries the shared-element FLIP clones across planes.
+  outgoing.hidden = true;
+  incoming.hidden = false;
+  incoming.style.transformOrigin = originCss;
+
+  const inAnim = incoming.animate(
+    toConstellation
+      ? [
+          { opacity: 0, transform: "scale(1.16)" },
+          { opacity: 1, transform: "scale(1)" },
+        ]
+      : [
+          { opacity: 0, transform: "scale(0.84)" },
+          { opacity: 1, transform: "scale(1)" },
+        ],
+    { duration: 320, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+  );
+
+  let settled = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let fallbackTimer = null;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    clearCanvasPlaneAnimations(incoming);
+    clearCanvasPlaneAnimations(outgoing);
+    outgoing.hidden = true;
+  };
+  inAnim.onfinish = finish;
+  fallbackTimer = setTimeout(finish, 360);
+  if (typeof (/** @type {any} */ (fallbackTimer)?.unref) === "function") {
+    /** @type {any} */ (fallbackTimer).unref();
+  }
+  return finish;
+}
+
+/**
  * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
  * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
  *
@@ -273,6 +397,20 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   let spaceHeld = false;
   let pinchCooldownUntil = 0;
   let camAnimRaf = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let interactTimer = null;
+
+  const markInteracting = () => {
+    viewportEl.classList?.add("is-interacting");
+    if (interactTimer !== null) clearTimeout(interactTimer);
+    interactTimer = setTimeout(() => {
+      interactTimer = null;
+      viewportEl.classList?.remove("is-interacting");
+    }, 240);
+    if (typeof (/** @type {any} */ (interactTimer)?.unref) === "function") {
+      /** @type {any} */ (interactTimer).unref();
+    }
+  };
 
   const MIN_SCALE = 0.48;
   const MAX_SCALE = 2.2;
@@ -291,6 +429,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   };
 
   const apply = () => {
+    markInteracting();
     clampPan();
     worldEl.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px) scale(${scale.toFixed(3)})`;
     opts.onCameraChange({ tx, ty, scale });
@@ -636,7 +775,21 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         }
       }
     }
-    const leftPad = pad.leftPad ?? 36;
+    let measuredLeft = 36;
+    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+      const railEl = /** @type {HTMLElement | null} */ (document.querySelector("#line-rail"));
+      if (railEl !== null && !railEl.hidden) {
+        const drawerEl =
+          /** @type {HTMLElement | null} */ (railEl.querySelector?.(".lr-drawer")) ?? railEl;
+        if (typeof drawerEl.getBoundingClientRect === "function") {
+          const rb = drawerEl.getBoundingClientRect();
+          if (rb.width > 0 && rb.right > r.left) {
+            measuredLeft = Math.max(measuredLeft, Math.ceil(rb.right - r.left + 16));
+          }
+        }
+      }
+    }
+    const leftPad = pad.leftPad ?? measuredLeft;
     const rightPad = pad.rightPad ?? 36;
     const topPad = pad.topPad ?? measuredTop;
     const bottomPad = pad.bottomPad ?? measuredBottom;
@@ -646,7 +799,14 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     const availH = Math.max(120, r.height - topPad - bottomPad);
     const fit = Math.min(availW / sw, availH / sh);
     const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
-    const nextTx = Math.round((leftPad - rightPad) / 2);
+    const centeredLeft = (r.width - sw * nextScale) / 2;
+    const minTxForLeft = Math.ceil(leftPad - centeredLeft);
+    const nextTx =
+      pad.leftPad !== undefined
+        ? Math.round((leftPad - rightPad) / 2)
+        : minTxForLeft > 0
+          ? Math.min(minTxForLeft, Math.round((leftPad - rightPad) / 2))
+          : 0;
     const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
     const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
     if (animate) animateTo(nextTx, nextTy, nextScale, 280);
@@ -870,9 +1030,12 @@ function readCachedViewportSize(viewportEl) {
 export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanToSvg) {
   if (minimapEl.hidden) return;
   const vpSize = readCachedViewportSize(viewportEl);
+  const camSig = `${Math.round(vpSize.w)}:${Math.round(vpSize.h)}:${Math.round(cam.tx)}:${Math.round(cam.ty)}:${cam.scale.toFixed(3)}`;
   const existing = MINIMAP_CACHE.get(minimapEl);
   if (existing !== undefined && existing.lay === lay && existing.svg.parentNode === minimapEl) {
     existing.onPanToSvg = onPanToSvg;
+    if (minimapEl.dataset["mmCamSig"] === camSig) return;
+    minimapEl.dataset["mmCamSig"] = camSig;
     if (vpSize.w > 0 && vpSize.h > 0) {
       const visW = vpSize.w / cam.scale;
       const visH = vpSize.h / cam.scale;
@@ -1007,6 +1170,7 @@ export function renderCanvasMiniMap(doc, minimapEl, lay, viewportEl, cam, onPanT
     onPanToSvg,
   };
   MINIMAP_CACHE.set(minimapEl, entry);
+  minimapEl.dataset["mmCamSig"] = camSig;
 
   const moveToEvent = (/** @type {PointerEvent} */ ev) => {
     const mr = minimapEl.getBoundingClientRect();

@@ -16,6 +16,8 @@ import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames, type NameLocks } from "../cloud/names.ts";
 import { type LineRemovedNotice, makeNoticeKeeper, type OffLineNotice } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
+import { ownHub } from "../cloud/own-hub.ts";
+import { registrationIn } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -126,6 +128,8 @@ export function hubParts(o: HubPartsOptions) {
         return null;
       }
     },
+    // What a notice says of a line may be known only now (4.14 `opening`).
+    pulled: () => localChanges.touch(),
     // A new hello: seats that failed are tried again.
     afterPull: async () => {
       // Lines joined before a crash between joining and adopting, or by an older version,
@@ -206,6 +210,16 @@ export function hubParts(o: HubPartsOptions) {
     lines,
     deviceId: () => cloud.deviceId(),
     send: (report) => cloud.request("status.report", { ...report }),
+    ownHub: () => {
+      try {
+        const { cloud: its } = registrationIn(dir);
+        return its.kind === "present" && ownHub(home, its.file) !== null;
+      } catch {
+        // Not to be read: not known to be one's own.
+        return false;
+      }
+    },
+    tellOthers: () => store.hours.usual().hours.tell_others,
     log,
   });
   // The accounts' quotas (5.10 account.report, 0033): each once per connection, and on change;

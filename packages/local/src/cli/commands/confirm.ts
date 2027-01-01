@@ -33,6 +33,7 @@ import { type Language, ours } from "../words/catalogue.ts";
 import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { approveHere } from "./device-approve.ts";
 import { pairCodeText, resetCodeText } from "./hub-user.ts";
+import { admitHere } from "./invite-admit.ts";
 
 /** A proposal id as the hub makes them. */
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -77,6 +78,7 @@ export const confirm: Command = {
     if (kind === "confirm") refuseHandoverHere(content, d.deviceId, "batolin hub accept", language);
     // The check code is compared first, and whose the device is asked, as device approve does.
     if (kind === "confirm" && content["kind"] === "device.approve") return approveHere(ctx, d, id);
+    if (kind === "confirm" && content["kind"] === "user.admit") return admitHere(ctx, d, id);
     // Shown before the passphrase: what is typed for is what is on the screen.
     await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
     const decided = await decide(ctx, d, {

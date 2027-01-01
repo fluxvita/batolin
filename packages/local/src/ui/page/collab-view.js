@@ -58,6 +58,13 @@ export function parseBoardThreadsWidthPref(raw, viewportWidth = 1440) {
 export function syncBoardThreadsDrawerLayout(drawerEl, expandBtn, widthPx, expanded) {
   const isExpanded = Boolean(expanded);
   if (drawerEl !== null) {
+    const parentEl = drawerEl.parentElement ?? drawerEl.parentNode;
+    if (parentEl !== null && parentEl !== undefined && "classList" in parentEl) {
+      /** @type {HTMLElement} */ (parentEl).classList?.toggle(
+        "has-threads-drawer",
+        !drawerEl.hidden,
+      );
+    }
     drawerEl.classList.toggle("is-expanded", isExpanded);
     if (widthPx !== null && Number.isFinite(widthPx) && widthPx > 0) {
       const val = `${Math.round(widthPx)}px`;
@@ -210,6 +217,8 @@ export function createCollabViewController(deps) {
     const threadsMap = buildThreads(page.messages.values(), page.status.objects, {
       closedIds: page.closedThreads,
       forYou: deps.getForYouThreadState?.() ?? null,
+      me: page.me,
+      localDevice: page.localDevice ?? null,
     });
     page.threads = threadsMap;
 

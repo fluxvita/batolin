@@ -11,7 +11,7 @@
 //   - Pure DOM nodes only; 100% CSP safe.
 
 import { iconEl } from "./icons.js";
-import { textElement } from "./text.js";
+import { textElement, visible } from "./text.js";
 
 /** @type {readonly ("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")[]} */
 export const HOURS_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -63,6 +63,7 @@ export const MAX_HOURS_SPANS = 32;
  *   seats: HoursSeatEntry[],
  *   waiting: number,
  *   waiting_long: HoursWaitingLong[],
+ *   ignored: string[],
  * }} HoursViewState
  * @typedef {{ until: string | null, others_only: boolean }} SeatClosedInfo
  */
@@ -178,6 +179,13 @@ export function normalizeHoursView(raw) {
         : 0;
     if (count > 0) waiting_long.push({ line: w["line"], seat: w["seat"], count });
   }
+  /** @type {string[]} */
+  const ignored = [];
+  if (Array.isArray(rec["ignored"])) {
+    for (const item of rec["ignored"]) {
+      if (typeof item === "string" && item !== "") ignored.push(item);
+    }
+  }
   return {
     closed: rec["closed"],
     until,
@@ -189,6 +197,7 @@ export function normalizeHoursView(raw) {
     seats,
     waiting,
     waiting_long,
+    ignored,
   };
 }
 
@@ -398,23 +407,29 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
   const why = view !== null ? view.why : (summary?.why ?? null);
   const waiting = view?.waiting ?? 0;
   const closedSeats = view !== null ? view.seats.filter((s) => s.closed) : [];
+  const ignoredCount = view?.ignored.length ?? 0;
+  const ignoredSuffix =
+    ignoredCount > 0
+      ? ` · ${ignoredCount} unrecognized ${ignoredCount === 1 ? "entry" : "entries"} not in effect`
+      : "";
   const untilTxt = formatHoursUntil(until, nowMs);
 
   if (closed) {
     const label = untilTxt !== "" ? `Closed · until ${untilTxt}` : "Closed";
     const title =
-      untilTxt !== ""
+      (untilTxt !== ""
         ? `Not taking work until ${untilTxt}${waiting > 0 ? ` (${waiting} waiting)` : ""}`
-        : `Not taking work until changed back${waiting > 0 ? ` (${waiting} waiting)` : ""}`;
+        : `Not taking work until changed back${waiting > 0 ? ` (${waiting} waiting)` : ""}`) +
+      ignoredSuffix;
     return { elevated: true, tone: "closed", icon: "sleep", label, waitingCount: waiting, title };
   }
 
   if (why === "now") {
     const label = untilTxt !== "" ? `Open · until ${untilTxt}` : "Open (override)";
     const title =
-      untilTxt !== ""
+      (untilTxt !== ""
         ? `Taking work (override until ${untilTxt})`
-        : "Taking work (manual override)";
+        : "Taking work (manual override)") + ignoredSuffix;
     return { elevated: true, tone: "open-now", icon: "clock", label, waitingCount: waiting, title };
   }
 
@@ -425,7 +440,7 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
       icon: "clock",
       label: `${waiting} waiting`,
       waitingCount: 0,
-      title: `Work hours: ${waiting} queued message${waiting === 1 ? "" : "s"} waiting on closed hours`,
+      title: `Work hours: ${waiting} queued message${waiting === 1 ? "" : "s"} waiting on closed hours${ignoredSuffix}`,
     };
   }
 
@@ -438,7 +453,18 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
       icon: "sleep",
       label: seatLabel,
       waitingCount: 0,
-      title: `Computer taking work · ${closedSeats.map((s) => `${s.line}:${s.seat}`).join(", ")} closed by own hours`,
+      title: `Computer taking work · ${closedSeats.map((s) => `${s.line}:${s.seat}`).join(", ")} closed by own hours${ignoredSuffix}`,
+    };
+  }
+
+  if (ignoredCount > 0) {
+    return {
+      elevated: true,
+      tone: "waiting",
+      icon: "clock",
+      label: ignoredCount === 1 ? "1 hours warning" : `${ignoredCount} hours warnings`,
+      waitingCount: 0,
+      title: `Work hours: ${ignoredCount} unrecognized saved ${ignoredCount === 1 ? "entry is" : "entries are"} not in effect`,
     };
   }
 
@@ -922,7 +948,9 @@ export function createHoursController(deps) {
         hideAll();
         return;
       }
-      opsError = r.error?.message || r.error?.code || "Could not save schedule.";
+      const msg = r.error?.message || r.error?.code || "Could not save schedule.";
+      opsError =
+        r.error?.code === "bad_request" ? `Invalid schedule: ${msg} (nothing changed)` : msg;
       renderOpsPanel();
       return;
     }
@@ -986,7 +1014,9 @@ export function createHoursController(deps) {
         hideAll();
         return;
       }
-      seatError = r.error?.message || r.error?.code || "Could not save seat hours.";
+      const msg = r.error?.message || r.error?.code || "Could not save seat hours.";
+      seatError =
+        r.error?.code === "bad_request" ? `Invalid seat schedule: ${msg} (nothing changed)` : msg;
       renderOpsPanel();
       return;
     }
@@ -1145,6 +1175,31 @@ export function createHoursController(deps) {
       body.append(box);
     }
 
+    if (view !== null && view.ignored.length > 0) {
+      const igNote = document.createElement("div");
+      igNote.className = "hrs-ignored-note";
+      igNote.setAttribute("role", "status");
+      igNote.setAttribute("data-hours-ignored-summary", "true");
+      const n = view.ignored.length;
+      igNote.append(
+        t(
+          "div",
+          n === 1
+            ? "1 saved hours entry is not in effect in this version:"
+            : `${n} saved hours entries are not in effect in this version:`,
+          { className: "hrs-ignored-head" },
+        ),
+      );
+      const preview = document.createElement("code");
+      preview.className = "hrs-ignored-preview mono";
+      preview.textContent = visible(view.ignored[0] ?? "");
+      igNote.append(preview);
+      if (n > 1) {
+        igNote.append(t("div", `+${n - 1} more in Ops → Hours`, { className: "hrs-ignored-more" }));
+      }
+      body.append(igNote);
+    }
+
     if (view !== null && view.waiting_long.length > 0) {
       const wl = document.createElement("div");
       wl.className = "hrs-wait-long";
@@ -1229,6 +1284,40 @@ export function createHoursController(deps) {
       return;
     }
 
+    if (view.ignored.length > 0) {
+      const igBox = document.createElement("div");
+      igBox.className = "hrs-ignored-box";
+      igBox.setAttribute("role", "status");
+      igBox.setAttribute("data-hours-ignored", "true");
+      const n = view.ignored.length;
+      igBox.append(
+        t(
+          "div",
+          n === 1
+            ? "1 saved hours entry is not in effect"
+            : `${n} saved hours entries are not in effect`,
+          { className: "hrs-ignored-head" },
+        ),
+        t(
+          "p",
+          "Written by a newer version of batolin and not understood by this version. Saving the computer schedule replaces it and clears unrecognized entries.",
+          { className: "hrs-ignored-desc" },
+        ),
+      );
+      const igList = document.createElement("ul");
+      igList.className = "hrs-ignored-list";
+      for (const rawEntry of view.ignored) {
+        const li = document.createElement("li");
+        const code = document.createElement("code");
+        code.className = "hrs-ignored-item mono";
+        code.textContent = visible(rawEntry);
+        li.append(code);
+        igList.append(li);
+      }
+      igBox.append(igList);
+      body.append(igBox);
+    }
+
     // Section 1: Computer-level spans
     const spansSec = document.createElement("div");
     spansSec.className = "hrs-section";
@@ -1299,7 +1388,7 @@ export function createHoursController(deps) {
     saveSpansBtn.type = "button";
     saveSpansBtn.id = "hours-save-spans-btn";
     saveSpansBtn.className = "btn-gold sm";
-    saveSpansBtn.disabled = savingSpans || !draftSpansDirty;
+    saveSpansBtn.disabled = savingSpans || (!draftSpansDirty && view.ignored.length === 0);
     saveSpansBtn.textContent = savingSpans ? "Saving…" : "Save schedule";
     saveSpansBtn.addEventListener("click", () => {
       void saveComputerSpans(currentDraft);
@@ -1309,13 +1398,22 @@ export function createHoursController(deps) {
     clearSpansBtn.type = "button";
     clearSpansBtn.id = "hours-clear-spans-btn";
     clearSpansBtn.className = "btn-subtle sm";
-    clearSpansBtn.disabled = savingSpans || (view.spans.length === 0 && currentDraft.length === 0);
+    clearSpansBtn.disabled =
+      savingSpans ||
+      (view.spans.length === 0 && currentDraft.length === 0 && view.ignored.length === 0);
     clearSpansBtn.textContent = "Clear";
     clearSpansBtn.addEventListener("click", () => {
       void saveComputerSpans([]);
     });
 
     spansActions.append(addSpanBtn, saveSpansBtn, clearSpansBtn);
+    if (currentDraft.length >= MAX_HOURS_SPANS) {
+      const lim = t("span", `Limit reached: at most ${MAX_HOURS_SPANS} spans per list.`, {
+        className: "hrs-span-limit",
+      });
+      lim.setAttribute("data-hours-span-limit", "true");
+      spansActions.append(lim);
+    }
     spansSec.append(spansActions);
 
     // Section 2: Scope & privacy switches (room for #1195 `sources` beside `own_seats`)
@@ -1596,6 +1694,13 @@ export function createHoursController(deps) {
         renderOpsPanel();
       });
       foot.append(addRowBtn, saveBtn, cancelBtn);
+      if (draft.spans.length >= MAX_HOURS_SPANS) {
+        const lim = t("span", `Limit reached: at most ${MAX_HOURS_SPANS} spans per list.`, {
+          className: "hrs-span-limit",
+        });
+        lim.setAttribute("data-hours-span-limit", "true");
+        foot.append(lim);
+      }
       editor.append(foot);
       seatsSec.append(editor);
     } else {

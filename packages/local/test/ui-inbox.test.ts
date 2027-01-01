@@ -210,6 +210,33 @@ const failure = (p: Promise<unknown>) =>
 const passphrase = { kind: "passphrase", passphrase: PASS };
 
 describe("the decision inbox (4.13)", () => {
+  // Fails if somebody who asked with an invitation (0063) can be let in from the page, which asks
+  // nobody to compare their check code; or is not told from a computer of one's own to approve.
+  it("somebody asking with an invitation: listed as such, and not let in here", async (t) => {
+    const content = { ...contentOf(), kind: "user.admit", params: { name: "bob", open: {} } };
+    const admission = { id: "i", name: "bob", line: "team" };
+    const own = { index: 4, device_name: "phone", address: "10.0.0.9", created: "t" };
+    const r = rig(t, { content: () => content, joins: [{ ...own, index: 5, admission }, own] });
+    const listed = (await r.inbox.request("joins.list", {})) as Record<string, unknown>[];
+    assert.deepEqual(
+      listed.map((j) => [j["index"], j["admission"]]),
+      [
+        [5, { name: "bob", line: "team" }],
+        [4, undefined],
+      ],
+    );
+    assert.equal(await code(r.inbox.request("join.claim", { index: 5 })), "not_allowed");
+    assert.ok(!r.ops.some((x) => x.op === "join.claim"));
+    const given = {
+      ...{ proposal_id: ID, content_sha256: contentHash(content), proof: passphrase },
+    };
+    const refused = await failure(r.inbox.request("proposal.confirm", given));
+    assert.equal(refused?.code, "not_allowed");
+    assert.match(String(refused?.message), /batolin invite admit/);
+    assert.ok(!r.ops.some((x) => x.op === "proposal.challenge"), "nothing signed");
+    assert.deepEqual(await r.inbox.request("proposal.reject", given), { state: "rejected" });
+  });
+
   // Fails if proposal.show does not give the content's hash computed here (JCS), the page from the
   // content, or may_confirm from proposal.list.
   it("proposal.show: the hash computed here, the page, may_confirm", async (t) => {
@@ -295,6 +322,48 @@ describe("the decision inbox (4.13)", () => {
     // A device.revoke names a device too: not a hand-over.
     content = contentOf({ params: { device, device_name: "box" } });
     assert.equal(await here(), null);
+  });
+
+  // Fails if the page is not told whether a device.approve proposal is a rejoin of an existing
+  // computer (5.11) vs a new computer joining, or is told a boolean for any other proposal kind.
+  it("proposal.show: rejoin, for device.approve only", async (t) => {
+    let content = contentOf();
+    const { inbox } = rig(t, { content: () => content });
+    const rejoin = async () => {
+      const shown = await inbox.request("proposal.show", { proposal_id: ID });
+      return (shown as Record<string, unknown>)["rejoin"];
+    };
+    assert.equal(await rejoin(), null, "device.revoke is not device.approve");
+    content = contentOf({
+      kind: "device.approve",
+      params: { device_name: "laptop", device: "D".repeat(43) },
+    });
+    assert.equal(await rejoin(), false, "new computer joining (no rejoin param)");
+    content = contentOf({
+      kind: "device.approve",
+      params: { device_name: "laptop", device: "D".repeat(43), rejoin: false },
+    });
+    assert.equal(await rejoin(), false, "explicit rejoin: false");
+    content = contentOf({
+      kind: "device.approve",
+      params: {
+        device_name: "laptop",
+        device: "D".repeat(43),
+        rejoin: true,
+        account: "lan:joseph",
+      },
+    });
+    assert.equal(await rejoin(), true, "rejoin of an existing computer");
+    content = contentOf({
+      kind: "device.rejoin",
+      params: { device_name: "laptop", device: "D".repeat(43), account: "lan:joseph" },
+    });
+    assert.equal(await rejoin(), null, "device.rejoin marks a computer; not device.approve");
+    content = contentOf({
+      kind: "device.revoke",
+      params: { device_name: "laptop", device: "D".repeat(43), rejoin: true },
+    });
+    assert.equal(await rejoin(), null, "non-device.approve ignores params.rejoin");
   });
 
   // Fails if a line.rules proposal's changes that may give more than before are not given apart

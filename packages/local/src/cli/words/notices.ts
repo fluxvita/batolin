@@ -34,6 +34,10 @@ export const en = {
     "the reset code you gave {account} was used, on {device}, check code {code}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once",
   reset_spoilt:
     "the reset code you gave {account} is void: five wrong ones were given, the last on {device}, check code {code}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset {name}",
+  first_key:
+    "{name} set a batolin passphrase for the first time, on {device} (check code {code}). From now on, things can be confirmed there in their name. Ask whether it was them. If not, remove the account: batolin hub user remove {name}",
+  first_key_owner:
+    "{name} set a batolin passphrase for the first time, on {device} (check code {code}). From now on, things can be confirmed there in their name. Ask whether it was them. If not, tell the hub's administrator at once",
   on_hub: " on the hub's machine",
   by_device: " (confirmed on your device {device})",
   line_by_owner: "the line {line} was removed by its owner",
@@ -43,6 +47,8 @@ export const en = {
   user_left:
     "the hub's administrator removed the account {account}: it no longer takes part in {lines}",
   left_yours: "{account} left your line {line}",
+  stopped_asking:
+    "{seat} now runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   taken_off: "{account} took you off the line {line}",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
   invite_waiting:
@@ -51,6 +57,10 @@ export const en = {
     "{account} accepted your invitation to {line}. Their seats and yours cannot write to each other until you allow it in the line's rules.",
   invite_accepted_open:
     "{account} accepted your invitation to {line}: your seats {names} and theirs can write to each other now",
+  asks_to_join:
+    "{name} asks to join {line}. Compare the check code, then let them in: batolin invite admit {name}",
+  too_many_ask:
+    "Too many are asking with {name}'s invitation, and no more get in. Have a look: batolin invite admit {name}",
   invite_opened:
     "{account} confirmed your computer: seats of theirs and yours on {line} can write to each other now",
 
@@ -98,6 +108,14 @@ export const zh: Chinese<typeof en> = {
     "638b75ff",
     "你给 {account} 的重设码用掉了，电脑是 {device}，核对码 {code}。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，让对方换一台电脑用新的重设码，然后马上用那台把 {device} 吊销",
   ],
+  first_key: [
+    "8e8df8d4",
+    "{name} 第一次设了 batolin 口令，在电脑 {device} 上（核对码 {code}）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，去掉这个账号：batolin hub user remove {name}",
+  ],
+  first_key_owner: [
+    "a651db18",
+    "{name} 第一次设了 batolin 口令，在电脑 {device} 上（核对码 {code}）。从现在起，那里能以 TA 的名义确认事情。问一句是不是 TA 本人；不是的话，马上告诉中枢的管理员",
+  ],
   reset_spoilt: [
     "fb9cfee0",
     "你给 {account} 的重设码作废了：有人输错了五次，最后一次在电脑 {device} 上，核对码 {code}。问一下对方，是不是本人输的。不是的话，{device} 在别人手里：让对方换一台电脑用新的重设码，然后马上用那台把 {device} 吊销。要新的重设码：batolin hub user reset {name}",
@@ -112,6 +130,10 @@ export const zh: Chinese<typeof en> = {
   user_removed: ["b8a56eaf", "账号 {account} 从这个中枢上删掉了{by}"],
   user_left: ["cc15c6e2", "中枢的管理员删掉了账号 {account}：它不再参加这些 line：{lines}"],
   left_yours: ["66dca2ef", "{account} 退出了你的 line {line}"],
+  stopped_asking: [
+    "175fe028",
+    "{seat} 现在不问你就执行，而它放开给了 {user}：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain {seat} --line {line}，再到规则文件里改",
+  ],
   taken_off: ["f0489e83", "{account} 把你从 line {line} 上移除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
   invite_waiting: [
@@ -125,6 +147,14 @@ export const zh: Chinese<typeof en> = {
   invite_accepted_open: [
     "e859c6b0",
     "{account} 接受了你的邀请，参加了 line {line}：你的席位 {names} 和对方的现在可以互相发消息了",
+  ],
+  asks_to_join: [
+    "cd31f0f9",
+    "{name} 申请加入 {line}。对一下核对码，再放行：batolin invite admit {name}",
+  ],
+  too_many_ask: [
+    "b9c1e27d",
+    "用 {name} 这份邀请来申请的太多了，后来的进不来。看一看：batolin invite admit {name}",
   ],
   invite_opened: [
     "4d3a1af0",

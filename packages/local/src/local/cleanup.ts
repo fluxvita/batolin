@@ -16,7 +16,7 @@
 import type { DeliveryMode } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import { type Messages, waitingMode } from "./messages.ts";
-import { owesOutcome } from "./store/messaging.ts";
+import { isSystem, owesOutcome } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 
 /** One day in milliseconds (retention settings are in days). */
@@ -50,6 +50,8 @@ export interface CleanupOptions {
   reserved?: (messageId: string, seat: string) => boolean;
   /** Writes a line to the local process's log. */
   log?: (line: string) => void;
+  /** What else goes when its time is over (the copy from before an upgrade, 4.13). */
+  also?: () => void;
   now?: () => number;
 }
 
@@ -78,8 +80,12 @@ export class Cleanup {
 
   /** Runs now, then every CLEANUP_INTERVAL_MS until stop(). */
   start(): void {
-    this.runQuietly();
-    this.timer = setInterval(() => this.runQuietly(), CLEANUP_INTERVAL_MS);
+    const all = () => {
+      this.quietly(() => void this.run());
+      this.quietly(() => this.o.also?.());
+    };
+    all();
+    this.timer = setInterval(all, CLEANUP_INTERVAL_MS);
     this.timer.unref();
   }
 
@@ -88,9 +94,9 @@ export class Cleanup {
     this.timer = null;
   }
 
-  private runQuietly(): void {
+  private quietly(f: () => void): void {
     try {
-      this.run();
+      f();
     } catch (err) {
       // Cleanup failing leaves things as they were; the next run tries again. Said in the log,
       // so a failure every hour does not go unseen.
@@ -144,7 +150,7 @@ export class Cleanup {
         });
         // A queued message that never went out: its seat hears of it (4.10). Not for a
         // system notice itself, which would only beget another.
-        if (d.stage === "queued" && d.sender !== "system") {
+        if (d.stage === "queued" && !isSystem(d.sender)) {
           this.o.messages.noticeInTransaction(d.line, {
             kind: "expired",
             seat: d.seat,

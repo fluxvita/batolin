@@ -70,6 +70,8 @@ export interface AdapterDeclaration {
   permission_modes: string[];
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
+  /** 4.14 `asks`: which modes run commands without asking, and in which the host decides. */
+  asks?: { never: string[]; host_decides: string[] };
   sandbox_write_modes?: string[];
   /** Those without one, whose rules let the working directory be changed (4.8). */
   guarded_write_modes?: string[];

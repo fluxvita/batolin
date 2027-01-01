@@ -31,6 +31,11 @@ const RELEASES = [
   "v0.5.0",
   "v0.5.1",
   "v0.6.0",
+  "v0.6.1",
+  "v0.7.0",
+  "v0.7.1",
+  "v0.7.2",
+  "v0.7.3",
 ];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
@@ -171,7 +176,10 @@ describe("migrations in one transaction", () => {
     for (const d of [each, once]) mkdirSync(d, { mode: 0o700 });
     Store.open(join(once, "local.db")).close();
     oneByOne(join(each, "local.db"), MIGRATIONS);
-    assert.deepEqual(contents(join(once, "local.db")), contents(join(each, "local.db")));
+    // And the one thing said of a new store: that a session's name makes no seat there (4.2).
+    const [made, steps] = [once, each].map((d) => contents(join(d, "local.db")));
+    assert.deepEqual(made?.rows["local_settings"], ['{"key":"names","value":"{\\"off\\":true}"}']);
+    assert.deepEqual({ ...made, rows: { ...made?.rows, local_settings: [] } }, steps);
 
     const hub = openLanStores(once);
     hub.control.close();
@@ -305,8 +313,12 @@ describe("migrations in one transaction", () => {
       const path = await storeOf(tag, dir);
       const before = contents(path);
       const steps = stepsFrom(before.version);
-      // The last release may have every step there is: nothing to be killed in, all else the same.
-      if (tag !== LATEST) assert.ok(steps.length > 0);
+      // The last release may have every step there is, and so may one before it whose store is the
+      // same: nothing to be killed in, all else the same. Any other has steps to go through.
+      const last = (await import(`${released(directory(t), LATEST)}local/store/schema.ts`)) as {
+        MIGRATIONS: readonly string[];
+      };
+      if (before.version < last.MIGRATIONS.length) assert.ok(steps.length > 0);
       assert.equal(before.rows["messages"]?.length, 3);
       assert.equal(before.rows["deliveries"]?.length, 3);
       // The oldest at each step, which are the later ones' too; those at their first and last.

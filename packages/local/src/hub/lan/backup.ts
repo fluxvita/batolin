@@ -51,6 +51,8 @@ export const BACKED_UP: ReadonlySet<string> = new Set([
   // The invitations and what they open, who knows whose computers, and the names not given again
   // (0053).
   ...["invites", "lan_invite_opens", "lan_known_devices", "lan_kept_names"],
+  // Which device each was let in with, that alone may bring their first confirm key (0063).
+  "lan_admitted",
   // Each device's batolin, for the restore to say which are too old for it; it is dropped there.
   "lan_device_schemas",
 ]);
@@ -63,7 +65,7 @@ export const NOT_BACKED_UP: ReadonlySet<string> = new Set([
   ...["access_tokens", "dpop_jti", "rate_counts", "code_failures", "device_authorizations"],
   ...["join_keys", "proposals", "lan_joins"],
   // They carry the certificate there was: the restored hub gives new ones.
-  ...["lan_pair_codes", "lan_reset_codes"],
+  ...["lan_pair_codes", "lan_reset_codes", "lan_admissions"],
   ...["lan_handovers", "lan_rejoins"],
 ]);
 

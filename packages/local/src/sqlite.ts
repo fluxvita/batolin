@@ -178,6 +178,11 @@ export function runSteps(
 
 const SIDE_FILES = ["", "-wal", "-shm"] as const;
 
+/** Checks the files of a database there may be, as before opening it (openDatabase). */
+export function checkDatabaseFiles(path: string): void {
+  checkExisting(path, SIDE_FILES);
+}
+
 /**
  * Checks a database's files before SQLite opens them. node:sqlite opens by path and takes no
  * descriptor, so the open itself cannot use O_NOFOLLOW: instead each file that exists must be

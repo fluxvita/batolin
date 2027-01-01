@@ -192,7 +192,11 @@ export const en = {
     one: "{n} device registered in it",
     other: "{n} devices registered in it",
   },
-  hub_newer: "it runs version {its}, newer than this batolin ({ours}): update batolin here",
+  hub_newer:
+    "it runs version {its}, and its data is newer than this batolin ({ours}) knows: update batolin here",
+  hub_newer_opens:
+    "it runs the newer version {its}, and goes on working. To have this version ({ours}) run it: batolin hub stop, then {start}; the other computers are cut off for that while",
+  hub_newer_busy: "it runs the newer version {its}",
   hub_other:
     "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
   hub_older:
@@ -207,6 +211,8 @@ export const en = {
     "this computer's hub waits for your answer, and takes nothing until then: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
   hub_waits_works:
     "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
+  hub_knows_not:
+    "the hub at {hub} does not know this computer: an earlier backup was probably restored. If the hub is somebody else's, ask them first. To join it again, run batolin device reset-key --force, then batolin device join --lan {address}, and approve it on another computer of yours that is on this hub. If you have none there, ask the hub's owner for a pairing code before you run anything",
   hub_waits_there:
     "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
   // A device that is not with its hub and has found another made with its key (0052).
@@ -214,6 +220,17 @@ export const en = {
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device looks for the hub it knows first, and goes to the other one after {time} at the soonest. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
   other_hub_left:
     "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device went back from it, and does not follow it by itself. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
+  kept_off:
+    "the hub at {address} cannot be reached. This Mac may be keeping batolin off the local network, which has nothing to do with the hub's computer. In System Settings, Privacy & Security, Local Network, turn on every app you run sessions in; then, in one of them, run batolin local stop and batolin start: the switch alone changes nothing. If your app is not in that list, run the two commands in the system's own Terminal: that holds until the computer is restarted. If neither helps, see whether the hub's computer is on",
+  kept_off_again: "{what}. Then run this command again",
+  seated:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. To stop that, tell it: run batolin leave',
+  seated_not_woken:
+    'The session {session} now gets the messages on "{line}" for you, as the seat {seat}. Go back to it and tell it that you are in: it goes on only then. To stop that, tell it: run batolin leave',
+  not_seated_never:
+    'You are on "{line}". The session {session} now runs commands without asking you, so it was not given the messages. To use it all the same, tell it: run batolin join {line}:{seat}',
+  not_seated:
+    'You are on "{line}", but the session {session} has not gone on yet. Go back to it and tell it that you are in',
   hub_followed:
     "this device went over to another hub of your network, made with your hub's key: certificate {code}, at {origin} (before: {before}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until {time}",
 
@@ -468,7 +485,15 @@ export const zh: Chinese<typeof en> = {
   ],
   left_ran: ["7f439a60", "上次运行 {date}，{devices}"],
   left_devices: ["284941a8", "里面登记了 {n} 台电脑"],
-  hub_newer: ["2cc1d5ff", "它是 {its} 版，比这里的 batolin（{ours}）新：把这里的 batolin 更新一下"],
+  hub_newer: [
+    "71501a05",
+    "它是 {its} 版，它的数据比这里的 batolin（{ours}）认得的新：把这里的 batolin 更新一下",
+  ],
+  hub_newer_opens: [
+    "26bf795f",
+    "它在用较新的 {its} 版运行，照常能用。想换成这个版本（{ours}）来运行：先 batolin hub stop，再 {start}；停的那一会儿，别的电脑连不上",
+  ],
+  hub_newer_busy: ["68ca3fcc", "它在用较新的 {its} 版运行"],
   hub_other: [
     "fa1d090d",
     "它是 {its} 版，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
@@ -490,6 +515,10 @@ export const zh: Chinese<typeof en> = {
     "54c2806d",
     "这台电脑上的中枢在等你回答。这期间它照常工作，但是停了以后，回答之前不会再启动：有人用它的钥匙另做了一个中枢，可能是你，也可能是别人。在你自己的终端里执行：batolin hub superseded",
   ],
+  hub_knows_not: [
+    "6ec01f3a",
+    "中枢 {hub} 不认识这台电脑，多半是恢复过以前的备份。中枢是别人的，先问 TA 一句。重新加入：先执行 batolin device reset-key --force，再执行 batolin device join --lan {address}，在你另一台连着这个中枢的电脑上批准。你在那里没有别的电脑的，先请中枢的主人给一个配对码，再动手",
+  ],
   hub_waits_there: [
     "cc810891",
     "{hub} 上的局域网中枢在等它的主人回答，回答之前什么都不收：有人用它的钥匙另做了一个中枢。到中枢那台电脑上执行：batolin hub superseded",
@@ -501,6 +530,27 @@ export const zh: Chinese<typeof en> = {
   other_hub_left: [
     "10ceaa5a",
     "{hub} 上的局域网中枢不在线。{origin} 上有另一个中枢，是用它的钥匙做的，证书 {code}：这台电脑从它那里退回来过，不会自己跟过去。如果在那台电脑上 batolin hub status 显示的核对码一样，在这里执行 batolin device connect，现在就跟过去",
+  ],
+  kept_off: [
+    "457f85f0",
+    "连不上 {address} 的中枢。可能是这台 Mac 没有让 batolin 访问本地网络，和中枢那台电脑无关。在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开，再在其中一个里面依次执行 batolin local stop、batolin start：只打开开关不管用。列表里没有你的程序，就在系统自带的「终端」里执行这两条，管到下次重启电脑。还是不行，看看中枢那台电脑开着没有",
+  ],
+  kept_off_again: ["1fb02059", "{what}。再执行一次这条命令"],
+  seated: [
+    "d9ac8a61",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  seated_not_woken: [
+    "60765659",
+    "会话 {session} 现在替你收「{line}」上的消息，席位名是 {seat}。回到那里说一声「放行了」，它才接着做。不想让它收，就跟它说：执行 batolin leave",
+  ],
+  not_seated_never: [
+    "b195543e",
+    "你已经进了「{line}」。会话 {session} 现在执行命令之前不会问你，所以没有让它收消息。还是要用它，就在那个会话里说：执行 batolin join {line}:{seat}",
+  ],
+  not_seated: [
+    "234c0a6a",
+    "你已经进了「{line}」，但会话 {session} 还没有接着做。回到那里说一声「放行了」",
   ],
   hub_followed: [
     "62927bba",

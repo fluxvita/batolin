@@ -117,6 +117,7 @@ export function declaration(
     session_only_env: [...SESSION_ONLY_ENV],
     permission_modes: [...PERMISSION_MODES],
     skip_permission_modes: [...SKIP_PERMISSION_MODES],
+    asks: { never: [...SKIP_PERMISSION_MODES], host_decides: ["auto"] },
     read_only_permission_modes: [...READ_ONLY_PERMISSION_MODES],
     session_permission_modes: [...SESSION_PERMISSION_MODES],
     open_command: OPEN_COMMAND === null ? null : [...OPEN_COMMAND],

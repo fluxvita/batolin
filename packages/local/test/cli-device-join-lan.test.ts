@@ -848,6 +848,14 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
           n: number;
         }
       ).n;
+    // An invitation of joining with one text, not used yet: it ends with this hub (0063).
+    r.reopen()
+      .prepare(
+        `INSERT INTO lan_admissions
+           (id, name, line, prefix, open, user_id, device, by_session, created, expires)
+         VALUES ('i', 'bob', 'team', 'bob-', '[]', 'u', 'd', 0, ?, ?)`,
+      )
+      .run(Date.now(), Date.now() + 3600_000);
     const done = await cli(
       ["hub", "handover", "spare", "--passphrase-file", j.passFile, "--json"],
       j.env,
@@ -862,6 +870,9 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
       done.stderr,
       /hand this LAN hub over to a device of lan:joseph.*\n {2}device name:\n {2}│ "spare"/,
     );
+    assert.deepEqual(said["invitations_ending"], [{ name: "bob", line: "team" }]);
+    const told = done.stderr.indexOf("have to be sent again: bob (team)");
+    assert.ok(told >= 0 && told < done.stderr.indexOf("hand this LAN hub over"), done.stderr);
     assert.equal(staged(), 1);
     const id = said["proposal_id"] as string;
     const withdrawn = await cli(

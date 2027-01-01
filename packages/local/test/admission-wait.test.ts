@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { AdmissionWait, type HubSide, JOIN_ASK_FILE } from "../src/cloud/admission-wait.ts";
+import {
+  AdmissionWait,
+  type Ask,
+  type HubSide,
+  JOIN_ASK_FILE,
+} from "../src/cloud/admission-wait.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { OAuthReply } from "../src/cloud/token-client.ts";
 import { noConfirmKeyYet } from "../src/confirm-key-none.ts";
@@ -64,9 +69,12 @@ function rig(t: TestContext) {
   const withdrawn: string[] = [];
   const logs: string[] = [];
   let seenPin = pin;
+  /** No hub to be looked at: what the system says, and how long it takes. */
+  let gone: { code: string; after: number } | null = null;
   let nD = 0;
   /** What the token endpoint answers next; the last one goes on. */
   let answers: OAuthReply[] = [pending];
+  const lines = ["default"];
   const ok = (body: Record<string, unknown>): OAuthReply => ({
     ...{ kind: "ok", status: 200, body, serverTime: null },
   });
@@ -74,7 +82,11 @@ function rig(t: TestContext) {
   let onToken = () => {};
   const nH = Buffer.alloc(32, 9).toString("base64url");
   const hub: HubSide = {
-    look: async () => seenPin,
+    look: async () => {
+      if (gone === null) return seenPin;
+      now += gone.after;
+      throw Object.assign(new Error("connect"), { code: gone.code });
+    },
     client: () => ({
       post: async (url, form) => {
         const { pathname } = new URL(url);
@@ -101,9 +113,12 @@ function rig(t: TestContext) {
       return { kind: "withdrawn" };
     },
   };
+  const lapsed: [Ask, boolean][] = [];
   const make = () =>
     new AdmissionWait({
-      ...{ home, hub, now: () => now, log: (l) => logs.push(l) },
+      lapsed: (ask) => lapsed.push([ask, existsSync(join(home, JOIN_ASK_FILE))]),
+      ...{ home, hub, lines: () => lines, now: () => now, log: (l) => logs.push(l) },
+      on: { platform: "darwin", release: "25.6.0" },
       timers: {
         setTimeout: (fn, ms) => {
           const one = { at: now + ms, fn };
@@ -121,7 +136,7 @@ function rig(t: TestContext) {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
   return {
-    ...{ home, key, posts, withdrawn, logs, settle },
+    ...{ home, key, lines, posts, withdrawn, logs, lapsed, settle },
     get wait() {
       return wait;
     },
@@ -132,6 +147,9 @@ function rig(t: TestContext) {
     /** Run as the hub is asked for the token. */
     onToken: (fn: () => void) => {
       onToken = fn;
+    },
+    gone: (g: typeof gone) => {
+      gone = g;
     },
     sees: (p: typeof pin) => {
       seenPin = p;
@@ -165,7 +183,9 @@ function rig(t: TestContext) {
       await this.pass(0);
     },
     agree: (i = invitation(), seat = true) =>
-      wait.agree(writeInvite(i), { seat, deviceName: "bogon" }),
+      wait.agree(writeInvite(i), {
+        ...{ seat, session: seat ? "claude s1" : null, deviceName: "bogon" },
+      }),
     admitted: (o: Record<string, unknown> = {}, now_: Record<string, unknown> = {}) => {
       const { name, line, prefix, open } = invitation();
       return ok({
@@ -290,9 +310,16 @@ describe("waiting", () => {
     assert.equal(r.asks(), 2);
     // Kept for the session to see; not for ever.
     assert.equal(r.wait.current()?.state, "admitted");
+    assert.equal(r.lapsed.length, 0);
     await r.pass(ADMISSION_MS);
     assert.equal(r.wait.current(), null);
+    assert.equal(r.wait.current(), null);
     assert.equal(existsSync(join(r.home, JOIN_ASK_FILE)), false);
+    assert.deepEqual(
+      r.lapsed.map(([a, there]) => [a.state, a.invitation.line, there]),
+      [["admitted", "apps", true]],
+      "said once, before the file goes (#1219)",
+    );
   });
 
   // Fails if a stop between cloud.json and saying so leaves it waiting, or asking again.
@@ -343,18 +370,43 @@ describe("waiting", () => {
     }
   });
 
+  // Fails if a hub that is only off is taken for this Mac keeping batolin away, or the other way
+  // round; or if anything is sent or kept of a request that was not made.
+  it("no hub to be reached: why, as far as it can be known", async (t) => {
+    const r = rig(t);
+    for (const [code, after, said] of [
+      ["EHOSTUNREACH", 3, "kept_off"],
+      ["EHOSTUNREACH", 3000, "unavailable"],
+      ["ECONNREFUSED", 3, "unavailable"],
+    ] as const) {
+      r.gone({ code, after });
+      await assert.rejects(r.agree(), { code: said }, `${code} ${after}`);
+    }
+    assert.deepEqual([r.posts, r.wait.current()], [[], null]);
+    r.gone(null);
+    assert.equal((await r.agree()).state, "waiting");
+  });
+
   // Fails if another certificate at the address ends it at once: at home, the office's address may
   // be the printer's. Or if, having seen no other until the end, it is not said.
   it("another certificate at the address: waited on, and said at the end", async (t) => {
     const r = rig(t);
     await r.agree(invitation({ expires: T0 + 3 * HOUR }));
     const other: OAuthReply = { kind: "unreachable", reason: "self-signed", untrusted: true };
+    const seen = () => {
+      const { state, away, otherHub } = r.wait.current() ?? {};
+      return [state, away, otherHub];
+    };
     r.answer(other);
     await r.pass(HOUR);
-    assert.deepEqual([r.wait.current()?.state, r.wait.current()?.away], ["waiting", true]);
+    assert.deepEqual(seen(), ["waiting", true, true]);
+    // The last one counts: no answer at all after it is no other hub.
+    r.answer({ kind: "unreachable", reason: "timed out" });
+    await r.pass(HOUR / 2);
+    assert.deepEqual(seen(), ["waiting", true, undefined]);
     r.answer(pending);
-    await r.pass(HOUR);
-    assert.equal(r.wait.current()?.away, undefined);
+    await r.pass(HOUR / 2);
+    assert.deepEqual(seen(), ["waiting", undefined, undefined]);
     r.answer(other);
     await r.pass(HOUR);
     const ask = r.wait.current();
@@ -372,8 +424,6 @@ describe("let in otherwise than agreed", () => {
       ["line", { admitted: { ...one(), line: "other" } }, ["line"]],
       ["open", { admitted: { ...one(), open: { ...open, match: ["lin"] } } }, ["open"]],
       ["devices", { admitted: { ...one(), devices: 2 } }, ["devices"]],
-      ["nothing said", { admitted: undefined }, ["name", "line", "prefix", "open", "devices"]],
-      ["not of the account", { account: "lan:eve" }, ["name", "line", "prefix", "open", "devices"]],
     ] as const) {
       const r = rig(t);
       await r.agree();
@@ -384,6 +434,54 @@ describe("let in otherwise than agreed", () => {
       assert.equal(readCloudFile(r.home).kind, "absent", what);
       assert.deepEqual(r.withdrawn, [], what);
     }
+  });
+
+  // Fails if the person is asked to agree to what cannot be shown them, or this computer stays on the
+  // hub that let it in: the token is had by then.
+  it("not said what it was let in to: off the hub again", async (t) => {
+    for (const now of [
+      { admitted: undefined },
+      { account: "lan:eve" },
+      { admitted: { line: "x" } },
+    ]) {
+      const r = rig(t);
+      await r.agree();
+      r.answer(r.admitted(now));
+      await r.pass(30_000);
+      const ask = r.wait.current();
+      assert.deepEqual([ask?.state, ask?.reason], ["refused", "unclear"]);
+      assert.deepEqual(r.withdrawn, ["t1"]);
+      assert.equal(readCloudFile(r.home).kind, "absent");
+    }
+  });
+
+  // Fails if a line of this computer's own gives way to one of the hub's: named so by the owner, or
+  // made here while it was waited for or before the yes.
+  it("a line of that name is here: not joined, off the hub again", async (t) => {
+    const here = (r: ReturnType<typeof rig>, line: string) => {
+      const ask = r.wait.current();
+      assert.deepEqual([ask?.state, ask?.reason, ask?.now?.line], ["refused", "line_here", line]);
+      assert.deepEqual(r.withdrawn, ["t1"]);
+      assert.equal(readCloudFile(r.home).kind, "absent");
+    };
+    const named = rig(t);
+    await named.agree();
+    named.answer(named.admitted({}, { line: "default" }));
+    await named.pass(30_000);
+    here(named, "default");
+    const meanwhile = rig(t);
+    await meanwhile.agree();
+    meanwhile.lines.push("apps");
+    meanwhile.answer(meanwhile.admitted());
+    await meanwhile.pass(30_000);
+    here(meanwhile, "apps");
+    const late = rig(t);
+    await late.agree();
+    late.answer(late.admitted({}, { line: "other" }));
+    await late.pass(30_000);
+    late.lines.push("other");
+    await late.wait.answer(true);
+    here(late, "other");
   });
 
   // Fails if yes does not join, or no leaves the computer on the hub; also after a restart, when
@@ -406,6 +504,43 @@ describe("let in otherwise than agreed", () => {
         assert.equal(readCloudFile(r.home).kind, yes ? "present" : "absent", why);
         assert.deepEqual(r.withdrawn, yes ? [] : ["t1"], why);
       }
+    }
+  });
+
+  // Fails if, after a restart, the session is given its seat a second time, or as if it were in the
+  // process it was in when that is not known; or a file that says something else is used.
+  it("the session that was chosen: kept with what became of its seat", async (t) => {
+    const r = rig(t);
+    const process = { pid: 42, start: 1000 };
+    const said = { seat: true, session: "claude-code s1", deviceName: "bogon" };
+    const invite = writeInvite(invitation());
+    await r.wait.agree(invite, { ...said, process, sure: true });
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.sure], [process, true]);
+    // Answered again, of another process: what was known of the first is not of this one.
+    await r.wait.agree(invite, said);
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.sure], [undefined, undefined]);
+    await r.wait.agree(invite, { ...said, process });
+    r.wait.seated({ how: "not" });
+    assert.equal(r.wait.current()?.desk, undefined);
+    r.answer(r.admitted());
+    await r.pass(30_000);
+    const desk = { how: "seated", seat: "mick-desk", session: null, wakes: true } as const;
+    r.wait.seated(desk);
+    await r.restart();
+    assert.deepEqual([r.wait.current()?.process, r.wait.current()?.desk], [process, desk]);
+    const file = join(r.home, JOIN_ASK_FILE);
+    const kept = JSON.parse(readFileSync(file, "utf8"));
+    for (const wrong of [
+      { process: { pid: "42", start: 1000 } },
+      { process: { pid: 42 } },
+      { sure: "yes" },
+      { desk: { how: "seated", seat: "Not A Seat", session: null, wakes: true } },
+      { desk: { how: "else" } },
+      { desk: null },
+    ]) {
+      writeFileSync(file, JSON.stringify({ ...kept, ...wrong }));
+      await r.restart();
+      assert.equal(r.wait.current(), null, JSON.stringify(wrong));
     }
   });
 
@@ -546,7 +681,10 @@ describe("join-ask.json", () => {
       JSON.stringify({ ...good, before: "call 555 now" }),
       JSON.stringify({ ...good, state: "refused", ended: T0, reason: { a: 1 } }),
       JSON.stringify({ ...good, state: "refused", ended: T0, reason: "call 555 now" }),
+      JSON.stringify({ ...good, session: null }),
+      JSON.stringify({ ...good, session: 7 }),
       JSON.stringify({ ...good, state: "differs" }),
+      JSON.stringify({ ...good, state: "differs", differs: ["line"], now: null }),
       JSON.stringify({ ...good, state: "differs", differs: "line", now: null }),
       JSON.stringify({ ...good, state: "differs", differs: ["line", "x"], now: null }),
       JSON.stringify({ ...good, state: "differs", differs: ["line"], now: { line: "x y" } }),

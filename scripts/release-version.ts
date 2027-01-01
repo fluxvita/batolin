@@ -12,9 +12,13 @@ import { fileURLToPath } from "node:url";
 import { branchOf, changesetProblems } from "./release-check.ts";
 
 export const VERSION_FILE = "packages/local/src/version.ts";
-const VERSION_LINE = /^export const VERSION = "[^"]*";$/m;
+const VERSION_LINE = /^export const VERSION = "([^"]*)";$/m;
+const BEFORE_LINE = /^export const RELEASE_BEFORE = "[^"]*";$/m;
 
-/** Sets VERSION to @fluxvita/batolin's version in the repository at `root`; returns it. */
+/**
+ * Sets VERSION to @fluxvita/batolin's version in the repository at `root`, and RELEASE_BEFORE to the
+ * one it was (a prerelease is none to go back to); returns it.
+ */
 export function syncVersion(root: string): string {
   const version = (
     JSON.parse(readFileSync(join(root, "packages/local/package.json"), "utf8")) as {
@@ -23,8 +27,13 @@ export function syncVersion(root: string): string {
   ).version;
   const path = join(root, VERSION_FILE);
   const text = readFileSync(path, "utf8");
-  if (!VERSION_LINE.test(text)) throw new Error(`${VERSION_FILE} has no VERSION line`);
-  const next = text.replace(VERSION_LINE, `export const VERSION = "${version}";`);
+  const was = VERSION_LINE.exec(text)?.[1];
+  if (was === undefined) throw new Error(`${VERSION_FILE} has no VERSION line`);
+  if (!BEFORE_LINE.test(text)) throw new Error(`${VERSION_FILE} has no RELEASE_BEFORE line`);
+  let next = text.replace(VERSION_LINE, `export const VERSION = "${version}";`);
+  if (was !== version && !was.includes("-")) {
+    next = next.replace(BEFORE_LINE, `export const RELEASE_BEFORE = "${was}";`);
+  }
   if (next !== text) writeFileSync(path, next);
   return version;
 }

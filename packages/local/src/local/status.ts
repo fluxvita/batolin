@@ -17,12 +17,17 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
+import type { SeatClosed } from "../protocol/closed.ts";
 import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
+import type { Asks, AsksOf } from "./asks.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
+import type { HoursGate } from "./hours.ts";
 import { resolveMessageId } from "./message-ids.ts";
+import { waitsFor } from "./messages.ts";
+import type { OpenedTo } from "./opened-to.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { Attention, HostNote, SeatState, States } from "./states.ts";
@@ -87,6 +92,12 @@ export interface SeatStatus {
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
   /**
+   * Whose it is (4.14 `user`): the stable identifier of its user, on a line on the cloud only; null
+   * when it is not known, and on a line of this computer's alone. Compared with local.status's
+   * `user`, never told from the seat's name.
+   */
+  user?: string | null;
+  /**
    * The seat's name and description (0057), and who wrote each last; null for none. To every
    * caller here and the same user's other devices, never to a collaborator's.
    */
@@ -95,11 +106,15 @@ export interface SeatStatus {
   title_by: DescribedBy | null;
   about_by: DescribedBy | null;
   waiting_for: string | null;
+  /** It takes no work for now (0061): until when, and whose messages wait; null while it does. */
+  closed: SeatClosed | null;
   /**
    * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
    * seats only: not sent to a cloud or a hub, and null for another device's seat.
    */
   attention: Attention | null;
+  /** 4.14 `waits_for`: messages wait here until somebody writes in the session; absent: none do. */
+  waits_for?: "first_words";
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
@@ -137,6 +152,20 @@ export interface SeatStatus {
    * `attach`), for any instance here with a host id its adapter's attach_command can take.
    */
   attach?: { argv: string[]; env: Record<string, string> } | null;
+  /**
+   * Operators of this device only, and never over a hub (decision 0065): whether the session asks a
+   * person before it runs commands, and the permission mode its host tells of; null for not known,
+   * and for a seat on another device.
+   */
+  asks?: Asks | null;
+  mode?: string | null;
+  /**
+   * The same: why nothing is pushed to its session, which waits for a turn of its own then:
+   * `skips_confirmation` (4.11); null when that is not so.
+   */
+  push_off?: "skips_confirmation" | null;
+  /** The same: which other users it is open to; null when that is not known. */
+  opened_to?: OpenedTo[] | null;
   /**
    * The opaque identifier of the account the instance runs in, and its display name (4.13,
    * accounts.json), null when it is in none taken in (or on another device). Added as the
@@ -226,6 +255,10 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
+  /** Whether the seat's session asks before it runs commands (asks.ts). */
+  asks?: (line: string, seat: string) => AsksOf;
+  /** Whom the seat is open to (opened-to.ts). */
+  openedTo?: (line: string, seat: string) => OpenedTo[] | null;
   /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
   sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
@@ -238,6 +271,13 @@ export interface StatusOptions {
   notify?: (n: SeatNotice) => void;
   /** Told of each change of a state object followers hear of, as reportedSeat gives it (5.10). */
   changed?: (object: StatusObject) => void;
+  /** Whose the seats on a line are, as this device last heard (4.14 `user`). */
+  users?: {
+    /** This device's user, on the hub that has `line`; null on none. */
+    self(line: string): string | null;
+    /** Of a seat another device holds; null when it is not said. */
+    of(line: string, seat: string): string | null;
+  };
   /** Seats on other devices on lines on the cloud (5.10, cloud/status-link.ts). */
   remote?: {
     isRemote(line: string, seat: string): boolean;
@@ -275,6 +315,9 @@ export interface StatusOptions {
     /** The latest state of a remote seat followed now, or null. */
     latest?(line: string, seat: string): unknown;
   };
+  /** The hours without work (0061), and whether the owner's own seats wait then too. */
+  hours?: Pick<HoursGate, "of" | "holds">;
+  ownSeatsWait?: () => boolean;
   now?: () => number;
   /** Tests only: in place of SIGNALS_EVENT_MS. */
   signalsEventMs?: number;
@@ -376,6 +419,8 @@ interface RemoteName {
   holder: number;
   /** The last object given of it. */
   last: unknown;
+  /** Whose it was then. */
+  user: string | null;
   /** Stops watching it (a seat); null for a source. */
   unwatch: (() => void) | null;
 }
@@ -410,6 +455,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     ...NOT_DESCRIBED,
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: null,
     name_mismatch: null,
@@ -596,6 +642,25 @@ export class Status {
   private signalsNow(k: Known): SeatSignals | null {
     if (k.object === null || !("instance" in k.object)) return null;
     return (this.asReported(k.object) as SeatStatus).signals ?? null;
+  }
+
+  /** Whose `seat` is (4.14 `user`): one here this device's user's, registered yet or not. */
+  private userOf(line: string, seat: string): string | null {
+    const { users, remote, store, declared } = this.o;
+    if (users === undefined) return null;
+    const here = store.identities.seat(line, seat) !== null || declared(line).includes(seat);
+    return here && remote?.isRemote(line, seat) !== true ? users.self(line) : users.of(line, seat);
+  }
+
+  /** `line`'s users may have changed (pulled, joined, left): its seats followed look again. */
+  usersChanged(line: string): void {
+    if (this.stopped) return;
+    for (const k of this.known.values()) {
+      if (k.line !== line || k.kind !== "seat" || k.object === null) continue;
+      const was = (k.object as SeatStatus).user ?? null;
+      if (was !== this.userOf(line, k.name)) this.touch("seat", line, k.name);
+    }
+    this.namesChanged(line);
   }
 
   /** `k`'s object was given to one follower, or to the reporter: a change is one to it too. */
@@ -813,9 +878,12 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
+      ...(this.waitsForWords(line, seat, instance) ? { waits_for: "first_words" as const } : {}),
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
+      user: this.userOf(line, seat),
       ...store.descriptions.get(line, seat),
+      closed: this.closedOf(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
@@ -828,6 +896,39 @@ export class Status {
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
+  }
+
+  private closedOf(line: string, seat: string): SeatClosed | null {
+    const { closed, until } = this.o.hours?.of(line, seat) ?? { closed: false, until: null };
+    if (!closed) return null;
+    return {
+      until: until === null ? null : iso(until),
+      others_only: this.o.ownSeatsWait?.() !== true,
+    };
+  }
+
+  /** The hours without work are otherwise (0061): every seat's object is computed again. */
+  hoursChanged(): void {
+    if (this.stopped) return;
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) this.touch("seat", line, seat);
+    }
+  }
+
+  /**
+   * Something waits that would wake the seat, until somebody writes in its session (#1154). Not what
+   * waits for the hours without work (0061): that does not go in with those words.
+   */
+  private waitsForWords(line: string, seat: string, instance: InstanceRecord | null): boolean {
+    const { store } = this.o;
+    if (instance === null || store.begun.has(line, seat)) return false;
+    return store.messaging
+      .queueOf(line, seat, ["queued"])
+      .some(
+        (d) =>
+          waitsFor(instance.capabilities, d.ceiling, false, 0) === "first_words" &&
+          this.o.hours?.holds(line, seat, d.sender) !== true,
+      );
   }
 
   /**
@@ -1088,6 +1189,7 @@ export class Status {
     // (a remote seat's, from a peer of another version or one that should not have sent them).
     // The account's identifier and display name, as to an operator: a caller here is this user's
     // (0033: the display name is for the same user's devices; its path for operators only).
+    const whose = (o: SeatStatus) => ({ user: this.userOf(o.line, o.seat) });
     if (caller.kind !== "operator") {
       return (o) => {
         if (!("instance" in o)) return o;
@@ -1095,24 +1197,44 @@ export class Status {
           session_name: _n,
           account: _a,
           attach: _e,
+          asks: _q,
+          mode: _m,
+          push_off: _p,
+          opened_to: _o,
           account_ref: _r,
           account_label: _l,
           ...rest
         } = o as SeatStatus;
-        return { ...rest, launcher: launcherForOthers(rest.launcher), ...accountPart(o) };
+        return {
+          ...rest,
+          launcher: launcherForOthers(rest.launcher),
+          ...accountPart(o),
+          ...whose(o),
+        };
       };
     }
     return (o) => {
       if (!("instance" in o)) return o;
       const instance = instanceOf(o);
-      const ref = accountPart(o);
+      const ref = { ...accountPart(o), ...whose(o) };
+      // Of a seat of this device, by what is known here: never what another device sent.
+      const here = this.seatNames(o.line).includes(o.seat);
+      const asked = {
+        ...((here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null }),
+        push_off:
+          here && this.o.states.view(o.line, o.seat)?.skipsConfirmation === true
+            ? ("skips_confirmation" as const)
+            : null,
+        opened_to: here ? (this.o.openedTo?.(o.line, o.seat) ?? null) : null,
+      };
       if (instance === null) {
-        return { ...o, session_name: null, account: null, attach: null, ...ref };
+        return { ...o, session_name: null, account: null, attach: null, ...asked, ...ref };
       }
       return {
         ...o,
         session_name: this.o.sessionName?.(o.line, o.seat) ?? null,
         attach: this.attachOf(instance),
+        ...asked,
         account:
           instance.host === null || instance.hostEnv === null
             ? null
@@ -1142,10 +1264,14 @@ export class Status {
 
   /**
    * `object` as this device reports it: whole at each change of state too, for the hub keeps the
-   * last report alone, and what one leaves out is unknown on the other devices.
+   * last report alone, and what one leaves out is unknown on the other devices. Not which seats run
+   * commands without asking: whoever reads that on the hub would know which to turn to (0065).
    */
   private asReported(object: StatusObject): StatusObject {
-    return this.shownTo({ kind: "operator", line: object.line })(object);
+    const o = this.shownTo({ kind: "operator", line: object.line })(object);
+    if (!("instance" in o)) return o;
+    const { asks: _q, mode: _m, push_off: _p, opened_to: _o, ...rest } = o as SeatStatus;
+    return rest;
   }
 
   /** The current object, computed in turn with the seat's other computations. */
@@ -1357,6 +1483,7 @@ export class Status {
       last:
         (kind === "seat" ? remote?.latest?.(f.line, name) : null) ??
         unknownObject(f.line, name, kind),
+      user: this.userOf(f.line, name),
       unwatch: null,
     };
     f.remote.set(name, r);
@@ -1434,6 +1561,12 @@ export class Status {
       if (sameRemote(remote.get(name), r)) continue;
       // Still there under another holder code: released and registered again (4.14).
       this.dropRemote(f, name, joined ? "released" : "not_joined");
+    }
+    for (const [name, r] of f.remote) {
+      const user = this.userOf(f.line, name);
+      if (r.kind !== "seat" || r.user === user) continue;
+      r.user = user;
+      this.emitRaw(f, r.last);
     }
     for (const [name, n] of now) {
       if (f.names.has(name)) continue;
@@ -1582,13 +1715,14 @@ export class Status {
       );
     this.onConnClose(ctx.conn, cancel, true);
     try {
-      return await (this.o.remote as NonNullable<StatusOptions["remote"]>).wait(
+      const object = await (this.o.remote as NonNullable<StatusOptions["remote"]>).wait(
         line,
         seat,
         new Set(until as string[]),
         timeout as number | undefined,
         aborted.signal,
       );
+      return isSeatObject(object) ? { ...object, user: this.userOf(line, seat) } : object;
     } finally {
       this.onConnClose(ctx.conn, cancel, false);
     }
@@ -1708,7 +1842,7 @@ function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
         ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
-        ...[o.title, o.title_by, o.about, o.about_by],
+        ...[o.title, o.title_by, o.about, o.about_by, o.user ?? null, o.closed],
       ])
     : JSON.stringify([o.state, o.since]);
 }

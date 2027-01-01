@@ -9,6 +9,7 @@ import type { Asset } from "./server.ts";
 const SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -26,6 +27,7 @@ const SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -77,6 +79,7 @@ const SHELL = `<!doctype html>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
+<button type="button" id="hub-notices-pill" class="needs-btn is-hub-notice-pill" title="Hub notices" aria-expanded="false" hidden></button>
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" aria-expanded="false" hidden></button>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
@@ -95,6 +98,7 @@ const SHELL = `<!doctype html>
 <div id="notify-popover" class="notify-popover" role="dialog" aria-label="Notification settings" hidden></div>
 <div id="hours-popover" class="hours-popover" role="dialog" aria-label="Work hours" hidden></div>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
+<div id="desktop-notify-hint" class="desktop-notify-hint" role="region" aria-label="Desktop notifications" hidden></div>
 
 <main>
 <div class="top-notes">
@@ -167,6 +171,12 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 
+<!-- Full-Height Borderless Left Line-Relation Rail -->
+<aside id="line-rail" class="line-rail" aria-label="Line relationships and quick switch" hidden></aside>
+<div id="line-rail-popover" class="line-rail-popover" role="tooltip" hidden></div>
+<div id="rail-scan-beam" class="rail-scan-beam" aria-hidden="true"></div>
+<div id="spatial-flight-layer" class="spatial-flight-layer" aria-hidden="true" hidden></div>
+
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom" hidden>
 <div id="territory-world" class="territory-world">
@@ -201,6 +211,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
 <button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
+<p id="board-rest-note" class="board-rest-note" role="note" hidden></p>
 </div>
 
 <!-- Bottom-Center Quick Jump Trigger -->
@@ -365,6 +376,7 @@ const SHELL = `<!doctype html>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
 </details>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 </div>
 <div id="drawer-transcript-pane" class="drawer-pane drawer-pane-right" hidden>
 <section id="drawer-result-sec" class="drawer-result-sec" hidden></section>
@@ -387,7 +399,6 @@ const SHELL = `<!doctype html>
 <form id="drawer-composer" class="drawer-composer">
 <div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
 <p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
-<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 <div id="drawer-fanout-bar" class="drawer-compose-tray drawer-fanout-bar" aria-label="Additional recipients" hidden></div>
 <div id="drawer-attach-tray" class="drawer-compose-tray" aria-label="Attached plain-text files" hidden></div>
 <div id="drawer-ref-popover" class="drawer-ref-popover" role="listbox" aria-label="Seat and message references" hidden></div>
@@ -434,7 +445,7 @@ const SHELL = `<!doctype html>
 `;
 
 // Board favicons (same-origin SVG, CSP img-src 'self').
-const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+export const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
 <stop offset="0%" stop-color="#38bdf8"/>

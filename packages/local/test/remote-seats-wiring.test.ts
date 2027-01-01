@@ -370,7 +370,13 @@ async function setupWhole(t: TestContext) {
   const w = await world(t, { version: 1 }, { cloud: l.cloud, hubs, remote: hubs.remote });
   holder.store = w.store;
   const snapshot = (
-    names: { kind: "seat" | "source"; name: string; device: string; holder?: number }[],
+    names: {
+      kind: "seat" | "source";
+      name: string;
+      device: string;
+      holder?: number;
+      user?: string;
+    }[],
   ) =>
     w.store.cloudLines.put({
       line: "ops",
@@ -585,4 +591,83 @@ it("status.list: one per line at a time, used again for a second; a name once", 
   assert.equal(asked, 2, "asked again after it");
   answer({ ok: true, result: [] });
   assert.deepEqual(await c, []);
+});
+
+/** Whose the seats of a list or an event are, by name (4.14 `user`). */
+const whose = (objects: unknown) =>
+  Object.fromEntries(
+    (objects as { seat: string; user?: unknown }[]).map((o) => [
+      o.seat,
+      "user" in o ? o.user : "no such field",
+    ]),
+  );
+
+// Fails if a seat of another person is taken for one's own, or one's own for another's, whichever
+// way its state is asked for (#1100); if one whose user the hub does not say (an earlier one, or a
+// name not pulled yet) is guessed at; or a local line's seats are given a user.
+it("whose a seat is: by the names pulled, this device's own by its user", async (t) => {
+  const s = await setupWhole(t);
+  const lines = s.w.store.cloudLines;
+  lines.claim(ORIGIN, ME);
+  lines.setSelfUser("lan:joseph");
+  lines.setJoined(["ops"]);
+  // "dev" is here, and not among the hub's names yet: this user's all the same.
+  const { identities } = s.w.store;
+  identities.holderOf = () => 1;
+  const caps = { push: [], take: [], confirms: false };
+  const none = { host: null, sessionId: null, hostPid: null, hostStart: null };
+  for (const [line, seat] of [
+    ["ops", "dev"],
+    ["default", "solo"],
+  ] as const) {
+    identities.newInstance(line, seat, "operator", caps, { ...none });
+  }
+  const names = (user?: string) =>
+    [
+      { kind: "seat", name: "alice-qa", device: OTHER, user: "lan:alice" },
+      { kind: "seat", name: "laptop-1", device: OTHER, user: "lan:joseph" },
+      { kind: "seat", name: "w-2", device: OTHER, ...(user === undefined ? {} : { user }) },
+    ] as const;
+  s.snapshot([...names()]);
+  const known = { "alice-qa": "lan:alice", dev: "lan:joseph", "laptop-1": "lan:joseph" };
+  const state = (seat: string) => ({ line: "ops", seat, ...STATE });
+  s.answerList(async () => ({
+    ...{ id: "1", ok: true },
+    // "new" is there, and not among the names yet.
+    result: ["alice-qa", "laptop-1", "new", "w-2"].map(state),
+  }));
+  const all = await s.op.request("status.get", {});
+  assert.deepEqual(whose(all["result"]), { ...known, new: null, "w-2": null });
+  const one = await s.op.request("status.get", { seat: "alice-qa" });
+  assert.deepEqual(whose(one["result"]), { "alice-qa": "lan:alice" });
+
+  const waiting = s.op.request("seat.wait", { seat: "alice-qa", until: ["working"] });
+  await new Promise((r) => setTimeout(r, 50));
+  s.streams.at(-1)?.h.onEvent({ event: "state", status: STATE });
+  assert.deepEqual(whose([(await waiting)["result"]]), { "alice-qa": "lan:alice" });
+
+  const followed = await s.op.request("status.follow", {});
+  const first: unknown[] = [];
+  for (;;) {
+    const f = await s.op.next((x) => x["stream"] === followed["id"]);
+    if (f["event"] === "synced") break;
+    first.push(f["status"]);
+  }
+  assert.deepEqual(whose(first), { ...known, "w-2": null });
+  // The hub says it later: an event, of that seat alone.
+  s.snapshot([...names("lan:bob")]);
+  const told = await s.op.next((x) => x["stream"] === followed["id"]);
+  assert.deepEqual(whose([told["status"]]), { "w-2": "lan:bob" });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.op.pendingFrames(), 0, "nothing of the others");
+
+  const alone = await s.w.sb.raw();
+  t.after(() => alone.close());
+  await alone.helloReply({ line: "default" });
+  const solo = await alone.request("status.get", {});
+  assert.deepEqual(whose(solo["result"]), { solo: null });
+
+  // Another registration, its hello not heard yet: never the user of the one before.
+  lines.claim("https://other.example.test", OTHER);
+  assert.equal(lines.selfUser(), null);
 });

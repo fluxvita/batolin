@@ -18,6 +18,7 @@ import {
   DELIVER_NOW_NOTE,
   describeQueueDropReply,
   describeReplyBlocked,
+  describeSeatOpenExposure,
   extractHandedLogRecord,
   extractRejectedLogRecord,
   extractTurnEndedLogRecord,
@@ -51,6 +52,7 @@ import { syncMessageJumpRail } from "./collab.js";
 import {
   applyInlineMentionCompletion,
   buildDrawerReferenceItems,
+  COMPOSE_SEND_SHORTCUT_HINT,
   countOtherOwnSeats,
   createTranscriptQuotePart,
   detectReferenceTrigger,
@@ -867,8 +869,7 @@ export function createSeatDrawerController(deps) {
     if (targetSeat === seat) return;
     const targetObj = drawerObject(line, targetSeat);
     if (!isSeat(targetObj)) return;
-    const targetOwner = typeof targetObj?.["user"] === "string" ? targetObj["user"] : "";
-    if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) return;
+    if (isForeignSeat(targetObj, page.me, page.localDevice)) return;
     const set = extraRecipientsBySeat.get(key) ?? new Set();
     if (set.has(targetSeat)) {
       set.delete(targetSeat);
@@ -1168,6 +1169,7 @@ export function createSeatDrawerController(deps) {
    * @returns {boolean}
    */
   function handleComposeKeydown(ke) {
+    if (ke.isComposing || ke.keyCode === 229) return false;
     if (!isRefPopoverOpen()) return false;
     const enabledIndices = refPopState.items
       .map((item, idx) => (item.disabled ? -1 : idx))
@@ -1178,7 +1180,14 @@ export function createSeatDrawerController(deps) {
       closeRefPopover();
       return true;
     }
-    if (enabledIndices.length === 0) return false;
+    if (enabledIndices.length === 0) {
+      if (ke.key === "Enter" && !ke.metaKey && !ke.ctrlKey && !ke.shiftKey && !ke.altKey) {
+        ke.preventDefault();
+        closeRefPopover();
+        return true;
+      }
+      return false;
+    }
     if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
       ke.preventDefault();
       const curPos = enabledIndices.indexOf(refPopState.idx);
@@ -1333,7 +1342,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1382,7 +1391,12 @@ export function createSeatDrawerController(deps) {
     const stagedParts = partsBySeat.get(key) ?? [];
     const pendingSecrets = pendingSecretsBySeat.get(key) ?? [];
     const cannotSet = cannotAnswerSetForLine(line);
-    const otherOwnSeats = countOtherOwnSeats(objectsForLine(line), seat, page.me ?? "");
+    const otherOwnSeats = countOtherOwnSeats(
+      objectsForLine(line),
+      seat,
+      page.me ?? "",
+      page.localDevice ?? null,
+    );
 
     attachBtn.hidden = disabled;
     attachBtn.disabled = disabled || sendingHere;
@@ -1442,6 +1456,7 @@ export function createSeatDrawerController(deps) {
       pendingSecrets.length === 0 &&
       (draft.trim() !== "" || stagedParts.length > 0);
     sendBtn.disabled = !canSend;
+    sendBtn.title = COMPOSE_SEND_SHORTCUT_HINT;
     const sendLabel = sendBtn.querySelector("span:last-child");
     const nextBtnText =
       unavailable !== null
@@ -1527,6 +1542,7 @@ export function createSeatDrawerController(deps) {
       if (visibleItems.length === 0) {
         sentListEl.hidden = true;
         sentListEl.replaceChildren();
+        syncSentListPlacement();
       } else {
         sentListEl.hidden = false;
         let scrollTarget = /** @type {HTMLElement | null} */ (null);
@@ -1672,7 +1688,8 @@ export function createSeatDrawerController(deps) {
           return li;
         });
         sentListEl.replaceChildren(...rows);
-        if (scrollTarget !== null) {
+        syncSentListPlacement();
+        if (scrollTarget !== null && !sentListEl.hidden) {
           if (typeof scrollTarget.scrollIntoView === "function") {
             scrollTarget.scrollIntoView({ block: "nearest" });
           }
@@ -1840,7 +1857,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -1955,7 +1972,7 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
         const targetOwner = typeof targetObj["user"] === "string" ? targetObj["user"] : "";
-        if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) {
+        if (isForeignSeat(targetObj, page.me, page.localDevice)) {
           const msg = formatForeignSeatNote(targetOwner);
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
@@ -2414,7 +2431,7 @@ export function createSeatDrawerController(deps) {
   /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
   function flushTranscriptRender(renderOpts) {
     cancelTranscriptRender();
-    renderSeatTranscript(renderOpts);
+    renderSeatTranscriptWithSent(renderOpts);
   }
 
   function scheduleTranscriptEntryRender() {
@@ -2428,7 +2445,7 @@ export function createSeatDrawerController(deps) {
     ) {
       cancelTranscriptRender();
       txLastEntryRenderAt = now;
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
       return;
     }
     txPendingRender = true;
@@ -2443,7 +2460,7 @@ export function createSeatDrawerController(deps) {
       if (!txPendingRender) return;
       txPendingRender = false;
       txLastEntryRenderAt = Date.now();
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
     }, waitMs);
     /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (txRenderTimer))?.unref?.();
   }
@@ -2529,6 +2546,104 @@ export function createSeatDrawerController(deps) {
       noTxNote.hidden = true;
       noTxNote.replaceChildren();
     }
+    syncSentListPlacement();
+  }
+
+  /**
+   * Keeps `#drawer-sent-list` at the bottom of the right-hand Chat pane (`#drawer-transcript-pane`)
+   * whenever the transcript pane is visible, and falls back above `#drawer-composer` when the host
+   * has no transcript (`.is-no-transcript`, e.g. OpenCode) or on narrow Overview tabs.
+   * Also hides the `"No transcript entries yet."` placeholder while sent rows are shown in Chat/All.
+   */
+  function syncSentListPlacement() {
+    const sentListEl = document.getElementById("drawer-sent-list");
+    if (sentListEl === null) return;
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    const o = seat !== null ? drawerObject(line, seat) : undefined;
+    const supportsTx = seatSupportsTranscript(o);
+    const txPane = document.getElementById("drawer-transcript-pane");
+    const txList = document.getElementById("drawer-tx-list");
+    const notice = document.getElementById("drawer-tx-notice");
+    const drawer = document.getElementById("seat-drawer");
+    const composer = document.getElementById("drawer-composer");
+
+    const txPaneVisible = supportsTx && txPane !== null && !txPane.hidden;
+    const hasSentRows = sentListEl.childNodes.length > 0;
+    const canRelocate =
+      txPane !== null &&
+      drawer !== null &&
+      composer !== null &&
+      typeof txPane.append === "function" &&
+      typeof drawer.insertBefore === "function" &&
+      composer.parentNode === drawer;
+
+    if (canRelocate) {
+      if (txPaneVisible) {
+        if (sentListEl.parentNode !== txPane) txPane.append(sentListEl);
+        sentListEl.classList?.add("is-in-chat");
+        sentListEl.classList?.remove("is-above-composer");
+      } else {
+        if (sentListEl.parentNode !== drawer || sentListEl.nextElementSibling !== composer) {
+          drawer.insertBefore(sentListEl, composer);
+        }
+        sentListEl.classList?.remove("is-in-chat");
+        sentListEl.classList?.add("is-above-composer");
+      }
+    }
+
+    const hideForTools = txPaneVisible && page.transcriptFilter === "tools";
+    const showSent = hasSentRows && !hideForTools;
+    sentListEl.hidden = !showSent;
+
+    const txHasItems = txList !== null && txList.childNodes.length > 0;
+    const showingSentInChat = txPaneVisible && showSent;
+    if (txPane !== null) {
+      txPane.classList?.toggle("has-sent-rows", showingSentInChat);
+      txPane.classList?.toggle("has-sent-only", showingSentInChat && !txHasItems);
+    }
+
+    if (notice !== null) {
+      const ownNoticeText = String(notice.textContent ?? "").trim();
+      const noticeText =
+        ownNoticeText !== ""
+          ? ownNoticeText
+          : [...(notice.childNodes ?? [])]
+              .map((ch) => String(ch.textContent ?? "").trim())
+              .filter((s) => s !== "")
+              .join(" ");
+      if (
+        showingSentInChat &&
+        !txHasItems &&
+        !notice.hidden &&
+        noticeText === "No transcript entries yet."
+      ) {
+        notice.hidden = true;
+        notice.setAttribute?.("data-suppressed-empty", "1");
+      } else if (
+        notice.getAttribute?.("data-suppressed-empty") === "1" &&
+        (!showingSentInChat || txHasItems)
+      ) {
+        notice.removeAttribute?.("data-suppressed-empty");
+        const isForeign =
+          typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+        if (
+          !txHasItems &&
+          page.transcriptError === null &&
+          supportsTx &&
+          !isForeign &&
+          noticeText === "No transcript entries yet."
+        ) {
+          notice.hidden = false;
+        }
+      }
+    }
+  }
+
+  /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
+  function renderSeatTranscriptWithSent(renderOpts = {}) {
+    renderSeatTranscript(renderOpts);
+    syncSentListPlacement();
   }
 
   function stopSeatTranscript() {
@@ -2698,7 +2813,7 @@ export function createSeatDrawerController(deps) {
     txAskedFor = session;
     followSeatTranscript(seat, line);
     // What was said of it does not hold any more, whatever comes of asking.
-    renderSeatTranscript();
+    renderSeatTranscriptWithSent();
   }
 
   /** The seat is gone: its conversation stays as it is, and is not asked for any more. */
@@ -2781,7 +2896,7 @@ export function createSeatDrawerController(deps) {
           return;
         }
       }
-      renderSeatTranscript();
+      renderSeatTranscriptWithSent();
       return;
     }
     if (txPendingRender) flushTranscriptRender();
@@ -2915,6 +3030,7 @@ export function createSeatDrawerController(deps) {
     txTabBtn.setAttribute("aria-selected", String(supportsTx && effectiveTab === "transcript"));
     el("drawer-overview-pane").hidden = !wide && effectiveTab !== "overview";
     el("drawer-transcript-pane").hidden = !supportsTx || (!wide && effectiveTab !== "transcript");
+    syncSentListPlacement();
     if (supportsTx) {
       requestAnimationFrame(() =>
         updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
@@ -3126,7 +3242,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3515,7 +3631,7 @@ export function createSeatDrawerController(deps) {
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -4138,6 +4254,21 @@ export function createSeatDrawerController(deps) {
 
     /** @param {import("./graph.js").TranscriptFoldSegment} seg */
     const buildActivityFold = (seg) => {
+      if (seg.steps.length === 0) {
+        const indicator = document.createElement("div");
+        indicator.className = `tx-fold${seg.active ? " is-live" : ""} is-empty`;
+        indicator.setAttribute("data-fold-id", seg.id);
+        const sum = document.createElement("div");
+        sum.className = "tx-fold-sum";
+        if (seg.active) {
+          const dot = document.createElement("span");
+          dot.className = "tx-live-dot";
+          sum.append(dot);
+        }
+        sum.append(t("span", formatFoldLabel(seg), { className: "tx-fold-lbl" }));
+        indicator.append(sum);
+        return indicator;
+      }
       const det = document.createElement("details");
       det.className = `tx-fold${seg.active ? " is-live" : ""}`;
       det.setAttribute("data-fold-id", seg.id);
@@ -4459,12 +4590,28 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = isForeignSeat(o, page.me);
-    const hasExplicitForeignUser =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
+    const hasUserField = o !== undefined && "user" in o;
+    const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
+    const hideDescribeForOwner =
+      (explicitOwner !== null && page.me !== "" && explicitOwner !== page.me) ||
+      (o?.["user"] === null && isForeign);
+    const lineObjs = objectsForLine(line);
+    const lineHasForeignSeats =
+      isForeign ||
+      [...lineObjs.values()].some(
+        (cand) => isSeat(cand) && isForeignSeat(cand, page.me, page.localDevice),
+      );
+    const ownerPillText =
+      gone || !lineHasForeignSeats || (!hasUserField && !isForeign)
+        ? null
+        : explicitOwner !== null
+          ? isForeign
+            ? `Owner: ${explicitOwner}`
+            : `Owner: ${explicitOwner} (you)`
+          : isForeign
+            ? "Owner: unknown"
+            : `Owner: ${page.me && page.me !== "you" ? `${page.me} (you)` : "you"}`;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4653,7 +4800,7 @@ export function createSeatDrawerController(deps) {
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || hasExplicitForeignUser || o === undefined) {
+      if (gone || hideDescribeForOwner || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
@@ -4979,24 +5126,66 @@ export function createSeatDrawerController(deps) {
 
     // Context health, sandbox mode & reference links (strictly from spec signals and declarations)
     const healthSec = el("drawer-health-sec");
+    const openExp = !isForeign
+      ? describeSeatOpenExposure(o, { localDevice: page.localDevice })
+      : null;
     const ctxVal = !isForeign && o !== undefined ? context(o) : null;
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
-    if (health !== null || sandboxInfo !== null || rb !== null || refLinks.length > 0) {
+    if (
+      ownerPillText !== null ||
+      openExp !== null ||
+      health !== null ||
+      sandboxInfo !== null ||
+      rb !== null ||
+      refLinks.length > 0
+    ) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (ownerPillText !== null) {
+        const ownerChip = document.createElement("div");
+        ownerChip.className = `ctx-health-pill${isForeign ? " is-warm" : ""}`;
+        ownerChip.setAttribute(
+          "data-seat-owner",
+          explicitOwner ?? (isForeign ? "unknown" : page.me),
+        );
+        ownerChip.append(iconEl(document, "person", { size: 10 }), t("span", ownerPillText));
+        healthSec.append(ownerChip);
+      }
+      if (openExp !== null) {
+        const expTone =
+          openExp.asks === "never"
+            ? "is-unasked"
+            : openExp.asks === "host_decides"
+              ? "is-host-decides"
+              : openExp.asks === "unknown"
+                ? "is-unknown"
+                : "is-reported";
+        const expBox = document.createElement("div");
+        expBox.className = `drawer-open-exposure ${expTone}`;
+        expBox.setAttribute("data-seat-asks", openExp.asks);
+        expBox.append(
+          t("div", openExp.heading, { className: "drawer-subhead" }),
+          t("p", openExp.fullText),
+        );
+        healthSec.append(expBox);
+      }
       if (sandboxInfo !== null) {
         const sbChip = document.createElement("div");
         const sbTone =
+          o?.["asks"] === "never" ||
           sandboxInfo.mode === "danger-full-access" ||
           caps.skipPermissionModes.includes(sandboxInfo.mode)
             ? "is-critical"
-            : sandboxInfo.mode === "workspace-write" ||
+            : o?.["asks"] === "host_decides" ||
+                sandboxInfo.mode === "workspace-write" ||
                 sandboxInfo.mode === "edit" ||
                 sandboxInfo.mode === "acceptEdits"
               ? "is-warm"
-              : "is-healthy";
+              : openExp !== null
+                ? "is-neutral"
+                : "is-healthy";
         sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;
         sbChip.setAttribute("data-seat-sandbox", sandboxInfo.mode);
         sbChip.append(
@@ -5119,7 +5308,7 @@ export function createSeatDrawerController(deps) {
     isLinkConfirmOpen,
     setDrawerTab,
     renderSeatDrawer,
-    renderSeatTranscript,
+    renderSeatTranscript: renderSeatTranscriptWithSent,
     followSeatTranscript,
     stopSeatTranscript,
     connected,

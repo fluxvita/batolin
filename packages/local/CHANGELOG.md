@@ -1,5 +1,86 @@
 # @fluxvita/batolin
 
+## 0.7.3
+
+### Patch Changes
+
+- 4b6f440: On a computer with a hub, `batolin local go-back` says that it is not needed where the version before reads the data as it is, and how to have that version run the hub; it said that there is no data to go back to (#1254).
+- 4b6f440: Where Node.js 24 is missing, the agent that sets batolin up asks its person once and installs it on a yes, with the version manager or Homebrew that is there already, or else into the home directory, without a password (#1248). It stopped and left them with that. The texts for a colleague's agent say the same.
+- 4b6f440: `batolin hub user add` and `batolin hub user reset` for somebody who has no computer left on the hub say how to let them in again: remove the account and add it anew. Where the account owns lines, they are named first, as removing it deletes them for good, and so is the way that keeps them, and what it costs: only add the person under another name, and nobody can manage those lines any more. It said that there was no way yet (#1246).
+- 4b6f440: Show the latest reply in the seat transcript even while the seat stays marked as working (for example when a background task keeps running after the reply), while keeping earlier steps collapsed above it.
+- 4b6f440: `batolin seat start`, `stop`, `clear`, `rebind`, `unregister` and `rm`, for a seat that is on another computer, say whose it is or which computer of yours has it; they said that there is no such seat, or offered to make it (#1135).
+  
+  `batolin seat start` of a declared seat whose name this computer cannot have says so, with an error; it said that the seat was resumed (#1103).
+- @fluxvita/batolin-protocol@0.7.3
+
+## 0.7.2
+
+### Patch Changes
+
+- 8f478d9: On a computer whose hub was handed over to another one, `batolin local go-back` changes nothing and says where the hub is and that installing the version before is enough; `batolin start` and `doctor` no longer send anybody to it there. No copy is kept of a hub that was handed over, and the one from before the upgrade is deleted once it is (#1226).
+  
+  With an older batolin installed again while a newer one's hub still runs, `batolin start` says that this version can run the hub, and how, where it can; it said that the hub's data is newer than it knows (#1145).
+- 8f478d9: An update no longer leaves the network without a hub (#1249). A LAN hub that was told to stop waited for good for a computer that had gone just as its connection was closed. It now cuts such a connection off after a few seconds and is gone after ten at most. `batolin start` ends an older hub that has not stopped after 25 seconds, once it is certain that the process is this hub's, and starts the new one; its data is written in transactions, and messages on their way are sent again. Where no hub runs in the end, that is the last thing `batolin start` says, with what to run.
+- 8f478d9: A computer its LAN hub does not know any more, most likely after an earlier backup was restored, is told so by `batolin status`, `batolin doctor` and `batolin device connect`, with how to join again, instead of that the hub may be asleep (#1117). There `batolin device reset-key --force` no longer warns that whoever has the old key can still connect (#1197).
+- 8f478d9: `batolin reply <id> -` is taken as `batolin reply <id>`: the dash that `send` wants for standard input was refused (#1239).
+  
+  Asked to join in a terminal, on a Mac that may be keeping batolin off the local network, you are told to run the command again; it spoke of a page and a session that are not there (#1216).
+  
+  The text that goes with a pairing code says that a Claude Code that asks before each command stops at the next one once its person is away, and what to do about it (#1221).
+  
+  A command that is the person's to run says so by its own name when a session runs it, and to run it in your own terminal; some named an inner request, `cloud.control is for operators` (#1099).
+- 8f478d9: A Claude Code session in a mode that skips confirmation is recognized by the first message sent while it is idle, also when an earlier one went in between turns. `batolin doctor` gives the words to say to a session in full: take part in batolin.
+- @fluxvita/batolin-protocol@0.7.2
+
+## 0.7.1
+
+### Patch Changes
+
+- f2ed7a5: A session takes part without being renamed: `batolin join <name>` takes the line for it (the current one, or `default`), refuses a name that some seat has already and a line other people are on, and says what the session is to write of its seat. Where batolin is new, a session is no seat by its name any more; a computer that had batolin before goes on as it was. To have it the other way, write `"claim": "named"` for the host under `adapters` in `config.json`.
+- f2ed7a5: A message that goes at once (`now`, or urgent) is no longer pushed in the first 5 seconds after a Claude Code session came to its seat, unless somebody has written there: some hosts take it then and it does not get into the conversation. That makes a loss less likely; it is not ruled out. `batolin queue` says when a message waits for that, or for the first thing written in the session, and `batolin status` when something waits for the latter (#1154).
+- f2ed7a5: Nobody is told to rename a session any more: say "take part in batolin", and the agent chooses its seat's name, says what the seat is for, and tells you in one sentence. The guide, the installation page for agents and both getting-started guides say so, and installing asks nothing about the line or the account. In a terminal, `batolin status` shows a seat's name for people first.
+- f2ed7a5: On the page, the first time a seat needs you while desktop notifications are turned off, a one-time prompt appears with a button to turn them on and ask the browser for permission, or dismiss it for as long as that browser tab is open. The Notifications popover now also shows when the browser has blocked notifications for the site instead of letting the desktop checkboxes appear enabled.
+- f2ed7a5: On the All lines overview canvas, neighboring line pebbles no longer crush or overlap each other along viewport edges: Power-Voronoi cuts preserve a non-overlapping water channel at every distance, wall-pressed pebbles glide tangentially around pinned neighbors (with corner recoil when trapped), and narrowing the viewport automatically relaxes edge-clamped islands apart.
+- f2ed7a5: Messages sent from a seat's details now appear directly in the right-hand Chat conversation pane with their delivery status (hiding the empty-transcript placeholder while shown, and falling back above the message box for hosts without a transcript), and pressing Enter sends immediately while Shift+Enter inserts a new line.
+- f2ed7a5: The page takes less of the processor, the graphics and the memory while nothing happens. It does so by replacing container `:has()` selectors with explicit classes, pausing resting animations and occluded redraws, releasing permanent `will-change` and stacked `backdrop-filter` layers, deduplicating HUD badge and minimap updates, and bounding long-lived delivery status caches.
+- f2ed7a5: On the page, a seat on your computer that is open to other people and runs commands without asking is marked on the board and in its details. Its details also say whom the seat is open to and what its host reports about asking before running commands—including when its host decides or when that is not known, without calling any mode safe.
+- f2ed7a5: Messages reach a Claude Code session that is between turns at once, even with a command still running in the background; they waited up to two minutes. A session whose person changes it out of a permission mode that skips confirmation gets its messages pushed again from its next turn on, without being closed and opened. While messages wait because of the mode, `batolin status` says so.
+- @fluxvita/batolin-protocol@0.7.1
+
+## 0.7.0
+
+### Minor Changes
+
+- eb82619: An upgrade that changes the form of the hub's data keeps a copy of it first, for 14 days, and `batolin start` says so. `batolin local go-back` goes back to it for the version before: it says what will be gone, keeps closed what you closed since (computers revoked, people taken off a line, seats no longer open, passphrases that were reset), and names the commands to run next; `--undo` takes it back. Without room for the copy the hub is not upgraded; `batolin start --no-copy` does without it. When the administrator removes a line of theirs or an account, the copy is deleted with it, and they are told before. A computer without a hub needs none of this: install the version before again, and it goes on with the same data.
+- 80eaa3e: A colleague joins a line of yours on a LAN hub with one text. `batolin invite new <name> --line <line>` makes it, in a terminal or by a session for its own line. They hand it to their agent, look at one page in their browser and click there; you compare a check code by phone and let them in. No pairing code and no passphrase on their side.
+- 960df27: `batolin line leave` on a LAN hub no longer asks for your passphrase: it asks once, says that all your computers leave the line, that messages not delivered yet are dropped and your sessions stay, and that only its owner can let you back in, and leaves at once. In a script it takes `--yes`, also where a passphrase file was given before. A session cannot do it for you, and the owner of a line cannot leave it. With a hub of an earlier version it is confirmed with your passphrase as before.
+- d2693d5: The page on which a colleague joins says when macOS may be keeping batolin off the local network, and what to do about it (#1183).
+- 1091cfa: macOS may keep batolin off the local network, by the permission of the app it was started from: `batolin doctor`, `batolin start`, `batolin device connect` and `batolin device join --lan` now say so, with what to do, instead of sending you to the hub's computer. `batolin doctor` also names the open dsh that still runs an older plugin, by its process and since when it is open, and says that the plugin on disk is up to date once it has looked (#1183).
+- fb31781: A colleague's session that was let in is told to take its seat only once it can: the line has come from the hub by then. While the hub is out of reach, batolin goes on trying, and gives the session its seat once it is connected (#1219).
+- 8410a4e: A seat that is open to other people and runs commands without asking is marked in `batolin status`, and `batolin doctor` warns of it. If an open seat comes to do so later, batolin tells you once, at most once a day. Only you see this: sessions do not, and nothing of it goes to the hub.
+- 7c8c8c2: The statistics come by steps of time too, for whoever reads them by program (`log.stats` with `step_ms`): how many messages came and went in each, how long they took, what each seat was meanwhile, and when batolin was not running or the computer slept. Such an absence is in the run log too (`away`). How often batolin was started is in the run log too (`process_started`).
+- 581dc9c: On the page, `Ops` shows delivery and work-time statistics as a chart-first dashboard across the last hour, day, or week, with summary cards, activity and timing charts, and each local seat's time breakdown. Activity over time marks confirmed quiet periods differently from times when batolin was off or the computer slept, groups 7-day bars by your own local midnight, keeps delivery speed while free separate from intentional waits for a turn, measures each seat's busy share out of open time rather than the whole span, and notes beside "Answered in" when older messages in the window are no longer kept; older local processes without timed chart data continue to show the summary figures cleanly.
+- 09d7379: In a seat's details, questions from the agent now stay visible outside collapsed work steps with an Enter session button and note that sending a message here does not answer the session's prompt, while clicking an option only fills the message box when you do not already have a draft. A slim jump rail on the right steps between turns, and the tabs, close button, and Send button stay cleanly laid out without wrapping or clipping.
+- ac325d8: In a seat's details, the agent's answers are shown as Markdown, with headings, lists, tables, quotes and code. File paths can only be copied, and links to other sites show their host and are confirmed first. It keeps plain text with an older local process, falling back automatically if a large stream drops before syncing, folding long replies with expand controls, and noting when older entries were cut off before reaching the page.
+- 083ff16: A seat's state says whose it is: `user` in `batolin status --json` and `batolin seat show --json` is the account the seat belongs to on a line shared through a hub, and `user` in `batolin local status --json` is this computer's own. `batolin ui` can ask who takes part in a line.
+
+### Patch Changes
+
+- 1a0278b: The notice that somebody accepted your invitation says how it is by now. Once their seats and yours are open to each other, your other computers no longer ask you to check and open them again, in the terminal or on the page.
+- be22193: `batolin queue` shows a seat's queue however much waits in it. With more than 4 MiB of messages waiting it ended with "connection to the local process lost". `queue.list` now gives such a queue with the long messages shortened, marked `cut`; `batolin msg get <id>` shows one whole.
+- dc58bdc: The text for a colleague's agent says what to expect when Claude Code asks before each command: once they are away, their session stops at the next batolin command. It tells them how to allow batolin's commands beforehand, in their own terminal, if they want that.
+- 498aa35: On a line shared with other people, the board shows gates between people only where the rules open a path, lists only the seats each gate covers, keeps the gates with the line's owner when a collaborator opens the page, and shows one-way openings accurately in the permission view.
+- c27c8c5: In the threads drawer on the page, the filter headings ("Needs you", "Active" and the rest) and the empty-state heading no longer overlap or break mid-word when the drawer is narrow, keeping each heading and its count readable.
+- a409709: Opening a short thread that fits without scrolling no longer briefly flashes the message jump rail before hiding it (#1138).
+- 2b5069e: On the page, button tooltips stay visible when another pane scrolls in the background, and a slower initial line snapshot no longer briefly reverts a seat's newer live state after switching lines.
+- fd839cd: On the page, a seat that leaves or changes state while lines are loading or switching quickly no longer lingers or briefly reappears from an earlier snapshot.
+- 41a76b8: The board shows who may write to whom in a view of its own, from one button in the toolbar. It takes the place of the permission sidebar and changes nothing: click a seat, a device group or a pool to see whom it can reach, and how to change the line's rules file.
+- 873648b: The page opens on the overview of all lines, and goes back to it when it is loaded again. The switcher at the top left, the summary beside it and its menu follow, for all lines and for one.
+- 72f8e87: On the page, each sent-message receipt row above the seat drawer composer now has a dismiss button (`×`) so you can clear delivered or "Its turn ended, with no answer here." receipts from the composer bar without removing them from conversation history or Threads.
+- 2b2343d: Shared lines now keep another person's blocked or failed seats out of your Needs you inbox, alerts, and overview counts, while keeping your own seats on other computers listed with the computer's name and without repeating identical prompt text.
+- 0470b97: Seats with an unknown runtime state are no longer labeled "offline" or dimmed like sleeping seats unless their holder is actually offline; joined seats without a reported idle/working state stay bright and show "joined" or "unknown" instead.
+- @fluxvita/batolin-protocol@0.7.0
+
 ## 0.6.1
 
 ### Patch Changes

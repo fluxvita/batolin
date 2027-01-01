@@ -14,14 +14,20 @@ import { startWaitingHub } from "./lan/waiting.ts";
 // The command that started this process reads stderr only until the hub answers.
 process.stderr.on("error", () => {});
 
-const dir = hubDir(resolveHome());
+const home = resolveHome();
+const dir = hubDir(home);
 const log = new LocalLog(join(dir, HUB_LOG));
 let stopping = false;
+/** How long a hub told to stop may take in all (5.11, initial value). */
+const STOP_DEADLINE_MS = 10_000;
 const say = (line: string) => log.write(line);
 const start = (answered = false): Promise<Pick<LanHub, "close">> =>
   startLanHub(dir, {
     log: say,
     answered,
+    keepIn: home,
+    // Its person does without (batolin start --no-copy).
+    noCopy: process.argv.includes("--no-copy"),
     // Handed over and past hub.moved's exp: retired, nothing more to run (5.11).
     onRetired: () => process.exit(0),
     // A new certificate (hub.rekey): the same hub started anew with it, in this process.
@@ -51,6 +57,12 @@ let hub = await start().catch(refuse);
 const stop = () => {
   stopping = true;
   log.write("stopping");
+  // Whatever it still waits for: an update waits for this process, and the network with it (#1249).
+  // Its storage is written in transactions, and the lock of a process that is gone is no lock.
+  setTimeout(() => {
+    log.write(`not all closed after ${STOP_DEADLINE_MS / 1000} s: ends as it is`);
+    process.exit(0);
+  }, STOP_DEADLINE_MS);
   void hub.close().then(() => process.exit(0));
 };
 process.once("SIGTERM", stop);

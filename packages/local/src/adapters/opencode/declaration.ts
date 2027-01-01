@@ -62,6 +62,7 @@ export function declaration(): AdapterDeclaration {
     // By its rules, not a sandbox: it is not to work where batolin's own files are (4.8).
     guarded_write_modes: ["edit"],
     skip_permission_modes: ["full"],
+    asks: { never: ["full"], host_decides: [] },
     seat_socket_modes: [...PERMISSION_MODES],
     // Not for a sandbox: it has none. Its session has no other way than batolin's tool.
     seat_socket_for: "tool",

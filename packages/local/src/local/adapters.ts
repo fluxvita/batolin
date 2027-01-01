@@ -52,6 +52,7 @@ import { SessionTitles } from "./session-titles.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord, RecordedSession } from "./store/identities.ts";
 import type { DepartureRecord, JoinRecord } from "./store/joins.ts";
+import { isSystem } from "./store/messaging.ts";
 import type { Store } from "./store/store.ts";
 import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
 import { type WasSeat, wasSeat } from "./was-seat.ts";
@@ -168,6 +169,8 @@ export interface AdaptersOptions {
    * `claim: launched`): nothing is claimed by its name, and a person's sessions are not seen.
    */
   launchedOnly?: (host: string) => boolean;
+  /** Whether a session of `host` is a seat by its name (4.2; 4.15 `claim`); absent: it is. */
+  byName?: (host: string) => boolean;
   /**
    * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
    * `session_start_hint: false`): an instance batolin starts is sent a claimed notice (4.6).
@@ -253,6 +256,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     const out: UnclaimedName[] = [];
     for (const [host, list] of this.listed) {
+      const byName = this.namesSeats(host);
       const byStatus = openByStatus(host, this.o.declarations.get(host));
       for (const s of list) {
         const { name, session_id } = s;
@@ -260,6 +264,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (byStatus ? s.status === null : s.pid === null && !this.perBatch(host)) continue;
         if (this.o.store.identities.liveInstanceOfSession(session_id) !== null) continue;
         const tried = this.notTaken.get(`${host}\u0000${session_id}`);
+        if (!byName && !this.startedAs(host, session_id, seatNamed(name))) {
+          // Nothing is wrong: its person may only be used to names that made seats.
+          if (seatNamed(name) !== null && meant(name)) {
+            out.push({ host, session_id, name, reason: "not_by_name" });
+          }
+          continue;
+        }
         const reason =
           seatNamed(name) === null
             ? meant(name)
@@ -662,6 +673,33 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return r?.supersededBy === null ? r : null;
   }
 
+  /** Whether a session of `host` is a seat by its name on this computer (4.2). */
+  namesSeats(host: string): boolean {
+    return this.o.byName?.(host) !== false;
+  }
+
+  /** Whether batolin started this session for that very seat, which its name has it be again. */
+  private startedAs(
+    host: string,
+    sessionId: string,
+    to: { line: string; seat: string } | null,
+  ): boolean {
+    const as = this.o.store.identities.startedAs(host, sessionId);
+    return as !== null && as.line === to?.line && as.seat === to.seat;
+  }
+
+  /**
+   * The seat this session joined and is to be again, or waits for (4.2 "加入记录"), or the one
+   * batolin started it for, unless it is that no more; null: none.
+   */
+  seatBefore(session: RecordedSession): { line: string; seat: string } | null {
+    const { host, sessionId } = session;
+    if (host === null || sessionId === null) return null;
+    const r = this.joinOf(host, sessionId);
+    if (r !== null) return { line: r.line, seat: r.seat };
+    return this.hasLeft(session) ? null : this.o.store.identities.startedAs(host, sessionId);
+  }
+
   /** Whether the seat's live instance is a session by its record, and not one batolin started. */
   isJoined(line: string, seat: string): boolean {
     const { identities } = this.o.store;
@@ -893,7 +931,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         identities.seat(line, seat) === null
           ? null
           : // Without batolin's own notices: what somebody sent it.
-            messaging.queueOf(line, seat, ["queued"]).filter((d) => d.sender !== "system").length,
+            messaging.queueOf(line, seat, ["queued"]).filter((d) => !isSystem(d.sender)).length,
     });
   }
 
@@ -1727,6 +1765,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const host = instance.host;
     const s = this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)));
     if (s === undefined || s.name === null || s.name === `${line}:${seat}`) return null;
+    // Where names make no seats, any name goes with any seat.
+    if (instance.claimedName === null && !this.namesSeats(host)) return null;
     return s.name;
   }
 
@@ -2225,6 +2265,19 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `${host} takes only the instances batolin started (claim: launched)`,
       );
     }
+    // By its name alone, where that makes no seats: as one that is not there, not as an error.
+    // A session batolin started for this seat, opened again by its person, is it as before (4.2).
+    const alone =
+      its === null &&
+      identities.orphanedLaunch(line, seat) === null &&
+      !this.startedAs(host, sessionId, { line, seat });
+    const byName = this.namesSeats(host);
+    if (alone && !byName) {
+      throw new ProtocolError(
+        "not_allowed",
+        "a session is no seat by its name on this computer (claim, in config.json): it joins one",
+      );
+    }
     const take = () => {
       const now = asItStands();
       if (now !== null) return now;
@@ -2269,6 +2322,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       }
       const instance = this.newClaimed(host, line, seat, { sessionId, pid, hostEnv, caps });
       if (record !== null && its === null) this.o.store.joins.drop(record);
+      // Where names make no seats, it does not go with its name: as one batolin started.
+      if (!byName) identities.setClaimedName(instance.seq, null);
       // It joined this seat, and is found by its name before its record: as one that joined.
       if (its !== null) {
         identities.setClaimedName(instance.seq, null);
@@ -2727,14 +2782,20 @@ export interface HostPlugin {
   profile: string | null;
   home: string;
   refused: boolean;
+  /** The host's process it is in, and when that was opened (Unix ms); null: not known. */
+  pid: number | null;
+  started_at: number | null;
 }
+
+const whole = (v: unknown) =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null;
 
 /** adapter.sessions `host_plugins` (4.14), optional: what is not of its shape is left out. */
 function parsePlugins(value: unknown): HostPlugin[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, PLUGINS_MAX).flatMap((p: unknown) => {
     if (typeof p !== "object" || p === null) return [];
-    const { version, profile, home, refused } = p as Record<string, unknown>;
+    const { version, profile, home, refused, pid, started_at } = p as Record<string, unknown>;
     if (typeof version !== "string" || typeof home !== "string") return [];
     return [
       {
@@ -2742,6 +2803,8 @@ function parsePlugins(value: unknown): HostPlugin[] {
         profile: typeof profile === "string" ? profile : null,
         home,
         refused: refused === true,
+        pid: whole(pid),
+        started_at: whole(started_at),
       },
     ];
   });

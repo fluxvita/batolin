@@ -10,7 +10,8 @@
 //   soon as a frame's header gives its length (1009), so nothing over it is ever buffered;
 // - a ping is answered at once with a pong of the same payload, and reported;
 // - the close handshake follows the RFC: a close is answered with a close carrying its code; a
-//   close of our own waits for the peer's, at most closeTimeoutMs, before the socket goes;
+//   close of our own waits for the peer's, at most closeTimeoutMs, before the socket goes, and
+//   once both are sent, for as long at most until the peer ends its side;
 // - a send that would put the socket's write buffer over maxBufferedBytes fails the connection
 //   instead of queuing without end.
 //
@@ -394,6 +395,9 @@ export class WebSocketConnection {
     if (!this.closeSent) this.sendClose(code === 1005 ? CLOSE.normal : code, "");
     this.over = true;
     clearTimeout(this.closeTimer);
+    // The peer has only to end its side now: one that never does (gone right after its close, the
+    // system still answering for it) is not waited for without an end (#1249).
+    this.closeTimer = setTimeout(() => this.socket.destroy(), this.closeTimeoutMs);
     this.socket.end();
     this.report(ours === null ? { code, reason, byPeer: true } : { ...ours, byPeer: false });
     return false;
