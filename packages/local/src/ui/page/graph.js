@@ -2122,6 +2122,7 @@ const T_GAP = 12;
 const T_ENC_PAD = 14;
 const T_ENC_HEAD = 30;
 const T_PAD = 24;
+const UNNAMED_COMPUTER_LABEL = "computer not named";
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number, name: string, obj: StateObject,
@@ -2353,13 +2354,21 @@ export function territoryLayout(opts) {
 
   /**
    * Places a hardware enclosure at `(x, y)` and emits its nodes & pools.
-   * @param {{ name: string, local: boolean, seats: StateObject[], user: string, isForeign: boolean }} dev
+   * @param {{
+   *   name: string,
+   *   keyId?: string,
+   *   deviceName?: string | null,
+   *   local: boolean,
+   *   seats: StateObject[],
+   *   user: string,
+   *   isForeign: boolean,
+   * }} dev
    * @param {number} x
    * @param {number} y
    * @param {number} maxCols
    */
   const placeEnclosure = (dev, x, y, maxCols) => {
-    const devKey = `${dev.user}|${dev.name}`;
+    const devKey = `${dev.user}|${dev.keyId ?? dev.name}`;
     const enclKey = `encl:${devKey}`;
     const eOff = nodeOffsets.get(enclKey) ?? { dx: 0, dy: 0 };
     const baseX = Math.round(x + eOff.dx);
@@ -2391,7 +2400,7 @@ export function territoryLayout(opts) {
           h: T_SEAT_H,
           name: String(item.s["seat"]),
           obj: item.s,
-          device: dev.name,
+          device: dev.deviceName !== undefined ? dev.deviceName : dev.name,
           user: dev.user,
           isHub: false,
           isForeign: dev.isForeign,
@@ -2522,25 +2531,33 @@ export function territoryLayout(opts) {
         Math.max(hubObj !== null ? T_HUB_W + 24 : 0, useEnclosures ? devRowW : ownGridW),
     );
 
-    /** @type {Map<string, StateObject[]>} */
+    /** @type {Map<string, { groupKey: string, name: string, realName: string | null, seats: StateObject[] }>} */
     const fDevMap = new Map();
     if (vis === "transparent") {
       for (const s of fSeats) {
         const preview = /** @type {{ device_name?: unknown } | undefined} */ (
           s["transparent_preview"]
         );
-        const dName = str(s["device_name"]) ?? str(preview?.device_name) ?? `${fu}-host`;
-        const list = fDevMap.get(dName) ?? [];
-        list.push(s);
-        fDevMap.set(dName, list);
+        const realName = str(s["device_name"]) ?? str(preview?.device_name);
+        const groupKey = realName !== null ? `named:${realName}` : "unnamed";
+        let entry = fDevMap.get(groupKey);
+        if (entry === undefined) {
+          entry = {
+            groupKey,
+            name: realName ?? UNNAMED_COMPUTER_LABEL,
+            realName,
+            seats: [],
+          };
+          fDevMap.set(groupKey, entry);
+        }
+        entry.seats.push(s);
       }
     }
     const fDevMeasured =
       vis === "transparent"
-        ? [...fDevMap.entries()].map(([dName, dSeats]) => ({
-            dName,
-            dSeats,
-            m: measureEnclosure(dSeats, `${fu}|${dName}`, 2),
+        ? [...fDevMap.values()].map((item) => ({
+            ...item,
+            m: measureEnclosure(item.seats, `${fu}|${item.groupKey}`, 2),
           }))
         : [];
     const fEncRowW =
@@ -2673,7 +2690,15 @@ export function territoryLayout(opts) {
       let maxFH = 0;
       for (const item of fDevMeasured) {
         placeEnclosure(
-          { name: item.dName, local: false, seats: item.dSeats, user: fu, isForeign: true },
+          {
+            name: item.name,
+            keyId: item.groupKey,
+            deviceName: item.realName,
+            local: false,
+            seats: item.seats,
+            user: fu,
+            isForeign: true,
+          },
           ex,
           fStartY,
           2,

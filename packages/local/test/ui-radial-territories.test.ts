@@ -668,4 +668,129 @@ describe("batolin ui: proportional radial multi-person territory geometry", () =
       dom.restore();
     }
   });
+
+  it('labels transparent foreign enclosures with device_name: null as "computer not named" instead of fabricating a -host name', () => {
+    const objects = [
+      { seat: "alice-dev", user: "lan:alice", state: "working", instance: "1" },
+      {
+        seat: "bob-unnamed",
+        user: "lan:bob",
+        device_name: null,
+        remote_reason: null,
+        state: "idle",
+        instance: "2",
+      },
+      {
+        seat: "bob-named",
+        user: "lan:bob",
+        device_name: "bob-studio",
+        remote_reason: null,
+        state: "idle",
+        instance: "3",
+      },
+    ];
+    const collabVisibility = new Map<string, "blackbox" | "transparent">([
+      ["lan:bob", "transparent"],
+    ]);
+
+    const lay = territoryLayout({
+      objects,
+      rules: { version: 3 },
+      localDevice: "alice-mac",
+      me: "lan:alice",
+      width: 1120,
+      collabVisibility,
+    });
+    const foreignEncls = lay.enclosures.filter((e) => e.isForeign);
+    assert.deepEqual(foreignEncls.map((e) => e.name).sort(), ["bob-studio", "computer not named"]);
+    assert.equal(
+      foreignEncls.some((e) => e.name.includes("-host")),
+      false,
+      "must never fabricate a synthetic -host computer name",
+    );
+    assert.equal(
+      lay.nodes.find((n) => n.name === "bob-unnamed")?.device,
+      null,
+      "unnamed remote seat node keeps device: null",
+    );
+    assert.equal(lay.nodes.find((n) => n.name === "bob-named")?.device, "bob-studio");
+
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    try {
+      renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: new Map(objects.map((o) => [String(o.seat), o])),
+        line: "team-line",
+        lineRole: "owner",
+        rules: { version: 3 },
+        messages: new Map() as never,
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "alice-mac",
+        me: "lan:alice",
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility,
+        nodeOffsets: new Map(),
+        renderRev: "r-unnamed-encl",
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const graph = dom.el("territory-graph");
+      const enclLabels = dom
+        .findAll(graph, (el) => el.className === "t-encl-name")
+        .map((el) => el.textContent);
+      assert.ok(
+        enclLabels.includes("computer not named"),
+        `expected "computer not named" enclosure header, got: ${enclLabels.join(", ")}`,
+      );
+      assert.equal(
+        enclLabels.some((lbl) => lbl.includes("-host")),
+        false,
+        `rendered enclosure headers must not contain fabricated -host name: ${enclLabels.join(", ")}`,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
 });
