@@ -12,6 +12,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
 import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
+import { KeptHours } from "./hours.ts";
 import { HubSettings } from "./hub-settings.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
@@ -194,6 +195,8 @@ export class Store {
   private readonly names: Setting;
   /** Which sessions have begun a turn (#1154). */
   readonly begun: Begun;
+  /** The hours without work, as set (4.13, 0061). */
+  readonly hours: KeptHours;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
   readonly startValues: StartValues;
   /** The launcher's records (4.8). */
@@ -248,6 +251,7 @@ export class Store {
     this.windowListens = new WindowListens(db);
     this.presence = new PresenceRow(db);
     this.begun = new Begun(db, this.identities);
+    this.hours = new KeptHours(db);
     this.reportedModes = new ReportedModes(db, this.identities);
     this.unasked = new Setting(db, "unasked");
     this.names = new Setting(db, "names");
@@ -613,7 +617,7 @@ export class Store {
     );
     const failed = await rows(
       `SELECT 'failed' AS what, updated AS ts FROM deliveries
-       WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+       WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender NOT GLOB 'system*'`,
       ...[line, from],
     );
     const gone = await rows(
@@ -841,6 +845,7 @@ export class Store {
     this.transaction(() => {
       const ts = new Date(this.now()).toISOString();
       const dropped = this.lineRemovals.clear(line);
+      this.hours.forget(line);
       for (const d of dropped) {
         this.insertEvent({
           ts,
