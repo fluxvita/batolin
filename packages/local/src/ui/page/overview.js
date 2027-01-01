@@ -2075,7 +2075,13 @@ export function renderTerritoryCanvas(ctx) {
           const isCross = be.boundary === "cross_user";
           const allowArrow = isCross ? "url(#arr-oneway-gold)" : "url(#arr-oneway)";
           const passiveRing = isCross ? "url(#mk-passive-gold)" : "url(#mk-passive-ring)";
-          if (be.symmetry === "both_wake") {
+          if (be.symmetry === "rules_unloaded") {
+            symCls = be.isRefused ? "is-rules-unloaded is-refused" : "is-rules-unloaded";
+            if (be.isRefused) {
+              if (be.reverse.refused || !be.forward.refused) markerStart = "url(#mk-refused)";
+              if (be.forward.refused) markerEnd = "url(#mk-refused)";
+            }
+          } else if (be.symmetry === "both_wake") {
             symCls = "is-both-wake";
             markerStart = "url(#mk-both-dot)";
             markerEnd = "url(#mk-both-dot)";

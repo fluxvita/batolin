@@ -27775,7 +27775,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(byPair.get("alpha|beta")?.getAttribute("data-at-rest"), "0");
         assert.ok(byPair.get("alpha|beta")?.getAttribute("class")?.includes("is-rest-hidden"));
 
-        // Hovering asymmetric cross-user pair line shows both directions' rules and 'no messages yet'
+        // Hovering asymmetric cross-user pair line shows both directions' rules and 'none in the messages loaded here'
         byPair.get("alpha|sam-core")?.listeners["mouseenter"]?.[0]?.({
           clientX: 140,
           clientY: 140,
@@ -27787,7 +27787,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.match(tipTxt, /Both ways, not alike/);
         assert.match(tipTxt, /@alpha → @sam-core: allowed, wakes \(turn\)/);
         assert.match(tipTxt, /@sam-core → @alpha: allowed, does not wake \(passive\)/);
-        assert.match(tipTxt, /Written: no messages yet/);
+        assert.match(tipTxt, /Written: none in the messages loaded here/);
 
         // Hovering seat @alpha reveals alpha|beta and alpha|gamma via .is-hover-open
         const alphaNode = dom.findAll(
@@ -27810,6 +27810,62 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.ok(chosenPair?.getAttribute("class")?.includes("is-chosen-hi"));
         assert.ok(!chosenPair?.getAttribute("class")?.includes("is-rest-only"));
+
+        // When rules are null (not loaded yet or rules.show failed), states so and draws zero speculative permission edges
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects,
+          line: "mesh-team",
+          lineRole: "owner",
+          rules: null,
+          messages: new Map(),
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "alice-mac",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: "alpha",
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Map() as never,
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "unloaded-1149",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+        assert.equal(restNote.hidden, false);
+        assert.equal(restNote.textContent, "Rules are not loaded.");
+        const unloadedPairs = dom.findAll(graph, (n) =>
+          (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
+        );
+        assert.equal(unloadedPairs.length, 0);
       } finally {
         dom.restore();
       }

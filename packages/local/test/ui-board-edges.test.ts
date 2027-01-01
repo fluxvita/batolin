@@ -161,7 +161,7 @@ describe("board pairwise single-line model and quiet rest filtering (#1149)", ()
     assert.equal(asym.atRest, true, "cross-user opened line is visible at rest");
     assert.match(asym.tooltipSub, /@pm → @sam-asym: allowed, wakes \(turn\)/);
     assert.match(asym.tooltipSub, /@sam-asym → @pm: allowed, does not wake \(passive\)/);
-    assert.match(asym.tooltipSub, /Written: no messages yet/);
+    assert.match(asym.tooltipSub, /Written: none in the messages loaded here/);
 
     // 2. One way only (pm -> sam-oneway)
     const oneWay = byKey.get("pm|sam-oneway");
@@ -310,13 +310,13 @@ describe("board pairwise single-line model and quiet rest filtering (#1149)", ()
     });
     const byKey = new Map(model.pairEdges.map((e) => [e.pairKey, e]));
 
-    // 1. alpha <-> beta: nothing written, yet allowed both ways
+    // 1. alpha <-> beta: nothing written in loaded messages, yet allowed both ways
     const ab = byKey.get("alpha|beta");
     assert.ok(ab !== undefined);
     assert.equal(ab.ways, "both");
     assert.equal(ab.hasWritten, false);
     assert.match(ab.tooltipSub, /Allowed both ways/);
-    assert.match(ab.tooltipSub, /Written: no messages yet/);
+    assert.match(ab.tooltipSub, /Written: none in the messages loaded here/);
 
     // 2. beta <-> gamma: message WAS written earlier, yet current rules do NOT allow either way
     const bg = byKey.get("beta|gamma");
@@ -419,5 +419,64 @@ describe("board pairwise single-line model and quiet rest filtering (#1149)", ()
     assert.equal(model.pairEdges.length, 1);
     assert.equal(model.pairEdges[0]?.atRest, false);
     assert.equal(model.pairEdges[0]?.quietMs, 1500);
+  });
+
+  it("says rules are not loaded and claims nothing about who may write to whom when rules are null", () => {
+    const objects = [
+      makeSeat("alpha"),
+      makeSeat("beta"),
+      makeSeat("gamma"),
+      makeSeat("sam-core", { user: "lan:sam", device_name: null }),
+    ];
+    const statesMap = new Map(objects.map((o) => [String(o["seat"]), o]));
+
+    // 1. Idle seats with rules: null -> zero speculative pair edges and honest restSummary
+    const idleUnloaded = buildBoardPairEdges({
+      objects,
+      rules: null,
+      me: "alice",
+      localDevice: "mac",
+    });
+    assert.equal(idleUnloaded.pairEdges.length, 0, "must not assume default allow when rules=null");
+    assert.equal(idleUnloaded.restSummary, "Rules are not loaded.");
+    assert.doesNotMatch(idleUnloaded.restSummary, /may.*write|allowed|wakes/i);
+
+    // 2. Observed active traffic + earlier traffic with rules: null -> draws only observed pairs
+    //    with neutral rules_unloaded state and claims zero permission either way
+    const msgs = [
+      makeMsg("m-live", "alpha", "beta", 20_000),
+      makeMsg("m-old", "beta", "gamma", 25 * 60_000, { kind: "done" }),
+    ];
+    const threads = buildThreads(msgs as never, statesMap);
+    const flows = activeFlowEdges(msgs, threads, null, statesMap, "alice", "mac", { now: NOW });
+    const activeUnloaded = buildBoardPairEdges({
+      objects,
+      rules: null,
+      me: "alice",
+      localDevice: "mac",
+      flowEdges: flows,
+      messages: msgs,
+    });
+    assert.equal(activeUnloaded.restSummary, "Rules are not loaded.");
+    assert.deepEqual(
+      activeUnloaded.pairEdges.map((e) => e.pairKey),
+      ["alpha|beta", "beta|gamma"],
+    );
+    for (const edge of activeUnloaded.pairEdges) {
+      assert.equal(edge.ways, "unknown");
+      assert.equal(edge.symmetry, "rules_unloaded");
+      assert.equal(edge.directions.aToB.effect, "unknown");
+      assert.equal(edge.directions.bToA.effect, "unknown");
+      assert.equal(edge.directions.aToB.allowed, false);
+      assert.equal(edge.directions.bToA.allowed, false);
+      assert.equal(edge.directions.aToB.denied, false);
+      assert.equal(edge.directions.bToA.denied, false);
+      assert.match(edge.tooltipHead, /Rules not loaded/);
+      assert.match(edge.tooltipSub, /^Rules not loaded — /);
+      assert.doesNotMatch(edge.tooltipHead, /allowed|wakes|not allowed|refused/i);
+      assert.doesNotMatch(edge.tooltipSub, /allowed|wakes|refused by rule/i);
+    }
+    assert.equal(activeUnloaded.pairEdges[0]?.atRest, true);
+    assert.equal(activeUnloaded.pairEdges[1]?.atRest, false);
   });
 });

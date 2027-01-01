@@ -17,7 +17,7 @@ import { evaluatePermissions, isOwnSeat, placeOf, resolveSeatUser } from "./thre
  * @typedef {{
  *   from: string,
  *   to: string,
- *   effect: "allow" | "deny" | "isolated",
+ *   effect: "allow" | "deny" | "isolated" | "unknown",
  *   allowed: boolean,
  *   denied: boolean,
  *   maxDeliver: DeliverTier | null,
@@ -39,7 +39,7 @@ import { evaluatePermissions, isOwnSeat, placeOf, resolveSeatUser } from "./thre
  *   refused: boolean,
  * }} PairDirectionState
  *
- * @typedef {"both_wake" | "both_passive" | "asymmetric_wake" | "asymmetric_tier" | "one_way" | "one_way_refused" | "refused" | "disallowed_history"} PairSymmetry
+ * @typedef {"both_wake" | "both_passive" | "asymmetric_wake" | "asymmetric_tier" | "one_way" | "one_way_refused" | "refused" | "disallowed_history" | "rules_unloaded"} PairSymmetry
  *
  * @typedef {{
  *   kind: "seat_pair",
@@ -50,7 +50,7 @@ import { evaluatePermissions, isOwnSeat, placeOf, resolveSeatUser } from "./thre
  *   pathFrom: string,
  *   pathTo: string,
  *   boundary: "same_device" | "cross_device" | "cross_user",
- *   ways: "both" | "a_to_b" | "b_to_a" | "none",
+ *   ways: "both" | "a_to_b" | "b_to_a" | "none" | "unknown",
  *   alike: boolean,
  *   symmetry: PairSymmetry,
  *   atRest: boolean,
@@ -112,6 +112,7 @@ export function wakesSession(mode) {
  * @returns {string}
  */
 export function describeDirectionPermission(dir) {
+  if (dir.effect === "unknown") return "rules not loaded";
   if (dir.allowed) {
     if (dir.maxDeliver === "now") return "allowed, wakes right away (now)";
     if (dir.maxDeliver === "turn") return "allowed, wakes (turn)";
@@ -157,7 +158,7 @@ export function describePairTraffic(ab, ba) {
           : `${ba.writtenCount} earlier (@${ba.from} → @${ba.to}, quiet)`;
     parts.push(`Written: ${breakdown}`);
   } else {
-    parts.push("Written: no messages yet");
+    parts.push("Written: none in the messages loaded here");
   }
 
   if (totalRefused > 0) {
@@ -296,7 +297,12 @@ export function buildBoardPairEdges(opts) {
       : {}),
   };
 
-  const star = /** @type {{ hub?: unknown } | undefined} */ (opts.rules?.["star"]);
+  const rulesDoc =
+    opts.rules !== null && opts.rules !== undefined && typeof opts.rules === "object"
+      ? opts.rules
+      : null;
+  const rulesLoaded = rulesDoc !== null;
+  const star = /** @type {{ hub?: unknown } | undefined} */ (rulesDoc?.["star"]);
   const hubName = typeof star?.hub === "string" && star.hub !== "" ? star.hub : null;
 
   /** @param {string} name */
@@ -310,14 +316,17 @@ export function buildBoardPairEdges(opts) {
     return `remote:${userOf(name)}`;
   };
 
-  // 1. Evaluate permissions for every seat once
+  // 1. Evaluate permissions for every seat once (only when rules are actually loaded;
+  //    never guess default allow/deny when rules are null or failed to load)
   /** @type {Map<string, import("./threads.js").PermissionMatrix>} */
   const matrices = new Map();
   /** @type {Set<string>} */
   const cappedSeats = new Set();
-  for (const name of seatNames) {
-    matrices.set(name, evaluatePermissions(opts.rules, statesMap, me, name, ruleOpts));
-    if (seatHasExplicitCaps(opts.rules, name)) cappedSeats.add(name);
+  if (rulesDoc !== null) {
+    for (const name of seatNames) {
+      matrices.set(name, evaluatePermissions(rulesDoc, statesMap, me, name, ruleOpts));
+      if (seatHasExplicitCaps(rulesDoc, name)) cappedSeats.add(name);
+    }
   }
 
   // 2. Index historical written counts + runtime refusals by directed `from->to`
@@ -405,9 +414,17 @@ export function buildBoardPairEdges(opts) {
     const a = /** @type {string} */ (seatNames[i]);
     for (let j = i + 1; j < seatNames.length; j++) {
       const b = /** @type {string} */ (seatNames[j]);
-      const relAB = matrices.get(a)?.outgoing.get(b);
-      const relBA = matrices.get(b)?.outgoing.get(a);
-      if (relAB === undefined || relBA === undefined) continue;
+      /** @type {import("./threads.js").PermissionRelation | null} */
+      let relAB = null;
+      /** @type {import("./threads.js").PermissionRelation | null} */
+      let relBA = null;
+      if (rulesLoaded) {
+        const mAB = matrices.get(a)?.outgoing.get(b);
+        const mBA = matrices.get(b)?.outgoing.get(a);
+        if (mAB === undefined || mBA === undefined) continue;
+        relAB = mAB;
+        relBA = mBA;
+      }
 
       const flowAB = flowByDir.get(`${a}->${b}`);
       const flowBA = flowByDir.get(`${b}->${a}`);
@@ -419,28 +436,28 @@ export function buildBoardPairEdges(opts) {
       /**
        * @param {string} from
        * @param {string} to
-       * @param {import("./threads.js").PermissionRelation} rel
+       * @param {import("./threads.js").PermissionRelation | null} rel
        * @param {import("./threads.js").CausalFlowEdge | undefined} fl
        * @param {{ count: number, reason: string } | undefined} rf
        * @param {number} wc
        * @returns {PairDirectionState}
        */
       const mkDir = (from, to, rel, fl, rf, wc) => {
-        const allowed = rel.effect === "allow";
-        const denied = rel.effect === "deny";
+        const allowed = rel !== null && rel.effect === "allow";
+        const denied = rel !== null && rel.effect === "deny";
         const refusedCount = rf?.count ?? 0;
         const activeNow = fl !== undefined && (fl.quietMs === null || fl.quietMs === undefined);
         return {
           from,
           to,
-          effect: rel.effect,
+          effect: rel !== null ? rel.effect : "unknown",
           allowed,
           denied,
-          maxDeliver: rel.maxDeliver,
-          wakes: allowed && wakesSession(rel.maxDeliver),
-          canManage: rel.canManage,
-          ruleSource: rel.ruleSource,
-          hasExplicitCap: cappedSeats.has(to),
+          maxDeliver: rel !== null ? rel.maxDeliver : null,
+          wakes: allowed && wakesSession(rel?.maxDeliver),
+          canManage: rel !== null ? rel.canManage : false,
+          ruleSource: rel !== null ? rel.ruleSource : "rules not loaded",
+          hasExplicitCap: rel !== null && cappedSeats.has(to),
           writtenCount: wc,
           activeNow,
           live: fl?.live === true,
@@ -451,7 +468,7 @@ export function buildBoardPairEdges(opts) {
           lastTs: fl?.last ?? null,
           quietMs: fl === undefined ? null : (fl.quietMs ?? null),
           refusedCount,
-          refusedReason: rf?.reason ?? (denied ? rel.ruleSource : null),
+          refusedReason: rf?.reason ?? (denied && rel !== null ? rel.ruleSource : null),
           refused: denied || refusedCount > 0,
         };
       };
@@ -460,7 +477,7 @@ export function buildBoardPairEdges(opts) {
       const bToA = mkDir(b, a, relBA, flowBA, refBA, writBA);
 
       const bothOwn = ownSeatSet.has(a) && ownSeatSet.has(b);
-      if (bothOwn) {
+      if (rulesLoaded && bothOwn) {
         if (ownerBoundByHub) {
           const touchesHub = a === hubName || b === hubName;
           if (touchesHub) {
@@ -500,9 +517,10 @@ export function buildBoardPairEdges(opts) {
         flowBA !== undefined;
       if (!hasAnyRuleOrHistory) continue;
 
-      /** @type {"both" | "a_to_b" | "b_to_a" | "none"} */
-      const ways =
-        aToB.allowed && bToA.allowed
+      /** @type {"both" | "a_to_b" | "b_to_a" | "none" | "unknown"} */
+      const ways = !rulesLoaded
+        ? "unknown"
+        : aToB.allowed && bToA.allowed
           ? "both"
           : aToB.allowed
             ? "a_to_b"
@@ -529,7 +547,10 @@ export function buildBoardPairEdges(opts) {
       /** @type {PairSymmetry} */
       let symmetry;
       let alike = false;
-      if (ways === "both") {
+      if (!rulesLoaded) {
+        symmetry = "rules_unloaded";
+        alike = !aToB.refused && !bToA.refused;
+      } else if (ways === "both") {
         if (aToB.refused || bToA.refused) {
           symmetry = "asymmetric_tier";
           alike = false;
@@ -560,7 +581,9 @@ export function buildBoardPairEdges(opts) {
       // - Refused (none allowed): if only one way was denied/refused, points along that refused attempt.
       // - Symmetric: hub first when touching hub (for clean fan curves), else canonical `a -> b`.
       let forwardIsAB = true;
-      if (ways === "b_to_a") {
+      if (!rulesLoaded) {
+        if (!aToB.refused && bToA.refused) forwardIsAB = false;
+      } else if (ways === "b_to_a") {
         forwardIsAB = false;
       } else if (ways === "a_to_b") {
         forwardIsAB = true;
@@ -583,7 +606,7 @@ export function buildBoardPairEdges(opts) {
       const pathTo = forward.to;
 
       const activeNow = aToB.activeNow || bToA.activeNow;
-      const openedCrossUser = boundary === "cross_user" && ways !== "none";
+      const openedCrossUser = rulesLoaded && boundary === "cross_user" && ways !== "none";
       const isRefused = aToB.refused || bToA.refused;
 
       /** @type {("active" | "opened" | "refused")[]} */
@@ -615,7 +638,10 @@ export function buildBoardPairEdges(opts) {
       // Build clear two-part tooltip (1: rule permission by direction, 2: written/activity)
       let tooltipHead = "";
       let ruleLine = "";
-      if (symmetry === "both_wake") {
+      if (symmetry === "rules_unloaded") {
+        tooltipHead = `@${a} — @${b} · Rules not loaded`;
+        ruleLine = "Rules not loaded";
+      } else if (symmetry === "both_wake") {
         tooltipHead = `@${a} ↔ @${b} · Both ways (wakes)`;
         ruleLine = `Allowed both ways · wakes recipient`;
       } else if (symmetry === "both_passive") {
@@ -715,9 +741,9 @@ export function buildBoardPairEdges(opts) {
     });
   }
 
-  // Static `subscriptions` (`source -> seat`) with no messages yet: hidden at rest, shown when seat is hovered/chosen
-  if (opts.rules !== null && Array.isArray(opts.rules["subscriptions"])) {
-    for (const raw of opts.rules["subscriptions"]) {
+  // Static `subscriptions` (`source -> seat`) with none in loaded messages: hidden at rest, shown when seat is hovered/chosen
+  if (rulesDoc !== null && Array.isArray(rulesDoc["subscriptions"])) {
+    for (const raw of rulesDoc["subscriptions"]) {
       const s = /** @type {{ seat?: unknown, subject?: unknown } | undefined} */ (raw);
       const toSeat = typeof s?.seat === "string" ? s.seat : "";
       const sub = typeof s?.subject === "string" ? s.subject : "";
@@ -747,16 +773,20 @@ export function buildBoardPairEdges(opts) {
             last: undefined,
             quietMs: null,
             tooltipHead: `${src} → @${toSeat} · Source subscription`,
-            tooltipSub: `Allowed one way (${sub}) — Written: no messages yet`,
+            tooltipSub: `Allowed one way (${sub}) — Written: none in the messages loaded here`,
           });
         }
       }
     }
   }
 
-  // 6. Plain one-sentence summary for a person's own seats
+  // 6. Plain one-sentence summary for a person's own seats (or honest unloaded state when rules are null)
   let restSummary = "";
-  if (ownSeatNames.length >= 2) {
+  if (!rulesLoaded) {
+    if (seats.length >= 2) {
+      restSummary = "Rules are not loaded.";
+    }
+  } else if (ownSeatNames.length >= 2) {
     if (ownerBoundByHub) {
       restSummary =
         restrictedOwnPairs > 0

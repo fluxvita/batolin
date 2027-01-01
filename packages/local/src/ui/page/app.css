@@ -3139,6 +3139,13 @@ button.skydive-pill:not(:disabled):active {
   opacity: 0.48;
   --flow-opacity: 0.48;
 }
+.t-pair-edge.is-rules-unloaded {
+  stroke: rgba(15, 23, 42, 0.34);
+  stroke-dasharray: 3 3;
+}
+.t-pair-edge.is-rules-unloaded.is-active-now {
+  stroke-dasharray: none;
+}
 .t-pair-edge.is-both-passive {
   stroke: rgba(180, 83, 9, 0.56);
   stroke-dasharray: 5 4;
@@ -18034,6 +18041,14 @@ body.has-line-rail:not(.is-constellation-mode) .canvas-top-bar {
 }
 body.has-line-rail:not(.is-constellation-mode) .canvas-left-dock {
   left: calc(var(--line-rail-w) + 14px);
+}
+body.has-line-rail:not(.is-constellation-mode) .board-rest-note {
+  max-width: min(434px, calc(50vw - var(--line-rail-w) - 204px));
+}
+@media (max-width: 1080px) {
+  body.has-line-rail:not(.is-constellation-mode) .board-rest-note {
+    display: none;
+  }
 }
 body.has-line-rail:not(.is-constellation-mode) .account-rail {
   left: calc(var(--line-rail-w) + 14px);
