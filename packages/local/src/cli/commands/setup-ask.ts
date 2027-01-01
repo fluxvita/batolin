@@ -36,7 +36,7 @@ function ended(r: SetupReply, nobody: boolean): string {
         ? NOBODY
         : "Your user has not answered yet. Run this command again to go on waiting.";
     case "added":
-      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.line}:${r.name} -`;
+      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
     case "declined":
       return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
     case "nothing":

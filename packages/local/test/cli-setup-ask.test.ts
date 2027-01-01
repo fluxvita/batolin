@@ -86,7 +86,7 @@ describe("setup ask in a session", () => {
       assert.equal(r.code, EXIT.ok);
       assert.deepEqual([...new Set(r.asked.map((a) => a.op))], ["setup.ask"]);
       assert.match(r.err, /Do not click for them/);
-      assert.match(r.out, /batolin send team:helper -/);
+      assert.match(r.out, /batolin send helper - --line team$/m);
     }
   });
 

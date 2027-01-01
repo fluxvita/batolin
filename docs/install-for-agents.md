@@ -117,7 +117,7 @@ btl setup ask --json
 
 It waits for their answer, for 10 minutes at most: give the command that long, or run it in the background. Interrupted, run it again: it goes on with the same page. Go by `state`:
 
-- `added`: the helper is `name` on `line`. Give it a first job that only reads, for example: "Read the README of this directory and name three places that are hard to follow." (`btl send <line>:<name> -`; `btl guide` says how to wait for the answer.) Show your user what comes back.
+- `added`: the helper is `name` on `line`. Give it a first job that only reads, for example: "Read the README of this directory and name three places that are hard to follow." (`btl send <name> - --line <line>`, the text on standard input; `btl guide` says how to wait for the answer.) Show your user what comes back.
 - `declined` or `nothing`: go on. Do not ask again, and do not declare one yourself instead.
 - `asked` or `expired`: they have not answered. Go on, and tell them at the end that they can have one later: `btl seat add helper --host claude-code`, in their own terminal.
 
