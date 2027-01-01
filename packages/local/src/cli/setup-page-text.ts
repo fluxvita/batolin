@@ -11,6 +11,8 @@ import { setupPageWords } from "./words/setup-page.ts";
 export interface SetupPage {
   language: Language;
   title: string;
+  /** What came of the last answer, or that something changed: stays until they answer. */
+  note: string | null;
   first: string[];
   /** What is to be decided: a box to tick, and what follows from it. */
   item: { label: string; items: string[] } | null;
@@ -26,7 +28,7 @@ export const SEAT_ADD = "btl seat add helper --host claude-code";
 /** `terminal`: said there, where there is no box to tick. */
 export function setupPageOf(view: SetupView, language: Language, terminal = false): SetupPage {
   const say = setupPageWords(language);
-  const page = { language, item: null, after: [], buttons: [], shown: view.shown };
+  const page = { language, note: null, item: null, after: [], buttons: [], shown: view.shown };
   const name = visible(view.name);
   const line = visible(view.line);
   switch (view.state) {
@@ -42,8 +44,8 @@ export function setupPageOf(view: SetupView, language: Language, terminal = fals
   return {
     ...page,
     title: say("title"),
+    note: view.failed === true ? say("failed") : view.changed === true ? say("changed") : null,
     first: [
-      ...(view.failed === true ? [say("failed")] : view.changed === true ? [say("changed")] : []),
       say("who", {
         session: quoted(view.session.name ?? "?"),
         directory: quoted(view.session.directory ?? "?"),

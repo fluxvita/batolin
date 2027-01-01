@@ -4,7 +4,7 @@
 import { startSession } from "./boot.js";
 
 /**
- * @typedef {{ language: string, title: string, first: string[],
+ * @typedef {{ language: string, title: string, note: string | null, first: string[],
  *   item: { label: string, items: string[] } | null, after: string[],
  *   buttons: { answer: boolean, label: string }[], shown: string }} Page
  */
@@ -17,7 +17,9 @@ const EARLY_MS = 1000;
 const root = /** @type {HTMLElement} */ (document.querySelector("main"));
 const gone = /** @type {HTMLElement} */ (document.querySelector("#gone"));
 let credential = "";
-let shown = "";
+/** What is shown now; null: nothing yet.
+ * @type {Page | null} */
+let current = null;
 let busy = false;
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let timer;
@@ -54,17 +56,29 @@ async function ask(body) {
   return value.page;
 }
 
-/** @param {Page} page */
-function show(page) {
-  const now = JSON.stringify(page);
-  // Not drawn anew when nothing changed: a tick would be lost.
-  if (now === shown) return;
-  shown = now;
+/**
+ * `anew`: after an answer, its buttons to be had again.
+ * @param {Page} page
+ */
+function show(page, anew = false) {
+  const before = current;
+  const asks = before !== null && before.buttons.length > 0 && page.buttons.length > 0;
+  // What was said of an answer, or of a change, stays as long as they are asked; so does the box as
+  // they left it.
+  const note = page.note ?? (asks ? before.note : null);
+  const ticked = asks ? root.querySelector("input")?.checked !== false : true;
+  if (asks && before.shown === page.shown && before.note === note && !anew) return;
+  current = { ...page, note };
   document.documentElement.lang = page.language === "zh" ? "zh-CN" : "en";
   document.title = page.title;
   const head = el("div", "", "join-head");
   head.append(el("h1", page.title));
   const lead = el("div", "", "join-lead");
+  if (note !== null) {
+    const said = el("p", note, "join-first setup-note");
+    said.setAttribute("role", "status");
+    lead.append(said);
+  }
   lead.append(...page.first.map((t) => el("p", t, "join-said")));
   /** @type {HTMLElement[]} */
   const parts = [head, lead];
@@ -74,7 +88,7 @@ function show(page) {
   if (page.item !== null) {
     box = document.createElement("input");
     box.type = "checkbox";
-    box.checked = true;
+    box.checked = ticked;
     // A browser puts back what it was when a page is loaded again.
     box.autocomplete = "off";
     const label = el("label", "", "join-sure");
@@ -119,9 +133,8 @@ async function send(body, row) {
   for (const b of row.querySelectorAll("button")) b.disabled = true;
   try {
     const page = await ask(body);
-    shown = "";
     busy = false;
-    show(page);
+    show(page, true);
     next(page);
   } catch {
     over();
@@ -133,7 +146,7 @@ async function send(body, row) {
 async function look() {
   if (busy) return;
   try {
-    const page = await ask({ op: "look" });
+    const page = await ask({ op: "look", ...(current === null ? {} : { shown: current.shown }) });
     // Answered meanwhile: what was looked at is from before.
     if (busy) return;
     show(page);

@@ -25,13 +25,16 @@ export const setupAskHooks = { now: Date.now, sleep: abortableSleep };
 
 const ASKED =
   "A page is open in your user's browser. Tell them to look there and choose. Do not click for them.";
-const NOBODY =
-  "Nobody came to the page: no browser could be opened, or it was not looked at. Ask your user to run this in their own terminal: batolin setup ask";
+const TERMINAL =
+  "Ask your user to run this in their own terminal, and answer there: batolin setup ask. Then run this command again to learn what they said.";
+const NO_PAGE = `There is no page open in your user's browser. ${TERMINAL}`;
+const NOBODY = `Nobody has come to the page yet. ${TERMINAL}`;
 
 /** What the session is told at the end, and what to do. */
 function ended(r: SetupReply, nobody: boolean): string {
   switch (r.state) {
     case "asked":
+      if (r.opened === false) return NO_PAGE;
       return nobody
         ? NOBODY
         : "Your user has not answered yet. Run this command again to go on waiting.";
@@ -40,6 +43,9 @@ function ended(r: SetupReply, nobody: boolean): string {
     case "declined":
       return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
     case "nothing":
+      if (r.why === "unreadable") {
+        return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
+      }
       return r.why === "there"
         ? `There is nothing to ask: ${r.line} has a seat of this account already that starts when a message comes.`
         : "There is nothing to ask: your user said before that they want no helper. Do not declare one yourself.";
@@ -60,10 +66,11 @@ async function forSession(
       signal: ctx.signal,
     })) as unknown as SetupReply;
     const waited = setupAskHooks.now() - began;
+    const none = r.state === "asked" && r.opened === false;
     const nobody = r.state === "asked" && r.page !== true && waited >= PAGE_WAIT_MS;
-    if (r.state !== "asked" || nobody || waited >= SETUP_ASK_MS) {
+    if (r.state !== "asked" || none || nobody || waited >= SETUP_ASK_MS) {
       ctx.emit(r, () => ended(r, nobody));
-      if (ctx.json && nobody) await note(ctx, NOBODY);
+      if (ctx.json && (none || nobody)) await note(ctx, none ? NO_PAGE : NOBODY);
       return r.state === "asked" || r.state === "expired" ? EXIT.error : EXIT.ok;
     }
     if (!said) await note(ctx, ASKED);
@@ -74,6 +81,7 @@ async function forSession(
 
 const textOf = (p: SetupPage) =>
   [
+    ...(p.note === null ? [] : [p.note, ""]),
     ...[p.title, "", ...p.first],
     ...(p.item === null ? [] : ["", p.item.label, ...p.item.items.map((i) => `  - ${i}`)]),
     ...(p.after.length === 0 ? [] : ["", ...p.after]),

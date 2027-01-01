@@ -74,7 +74,10 @@ async function run(
 }
 
 describe("setup ask in a session", () => {
-  const reply = (o: object) => ({ line: "team", name: "helper", cwd: "/w", ...o });
+  const reply = (o: object) => ({
+    ...{ line: "team", name: "helper", cwd: "/w", opened: true },
+    ...o,
+  });
 
   // Fails if a session gets to where the person answers: by its caller, or, where the local process
   // takes it for a person, by its process tree.
@@ -90,11 +93,23 @@ describe("setup ask in a session", () => {
     }
   });
 
+  // Fails if a session is told to send its person to a page that is not there, or kept waiting for it;
+  // or told that they said no where nobody knows what they said.
+  it("no browser; what was answered cannot be read", async () => {
+    const closed = await run("unclaimed", () => reply({ state: "asked", opened: false }));
+    assert.deepEqual([closed.code, closed.now], [EXIT.error, 0]);
+    assert.match(closed.out, /no page open in your user's browser.*terminal/);
+    assert.doesNotMatch(closed.out + closed.err, /A page is open/);
+    const broken = await run("unclaimed", () => reply({ state: "nothing", why: "unreadable" }));
+    assert.match(broken.out, /cannot be read.*batolin doctor/);
+    assert.doesNotMatch(broken.out, /want no helper/);
+  });
+
   // Fails if it waits where nobody can see a page, or for ever; or a no is taken for a failure.
   it("nobody came, nobody answered, a no", async () => {
     const nobody = await run("unclaimed", () => reply({ state: "asked", page: false }));
     assert.deepEqual([nobody.code, nobody.now], [EXIT.error, 60_000]);
-    assert.match(nobody.out, /in their own terminal: batolin setup ask/);
+    assert.match(nobody.out, /in their own terminal, and answer there: batolin setup ask/);
     const silent = await run("unclaimed", () => reply({ state: "asked", page: true }));
     assert.deepEqual([silent.code, silent.now], [EXIT.error, 600_000]);
     const no = await run("unclaimed", () => reply({ state: "declined" }));
@@ -152,6 +167,14 @@ describe("setup ask in the person's terminal", () => {
     await assert.rejects(run("operator", local, { json: true }), UsageError);
     await assert.rejects(run("operator", local, { args: { name: "x" } }), UsageError);
   });
+});
+
+// Fails if what came of an answer, or that something changed, is not said, or not apart from the rest.
+it("a note of its own", () => {
+  const note = (o: Partial<SetupView>) => setupPageOf({ ...VIEW, ...o }, "en").note;
+  assert.equal(note({}), null);
+  assert.match(note({ failed: true }) ?? "", /could not be set up, and nothing was changed/);
+  assert.match(note({ changed: true }) ?? "", /Something changed while this page was open/);
 });
 
 // Fails if the page leaves out that others may wake the helper, or that it may not start, where that

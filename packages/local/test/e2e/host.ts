@@ -46,6 +46,8 @@ interface Instance {
 /** A seat batolin has the host start (4.14 `launch`). */
 export interface Launch {
   launch: string;
+  /** The session to go on with; null or none: a new one. */
+  resume?: string | null;
   line: string;
   seat: string;
   start: { argv: string[]; cwd: string; permission_mode: string | null; prompt: string | null };

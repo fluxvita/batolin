@@ -8643,6 +8643,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     let url = "";
     let clock = Date.now();
     const given: string[] = [];
+    let config = "a";
     const home = mkdtempSync(join(tmpdir(), "bl-setup-page-"));
     const asks = new SetupAsks({
       home,
@@ -8651,7 +8652,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       hasHelper: () => false,
       declare: (seat, sha256) => {
         if (sha256 !== undefined) given.push(seat.name);
-        return { sha256: "a" };
+        return { sha256: config };
       },
       append: () => {},
       assets: setupAssets,
@@ -8704,6 +8705,16 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await next.cdp.waitFor(ready);
         clock += 60_000;
         await next.cdp.clickReal(".join-sure input");
+        // Looked at again, and drawn anew: what it says of that stays, and the tick stays away.
+        config = "b";
+        const note =
+          'document.querySelector(".setup-note")?.textContent.includes("内容变了") === true';
+        const ticked = 'document.querySelector(".join-sure input").checked';
+        await next.cdp.waitFor(note, 15_000);
+        assert.equal(await next.cdp.eval(ticked), false);
+        await new Promise((r) => setTimeout(r, 6000));
+        assert.deepEqual([await next.cdp.eval(note), await next.cdp.eval(ticked)], [true, false]);
+        await next.cdp.waitFor(ready);
         await next.cdp.clickReal(yes);
         await next.cdp.waitFor('document.title === "没有配帮手"');
         assert.deepEqual(given, ["helper"]);

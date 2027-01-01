@@ -7,7 +7,8 @@ import type { SetupPage } from "../../src/cli/setup-page-text.ts";
 import { browser, page } from "./browser.ts";
 import { devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { host } from "./host.ts";
+import { type HostSession, host } from "./host.ts";
+import { LATEST, released, withoutTag } from "./release.ts";
 
 // What a person decides once batolin is set up (4.13 "装好以后的一页", 0067), from a session's command to
 // the helper's answer: every part a process of its own, the host a stand-in for Claude Code.
@@ -36,6 +37,22 @@ it("a session asks, its person clicks once, and the helper answers", {
   // Run as a person would in a terminal: a session's command all the same, which waits as the other.
   const plain = shop.cli(["setup", "ask"]);
   let given = "";
+  let helper: HostSession | null = null;
+  /** Work for it from `from`: batolin has it started, and its answer gets there. */
+  const work = async (from: HostSession, seat: string, argv: string[], text: string) => {
+    const before = h.launches.length;
+    await from.ok(argv, text);
+    const launch = await all.wait("the helper started", async () => h.launches[before] ?? null);
+    // Once it has run, it goes on in the session it had.
+    assert.equal(launch.resume ?? null, before === 0 ? null : "s-helper");
+    helper = await h.start(launch, "s-helper");
+    const queue = await box.json<{ message: { id: string; body: string } }[]>(["queue", "helper"]);
+    const mine = queue.find((m) => m.message.body.trim() === text);
+    await helper.ok(["reply", mine?.message.id ?? ""], `done: ${text}`);
+    const got = await box.json<{ message: { body: string } }[]>(["queue", seat]);
+    assert.ok(got.some((a) => a.message.body.trim() === `done: ${text}`));
+    return launch;
+  };
   const seats = () =>
     (JSON.parse(readFileSync(join(box.home, "config.json"), "utf8")).seats ?? []) as unknown[];
   await all.step("one click", async () => {
@@ -58,16 +75,31 @@ it("a session asks, its person clicks once, and the helper answers", {
     assert.deepEqual(h.launches, [], "not before there is a message");
     // By the command it was given, word for word.
     const [, words = ""] = /batolin (send .*)$/m.exec(given) ?? [];
-    await shop.ok(words.split(" "), "Read the README: what is hard to follow?");
-    const launch = await all.wait("the helper started", async () => h.launches[0] ?? null);
+    const launch = await work(shop, "shop", words.split(" "), "What is hard to follow?");
     assert.deepEqual(launch.start.argv, ["claude", "--allowedTools", "Bash(batolin:*)"]);
     assert.deepEqual([launch.start.cwd, launch.start.permission_mode], [cwd, "manual"]);
-    const helper = await h.start(launch, "s-helper");
-    const [work] = await box.json<{ message: { id: string } }[]>(["queue", "helper"]);
-    await helper.ok(["reply", work?.message.id ?? "", "-"], "The second step.");
-    const answers = await box.json<{ message: { body: string } }[]>(["queue", "shop"]);
-    assert.ok(answers.some((a) => a.message.body.trim() === "The second step."));
   });
+
+  // The release before reads what was written here, and this version again what that one leaves.
+  for (const [what, src] of withoutTag(LATEST)
+    ? []
+    : ([
+        [LATEST, released(all.root, LATEST)],
+        ["this version", null],
+      ] as const)) {
+    await all.step(`${what} installed: the helper is there, and answers`, async () => {
+      await helper?.close();
+      await box.ok(["local", "stop"]);
+      box.runs(src);
+      await box.cli(["start", "--yes"]);
+      await h.attach();
+      const name = src === null ? "again" : "before";
+      const session = await h.open(`s-${name}`, "another");
+      await session.ok(["join", name]);
+      await work(session, name, ["send", "helper", "-"], `Still there, under ${what}?`);
+      assert.equal(seats().length, 1);
+    });
+  }
 
   await all.step("asked for again: nothing to ask", async () => {
     assert.match(
