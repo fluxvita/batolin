@@ -429,10 +429,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
     const skipCanvasDragSel = e.shiftKey
-      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+      ? ".t-node, .t-operator, .t-port, .t-pool, .t-encl-fold-btn, .t-encl-add, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
       : opts.getToolMode() === "select"
-        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
-        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
+        ? ".t-node, .t-operator, .t-port, .t-pool, .t-encl-fold-btn, .t-encl-add, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-encl-fold-btn, .t-encl-add, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
     if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }
@@ -655,7 +655,21 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         }
       }
     }
-    const leftPad = pad.leftPad ?? 36;
+    let measuredLeft = 36;
+    if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+      const railEl = /** @type {HTMLElement | null} */ (document.querySelector("#line-rail"));
+      if (railEl !== null && !railEl.hidden) {
+        const drawerEl =
+          /** @type {HTMLElement | null} */ (railEl.querySelector?.(".lr-drawer")) ?? railEl;
+        if (typeof drawerEl.getBoundingClientRect === "function") {
+          const rb = drawerEl.getBoundingClientRect();
+          if (rb.width > 0 && rb.right > r.left) {
+            measuredLeft = Math.max(measuredLeft, Math.ceil(rb.right - r.left + 16));
+          }
+        }
+      }
+    }
+    const leftPad = pad.leftPad ?? measuredLeft;
     const rightPad = pad.rightPad ?? 36;
     const topPad = pad.topPad ?? measuredTop;
     const bottomPad = pad.bottomPad ?? measuredBottom;
@@ -665,7 +679,14 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     const availH = Math.max(120, r.height - topPad - bottomPad);
     const fit = Math.min(availW / sw, availH / sh);
     const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
-    const nextTx = Math.round((leftPad - rightPad) / 2);
+    const centeredLeft = (r.width - sw * nextScale) / 2;
+    const minTxForLeft = Math.ceil(leftPad - centeredLeft);
+    const nextTx =
+      pad.leftPad !== undefined
+        ? Math.round((leftPad - rightPad) / 2)
+        : minTxForLeft > 0
+          ? Math.min(minTxForLeft, Math.round((leftPad - rightPad) / 2))
+          : 0;
     const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
     const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
     if (animate) animateTo(nextTx, nextTy, nextScale, 280);

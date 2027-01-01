@@ -3615,36 +3615,90 @@ button.skydive-pill:not(:disabled):active {
 }
 
 .t-pool {
-  cursor: grab;
+  cursor: pointer;
   transition: opacity 0.16s;
 }
 .t-pool.is-dim {
   opacity: 0.2;
 }
-.t-pool-back {
-  fill: rgba(242, 246, 254, 0.88);
-  stroke: none;
+.t-pool-deck-2 {
+  fill: rgba(244, 246, 250, 0.72);
+  stroke: rgba(17, 19, 24, 0.06);
+  stroke-width: 1;
+}
+.t-pool-deck-1 {
+  fill: rgba(250, 251, 253, 0.88);
+  stroke: rgba(17, 19, 24, 0.08);
+  stroke-width: 1;
 }
 .t-pool-box {
-  fill: rgba(255, 255, 255, 0.94);
-  stroke: rgba(30, 58, 110, 0.1);
+  fill: rgba(255, 255, 255, 0.96);
+  stroke: rgba(17, 19, 24, 0.1);
   stroke-width: 1;
+  transition:
+    stroke 0.16s var(--ease),
+    fill 0.16s var(--ease);
 }
 .t-pool:hover .t-pool-box {
   fill: #ffffff;
-  stroke: rgba(37, 99, 235, 0.28);
+  stroke: rgba(37, 99, 235, 0.34);
 }
 .t-pool.is-multi-sel .t-pool-box {
   stroke: var(--blue);
   stroke-width: 1.8;
 }
+.t-pool-badge {
+  fill: rgba(17, 19, 24, 0.055);
+  stroke: rgba(17, 19, 24, 0.07);
+  stroke-width: 1;
+}
+.t-pool-badge.is-working {
+  fill: rgba(14, 165, 233, 0.12);
+  stroke: rgba(14, 165, 233, 0.24);
+}
+.t-pool-badge.is-idle {
+  fill: rgba(16, 185, 129, 0.11);
+  stroke: rgba(16, 185, 129, 0.22);
+}
+.t-pool-count {
+  font: 700 13px var(--mono);
+  fill: var(--ink);
+}
 .t-pool-title {
-  font: 600 11.5px var(--mono);
+  font: 600 12px var(--mono);
   fill: var(--ink);
 }
 .t-pool-cnt {
-  font: 600 10px var(--mono);
+  font: 500 10px var(--mono);
   fill: var(--ink-3);
+}
+.t-pool-chev {
+  stroke: var(--ink-3);
+  color: var(--ink-3);
+}
+.t-pool:hover .t-pool-chev {
+  stroke: var(--blue);
+  color: var(--blue);
+}
+.t-encl-fold-btn {
+  cursor: pointer;
+}
+.t-encl-fold-bg {
+  fill: rgba(2, 132, 199, 0.09);
+  stroke: rgba(2, 132, 199, 0.2);
+  stroke-width: 1;
+  transition: fill 0.14s ease;
+}
+.t-encl-fold-btn:hover .t-encl-fold-bg {
+  fill: rgba(2, 132, 199, 0.17);
+}
+.t-encl-fold-txt {
+  font: 600 9.5px var(--mono);
+  fill: #0369a1;
+}
+.t-encl-fold-ic {
+  stroke: #0369a1;
+  color: #0369a1;
 }
 
 .t-src-heading {

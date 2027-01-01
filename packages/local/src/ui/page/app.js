@@ -37,6 +37,7 @@ import {
   parseForYouCounts,
 } from "./for-you.js";
 import {
+  deriveRescueSeats,
   formatSeatHeading,
   hostCapabilities,
   isForeignSeat,
@@ -1148,8 +1149,8 @@ function startBrowserApp() {
     highlightAccount: null,
     /** @type {Set<string>} */
     selectedNodes: new Set(),
-    /** @type {Set<string>} */
-    expandedPools: new Set(),
+    /** Per-line expanded wildcard pool keys (`line -> Set<poolKey>`). @type {Map<string, Set<string>>} */
+    expandedPoolsByLine: new Map(),
     /** @type {Map<string, "blackbox" | "transparent">} */
     collabVisibility: new Map(),
     /** @type {Map<string, Map<string, { dx: number, dy: number }>>} */
@@ -1845,6 +1846,21 @@ function startBrowserApp() {
     },
     draw,
   });
+
+  /**
+   * Returns the line-scoped set of expanded wildcard pool keys so pool state never leaks across lines.
+   * @param {string | null} line
+   * @returns {Set<string>}
+   */
+  function expandedPoolsForLine(line) {
+    const key = line ?? "";
+    let set = page.expandedPoolsByLine.get(key);
+    if (set === undefined) {
+      set = new Set();
+      page.expandedPoolsByLine.set(key, set);
+    }
+    return set;
+  }
 
   const lineDescribeCtrl = createLineDescribeController({
     page,
@@ -3508,7 +3524,8 @@ function startBrowserApp() {
           selectedNodes: page.selectedNodes,
           highlightedThread: page.highlightedThread,
           highlightAccount: page.highlightAccount,
-          expandedPools: page.expandedPools,
+          expandedPools: expandedPoolsForLine(page.line),
+          ephemeralSeats: deriveRescueSeats(page.status.objects, page.me),
           collabVisibility: page.collabVisibility,
           nodeOffsets: currentNodeOffsets(),
           primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
@@ -3571,12 +3588,13 @@ function startBrowserApp() {
             drawerCtrl.openSeatDrawer(toSeat);
           },
           onTogglePool: (poolKey) => {
-            if (page.expandedPools.has(poolKey)) page.expandedPools.delete(poolKey);
-            else page.expandedPools.add(poolKey);
+            const set = expandedPoolsForLine(page.line);
+            if (set.has(poolKey)) set.delete(poolKey);
+            else set.add(poolKey);
             draw();
           },
           onCollapseAllPools: () => {
-            page.expandedPools.clear();
+            expandedPoolsForLine(page.line).clear();
             draw();
           },
           onToggleCollabVis: (user) => {
