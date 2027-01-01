@@ -306,6 +306,7 @@ function destroyCosmosRuntime(rt) {
  *   tooltipEl: HTMLElement,
  *   currentLine: string | null,
  *   me?: string,
+ *   localDevice?: string | null,
  *   islands: {
  *     line: string, displayName?: string, about?: string | null, pending?: boolean, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
@@ -379,6 +380,7 @@ export function renderConstellationCosmos(ctx) {
     savedPositions: mergedPositions,
     showAddGhost: typeof ctx.onCreateProject === "function",
     me: ctx.me ?? "",
+    localDevice: ctx.localDevice ?? null,
   });
 
   if (prevRuntime !== undefined) {
@@ -1203,7 +1205,7 @@ export function renderConstellationCosmos(ctx) {
     let failedCount = 0;
     let blockedOnlyCount = 0;
     for (const s of isl.seats) {
-      if (isForeignSeat(s, ctx.me ?? "")) continue;
+      if (isForeignSeat(s, ctx.me ?? "", ctx.localDevice ?? null)) continue;
       const st = stateClass(s["state"]);
       if (st === "failed" || st === "start_failed") failedCount += 1;
       else if (st === "blocked") blockedOnlyCount += 1;

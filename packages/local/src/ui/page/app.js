@@ -448,7 +448,7 @@ function computeThreadStatesStamp(states) {
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
     const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
-    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const dev = o !== undefined && "device_name" in o ? String(o["device_name"] ?? "null") : "";
     const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
     out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
@@ -461,6 +461,7 @@ function computeThreadStatesStamp(states) {
  * @param {{
  *   line: string | null,
  *   me?: string,
+ *   localDevice?: string | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -473,6 +474,7 @@ function computeThreadStatesStamp(states) {
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
   const me = typeof targetPage.me === "string" ? targetPage.me : "";
+  const localDevice = typeof targetPage.localDevice === "string" ? targetPage.localDevice : null;
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -500,12 +502,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(activeLine),
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -521,12 +525,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fallbackFyStamp ?? "",
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -542,12 +548,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(snap.line),
       me,
+      localDevice ?? "",
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -3427,7 +3435,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
-              if (isForeignSeat(o, page.me)) return false;
+              if (isForeignSeat(o, page.me, page.localDevice)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3443,6 +3451,7 @@ function startBrowserApp() {
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
           me: page.me,
+          localDevice: page.localDevice,
           islands,
           resources,
           offsets: page.cosmosOffsets,

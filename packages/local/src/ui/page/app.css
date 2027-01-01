@@ -6703,6 +6703,11 @@ html[data-canvas-lens="perm"] .t-perm-edge.is-isolated {
 .drawer-open-exposure p {
   margin: 0;
 }
+.ctx-health-pill[data-seat-owner] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .ctx-health-pill.is-neutral {
   background: rgba(15, 23, 42, 0.055);
   color: var(--ink-1);
