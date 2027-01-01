@@ -145,6 +145,13 @@ describe("messages refused for one reason", () => {
     const more = { more: { count: 1200, last } };
     assert.deepEqual(read(more), { ...is, count: 1200 });
     assert.deepEqual(read({ ...more, recipient: "qa" }), { ...is, count: 1200, recipient: "qa" });
+    // Without the advice that a full queue has after it.
+    const other = { ...more, recipient: "qa", reason: "not_allowed" };
+    assert.deepEqual(read(other), {
+      ...is,
+      ...{ count: 1200, recipient: "qa" },
+      reason: "not_allowed",
+    });
     for (const own of [
       { here: true },
       { recipient: "qa", reason: "unregistered" },
