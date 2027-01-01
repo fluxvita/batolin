@@ -25,7 +25,8 @@ const AT_ONCE = 200;
 /** The fewest characters of an id that stand for it (4.6). */
 const PART_MIN = 4;
 
-const canGo = (e: Entry) => e.stage === "queued" || e.stage === "hold" || e.stage === "failed";
+const canGo = (e: Entry) =>
+  e.stage === "closed" || e.stage === "queued" || e.stage === "hold" || e.stage === "failed";
 
 /** The entries `given` stands for: a whole id, or its beginning or end. */
 function meant(given: string, all: readonly Entry[]): Entry[] {
