@@ -561,8 +561,9 @@ export class Relay {
 
   /**
    * Whether `seat`'s queue here is full for `sender` (4.10, as the local process does it): the
-   * queue already is at its count or byte limit, or the sender already holds half of either.
-   * What counts is every unacknowledged `msg.deliver` for the seat; bytes are the envelope's.
+   * queue already is at its count or byte limit, or the sender, or all of other users' senders
+   * together, already hold half of either. What counts is every unacknowledged `msg.deliver` for
+   * the seat; bytes are the envelope's.
    */
   private queueFull(
     rules: Rules,
@@ -579,12 +580,29 @@ export class Relay {
          FROM item_seats WHERE line = ? AND seat = ?`,
       )
       .get(sender, sender, line, seat) as { n: number; b: number; sn: number; sb: number };
-    return (
+    if (
       Number(use.n) >= limits.queue_messages ||
       Number(use.b) >= limits.queue_bytes ||
       Number(use.sn) >= limits.queue_messages / 2 ||
       Number(use.sb) >= limits.queue_bytes / 2
-    );
+    ) {
+      return true;
+    }
+    // Other users' than the seat's, all of them together: half at most, so that they do not keep
+    // its own user's messages out while its computer is off (4.10, 0061).
+    const user = partyOf(seat, parties);
+    const others = (s: string) =>
+      !s.startsWith("person:") && partyOf(s.slice(0, s.lastIndexOf("#")), parties) !== user;
+    if (!others(sender)) return false;
+    const theirs = this.db
+      .prepare(
+        `SELECT sender, count(*) AS n, coalesce(sum(bytes), 0) AS b
+         FROM item_seats WHERE line = ? AND seat = ? GROUP BY sender`,
+      )
+      .all(line, seat)
+      .filter((r) => others(String(r["sender"])));
+    const sum = (of: "n" | "b") => theirs.reduce((all, r) => all + Number(r[of]), 0);
+    return sum("n") >= limits.queue_messages / 2 || sum("b") >= limits.queue_bytes / 2;
   }
 
   /** One `msg.deliver` per device holding some of `seats` (inside the transaction). */
