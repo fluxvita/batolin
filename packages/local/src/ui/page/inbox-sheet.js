@@ -451,7 +451,7 @@ export function createInboxSheetController(deps) {
       d.line === page.line
         ? page.status?.objects?.get?.(d.seat)
         : page.allLines?.get?.(d.line)?.objects?.get?.(d.seat);
-    const foreignSeat = isForeignSeat(seatObj, page.me ?? "");
+    const foreignSeat = isForeignSeat(seatObj, page.me ?? "", page.localDevice ?? null);
     const seatDevice =
       typeof seatObj?.["device_name"] === "string" && seatObj["device_name"].trim() !== ""
         ? seatObj["device_name"].trim()
