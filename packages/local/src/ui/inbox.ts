@@ -333,6 +333,7 @@ export class UiInbox {
       kind: shown(content["kind"]),
       may_confirm: listed.find((p) => p.proposal_id === id)?.may_confirm === true,
       target_here: this.targetHere(content),
+      rejoin: this.rejoinOf(content),
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
@@ -353,6 +354,15 @@ export class UiInbox {
   private targetHere(content: Record<string, unknown>): boolean | null {
     if (content["kind"] !== "hub.handover") return null;
     return (content["params"] as { device?: unknown } | undefined)?.device === this.deviceId();
+  }
+
+  /**
+   * device.approve: whether it is a rejoin of an existing device (5.11), rather than a new
+   * computer joining; null for another kind (4.13 `rejoin`).
+   */
+  private rejoinOf(content: Record<string, unknown>): boolean | null {
+    if (content["kind"] !== "device.approve") return null;
+    return (content["params"] as { rejoin?: unknown } | null | undefined)?.rejoin === true;
   }
 
   /**
