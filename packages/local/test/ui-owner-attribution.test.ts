@@ -598,11 +598,25 @@ describe("batolin ui: #1134 seat ownership attribution and unknown-owner guards"
         /owner unknown/i,
         "null-owner off-computer seat explicitly states owner unknown on card",
       );
-      const zoneLabels = dom
-        .findAll(graph, (el) => el.className === "t-zone-label")
-        .map((el) => el.textContent);
-      assert.ok(zoneLabels.includes("Owner unknown"), `zone labels: ${zoneLabels.join(", ")}`);
-      assert.equal(zoneLabels.includes("@unknown"), false);
+      const fops = dom.findAll(
+        graph,
+        (el) => typeof el.attrs["data-foreign-operator"] === "string",
+      );
+      assert.deepEqual(fops.map((el) => el.attrs["data-foreign-operator"]).sort(), [
+        "lan:bob",
+        "unknown",
+      ]);
+      const unknownMedallion = fops.find((el) => el.attrs["data-foreign-operator"] === "unknown");
+      assert.ok(
+        unknownMedallion !== undefined && unknownMedallion.className.includes("is-unknown"),
+      );
+      assert.equal(
+        dom
+          .findAll(unknownMedallion, (el) => el.className === "t-fop-label")
+          .map((el) => el.textContent)
+          .join(""),
+        "UNKNOWN",
+      );
 
       // Seat Drawer read-only guards for unknown-owner off-computer seat + explicit Owner pills
       const pageState: Record<string, unknown> = {
