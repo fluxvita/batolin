@@ -5,6 +5,7 @@
 
 import { join } from "node:path";
 import { AccountLink } from "../cloud/account-link.ts";
+import { readCloudFile } from "../cloud/cloud-file.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
 import { DeclaredSeats } from "../cloud/declared.ts";
@@ -16,6 +17,7 @@ import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames, type NameLocks } from "../cloud/names.ts";
 import { type LineRemovedNotice, makeNoticeKeeper, type OffLineNotice } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
+import { ownHub } from "../cloud/own-hub.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -208,6 +210,16 @@ export function hubParts(o: HubPartsOptions) {
     lines,
     deviceId: () => cloud.deviceId(),
     send: (report) => cloud.request("status.report", { ...report }),
+    ownHub: () => {
+      try {
+        const file = readCloudFile(dir);
+        return file.kind === "present" && ownHub(home, file.file) !== null;
+      } catch {
+        // Not to be read: not known to be one's own.
+        return false;
+      }
+    },
+    tellOthers: () => store.hours.usual().hours.tell_others,
     log,
   });
   // The accounts' quotas (5.10 account.report, 0033): each once per connection, and on change;
