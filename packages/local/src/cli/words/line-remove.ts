@@ -106,7 +106,7 @@ export const zh: Chinese<typeof en> = {
   ],
   no_such: ["5f4bf4e4", "这台电脑上没有 line {line}"],
   no_such_use: ["2ce1d199", "这台电脑上没有 line {line}，删掉以后用不了它"],
-  needs_yes: ["5d331d37", "不是在终端里执行的：看过会没有什么以后，加 --yes"],
+  needs_yes: ["5d331d37", "不是在终端里执行的：看过会去掉什么以后，加 --yes"],
 
   on_hub: [
     "1ff22c15",

@@ -16,9 +16,9 @@ export const en = {
   started_then: "batolin hub stop first",
 
   no_hub_more: {
-    one: "This computer is no hub any more. It is the hub of network {id} (administrator {admin}), with {n} computer registered in it",
+    one: "Once this is done, this computer is no hub any more. Now it is the hub of network {id} (administrator {admin}), with {n} computer registered in it",
     other:
-      "This computer is no hub any more. It is the hub of network {id} (administrator {admin}), with {n} computers registered in it",
+      "Once this is done, this computer is no hub any more. Now it is the hub of network {id} (administrator {admin}), with {n} computers registered in it",
   },
   no_admin: "none",
   used_mine:
@@ -64,8 +64,8 @@ export const zh: Chinese<typeof en> = {
   started_then: ["ef3a9655", "先执行 batolin hub stop"],
 
   no_hub_more: [
-    "7f830c01",
-    "这台电脑不再是中枢。它现在是网络 {id} 的中枢（管理员 {admin}），登记着 {n} 台电脑",
+    "7da6225d",
+    "做完以后，这台电脑就不再是中枢。它现在是网络 {id} 的中枢（管理员 {admin}），登记着 {n} 台电脑",
   ],
   no_admin: ["140bedbf", "没有"],
   used_mine: [
@@ -78,7 +78,7 @@ export const zh: Chinese<typeof en> = {
   ],
   used_both: [
     "fea05e60",
-    "它还在用：这台电脑用的就是它，最近 7 天也运行过，还登记着别的电脑。去掉以后，这些电脑都没有中枢可连，它们共享的就断了。",
+    "它还在用：这台电脑用的就是它，最近 7 天也运行过，还登记着别的电脑。去掉以后，登记在上面的电脑都没有中枢可连，它们共享的就断了。",
   ],
   hand_over: ["1ffbdb03", "想让网络接着用，先把中枢移交出去：batolin hub handover <电脑>"],
   later: [
@@ -88,7 +88,7 @@ export const zh: Chinese<typeof en> = {
   not_deleted: ["7558a753", "数据不删：中枢的数据挪到旁边，还在这台电脑上。"],
   in_terminal: ["80071ca3", "还在用的中枢，只能在终端里输入网络编号才能去掉"],
   in_terminal_then: ["de786312", "--yes 不能代替：在你自己的终端里执行 batolin hub remove"],
-  needs_yes: ["5d331d37", "不是在终端里执行的：看过会没有什么以后，加 --yes"],
+  needs_yes: ["5d331d37", "不是在终端里执行的：看过会去掉什么以后，加 --yes"],
   type_id: ["d3bf4f5e", "要去掉，输入网络编号的前 {n} 个字符："],
   put_aside: ["8892d9ca", "把中枢挪开吗？"],
   nothing_changed: ["88522ab2", "batolin: 什么都没有变"],

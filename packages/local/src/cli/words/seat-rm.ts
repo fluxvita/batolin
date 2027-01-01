@@ -45,7 +45,7 @@ export const zh: Chinese<typeof en> = {
   one_name: ["bed6937a", "写席位的名字：[<line>:]<名字>"],
   bad_name: ["b7f8a916", "写成 [<line>:]<名字>：line 名、一个冒号、席位的名字"],
   not_a_session: ["ced92f14", "会话不能去掉声明过的席位：在你自己的终端里执行 batolin seat rm"],
-  needs_yes: ["5d331d37", "不是在终端里执行的：看过会没有什么以后，加 --yes"],
+  needs_yes: ["5d331d37", "不是在终端里执行的：看过会去掉什么以后，加 --yes"],
 
   take_out: ["ee91f77c", "从 {file} 里去掉席位 {seat} 的声明"],
   out_already: [
