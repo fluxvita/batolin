@@ -430,9 +430,9 @@ describe("back to the release before, which restores the hub itself", {
         await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
       }
       assert.equal(existsSync(copy), false);
-      const no = await box.cli(["local", "go-back", "--yes"]);
-      assert.notEqual(no.code, 0);
-      assert.match(no.stderr, /There is no data from before an upgrade/);
+      // Nothing is put back; the release before this one reads the data, 0.6.1 does not (#1254).
+      const no = await box.ok(["local", "go-back", "--yes"]);
+      assert.match(no.stdout, /cannot go back to 0\.6\.1 or earlier: .*no copy from before/);
       assert.equal(await b.version(), NEXT);
       all.done();
     });
