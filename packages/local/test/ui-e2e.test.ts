@@ -171,6 +171,10 @@ class CdpSession {
       deviceScaleFactor: 2,
       mobile: false,
     });
+    const cpuThrottle = Number(process.env["BATOLIN_E2E_CPU_THROTTLE"] ?? 0);
+    if (cpuThrottle > 1) {
+      await session.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
+    }
     return session;
   }
 
@@ -287,16 +291,39 @@ class CdpSession {
   }
 
   /**
-   * A press and release of the mouse where `selector` is. After a line switch or initial load,
-   * asynchronous `rules.show` / `log.query` / `status.get` replies and the 250 ms timeline settle
-   * `fitToView()` glide can shift seats across the board: pressing before the target settles and
-   * passes `elementFromPoint` can click a neighbouring seat and open `#seat-drawer` over the
-   * target. Wait until in-flight layout RPCs settle, `selector`'s box holds steady across
+   * A press and release of the mouse where `selector` is. After a line switch, initial load, or
+   * sheet/drawer opening, asynchronous layout RPCs, `fitToView()` camera glides, and finite CSS
+   * transitions on ancestors (such as `#seat-drawer`'s `0.21s` `scaleX(0.72 -> 1)` expansion) can
+   * keep moving the target: pressing early can hit a neighbouring control (e.g. a `Remove` button
+   * next to `#drawer-close`, opening `#seat-form-backdrop`, #1253). Wait until layout RPCs and
+   * finite ancestor animations/transitions finish, `selector`'s box holds steady across
    * consecutive animation frames, and `elementFromPoint` hits `whole` before dispatching mouse
-   * input; retry cleanly if a concurrent update still moves it.
+   * input; stop immediately if a missed click opens another overlay surface.
    */
   async clickReal(selector: string): Promise<void> {
     const q = JSON.stringify(selector);
+    const OVERLAY_SURFACES = [
+      "#seat-drawer",
+      "#drawer-backdrop",
+      "#proposal-sheet",
+      "#proposal-backdrop",
+      "#link-confirm-sheet",
+      "#link-confirm-backdrop",
+      "#seat-form-sheet",
+      "#seat-form-backdrop",
+      "#seat-rebind-sheet",
+      "#seat-rebind-backdrop",
+      "#line-describe-sheet",
+      "#line-describe-backdrop",
+      "#cmd-palette",
+      "#palette-backdrop",
+      "#bg-popover",
+      "#history-popover",
+      "#notify-popover",
+      "#avatar-popover",
+      "#ui-menu",
+    ];
+    const overlayListJson = JSON.stringify(OVERLAY_SURFACES);
     let firstDiag = "";
     let lastDiag = "";
     const noteDiag = (detail: string) => {
@@ -304,20 +331,15 @@ class CdpSession {
       lastDiag = detail;
     };
 
-    const drawerClosedAtStart = await this.eval<boolean>(`(() => {
-      const drawer = document.getElementById("seat-drawer");
-      if (!drawer || !drawer.hidden) return false;
-      const n = document.querySelector(${q});
-      return n?.closest("#seat-drawer") == null;
-    })()`);
-
     for (let attempt = 0; attempt < 5; attempt++) {
       const settleMs = attempt === 0 ? 4500 : 1800;
       const probe = await this.eval<{
-        status: "ready" | "invisible" | "covered";
+        status: "ready" | "invisible" | "moving" | "covered";
         x: number;
         y: number;
         topName: string;
+        movingReason: string;
+        openOverlays: string[];
       }>(`(async () => {
         const describeNode = (t) => {
           if (!t) return "nothing";
@@ -327,6 +349,39 @@ class CdpSession {
             "." +
             (t.getAttribute?.("class") ?? "")
           );
+        };
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        const findMovingAncestor = (el) => {
+          const SCALED_SURFACE_SEL =
+            ".seat-drawer, .cmd-palette, .perm-inspector, .proposal-sheet, .link-confirm-sheet, .seat-form-sheet";
+          for (let cur = el; cur; cur = cur.parentElement) {
+            if (cur.matches?.(SCALED_SURFACE_SEL)) {
+              if (!cur.classList.contains("is-open") || cur.classList.contains("is-closing")) {
+                return describeNode(cur) + "[not-open]";
+              }
+              const m = new DOMMatrixReadOnly(getComputedStyle(cur).transform);
+              if (Math.abs(m.a - 1) > 0.002 || Math.abs(m.d - 1) > 0.002) {
+                return describeNode(cur) + "[scale=" + m.a.toFixed(3) + "," + m.d.toFixed(3) + "]";
+              }
+            }
+            const anims = cur.getAnimations?.() ?? [];
+            if (anims.some(isFiniteRunningAnim)) {
+              return describeNode(cur) + "[animating]";
+            }
+          }
+          return "";
+        };
+        const listOpenOverlays = () => {
+          const open = [];
+          for (const sel of ${overlayListJson}) {
+            const el = document.querySelector(sel);
+            if (el && !el.hidden && !el.classList.contains("is-closing")) open.push(sel);
+          }
+          return open;
         };
         const CANDIDATES = [
           [0.5, 0.5],
@@ -340,9 +395,11 @@ class CdpSession {
         const deadline = t0 + ${settleMs};
         const rpcDeadline = t0 + 3500;
         let prevRect = null;
+        let prevWorldTransform = null;
         let stableFrames = 0;
         let lastVisible = false;
         let lastTopName = "nothing";
+        let lastMovingReason = "";
         let bestX = 0;
         let bestY = 0;
 
@@ -350,6 +407,7 @@ class CdpSession {
           const n = document.querySelector(${q});
           if (!n) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -359,6 +417,7 @@ class CdpSession {
           const r = n.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -378,8 +437,12 @@ class CdpSession {
               document
                 .getElementById("timeline-dock")
                 ?.getAnimations?.()
-                .some((a) => a.playState === "running"),
+                .some(isFiniteRunningAnim),
             );
+          const ancestorMoving = findMovingAncestor(n);
+          const curWorldTransform = inBoard
+            ? (document.getElementById("territory-world")?.style.transform ?? "")
+            : "";
 
           let hitPt = null;
           for (const [rx, ry] of CANDIDATES) {
@@ -394,22 +457,37 @@ class CdpSession {
             if (rx === 0.5 && ry === 0.5) lastTopName = describeNode(topEl);
           }
 
-          if (rpcBusy || bootFitPending || dockAnimating || hitPt === null) {
+          if (rpcBusy || bootFitPending || dockAnimating || ancestorMoving !== "") {
+            lastMovingReason =
+              ancestorMoving ||
+              (dockAnimating ? "#timeline-dock[animating]" : rpcBusy ? "layout-rpc" : "boot-fit");
             prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
           }
+          if (hitPt === null) {
+            lastMovingReason = "";
+            prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+          lastMovingReason = "";
 
           bestX = hitPt.x;
           bestY = hitPt.y;
           const sameRect =
             prevRect !== null &&
-            Math.abs(r.left - prevRect.left) < 0.5 &&
-            Math.abs(r.top - prevRect.top) < 0.5 &&
-            Math.abs(r.width - prevRect.width) < 0.5 &&
-            Math.abs(r.height - prevRect.height) < 0.5;
+            prevWorldTransform === curWorldTransform &&
+            Math.abs(r.left - prevRect.left) < 0.25 &&
+            Math.abs(r.top - prevRect.top) < 0.25 &&
+            Math.abs(r.width - prevRect.width) < 0.25 &&
+            Math.abs(r.height - prevRect.height) < 0.25;
           prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          prevWorldTransform = curWorldTransform;
           stableFrames = sameRect ? stableFrames + 1 : 1;
 
           if (stableFrames >= 3) {
@@ -435,26 +513,55 @@ class CdpSession {
               capture: true,
               once: true,
             });
-            return { status: "ready", x: bestX, y: bestY, topName: "" };
+            return {
+              status: "ready",
+              x: bestX,
+              y: bestY,
+              topName: "",
+              movingReason: "",
+              openOverlays: listOpenOverlays(),
+            };
           }
           await new Promise((r) => requestAnimationFrame(r));
         }
 
         if (!lastVisible) {
-          return { status: "invisible", x: 0, y: 0, topName: "nothing" };
+          return {
+            status: "invisible",
+            x: 0,
+            y: 0,
+            topName: "nothing",
+            movingReason: "",
+            openOverlays: [],
+          };
         }
-        return { status: "covered", x: bestX, y: bestY, topName: lastTopName };
+        if (lastMovingReason !== "") {
+          return {
+            status: "moving",
+            x: bestX,
+            y: bestY,
+            topName: lastTopName,
+            movingReason: lastMovingReason,
+            openOverlays: [],
+          };
+        }
+        return {
+          status: "covered",
+          x: bestX,
+          y: bestY,
+          topName: lastTopName,
+          movingReason: "",
+          openOverlays: [],
+        };
       })()`);
 
       assert.notEqual(probe.status, "invisible", `clickReal target not visible: ${selector}`);
       if (probe.status !== "ready") {
-        noteDiag(`attempt#${attempt + 1} covered-by=${probe.topName}`);
-        if (drawerClosedAtStart) {
-          await this.eval(`(() => {
-            const drawer = document.getElementById("seat-drawer");
-            if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-          })()`);
-        }
+        noteDiag(
+          probe.status === "moving"
+            ? `attempt#${attempt + 1} moving=${probe.movingReason}`
+            : `attempt#${attempt + 1} covered-by=${probe.topName}`,
+        );
         await new Promise((r) => setTimeout(r, 200));
         continue;
       }
@@ -464,21 +571,35 @@ class CdpSession {
       const left = { ...at, button: "left", clickCount: 1 };
       await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
       await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
-      const pressed = await this.eval<{
-        down: boolean;
-        up: boolean;
-        downName: string;
-        upName: string;
-      } | null>("window.__pressed ?? null");
+      const afterMiss = await this.eval<{
+        pressed: {
+          down: boolean;
+          up: boolean;
+          downName: string;
+          upName: string;
+        } | null;
+        newlyOpened: string[];
+      }>(`(async () => {
+        const pressed = window.__pressed ?? null;
+        if (pressed?.down && pressed?.up) return { pressed, newlyOpened: [] };
+        await new Promise((r) => requestAnimationFrame(r));
+        const before = new Set(${JSON.stringify(probe.openOverlays)});
+        const newlyOpened = [];
+        for (const sel of ${overlayListJson}) {
+          if (before.has(sel)) continue;
+          const el = document.querySelector(sel);
+          if (el && !el.hidden && !el.classList.contains("is-closing")) newlyOpened.push(sel);
+        }
+        return { pressed, newlyOpened };
+      })()`);
+      const pressed = afterMiss.pressed;
       if (pressed?.down && pressed?.up) return;
-      noteDiag(
-        `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`,
-      );
-      if (drawerClosedAtStart) {
-        await this.eval(`(() => {
-          const drawer = document.getElementById("seat-drawer");
-          if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-        })()`);
+      const attemptDiag = `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`;
+      noteDiag(attemptDiag);
+      if (afterMiss.newlyOpened.length > 0) {
+        assert.fail(
+          `clickReal missed ${selector} and opened ${afterMiss.newlyOpened.join(", ")} (${attemptDiag})`,
+        );
       }
       await new Promise((r) => setTimeout(r, 200));
     }
@@ -686,6 +807,18 @@ class CdpSession {
             pointerInside: false,
           };
         }
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        let ancestorAnimating = false;
+        for (let cur = el; cur; cur = cur.parentElement) {
+          if ((cur.getAnimations?.() ?? []).some(isFiniteRunningAnim)) {
+            ancestorAnimating = true;
+            break;
+          }
+        }
         const inBoard = el.closest("#territory-viewport") !== null;
         const rpcBusy = (window.__btlLayoutRpcInFlight || 0) > 0;
         const bootFitPending = inBoard && performance.now() < 280;
@@ -695,9 +828,10 @@ class CdpSession {
             document
               .getElementById("timeline-dock")
               ?.getAnimations?.()
-              .some((a) => a.playState === "running"),
+              .some(isFiniteRunningAnim),
           );
-        const layoutBusy = ${allowRpcWait} && (rpcBusy || bootFitPending || dockAnimating);
+        const layoutBusy =
+          ancestorAnimating || (${allowRpcWait} && (rpcBusy || bootFitPending || dockAnimating));
 
         const box = el.querySelector(":scope > .t-node-box") ?? el;
         const r = box.getBoundingClientRect();
