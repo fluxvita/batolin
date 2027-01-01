@@ -48,6 +48,7 @@ import {
   formatSeatHeading,
   seatBackground,
   seatDisplayInfo,
+  shortUserHandle,
   stateClass,
   territoryLayout,
 } from "./graph.js";
@@ -348,7 +349,8 @@ export function renderTerritoryCanvas(ctx) {
     ctx;
   const isPerm = ctx.lens === "perm";
 
-  const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
+  const rawVpW = Number.isFinite(viewportEl.clientWidth) ? viewportEl.clientWidth : 960;
+  const vpW = Math.max(820, Math.round(rawVpW - 24));
   const allObjs = [...ctx.objects.values()];
   const seats = allObjs.filter((o) => "instance" in o);
   const ruleOpts = {
@@ -1545,10 +1547,12 @@ export function renderTerritoryCanvas(ctx) {
       );
       appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
       const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
-      lbl.textContent = visible(z.isForeign ? `@${z.user}` : `${z.user} · local`);
+      lbl.textContent = visible(
+        z.isForeign ? (z.user === "unknown" ? "Owner unknown" : `@${z.user}`) : `${z.user} · local`,
+      );
       g.append(lbl);
 
-      if (z.isForeign) {
+      if (z.isForeign && z.user !== "unknown") {
         const isTrans = z.visibility === "transparent";
         const btnW = isTrans ? 82 : 84;
         const bx = z.x + z.w - btnW - 10;
@@ -2781,6 +2785,21 @@ export function renderTerritoryCanvas(ctx) {
         return best;
       };
 
+      // Spec §4.13 / #1134: on multi-person lines, state every seat's owner by name (not color
+      // alone), explicitly labeling `user: null` off-computer seats as `owner unknown`.
+      const isUnknownOwner = n.user === "unknown";
+      const ownerCardName = isUnknownOwner
+        ? "owner unknown"
+        : !n.isForeign && (n.user === "you" || n.user === "")
+          ? "you"
+          : shortUserHandle(n.user);
+      const ownerTooltipTag = isUnknownOwner
+        ? "owner unknown"
+        : n.isForeign
+          ? `owner: ${n.user}`
+          : `owner: ${n.user} (you)`;
+      const ownerInMiddleRow = lay.team && n.isBlackbox;
+
       let textLeft = n.x + 14;
       if (!n.isBlackbox) {
         const avPadY = n.isHub ? 11 : 9;
@@ -2872,7 +2891,7 @@ export function renderTerritoryCanvas(ctx) {
         }
       } else {
         const dotX = n.x + (n.isHub ? 18 : 15);
-        const dotY = n.y + (n.isHub ? 22 : 19);
+        const dotY = n.y + (ownerInMiddleRow ? (n.isHub ? 18 : 15.5) : n.isHub ? 22 : 19);
         if (st === "working" || st === "blocked" || st === "failed") {
           ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 4, class: `t-beacon ${st}` }));
         }
@@ -2880,6 +2899,17 @@ export function renderTerritoryCanvas(ctx) {
         const nm = svgEl(doc, "text", { x: dotX + 10, y: dotY + 4, class: "t-node-name" });
         nm.textContent = visible(clip(n.name, n.isHub ? 16 : 14));
         ng.append(nm);
+        if (ownerInMiddleRow) {
+          const ownTxt = svgEl(doc, "text", {
+            x: textLeft,
+            y: dotY + 18,
+            class: "t-node-sub t-node-handle",
+          });
+          ownTxt.textContent = visible(
+            fitCardTextPx(ownerCardName, 10, Math.max(48, n.w - 28), { mono: true }),
+          );
+          ng.append(ownTxt);
+        }
       }
 
       if (showManageRing) {
@@ -3192,17 +3222,19 @@ export function renderTerritoryCanvas(ctx) {
         steps !== undefined &&
         typeof steps.done === "number" &&
         typeof steps.total === "number";
+      const hasMiddleRow = hasPairRow || ownerInMiddleRow;
       const barX = textLeft;
       const barY =
         n.y +
         n.h -
-        (hasPairRow ? (health !== null ? (n.isHub ? 7.5 : 5.5) : n.isHub ? 10 : 9) : 11);
+        (hasMiddleRow ? (health !== null ? (n.isHub ? 7.5 : 5.5) : n.isHub ? 10 : 9) : 11);
       const rightReserve = hasWideBottomPill
         ? health !== null && health.tier !== "healthy"
           ? 68
           : 64
         : 48;
       const barW = Math.max(24, n.x + n.w - rightReserve - barX);
+
       if (health !== null) {
         ng.append(
           svgEl(doc, "rect", {
@@ -3240,26 +3272,36 @@ export function renderTerritoryCanvas(ctx) {
           class: `t-node-sub t-node-ctx is-${health.tier}`,
         });
         const tool = signals?.activity?.last_tool;
-        const pctLabel = `${health.pct}%`;
-        const availToolChars = Math.floor((barW - pctLabel.length * 6.2 - 10) / 6.2);
-        sub.textContent = visible(
-          tool && availToolChars >= 4 ? `${clip(tool, availToolChars)} ${pctLabel}` : pctLabel,
+        const pctOnly = `${health.pct}%`;
+        const ownerPct = `${ownerCardName} · ${pctOnly}`;
+        const rawHealthSub = lay.team
+          ? measureCardTextPx(ownerPct, 10, true) <= barW
+            ? ownerPct
+            : ownerCardName
+          : pctOnly;
+        const availToolChars = Math.floor(
+          (barW - measureCardTextPx(rawHealthSub, 10, true) - 10) / 6,
         );
+        const fullHealthSub =
+          !lay.team && tool && availToolChars >= 4
+            ? `${clip(tool, availToolChars)} ${pctOnly}`
+            : rawHealthSub;
+        sub.textContent = visible(fitCardTextPx(fullHealthSub, 10, barW, { mono: true }));
         ng.append(sub);
       } else {
         const subRightReserve = hasWideBottomPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
             ? 46
-            : 14;
+            : 10;
         const maxSubPx = Math.max(28, n.x + n.w - subRightReserve - barX);
-        const rawSub = n.isBlackbox
-          ? `${seatStateLabel(n.obj, st)} · §6.2 private`
-          : rb !== null && !hasReplyPill
+        const baseSub =
+          rb !== null && !hasReplyPill
             ? rb.passesByItself
               ? "Pending"
               : "No reply"
             : seatStateLabel(n.obj, st);
+        const rawSub = !lay.team || ownerInMiddleRow ? baseSub : `${baseSub} · ${ownerCardName}`;
         const sub = svgEl(doc, "text", {
           x: barX,
           y: barY,
@@ -3497,16 +3539,21 @@ export function renderTerritoryCanvas(ctx) {
         const aboutSnippet =
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
+        const ownerPrefix = lay.team ? `${ownerTooltipTag} · ` : "";
         if (rb !== null) {
           nodeTipHead =
             unaskedOpen !== null
               ? `${headLabel} · ${rb.badge} · No ask`
               : `${headLabel} · ${rb.badge}`;
-          const baseRb = waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText;
+          const baseRb = waitTxt
+            ? `${ownerPrefix}${waitTxt} — ${rb.fullText}`
+            : `${ownerPrefix}${rb.fullText}`;
           nodeTipSub = unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb;
         } else if (unaskedOpen !== null) {
           nodeTipHead = `${headLabel} · Open, runs unasked`;
-          nodeTipSub = waitTxt ? `${waitTxt} — ${unaskedOpen.fullText}` : unaskedOpen.fullText;
+          nodeTipSub = waitTxt
+            ? `${ownerPrefix}${waitTxt} — ${unaskedOpen.fullText}`
+            : `${ownerPrefix}${unaskedOpen.fullText}`;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
           const openTail =
@@ -3521,7 +3568,10 @@ export function renderTerritoryCanvas(ctx) {
                         : ""
                 }`
               : "";
-          nodeTipSub = (waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) + openTail;
+          nodeTipSub =
+            (waitTxt
+              ? `${ownerPrefix}${waitTxt}`
+              : `${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) + openTail;
         }
       }
 

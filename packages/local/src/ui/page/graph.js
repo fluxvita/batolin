@@ -55,19 +55,21 @@ export function isSeat(o) {
 }
 
 /**
- * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2):
+ * Whether `o` belongs to another person on a shared line (spec §4.13 / §6.2 / #1134):
  * - When `o.user` is a non-empty string and `me` is known (non-empty and not `"you"`):
  *   returns `o.user !== me` (explicit ownership always wins, even while a device is offline).
- * - On 0.6.x cloud shared lines where `user` is omitted (or `user: null` on a remote seat),
- *   a remote seat (`"remote_reason" in o`) whose `device_name` is missing/null belongs to
- *   another person whenever the hub answered (`remote_reason` is not `"offline"` /
- *   `"hub_offline"`), because the cloud names all of the current user's own devices and
- *   withholds `device_name` for collaborators.
+ * - When `o.user === null` and the seat is not on this computer (`remote_reason` present,
+ *   `device_name === null`, or `device_name` names a different computer than `localDevice`):
+ *   treated strictly as another person's seat (owner unknown, spec §4.13).
+ * - On legacy 0.6.x cloud shared lines where `user` is omitted, a remote seat
+ *   (`"remote_reason" in o`) whose `device_name` is missing/null belongs to another person
+ *   whenever the hub answered (`remote_reason` is not `"offline"` / `"hub_offline"`).
  * @param {StateObject | null | undefined} o
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  * @returns {boolean}
  */
-export function isForeignSeat(o, me = "") {
+export function isForeignSeat(o, me = "", localDevice = null) {
   if (o === null || o === undefined) return false;
   const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
   const self = typeof me === "string" ? me.trim() : "";
@@ -75,12 +77,37 @@ export function isForeignSeat(o, me = "") {
     return owner !== self;
   }
   const device = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
-  const isRemote = "remote_reason" in o;
+  const isRemote = "remote_reason" in o && o["remote_reason"] !== undefined;
+  // Spec §4.13 (#1134): explicit `user: null` off this computer is unknown-owner -> treat as foreign.
+  if (o["user"] === null) {
+    if (isRemote || o["device_name"] === null) return true;
+    if (
+      device !== "" &&
+      typeof localDevice === "string" &&
+      localDevice !== "" &&
+      device !== localDevice
+    ) {
+      return true;
+    }
+    return false;
+  }
   if (isRemote && device === "") {
     const reason = o["remote_reason"];
     return reason !== "offline" && reason !== "hub_offline";
   }
   return false;
+}
+
+/**
+ * Strips the deployment prefix (`lan:alice` -> `alice`) for compact display while preserving
+ * explicit unknown-owner handling.
+ * @param {string} u
+ * @returns {string}
+ */
+export function shortUserHandle(u) {
+  if (u === "unknown" || u.startsWith("\0")) return "unknown";
+  const idx = u.indexOf(":");
+  return idx >= 0 && idx + 1 < u.length ? u.slice(idx + 1) : u;
 }
 
 /**
@@ -1885,12 +1912,13 @@ export function groupTranscriptTurns(entries, opts = {}) {
  * Collaborator seats on shared lines are excluded because they wait on their own owner.
  * @param {Iterable<StateObject>} objects
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  */
-export function inbox(objects, me = "") {
+export function inbox(objects, me = "", localDevice = null) {
   const rows = [];
   for (const o of objects) {
     if (!isSeat(o)) continue;
-    if (isForeignSeat(o, me)) continue;
+    if (isForeignSeat(o, me, localDevice)) continue;
     if (o["state"] !== "blocked" && o["state"] !== "failed" && o["state"] !== "start_failed")
       continue;
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
@@ -2222,7 +2250,13 @@ export function territoryLayout(opts) {
   const expanded = opts.expandedPools ?? new Set();
   const visMap = opts.collabVisibility ?? new Map();
   const nodeOffsets = opts.nodeOffsets ?? new Map();
-  const me = opts.me || "you";
+  let me = opts.me || "you";
+  if (me === "you") {
+    const localNamed = seats.find(
+      (s) => isSeatOnThisComputer(s, opts.localDevice) && str(s["user"]) !== null,
+    );
+    if (localNamed !== undefined) me = /** @type {string} */ (str(localNamed["user"]));
+  }
 
   /** Applies user-dragged spatial offset to any box keyed by `offsetKey`. @template {Box} T @param {T} box @param {string} offsetKey @returns {T} */
   const applyBoxOffset = (box, offsetKey) => {
@@ -3547,8 +3581,9 @@ export function splitIslandMetaBits(metaBits) {
  *   waitCount: number,
  * }} item
  * @param {string} [me]
+ * @param {string | null} [localDevice]
  */
-function islandPebbleRadius(item, me = "") {
+function islandPebbleRadius(item, me = "", localDevice = null) {
   const base = pebbleRadiusForSeats(item.seats.length);
   const hasDistinctTitle = Boolean(
     item.displayName && item.displayName !== "" && item.displayName !== item.line,
@@ -3570,7 +3605,7 @@ function islandPebbleRadius(item, me = "") {
   const hasBadge =
     item.blockedCount > 0 ||
     item.seats.some((s) => {
-      if (isForeignSeat(s, me)) return false;
+      if (isForeignSeat(s, me, localDevice)) return false;
       const st = stateClass(s["state"]);
       return st === "failed" || st === "start_failed" || st === "blocked";
     });
@@ -3739,6 +3774,7 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
  *   savedPositions?: ReadonlyMap<string, { x: number, y: number }>,
  *   showAddGhost?: boolean,
  *   me?: string,
+ *   localDevice?: string | null,
  * }} opts
  * @returns {{ width: number, height: number, centerX: number, centerY: number, bounds: CosmosBounds,
  *   islands: CosmosIsland[], addGhost: { cx: number, cy: number, r: number } | null,
@@ -3753,7 +3789,9 @@ export function constellationLayout(opts) {
   const wingClearance = 22;
 
   // 1. Seat-scaled base radii + side wing reserves (devices on the left, account quotas on the right)
-  const radii = opts.islands.map((item) => islandPebbleRadius(item, opts.me ?? ""));
+  const radii = opts.islands.map((item) =>
+    islandPebbleRadius(item, opts.me ?? "", opts.localDevice ?? null),
+  );
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   const rawW = Math.max(960, Math.round(opts.width));

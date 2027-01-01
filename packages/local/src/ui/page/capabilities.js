@@ -29,8 +29,10 @@ export const PERMISSION_WAIT_NOTE =
  * @returns {string}
  */
 export function formatForeignSeatNote(owner) {
-  const name = typeof owner === "string" && owner !== "" ? quoted(owner) : "another user";
-  return `This is ${name}'s seat. You can write only to your own.`;
+  if (typeof owner === "string" && owner !== "") {
+    return `This is ${quoted(owner)}'s seat. You can write only to your own.`;
+  }
+  return "This seat's owner is unknown (treated as another user's seat). You can write only to your own.";
 }
 
 /**

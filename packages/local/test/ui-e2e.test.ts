@@ -10464,6 +10464,144 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("labels seat owners by name on shared lines and enforces read-only unknown-owner guards on off-computer null-user seats (#1134)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") ${BOARD_FOLLOWED}
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushBoard = (event) =>
+            window.__board.ws.dispatchEvent(
+              new MessageEvent("message", {
+                data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+              }),
+            );
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__board?.syncedLines?.["team-line"] === true && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"sam-core\"]') !== null",
+      );
+      await cdp.eval(`window.__pushBoard({
+        type: "status",
+        line: "team-line",
+        status: {
+          seat: "mystery-off",
+          user: null,
+          device_name: null,
+          remote_reason: "offline",
+          state: "blocked",
+          waiting_for: "Approve unknown-owner command",
+          instance: "m-1",
+        },
+      })`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"mystery-off\"]') !== null",
+      );
+
+      const boardAudit = await cdp.eval<{
+        ownCardText: string;
+        collabCardText: string;
+        unknownCardText: string;
+        zoneLabels: string[];
+        hasSec62Private: boolean;
+        mysteryInNeeds: boolean;
+      }>(`(() => {
+        const g = document.getElementById("territory-graph");
+        const txt = (seat) => g.querySelector('[data-seat="' + seat + '"]')?.textContent ?? "";
+        const dock = document.getElementById("triage-dock")?.textContent ?? "";
+        const pill = document.getElementById("needs-pill")?.textContent ?? "";
+        return {
+          ownCardText: txt("pm"),
+          collabCardText: txt("sam-core"),
+          unknownCardText: txt("mystery-off"),
+          zoneLabels: Array.from(g.querySelectorAll(".t-zone-label")).map((el) => el.textContent.trim()),
+          hasSec62Private: (txt("sam-core") + txt("mystery-off")).includes("§6.2"),
+          mysteryInNeeds: dock.includes("mystery-off") || pill.includes("mystery-off"),
+        };
+      })()`);
+      assert.match(boardAudit.ownCardText, /alice/i, boardAudit.ownCardText);
+      assert.match(boardAudit.collabCardText, /sam/i, boardAudit.collabCardText);
+      assert.match(boardAudit.unknownCardText, /unknown/i, boardAudit.unknownCardText);
+      assert.ok(
+        boardAudit.zoneLabels.includes("Owner unknown"),
+        `expected Owner unknown zone label: ${boardAudit.zoneLabels.join(", ")}`,
+      );
+      assert.equal(boardAudit.zoneLabels.includes("@unknown"), false);
+      assert.equal(
+        boardAudit.hasSec62Private,
+        false,
+        "cards must not mention invisible §6.2 seats",
+      );
+      assert.equal(
+        boardAudit.mysteryInNeeds,
+        false,
+        "blocked unknown-owner off-computer seat must be excluded from Needs you",
+      );
+
+      // Open mystery-off Seat Drawer -> explicit Owner: unknown pill, zero local mutations, disabled composer
+      await cdp.clickReal('#territory-graph [data-seat="mystery-off"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const drawerAudit = await cdp.eval<{
+        ownerAttr: string;
+        ownerText: string;
+        describeHidden: boolean;
+        actionButtons: string[];
+        composeDisabled: boolean;
+        composeHint: string;
+      }>(`(() => {
+        const pill = document.querySelector("#drawer-health-sec [data-seat-owner]");
+        return {
+          ownerAttr: pill?.getAttribute("data-seat-owner") ?? "",
+          ownerText: pill?.textContent?.trim() ?? "",
+          describeHidden: Boolean(document.getElementById("drawer-describe-sec")?.hidden),
+          actionButtons: Array.from(document.querySelectorAll("#drawer-actions button")).map((b) => b.textContent.trim()),
+          composeDisabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
+          composeHint: document.getElementById("drawer-compose-hint")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.equal(drawerAudit.ownerAttr, "unknown");
+      assert.equal(drawerAudit.ownerText, "Owner: unknown");
+      assert.equal(drawerAudit.describeHidden, true);
+      for (const forbidden of ["Start", "Stop", "Clear", "Change session", "Remove", "Enter"]) {
+        assert.equal(
+          drawerAudit.actionButtons.some((lbl) => lbl.includes(forbidden)),
+          false,
+          `unknown-owner drawer must not expose ${forbidden}: ${drawerAudit.actionButtons.join(", ")}`,
+        );
+      }
+      assert.equal(drawerAudit.composeDisabled, true);
+      assert.match(drawerAudit.composeHint, /owner is unknown/i);
+
+      await cdp.screenshot("owner-attribution-unknown-drawer");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("draws one merged line per seat pair, keeps routine pairs quiet at rest with a summary sentence, and reveals them on hover or selection (#1149)", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
