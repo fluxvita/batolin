@@ -101,6 +101,26 @@ it("a session asks, its person clicks once, and the helper answers", {
     });
   }
 
+  // Fails if a session on a line of its own gets its helper anywhere else, or the line, removed, leaves
+  // the helper declared: it would be started again for nobody.
+  await all.step("on a line made for it, and gone with the line", async () => {
+    const away = await h.open("s-away", "somewhere else");
+    await away.ok(["join", "trial:me", "--new-line"]);
+    const last = opened();
+    const asking = away.cli(["setup", "ask"]);
+    const other = await page<SetupPage>(all, () => (opened() === last ? null : opened()));
+    await other.look();
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal((await other.choose(/Turn on/)).page.title, "The helper is ready");
+    assert.match((await asking).all, /helper is a helper on trial/);
+    assert.equal(seats().length, 2);
+    await box.ok(["line", "remove", "trial", "--yes"]);
+    assert.deepEqual(
+      (seats() as { line: string }[]).map((x) => x.line),
+      ["default"],
+    );
+  });
+
   await all.step("asked for again: nothing to ask", async () => {
     assert.match(
       await shop.ok(["setup", "ask", "--name", "other"]),
