@@ -27,6 +27,7 @@ const SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -165,6 +166,12 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 </div>
+
+<!-- Full-Height Borderless Left Line-Relation Rail -->
+<aside id="line-rail" class="line-rail" aria-label="Line relationships and quick switch" hidden></aside>
+<div id="line-rail-popover" class="line-rail-popover" role="tooltip" hidden></div>
+<div id="rail-scan-beam" class="rail-scan-beam" aria-hidden="true"></div>
+<div id="spatial-flight-layer" class="spatial-flight-layer" aria-hidden="true" hidden></div>
 
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom" hidden>

@@ -340,6 +340,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
