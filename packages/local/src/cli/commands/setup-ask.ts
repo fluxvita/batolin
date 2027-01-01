@@ -5,7 +5,12 @@
 import { resolve } from "node:path";
 import type { Client } from "../../client.ts";
 import { abortableSleep } from "../../cloud/join.ts";
-import { SETUP_ASK_MS, type SetupReply, type SetupView } from "../../local/setup-asks.ts";
+import {
+  type ItemState,
+  SETUP_ASK_MS,
+  type SetupReply,
+  type SetupView,
+} from "../../local/setup-asks.ts";
 import { quoted } from "../../names.ts";
 import { pickOne, readLine } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -30,6 +35,29 @@ const TERMINAL =
 const NO_PAGE = `There is no page open in your user's browser. ${TERMINAL}`;
 const NOBODY = `Nobody has come to the page yet. ${TERMINAL}`;
 
+/** What came of the helper, or why it was not asked about. */
+function said(r: SetupReply): string {
+  switch (r.helper) {
+    case "done":
+      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
+    case "there":
+      return `There is a helper already: ${r.line} has a seat of this account that starts when a message comes.`;
+    case "failed":
+      return "Your user agreed to a helper, and it could not be set up: the page says so. Do not declare one yourself.";
+    case "unreadable":
+      return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
+    default:
+      return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
+  }
+}
+
+/** Of the permission, where there is something to say. */
+const ALLOWED: Partial<Record<ItemState, string>> = {
+  done: "Your user let sessions of this account run batolin's commands without asking.",
+  declined:
+    "Sessions of this account go on asking before batolin's commands: your user wants it so. Do not change that yourself.",
+};
+
 /** What the session is told at the end, and what to do. */
 function ended(r: SetupReply, nobody: boolean): string {
   switch (r.state) {
@@ -38,17 +66,9 @@ function ended(r: SetupReply, nobody: boolean): string {
       return nobody
         ? NOBODY
         : "Your user has not answered yet. Run this command again to go on waiting.";
-    case "added":
-      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
-    case "declined":
-      return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
+    case "answered":
     case "nothing":
-      if (r.why === "unreadable") {
-        return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
-      }
-      return r.why === "there"
-        ? `There is nothing to ask: ${r.line} has a seat of this account already that starts when a message comes.`
-        : "There is nothing to ask: your user said before that they want no helper. Do not declare one yourself.";
+      return [said(r), ALLOWED[r.allow]].filter((t) => t !== undefined).join("\n");
     case "expired":
       return "Nobody answered in time, and nothing was changed. Go on without a helper.";
   }
@@ -83,7 +103,7 @@ const textOf = (p: SetupPage) =>
   [
     ...(p.note === null ? [] : [p.note, ""]),
     ...[p.title, "", ...p.first],
-    ...(p.item === null ? [] : ["", p.item.label, ...p.item.items.map((i) => `  - ${i}`)]),
+    ...p.items.flatMap((x) => ["", x.label, ...x.items.map((i) => `  - ${i}`)]),
     ...(p.after.length === 0 ? [] : ["", ...p.after]),
   ].join("\n");
 

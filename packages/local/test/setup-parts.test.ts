@@ -2,7 +2,7 @@
 // what is written to config.json. Each test says what makes it fail.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { accountRequests } from "../src/local/accounts.ts";
@@ -11,7 +11,9 @@ import type { RequestContext } from "../src/local/connections.ts";
 import { localParts } from "../src/local/process.ts";
 import type { SetupReply, SetupView } from "../src/local/setup-asks.ts";
 import { SetupParts } from "../src/local/setup-parts.ts";
+import { checkPasskey, keepPasskey, SETUP_PASSKEY } from "../src/local/setup-passkey.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
+import { authenticator } from "./authenticator.ts";
 import { assertNotRoot, Sandbox } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
 
@@ -82,6 +84,9 @@ function rig(t: TestContext, o: World = {}) {
     ...{ cwd, other, opened, events },
     ask: async (params: object = {}, caller: object = session) =>
       (await call("setup.ask", caller, params)) as SetupReply,
+    forget: (params: object = {}, caller: object = { kind: "operator" }) =>
+      call("setup.passkey.remove", caller, params),
+    home: sb.home,
     answer: async (params: object = {}, caller: object = { kind: "operator" }) =>
       (await call("setup.answer", caller, params)) as SetupView,
     seats: () => JSON.parse(readFileSync(join(sb.home, "config.json"), "utf8")).seats as unknown[],
@@ -99,9 +104,10 @@ describe("a helper, from the session's request to config.json", () => {
     assert.deepEqual(r.seats(), []);
     const { requests } = (await r.answer()) as unknown as { requests: { request: string }[] };
     const request = requests[0]?.request;
-    const { shown, trusted, account } = await r.answer({ request });
+    const { shown, trusted, account, allow } = await r.answer({ request });
+    assert.equal(allow, "asked");
     assert.deepEqual([trusted, account], [true, r.other]);
-    assert.equal((await r.answer({ request, answer: true, shown })).state, "added");
+    assert.equal((await r.answer({ request, answer: true, shown })).helper, "done");
     assert.deepEqual(r.seats(), [
       {
         ...{ line: "default", name: "helper", kind: "claude-code", run: "on_message" },
@@ -156,10 +162,37 @@ describe("a helper, from the session's request to config.json", () => {
     const at = (cwd: string) => join(cwd, "..", "other-claude");
     const there = rig(t, { ...taken, seats: (c) => [seat({}, at(c))] });
     const said = await there.ask();
-    assert.deepEqual([said.state, said.why, there.opened], ["nothing", "there", []]);
+    assert.deepEqual([said.state, said.helper, said.allow], ["asked", "there", "asked"]);
     for (const one of [seat({}), seat({ line: "team" }), seat({ run: "manual" })])
-      assert.equal((await rig(t, { ...taken, seats: () => [one] }).ask()).state, "asked");
+      assert.equal((await rig(t, { ...taken, seats: () => [one] }).ask()).helper, "asked");
   });
+});
+
+// Fails if a session can have the registered passkey forgotten, looking at it forgets it, or one that
+// cannot be read stays.
+it("the passkey is forgotten by the person alone", async (t) => {
+  const r = rig(t, taken);
+  const path = join(r.home, SETUP_PASSKEY);
+  assert.deepEqual(await r.forget(), { made: null });
+  const a = authenticator();
+  const o = { challenge: "c", origin: "http://localhost:1", known: null };
+  keepPasskey(
+    r.home,
+    checkPasskey(a.make(o.challenge, o.origin), o, () => 5000),
+  );
+  for (const caller of [{ kind: "unclaimed" }, { kind: "seat", line: "default", name: "dev" }])
+    await assert.rejects(r.forget({}, caller), { code: "not_allowed" });
+  assert.deepEqual(await r.forget({ check: true }), { made: 5 });
+  assert.ok(existsSync(path));
+  assert.deepEqual(await r.forget(), { made: 5 });
+  assert.ok(!existsSync(path));
+  assert.deepEqual(
+    r.events.map((e) => [e.command, e.files]),
+    [["setup passkey rm", [path]]],
+  );
+  writeFileSync(path, "{", { mode: 0o600 });
+  assert.deepEqual(await r.forget(), { made: 0 });
+  assert.ok(!existsSync(path));
 });
 
 // Fails if the command that runs batolin's commands unasked can be had by any request of a session's

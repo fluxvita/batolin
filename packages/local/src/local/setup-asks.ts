@@ -1,17 +1,18 @@
 // `setup.ask` (4.14; 4.13 "装好以后的一页", decision record 0067): a session has its person asked
-// what is theirs to decide once batolin is set up, on a page of their own or in their terminal. So
-// far that is one thing, a helper. The session gets neither the page's address nor its credential,
-// and learns only what was answered.
+// what is theirs to decide once batolin is set up, on a page of their own or in their terminal: a
+// helper, and that this account's sessions run batolin's commands without being asked. The session
+// gets neither the page's address nor its credential, and learns only what was answered.
 //
 // The page is good for the one request it was opened for: to look at it and to answer it. What a
 // session may choose is the helper's name and directory. That a person clicks, and not a program of
-// the same user, is a guardrail (8.1, premise 1).
+// the same user, is a guardrail (8.1, premise 1). The permission takes a touch besides
+// (setup-passkey.ts): a session that shares the person's browser cannot give it by clicking.
 
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { declineHelper, helperDeclined, SETUP_ANSWERS } from "../setup-answers.ts";
+import { keepNo, SETUP_ANSWERS, saidNo } from "../setup-answers.ts";
 import {
   type Asset,
   type PageAnswer,
@@ -21,6 +22,16 @@ import {
   type Timers,
 } from "../ui/page-host.ts";
 import type { HelperSeat } from "./accounts.ts";
+import {
+  challengeOf,
+  checkPasskey,
+  keepPasskey,
+  type PasskeyAnswer,
+  PasskeyRefused,
+  readPasskey,
+  SETUP_PASSKEY,
+  type SetupPasskey,
+} from "./setup-passkey.ts";
 import type { RunEvent, SetupCaller } from "./store/store.ts";
 
 /** A request is good this long (initial value). */
@@ -29,6 +40,8 @@ export const SETUP_ASK_MS = 10 * 60_000;
 export const SETUP_AGAIN_MS = 5 * 60_000;
 /** An answer this soon after the page was first looked at is none (initial value). */
 export const SETUP_EARLY_MS = 1000;
+/** What a touch is asked for is good this long, once (initial value). */
+export const SETUP_TOUCH_MS = 2 * 60_000;
 
 /** The session that asks, by what batolin itself knows of it. */
 export interface SetupSession {
@@ -42,14 +55,21 @@ export interface SetupSession {
   account: string | null;
 }
 
-export type SetupState = "asked" | "added" | "declined" | "nothing" | "expired";
-export interface SetupReply {
-  state: SetupState;
+/**
+ * How one of the two stands: `asked`, not answered; `there`, and nothing to ask; `unreadable`, what
+ * they said before cannot be read, so they are not asked.
+ */
+export type ItemState = "asked" | "done" | "declined" | "there" | "failed" | "unreadable";
+export type SetupItem = "helper" | "allow";
+const ITEMS: readonly unknown[] = ["helper", "allow"];
+type Items = Record<SetupItem, ItemState>;
+
+export interface SetupReply extends Items {
+  /** `nothing`: neither is to be asked. */
+  state: "asked" | "answered" | "nothing" | "expired";
   line: string;
   name: string;
   cwd: string;
-  /** Of `nothing`: there is a helper; the person wants none; what they said cannot be read. */
-  why?: "there" | "declined" | "unreadable";
   /** Of `asked`: whether there is a page in the browser to answer it on. */
   opened?: boolean;
   /** Of `asked`: whether somebody came to it. */
@@ -57,9 +77,9 @@ export interface SetupReply {
 }
 
 /** What the page, or the person's terminal, shows. */
-export interface SetupView {
+export interface SetupView extends Items {
   session: { name: string | null; directory: string | null };
-  state: "asked" | "added" | "declined" | "expired";
+  state: "asked" | "answered" | "expired";
   /** Until when it can be answered (Unix ms). */
   until: number;
   line: string;
@@ -70,8 +90,10 @@ export interface SetupView {
   others: boolean | null;
   /** Whether the host trusts the directory; null: it cannot be told. */
   trusted: boolean | null;
-  /** The answer just given could not be carried out; nothing was changed. */
-  failed?: true;
+  /** When the passkey was made that the permission takes; null: this touch makes it. */
+  passkey: number | null | "unreadable";
+  /** The answer just given could not be carried out, and nothing was changed: for want of a touch? */
+  failed?: "touch" | "other";
   /** It was to something else than there is now, or too soon: nothing was done. */
   changed?: true;
   shown: string;
@@ -87,6 +109,12 @@ export interface SetupAsksOptions {
   hasHelper: (line: string, host: string, account: string | null) => boolean;
   /** accounts.ts's: looked at only, or (with the hash of that) written. Throws ProtocolError. */
   declare: (seat: HelperSeat, sha256?: string) => { sha256: string };
+  /** The directory of a session's account, as it is recorded. */
+  accountDir: (account: string | null) => string;
+  /** Whether that account's sessions run batolin's commands unasked already. */
+  allows: (dir: string) => boolean;
+  /** Lets them, each change told to `before` first; why not, or null once it is done. */
+  allow: (dir: string, before: (files: string[]) => void) => Promise<string | null>;
   /** Writes to the run log; throws when it cannot. */
   append: (event: RunEvent) => void;
   assets: () => ReadonlyMap<string, Asset>;
@@ -104,9 +132,13 @@ interface Request {
   name: string;
   cwd: string;
   asked: number;
+  /** What was to be asked when it came; what else there was of each. */
+  items: Items;
   /** What became of it; null: not answered yet. */
-  end: { state: "added" | "declined"; line: string } | null;
+  end: (Items & { line: string }) | null;
   page: Page | null;
+  /** What a touch was asked for last; used once. */
+  touch: { challenge: string; shown: string; ticked: SetupItem[]; until: number } | null;
 }
 interface Page {
   host: PageHost;
@@ -124,6 +156,8 @@ export class SetupAsks {
   private readonly requests = new Map<string, Request>();
   private lastPage = Number.NEGATIVE_INFINITY;
   private timer: unknown = null;
+  /** One answer at a time: two clicks are one. */
+  private answering: Promise<unknown> = Promise.resolve();
 
   constructor(o: SetupAsksOptions) {
     this.o = o;
@@ -151,19 +185,19 @@ export class SetupAsks {
       return reply;
     }
     const line = this.o.lineOf(session);
-    const nothing = (why: NonNullable<SetupReply["why"]>): SetupReply => {
-      return { state: "nothing", line, name, cwd, why };
-    };
-    if (this.o.hasHelper(line, session.host, session.account)) return nothing("there");
-    const no = helperDeclined(this.o.home);
-    if (no !== false) return nothing(no === true ? "declined" : "unreadable");
-    if (this.o.trusted(session.account, cwd) === false) {
-      throw new ProtocolError(
-        "not_allowed",
-        `Claude Code does not trust ${cwd} yet, and would not start a session there: give this session's own directory, or none`,
-      );
+    const items = this.standing(session, line);
+    if (items.helper !== "asked" && items.allow !== "asked") {
+      return { state: "nothing", line, name, cwd, ...items };
     }
-    this.o.declare(this.seat(session, line, name, cwd));
+    if (items.helper === "asked") {
+      if (this.o.trusted(session.account, cwd) === false) {
+        throw new ProtocolError(
+          "not_allowed",
+          `Claude Code does not trust ${cwd} yet, and would not start a session there: give this session's own directory, or none`,
+        );
+      }
+      this.o.declare(this.seat(session, line, name, cwd));
+    }
     const since = this.now() - this.lastPage;
     if (since < SETUP_AGAIN_MS) {
       const s = Math.ceil((SETUP_AGAIN_MS - since) / 1000);
@@ -175,7 +209,7 @@ export class SetupAsks {
     this.lastPage = this.now();
     const r: Request = {
       ...{ id: randomUUID(), session, name, cwd, asked: this.now() },
-      ...{ end: null, page: null },
+      ...{ items, end: null, page: null, touch: null },
     };
     this.requests.set(r.id, r);
     this.sweep();
@@ -186,7 +220,7 @@ export class SetupAsks {
   /** Those a person can still answer, for their terminal. */
   waiting(): { request: string; session: string | null; directory: string | null }[] {
     return [...this.requests.values()]
-      .filter((r) => r.end === null && !this.isOver(r))
+      .filter((r) => r.end === null && !this.isOver(r) && r.items.helper === "asked")
       .map((r) => ({
         ...{ request: r.id, session: r.session.name, directory: r.session.directory },
       }));
@@ -196,45 +230,180 @@ export class SetupAsks {
     return this.view(this.find(id));
   }
 
-  /** The person's answer, to what they were shown (`shown`). */
-  answer(id: unknown, yes: unknown, shown: unknown, where: "page" | "terminal"): SetupView {
+  /** In the person's terminal: of the helper alone. The permission has a command of its own there. */
+  answer(id: unknown, yes: unknown, shown: unknown): Promise<SetupView> {
     const r = this.find(id);
     if (typeof yes !== "boolean") throw bad("answer is true or false");
     if (typeof shown !== "string") throw bad("shown is missing");
+    return this.one(() => this.take(r, yes ? ["helper"] : [], shown, "terminal", null));
+  }
+
+  /** What the browser is to have signed, or a passkey made for, before `ticked` counts. */
+  private askTouch(r: Request, ticked: SetupItem[], shown: string) {
+    const known = readPasskey(this.passkeyPath);
+    if (known !== null && "why" in known)
+      return { view: { ...this.view(r), failed: "touch" as const } };
+    const view = this.view(r);
+    if (view.state !== "asked") return { view };
+    if (view.shown !== shown) return { view: { ...view, changed: true as const } };
+    const challenge = challengeOf(randomUUID(), shown, ticked);
+    r.touch = { challenge, shown, ticked, until: this.now() + SETUP_TOUCH_MS };
+    return { touch: { challenge, id: known?.id ?? null } };
+  }
+
+  /** The passkey that was touched for exactly this; throws PasskeyRefused. */
+  private touched(r: Request, ticked: SetupItem[], shown: string, given: unknown): SetupPasskey {
+    const { touch, page } = r;
+    // Once, whatever comes of it.
+    r.touch = null;
+    if (touch === null || page === null || this.now() >= touch.until) {
+      throw new PasskeyRefused("no touch was asked for, or too long ago");
+    }
+    if (touch.shown !== shown || String(touch.ticked) !== String(ticked)) {
+      throw new PasskeyRefused("the touch was asked for something else");
+    }
+    const known = readPasskey(this.passkeyPath);
+    if (known !== null && "why" in known)
+      throw new PasskeyRefused(`${SETUP_PASSKEY}: ${known.why}`);
+    if (typeof given !== "object" || given === null) throw new PasskeyRefused("no touch");
+    const { origin } = new URL(page.host.url);
+    const o = { challenge: touch.challenge, origin, known };
+    return checkPasskey(given as PasskeyAnswer, o, this.now);
+  }
+
+  /**
+   * What the person ticked, of what they were shown. Without the touch that the permission takes
+   * nothing is done, the helper neither. Else each by itself: one that fails takes none back.
+   */
+  private async take(
+    r: Request,
+    ticked: SetupItem[],
+    shown: string,
+    where: "page" | "terminal",
+    given: unknown,
+  ): Promise<SetupView> {
     const before = this.view(r);
     if (before.state !== "asked") return before;
     if (shown !== before.shown) return { ...before, changed: true };
-    if (!yes) {
-      r.end = { state: "declined", line: before.line };
+    const wanted = ticked.filter((i) => before[i] === "asked");
+    const tell = (files: string[], outcome: "intended" | "failed" = "intended") =>
+      this.o.append({
+        ...{ ts: new Date(this.now()).toISOString(), type: "setup", caller: "operator" },
+        ...{ command: "setup ask", files, outcome },
+        ...{ answered: where, asked_by: r.session.asked_by },
+      });
+    if (wanted.includes("allow")) {
       try {
-        declineHelper(this.o.home);
+        const passkey = this.touched(r, ticked, shown, given);
+        if (before.passkey === null) {
+          tell([this.passkeyPath]);
+          keepPasskey(this.o.home, passkey);
+        }
       } catch (err) {
-        this.o.log(`${SETUP_ANSWERS} could not be written: ${(err as Error).message}`);
+        this.o.log(`the page after setup: no touch: ${(err as Error).message}`);
+        return { ...this.view(r), failed: "touch" };
       }
-      return this.view(r);
     }
-    const event = (outcome: "intended" | "failed"): RunEvent => ({
-      ...{ ts: new Date(this.now()).toISOString(), type: "setup", caller: "operator" },
-      ...{ command: "setup ask", files: [join(this.o.home, "config.json")], outcome },
-      ...{ answered: where, asked_by: r.session.asked_by },
-    });
+    const end: Items & { line: string } = {
+      ...{ helper: before.helper, allow: before.allow, line: before.line },
+    };
+    for (const i of ["helper", "allow"] as const) {
+      // In a terminal the permission was not asked about.
+      if (before[i] !== "asked" || (i === "allow" && where === "terminal")) continue;
+      end[i] = !wanted.includes(i)
+        ? this.refuse(r, i)
+        : i === "helper"
+          ? this.helper(r, before.line, tell)
+          : await this.permit(r, tell);
+    }
+    if (wanted.length > 0 && wanted.every((i) => end[i] === "failed")) {
+      return { ...this.view(r), failed: "other" };
+    }
+    r.end = end;
+    return this.view(r);
+  }
+
+  private refuse(r: Request, item: SetupItem): ItemState {
     try {
-      const seat = this.seat(r.session, before.line, r.name, r.cwd);
+      const dir = this.o.accountDir(r.session.account);
+      keepNo(this.o.home, item === "helper" ? { helper: true } : { allow: dir });
+    } catch (err) {
+      this.o.log(`${SETUP_ANSWERS} could not be written: ${(err as Error).message}`);
+    }
+    return "declined";
+  }
+
+  private helper(
+    r: Request,
+    line: string,
+    tell: (files: string[], outcome?: "failed") => void,
+  ): ItemState {
+    const files = [join(this.o.home, "config.json")];
+    try {
+      const seat = this.seat(r.session, line, r.name, r.cwd);
       const { sha256 } = this.o.declare(seat);
       // Recorded first: what cannot be is not done (4.13).
-      this.o.append(event("intended"));
+      tell(files);
       try {
         this.o.declare(seat, sha256);
       } catch (err) {
-        this.o.append(event("failed"));
+        tell(files, "failed");
         throw err;
       }
+      return "done";
     } catch (err) {
       this.o.log(`the helper a person agreed to was not declared: ${(err as Error).message}`);
-      return { ...this.view(r), failed: true };
+      return "failed";
     }
-    r.end = { state: "added", line: before.line };
-    return this.view(r);
+  }
+
+  private async permit(
+    r: Request,
+    tell: (files: string[], outcome?: "failed") => void,
+  ): Promise<ItemState> {
+    const told: string[][] = [];
+    let why: string | null;
+    try {
+      why = await this.o.allow(this.o.accountDir(r.session.account), (files) => {
+        tell(files);
+        told.push(files);
+      });
+    } catch (err) {
+      why = (err as Error).message;
+    }
+    if (why === null) return "done";
+    this.o.log(`the permission a person gave was not written: ${why}`);
+    try {
+      const last = told.at(-1);
+      if (last !== undefined) tell(last, "failed");
+    } catch {
+      // As with any: what was told of before stays (4.14).
+    }
+    return "failed";
+  }
+
+  /** How each of the two stands before anybody is asked. */
+  private standing(session: SetupSession, line: string): Items {
+    const no = saidNo(this.o.home);
+    const dir = this.o.accountDir(session.account);
+    const of = (
+      there: boolean,
+      said: (n: { helper: boolean; allow: readonly string[] }) => boolean,
+    ) => (there ? "there" : "why" in no ? "unreadable" : said(no) ? "declined" : "asked");
+    return {
+      helper: of(this.o.hasHelper(line, session.host, session.account), (n) => n.helper),
+      allow: of(this.o.allows(dir), (n) => n.allow.includes(dir)),
+    };
+  }
+
+  private one<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.answering.then(work);
+    this.answering = next.catch(() => {});
+    return next;
+  }
+
+  private get passkeyPath(): string {
+    return join(this.o.home, SETUP_PASSKEY);
   }
 
   async close(): Promise<void> {
@@ -260,27 +429,37 @@ export class SetupAsks {
   private reply(r: Request): SetupReply {
     const line = r.end?.line ?? this.o.lineOf(r.session);
     const base = { line, name: r.name, cwd: r.cwd };
-    if (r.end !== null) return { state: r.end.state, ...base };
-    if (this.isOver(r)) return { state: "expired", ...base };
-    return { state: "asked", ...base, opened: r.page !== null, page: r.page?.seen != null };
+    if (r.end !== null) {
+      return { state: "answered", ...base, helper: r.end.helper, allow: r.end.allow };
+    }
+    if (this.isOver(r)) return { state: "expired", ...base, ...r.items };
+    const opened = { opened: r.page !== null, page: r.page?.seen != null };
+    return { state: "asked", ...base, ...r.items, ...opened };
   }
 
   private view(r: Request): SetupView {
     const { session, name, cwd } = r;
     const line = r.end?.line ?? this.o.lineOf(session);
-    const state: SetupView["state"] = r.end?.state ?? (this.isOver(r) ? "expired" : "asked");
+    const state = r.end !== null ? "answered" : this.isOver(r) ? "expired" : "asked";
+    // Of what was asked, how it stands now: done meanwhile in a terminal, it is not asked any more.
+    const now = this.standing(session, line);
+    const item = (i: SetupItem) => r.end?.[i] ?? (r.items[i] === "asked" ? now[i] : r.items[i]);
+    const items: Items = { helper: item("helper"), allow: item("allow") };
     let declared: string | null = null;
-    if (state === "asked") {
+    if (state === "asked" && items.helper === "asked") {
       try {
         declared = this.o.declare(this.seat(session, line, name, cwd)).sha256;
       } catch {
         // Not possible as things are: answered yes, it says so.
       }
     }
+    const passkey = readPasskey(this.passkeyPath);
     const view = {
-      ...{ session: { name: session.name, directory: session.directory }, state, line, name, cwd },
+      ...{ session: { name: session.name, directory: session.directory }, line, name, cwd },
+      ...{ state: state as SetupView["state"], ...items },
       ...{ account: session.account, others: this.o.others(line), until: r.asked + SETUP_ASK_MS },
       trusted: this.o.trusted(session.account, cwd),
+      passkey: passkey === null ? null : "why" in passkey ? ("unreadable" as const) : passkey.made,
     };
     const all = JSON.stringify([view, session.key, declared]);
     return { ...view, shown: createHash("sha256").update(all).digest("base64url") };
@@ -292,6 +471,8 @@ export class SetupAsks {
     let page: Page | null = null;
     const host = new PageHost({
       port: 0,
+      // A passkey is asked for by a name, not by an address.
+      name: "localhost",
       assets: this.o.assets(),
       api: (value) => this.api(r, value),
       say: (line) => this.o.log(line),
@@ -366,14 +547,18 @@ export class SetupAsks {
       const other = view.state === "asked" && typeof was === "string" && was !== view.shown;
       return ok(other ? { ...view, changed: true } : view);
     }
-    if (value["op"] !== "answer") return refusal(403, "not_listed");
+    const touch = value["op"] === "touch";
+    if (!touch && value["op"] !== "answer") return refusal(403, "not_listed");
     // A key that was being typed, or a click meant for something else.
     if (this.now() - page.seen < SETUP_EARLY_MS) return ok({ ...this.view(r), changed: true });
-    try {
-      return ok(this.answer(r.id, value["answer"], value["shown"], "page"));
-    } catch (err) {
-      if (err instanceof ProtocolError) return refusal(400, err.code);
-      throw err;
-    }
+    const { ticked, shown, passkey } = value;
+    if (!Array.isArray(ticked) || ticked.some((i) => !ITEMS.includes(i)))
+      return refusal(400, "bad_request");
+    if (typeof shown !== "string") return refusal(400, "bad_request");
+    const items = [...new Set(ticked as SetupItem[])].sort();
+    if (!touch) return ok(await this.one(() => this.take(r, items, shown, "page", passkey)));
+    const asked = this.askTouch(r, items, shown);
+    if (asked.view !== undefined) return ok(asked.view);
+    return { status: 200, value: { ok: true, touch: asked.touch } };
   }
 }

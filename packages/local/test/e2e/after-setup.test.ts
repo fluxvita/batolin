@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { declaration } from "../../src/adapters/claude-code/declaration.ts";
 import type { SetupPage } from "../../src/cli/setup-page-text.ts";
+import { createOwnFile } from "../../src/files.ts";
+import { authenticator } from "../authenticator.ts";
 import { browser, page } from "./browser.ts";
 import { devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
@@ -14,8 +17,9 @@ import { LATEST, released, withoutTag } from "./release.ts";
 // the helper's answer: every part a process of its own, the host a stand-in for Claude Code.
 
 // Fails if the session cannot go from the page to the helper's answer, if the person has to do more
-// than click once, or if a session gets to answer for them.
-it("a session asks, its person clicks once, and the helper answers", {
+// than click once and touch, or if a session gets to answer for them; or if the local process answers
+// nobody while another process holds what the permission is recorded under.
+it("a session asks, its person clicks and touches once, and the helper answers", {
   skip: NOT_AMONG_FEW,
   timeout: 180_000,
 }, async (t) => {
@@ -60,10 +64,28 @@ it("a session asks, its person clicks once, and the helper answers", {
     await person.look();
     // Not in the page's first second.
     await new Promise((r) => setTimeout(r, 1100));
-    assert.equal((await person.choose(/Turn on/)).page.title, "The helper is ready");
+    // Held as by a command that is at it: let go of once the page was answered in between.
+    const lock = join(box.home, "allowed.lock");
+    createOwnFile(lock, "");
+    const held = new DatabaseSync(lock);
+    held.exec("BEGIN IMMEDIATE");
+    const answer = person.choose(/Turn on/, authenticator());
+    try {
+      const registered = join(box.home, "setup-passkey.json");
+      await all.wait("the touch counted", async () => existsSync(registered) || null);
+      assert.equal((await person.look()).buttons.length, 2, "looked at while it waits");
+    } finally {
+      held.close();
+    }
+    const { page: after } = await answer;
+    assert.equal(after.title, "Done");
+    assert.match(after.first.join("\n"), /without asking you now/);
+    const settings = readFileSync(join(box.userHome, ".claude", "settings.json"), "utf8");
+    assert.match(settings, /"Bash\(batolin:\*\)"/);
     const said = await asked;
     assert.equal(said.code, 0, said.all);
-    assert.match(said.all, /"state": ?"added"/);
+    assert.match(said.all, /"helper": ?"done"/);
+    assert.match(said.all, /"allow": ?"done"/);
     const other = await plain;
     given = other.all;
     assert.match(other.all, /helper is a helper on default[\s\S]*Do not click for them/);
@@ -124,7 +146,7 @@ it("a session asks, its person clicks once, and the helper answers", {
   await all.step("asked for again: nothing to ask", async () => {
     assert.match(
       await shop.ok(["setup", "ask", "--name", "other"]),
-      /nothing to ask: default has a seat/,
+      /a helper already: default has a seat/,
     );
   });
   all.done();

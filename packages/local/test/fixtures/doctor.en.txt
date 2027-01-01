@@ -312,6 +312,10 @@ device key: refused: permission denied
 # key_unusable
 cloud.json or the device key cannot be used: permission denied
 cloud.json or the device key cannot be used: unknown
+# setup_passkey
+A fingerprint was registered on 2026-12-26 01:00 on the page after setup: with it, accounts can be let run batolin's commands unasked. If that was not you: batolin setup passkey rm, and batolin account allow-batolin --undo
+# setup_passkey_unread
+/Users/alice/.batolin/setup-passkey.json cannot be read (permission denied), so no account can be allowed on the page after setup. To register a new fingerprint: batolin setup passkey rm
 # setup_answers
 /Users/alice/.batolin/setup-answers.json cannot be read (permission denied), so no session can have you asked whether you want a helper. Delete it, and they can again
 # leaving

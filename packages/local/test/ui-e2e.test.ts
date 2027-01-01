@@ -8998,6 +8998,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       now: () => clock,
       ...{ lineOf: () => "default", others: () => null, trusted: () => null },
       hasHelper: () => false,
+      accountDir: () => "/claude",
+      allows: () => true,
+      allow: async () => null,
       declare: (seat, sha256) => {
         if (sha256 !== undefined) given.push(seat.name);
         return { sha256: config };
@@ -9070,6 +9073,85 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await closePage(next.cdp, next.targetId);
       }
     } finally {
+      await asks.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // Fails if the permission is ticked for them, a touch that was not given changes anything, or the
+  // browser's own passkey, made and then used again, is not what batolin takes.
+  it("after setup: the permission, with the browser's passkey (#1264)", async () => {
+    let url = "";
+    let clock = Date.now();
+    const allowed: string[] = [];
+    const home = mkdtempSync(join(tmpdir(), "bl-setup-allow-"));
+    const asks = new SetupAsks({
+      home,
+      now: () => clock,
+      ...{ lineOf: () => "default", others: () => false, trusted: () => true },
+      hasHelper: () => true,
+      accountDir: () => "/claude",
+      allows: () => false,
+      allow: async (dir) => {
+        allowed.push(dir);
+        return null;
+      },
+      declare: () => ({ sha256: "a" }),
+      append: () => {},
+      assets: setupAssets,
+      render: (view) => setupPageOf(view, "en"),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const yes = ".join-buttons button:nth-child(1)";
+    const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("WebAuthn.enable");
+      const { authenticatorId } = (await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+          ...{ protocol: "ctap2", transport: "internal", hasResidentKey: true },
+          ...{
+            hasUserVerification: true,
+            isUserVerified: false,
+            automaticPresenceSimulation: true,
+          },
+        },
+      })) as { authenticatorId: string };
+      for (const n of [1, 2]) {
+        await asks.ask(
+          {
+            ...{ key: `s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code" },
+            ...{ account: null, name: "work", directory: home },
+          },
+          {},
+        );
+        await cdp.send("Page.navigate", { url });
+        await cdp.waitFor(ready);
+        clock += 60_000;
+        assert.equal(await cdp.eval('document.querySelector(".join-sure input").checked'), false);
+        await cdp.clickReal(".join-sure input");
+        if (n === 1) {
+          await cdp.screenshot("setup-3-allow");
+          await cdp.clickReal(yes);
+          await cdp.waitFor(
+            'document.querySelector(".setup-note")?.textContent.includes("nothing was changed") === true',
+          );
+          assert.deepEqual(allowed, []);
+          await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
+          await cdp.waitFor(ready);
+        }
+        await cdp.clickReal(yes);
+        await cdp.waitFor('document.title === "Done"');
+        assert.equal(allowed.length, n);
+        clock += SETUP_AGAIN_MS;
+      }
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
       await asks.close();
       rmSync(home, { recursive: true, force: true });
     }

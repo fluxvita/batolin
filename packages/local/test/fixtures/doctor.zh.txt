@@ -311,6 +311,10 @@ line team 里还什么都没有：有席位用到它，或者执行 batolin line
 # key_unusable
 cloud.json 或这台电脑的密钥用不了：permission denied
 cloud.json 或这台电脑的密钥用不了：不清楚
+# setup_passkey
+2026-12-26 01:00 在装好以后的一页上登记过一把指纹：用它能放行账号，让会话执行 batolin 的命令不再问你。不是你登记的：执行 batolin setup passkey rm，再执行 batolin account allow-batolin --undo
+# setup_passkey_unread
+/Users/alice/.batolin/setup-passkey.json 读不出来（permission denied），所以在装好以后的一页上放行不了账号。要重新登记指纹：batolin setup passkey rm
 # setup_answers
 /Users/alice/.batolin/setup-answers.json 读不出来（permission denied），所以会话没法请你决定要不要帮手。删掉它，就又可以了
 # leaving

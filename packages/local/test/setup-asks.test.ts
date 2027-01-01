@@ -11,14 +11,17 @@ import {
   SETUP_AGAIN_MS,
   SETUP_ASK_MS,
   SETUP_EARLY_MS,
+  SETUP_TOUCH_MS,
   SetupAsks,
   type SetupAsksOptions,
   type SetupSession,
   type SetupView,
 } from "../src/local/setup-asks.ts";
+import { type PasskeyAnswer, readPasskey, SETUP_PASSKEY } from "../src/local/setup-passkey.ts";
 import type { RunEvent } from "../src/local/store/store.ts";
 import { SETUP_ANSWERS } from "../src/setup-answers.ts";
 import { CHANGES, INBOX, READ_ONLY } from "../src/ui/server.ts";
+import { authenticator } from "./authenticator.ts";
 
 const T0 = 1_800_000_000_000;
 
@@ -27,6 +30,7 @@ function rig(t: TestContext, o: Partial<SetupAsksOptions> = {}) {
   const world = { now: T0, line: "default", config: "a", events: [] as RunEvent[] };
   const opened: string[] = [];
   const declared: unknown[] = [];
+  const allowed: string[] = [];
   const session = (n = 1): SetupSession => ({
     ...{ key: `claude-code s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code" },
     ...{ name: `work ${n}`, directory: home, account: null },
@@ -37,6 +41,14 @@ function rig(t: TestContext, o: Partial<SetupAsksOptions> = {}) {
     others: () => false,
     trusted: () => true,
     hasHelper: () => false,
+    accountDir: (account) => account ?? "/claude",
+    // Of the helper alone, but where a test says otherwise.
+    allows: () => true,
+    allow: async (dir, before) => {
+      before([`${dir}/settings.json`]);
+      allowed.push(dir);
+      return null;
+    },
     declare: (seat, sha256) => {
       if (sha256 !== undefined) declared.push(seat);
       return { sha256: `${world.config} ${seat.line}` };
@@ -68,7 +80,11 @@ function rig(t: TestContext, o: Partial<SetupAsksOptions> = {}) {
       });
       return {
         status: r.status,
-        ...((await r.json()) as { page: SetupView; credential?: string }),
+        ...((await r.json()) as {
+          page: SetupView;
+          credential?: string;
+          touch?: { challenge: string; id: string | null };
+        }),
       };
     };
     const { credential } = await post("session", { token: url.hash.slice("#token=".length) });
@@ -78,10 +94,22 @@ function rig(t: TestContext, o: Partial<SetupAsksOptions> = {}) {
     return {
       api,
       page,
-      answer: (answer: boolean) => api({ op: "answer", answer, shown: page.shown }),
+      answer: (yes: boolean) =>
+        api({ op: "answer", ticked: yes ? ["helper"] : [], shown: page.shown }),
+      /** Both steps of an answer that takes a touch; `with_`: what the authenticator gives for it. */
+      touch: async (
+        ticked: string[],
+        with_: (challenge: string, origin: string, id: string | null) => PasskeyAnswer | null,
+        shown = page.shown,
+      ) => {
+        const { touch, page: other } = await api({ op: "touch", ticked, shown });
+        if (touch === undefined) return { status: 200, page: other };
+        const passkey = with_(touch.challenge, url.origin, touch.id);
+        return api({ op: "answer", ticked, shown, passkey });
+      },
     };
   };
-  return { asks, world, opened, declared, session, browser, home };
+  return { asks, world, opened, declared, allowed, session, browser, home };
 }
 
 describe("a session asks", () => {
@@ -94,6 +122,7 @@ describe("a session asks", () => {
       line: "default",
       name: "helper",
       cwd: r.home,
+      ...{ helper: "asked", allow: "there" },
       opened: true,
       page: false,
     };
@@ -103,7 +132,7 @@ describe("a session asks", () => {
     assert.deepEqual(await r.asks.ask(r.session(), {}), { ...asked, page: true });
     assert.equal(r.opened.length, 1);
     const { page } = await person.answer(true);
-    assert.equal(page.state, "added");
+    assert.deepEqual([page.state, page.helper], ["answered", "done"]);
     assert.deepEqual(r.declared, [
       { line: "default", name: "helper", host: "claude-code", cwd: r.home },
     ]);
@@ -114,7 +143,7 @@ describe("a session asks", () => {
         ...{ answered: "page", asked_by: { session_id: "s1" } },
       },
     ]);
-    assert.equal((await r.asks.ask(r.session(), {})).state, "added");
+    assert.equal((await r.asks.ask(r.session(), {})).helper, "done");
   });
 
   // Fails if the page's credential is good for a request of batolin ui's, or for another request.
@@ -123,7 +152,7 @@ describe("a session asks", () => {
     await r.asks.ask(r.session(), {});
     const person = await r.browser();
     for (const op of [...READ_ONLY, ...CHANGES, ...INBOX, "seat.add", "setup.ask", "again", ""]) {
-      const said = await person.api({ op, answer: true, shown: person.page.shown });
+      const said = await person.api({ op, ticked: ["helper"], shown: person.page.shown });
       assert.equal(said.status, 403, op);
     }
     r.world.now += SETUP_AGAIN_MS;
@@ -148,14 +177,14 @@ describe("a session asks", () => {
   it("a no is kept", async (t) => {
     const r = rig(t);
     await r.asks.ask(r.session(), {});
-    assert.equal((await (await r.browser()).answer(false)).page.state, "declined");
+    assert.equal((await (await r.browser()).answer(false)).page.helper, "declined");
     assert.deepEqual(r.declared, []);
     const again = rig(t, { home: r.home, lineOf: () => "other" });
-    const { state, why } = await again.asks.ask(r.session(2), {});
-    assert.deepEqual([state, why, again.opened.length], ["nothing", "declined", 0]);
+    const { state, helper } = await again.asks.ask(r.session(2), {});
+    assert.deepEqual([state, helper, again.opened.length], ["nothing", "declined", 0]);
     writeFileSync(join(r.home, SETUP_ANSWERS), "{");
     const broken = await again.asks.ask(r.session(2), {});
-    assert.deepEqual([broken.state, broken.why], ["nothing", "unreadable"]);
+    assert.deepEqual([broken.state, broken.helper], ["nothing", "unreadable"]);
   });
 
   // Fails if a session is told that a page is open where the browser could not be.
@@ -180,7 +209,7 @@ describe("a session asks", () => {
   // Fails if a page is opened where there is a helper, or where the helper could not start.
   it("no page where there is nothing to ask, or it would not start", async (t) => {
     const r = rig(t, { hasHelper: () => true });
-    assert.equal((await r.asks.ask(r.session(), {})).why, "there");
+    assert.equal((await r.asks.ask(r.session(), {})).helper, "there");
     const u = rig(t, { trusted: () => false });
     await assert.rejects(u.asks.ask(u.session(), {}), { code: "not_allowed" });
     await assert.rejects(u.asks.ask(u.session(), { cwd: "/not/there" }), { code: "bad_request" });
@@ -201,8 +230,8 @@ describe("the person's answer", () => {
       assert.equal(page.line, what === "line" ? "other" : "default");
       const looked = await person.api({ op: "look", shown: person.page.shown });
       assert.equal(looked.page.changed, true, "said to whoever only looks, too");
-      const again = await person.api({ op: "answer", answer: true, shown: page.shown });
-      assert.equal(again.page.state, "added");
+      const again = await person.api({ op: "answer", ticked: ["helper"], shown: page.shown });
+      assert.equal(again.page.helper, "done");
     });
 
   // Fails if a click that was on its way when the page came up is an answer.
@@ -227,9 +256,9 @@ describe("the person's answer", () => {
     await r.asks.ask(r.session(), {});
     const person = await r.browser();
     const first = await person.answer(true);
-    assert.deepEqual([first.page.state, first.page.failed, r.declared], ["asked", true, []]);
+    assert.deepEqual([first.page.state, first.page.failed, r.declared], ["asked", "other", []]);
     full = false;
-    assert.equal((await person.answer(true)).page.state, "added");
+    assert.equal((await person.answer(true)).page.helper, "done");
 
     const events: RunEvent[] = [];
     const w = rig(t, {
@@ -240,7 +269,7 @@ describe("the person's answer", () => {
       },
     });
     await w.asks.ask(w.session(), {});
-    assert.equal((await (await w.browser()).answer(true)).page.failed, true);
+    assert.equal((await (await w.browser()).answer(true)).page.failed, "other");
     assert.deepEqual(
       events.map((e) => e.outcome),
       ["intended", "failed"],
@@ -261,14 +290,154 @@ describe("the person's answer", () => {
       ["work 1", "work 2"],
     );
     const id = waiting[1]?.request;
-    assert.equal(r.asks.answer(id, true, r.asks.look(id).shown, "terminal").state, "added");
+    assert.equal((await r.asks.answer(id, true, r.asks.look(id).shown)).helper, "done");
     assert.equal(r.world.events[0]?.answered, "terminal");
-    assert.equal((await person.answer(false)).page.state, "added");
+    assert.equal((await person.answer(false)).page.helper, "done");
     r.world.now += SETUP_ASK_MS;
     assert.deepEqual(r.asks.waiting(), []);
     const first = waiting[0]?.request;
-    const late = r.asks.answer(first, true, r.asks.look(first).shown, "terminal");
+    const late = await r.asks.answer(first, true, r.asks.look(first).shown);
     assert.deepEqual([late.state, r.declared.length], ["expired", 1]);
     assert.equal((await r.asks.ask(r.session(), {})).state, "expired");
+  });
+});
+
+describe("the permission, with a touch", () => {
+  const both = { allows: () => false };
+  const registered = (home: string) => {
+    const p = readPasskey(join(home, SETUP_PASSKEY));
+    assert.ok(p !== null && !("why" in p));
+    return p;
+  };
+
+  // Fails if the permission is ticked for them, or a click alone, or a touch that did not count, gives
+  // it, or has the helper made though they were told that nothing was done.
+  it("no touch, no permission, and nothing else either", async (t) => {
+    const r = rig(t, both);
+    const asked = await r.asks.ask(r.session(), {});
+    assert.deepEqual([asked.helper, asked.allow], ["asked", "asked"]);
+    const person = await r.browser();
+    const ticked = ["helper", "allow"];
+    const none = await person.api({ op: "answer", ticked, shown: person.page.shown });
+    assert.deepEqual([none.page.state, none.page.failed], ["asked", "touch"]);
+    const a = authenticator();
+    const bad: Parameters<typeof person.touch>[1][] = [
+      () => null,
+      (c, o) => a.make(c, o, { flags: 0x41 }),
+      (c) => a.make(c, "http://localhost:1"),
+      (_c, o) => a.make("another", o),
+      (c, o) => a.sign(c, o),
+    ];
+    for (const with_ of bad) {
+      const { page } = await person.touch(ticked, with_);
+      assert.deepEqual([page.state, page.failed], ["asked", "touch"]);
+    }
+    assert.deepEqual([r.declared, r.allowed, r.world.events], [[], [], []]);
+    assert.equal(readPasskey(join(r.home, SETUP_PASSKEY)), null);
+  });
+
+  // Fails if the first touch does not register, a later one of the same does not count, or another
+  // authenticator's does: a session can make one up, and would only have to ask again.
+  it("the first registers, and it is that one from then on", async (t) => {
+    const r = rig(t, both);
+    await r.asks.ask(r.session(), {});
+    const a = authenticator();
+    const first = await (await r.browser()).touch(["allow", "helper"], (c, o) => a.make(c, o));
+    assert.deepEqual([first.page.helper, first.page.allow], ["done", "done"]);
+    assert.deepEqual([r.allowed, r.declared.length], [["/claude"], 1]);
+    assert.equal(registered(r.home).id, a.id);
+    assert.deepEqual(
+      r.world.events.map((e) => [e.files?.[0]?.split("/").at(-1), e.answered]),
+      [
+        [SETUP_PASSKEY, "page"],
+        ["config.json", "page"],
+        ["settings.json", "page"],
+      ],
+    );
+
+    const again = rig(t, { ...both, home: r.home, hasHelper: () => true });
+    await again.asks.ask(again.session(2), {});
+    const person = await again.browser();
+    const other = authenticator();
+    for (const with_ of [
+      (c: string, o: string) => other.make(c, o),
+      (c: string, o: string) => other.sign(c, o),
+      (c: string, o: string) => ({ ...other.sign(c, o), id: a.id }),
+    ]) {
+      assert.equal((await person.touch(["allow"], with_)).page.failed, "touch");
+    }
+    assert.deepEqual([again.allowed, registered(r.home).id], [[], a.id]);
+    const { page } = await person.touch(["allow"], (c, o, id) => {
+      assert.equal(id, a.id, "the browser is told which");
+      return a.sign(c, o);
+    });
+    assert.deepEqual([page.allow, page.helper, again.allowed], ["done", "there", ["/claude"]]);
+  });
+
+  // Fails if a touch counts for other ticks than it was asked for, twice, or later than two minutes.
+  it("for what was ticked, once, and soon", async (t) => {
+    const r = rig(t, both);
+    await r.asks.ask(r.session(), {});
+    const person = await r.browser();
+    const { shown } = person.page;
+    const a = authenticator();
+    const origin = new URL(r.opened[0] ?? "").origin;
+    const touch = async (ticked: string[]) =>
+      (await person.api({ op: "touch", ticked, shown })).touch?.challenge ?? "";
+    const answer = (ticked: string[], c: string) =>
+      person.api({ op: "answer", ticked, shown, passkey: a.make(c, origin) });
+    const alone = await touch(["allow"]);
+    assert.equal((await answer(["allow", "helper"], alone)).page.failed, "touch", "other ticks");
+    assert.equal((await answer(["allow"], alone)).page.failed, "touch", "used up by that");
+    const late = await touch(["allow"]);
+    r.world.now += SETUP_TOUCH_MS;
+    assert.equal((await answer(["allow"], late)).page.failed, "touch", "too late");
+    assert.deepEqual([r.allowed, r.declared], [[], []]);
+    assert.equal((await answer(["allow"], await touch(["allow"]))).page.allow, "done");
+  });
+
+  // Fails if a no to the permission is taken for one to the helper, or the other way round; if it is
+  // asked again of that account, or not of another.
+  it("each no by itself, the permission's by account", async (t) => {
+    const r = rig(t, both);
+    await r.asks.ask(r.session(), {});
+    const { page } = await (await r.browser()).answer(true);
+    assert.deepEqual([page.helper, page.allow], ["done", "declined"]);
+    const again = rig(t, { ...both, home: r.home });
+    assert.equal((await again.asks.ask(again.session(2), {})).allow, "declined");
+    const other = rig(t, { ...both, home: r.home, hasHelper: () => true });
+    const from = { ...other.session(3), account: "/other" };
+    const { allow, helper } = await other.asks.ask(from, {});
+    assert.deepEqual([allow, helper], ["asked", "there"]);
+  });
+
+  // Fails if one that could not be done takes the other back, or is not said; or if a record of the
+  // passkey that cannot be read counts as none, so that a new one could be made.
+  it("one fails, the other stays; a record that cannot be read", async (t) => {
+    const r = rig(t, { ...both, allow: async () => "disk full" });
+    await r.asks.ask(r.session(), {});
+    const a = authenticator();
+    const { page } = await (await r.browser()).touch(["allow", "helper"], (c, o) => a.make(c, o));
+    assert.deepEqual([page.state, page.helper, page.allow], ["answered", "done", "failed"]);
+
+    writeFileSync(join(r.home, SETUP_PASSKEY), "{", { mode: 0o600 });
+    const broken = rig(t, { ...both, home: r.home, hasHelper: () => true });
+    await broken.asks.ask(broken.session(2), {});
+    const person = await broken.browser();
+    assert.equal(person.page.passkey, "unreadable");
+    const made = await person.touch(["allow"], (c, o) => authenticator().make(c, o));
+    assert.deepEqual([made.page.failed, broken.allowed], ["touch", []]);
+  });
+
+  // Fails if the permission can be had by answering in a terminal, or is taken for refused there.
+  it("not from a terminal", async (t) => {
+    const r = rig(t, both);
+    await r.asks.ask(r.session(), {});
+    const id = r.asks.waiting()[0]?.request;
+    const view = await r.asks.answer(id, true, r.asks.look(id).shown);
+    assert.deepEqual([view.helper, view.allow, r.allowed], ["done", "asked", []]);
+    const only = rig(t, { ...both, hasHelper: () => true });
+    await only.asks.ask(only.session(), {});
+    assert.deepEqual(only.asks.waiting(), []);
   });
 });

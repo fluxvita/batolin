@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { authenticator } from "../authenticator.ts";
 import type { Device, Devices } from "./devices.ts";
 
 // The browser of a device of devices.ts, for the pages that are good for one request (0063, 0067):
@@ -27,14 +28,18 @@ export function browser(d: Device): () => string | null {
 interface Asked<P> {
   ok: boolean;
   page: P;
+  touch?: { challenge: string; id: string | null };
   error?: { code: string; reason?: string };
 }
 
 /** The page, as it runs in the browser: what it shows goes back with each answer. */
-export async function page<P extends { shown: string; buttons: { label: string }[] }>(
-  all: Devices,
-  opened: () => string | null,
-) {
+export async function page<
+  P extends {
+    shown: string;
+    buttons: { label: string; answer?: unknown }[];
+    items?: { item: string; ticked: boolean }[];
+  },
+>(all: Devices, opened: () => string | null) {
   const url = new URL(await all.wait("a page opened", async () => opened()));
   const base = `${url.origin}${url.pathname}`;
   const post = async (name: string, value: object, headers: Record<string, string> = {}) =>
@@ -49,12 +54,21 @@ export async function page<P extends { shown: string; buttons: { label: string }
     (await post("api", value, { authorization: `Bearer ${credential}` })) as unknown as Asked<P>;
   return {
     look: async () => (await ask({ op: "look" })).page,
-    choose: async (label: RegExp) => {
+    /** `touched`: the permission ticked as well, and given with this one (0067). */
+    choose: async (label: RegExp, touched?: ReturnType<typeof authenticator>) => {
       const { page: now } = await ask({ op: "look" });
       const button = now.buttons.find((b) => label.test(b.label));
       assert.ok(button !== undefined, JSON.stringify(now));
       const { label: _, ...answer } = button;
-      return ask({ op: "answer", ...answer, shown: now.shown });
+      const { shown, items } = now;
+      if (items === undefined) return ask({ op: "answer", ...answer, shown });
+      const on = items.filter((i) => i.ticked || (i.item === "allow" && touched !== undefined));
+      const given = { ticked: button.answer === true ? on.map((i) => i.item) : [], shown };
+      if (touched === undefined) return ask({ op: "answer", ...given });
+      const { touch } = await ask({ op: "touch", ...given });
+      assert.ok(touch !== undefined, "a touch is asked for");
+      const passkey = touched.make(touch.challenge, url.origin);
+      return ask({ op: "answer", ...given, passkey });
     },
   };
 }

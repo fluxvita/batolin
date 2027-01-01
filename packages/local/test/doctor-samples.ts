@@ -91,6 +91,7 @@ const held = (who: Given[string]): Given[string] => ({
 
 /** The sentences with another beginning, middle or end than the usual, by the text they are of. */
 const MORE: Partial<Record<Key, Given[]>> = {
+  setup_passkey_unread: [{ file: `${HOME}/.batolin/setup-passkey.json` }],
   setup_answers: [{ file: `${HOME}/.batolin/setup-answers.json` }],
   hub_is: [{ state: { key: "state_at", with: { state: "connected" } } }],
   cloud_is: [{ state: { key: "not_joined" } }, { state: { key: "cloud_unknown" } }],

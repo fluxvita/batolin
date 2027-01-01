@@ -19,6 +19,7 @@ afterEach(() => Object.assign(setupAskHooks, hooks));
 const VIEW: SetupView = {
   ...{ session: { name: "work", directory: "/w" }, state: "asked", until: 1_800_000_000_000 },
   ...{ line: "team", name: "helper", cwd: "/w", account: null, others: false, trusted: true },
+  ...{ helper: "asked", allow: "there", passkey: null },
   shown: "h1",
 };
 const ONE = { request: "r1", session: "work", directory: "/w" };
@@ -75,7 +76,7 @@ async function run(
 
 describe("setup ask in a session", () => {
   const reply = (o: object) => ({
-    ...{ line: "team", name: "helper", cwd: "/w", opened: true },
+    ...{ line: "team", name: "helper", cwd: "/w", opened: true, helper: "asked", allow: "there" },
     ...o,
   });
 
@@ -84,7 +85,7 @@ describe("setup ask in a session", () => {
   it("asks and waits, and never answers", async () => {
     for (const kind of ["unclaimed", "under a session"] as const) {
       const r = await run(kind, (_op, _p, at) =>
-        reply(at < 90_000 ? { state: "asked", page: true } : { state: "added" }),
+        reply(at < 90_000 ? { state: "asked", page: true } : { state: "answered", helper: "done" }),
       );
       assert.equal(r.code, EXIT.ok);
       assert.deepEqual([...new Set(r.asked.map((a) => a.op))], ["setup.ask"]);
@@ -100,7 +101,7 @@ describe("setup ask in a session", () => {
     assert.deepEqual([closed.code, closed.now], [EXIT.error, 0]);
     assert.match(closed.out, /no page open in your user's browser.*terminal/);
     assert.doesNotMatch(closed.out + closed.err, /A page is open/);
-    const broken = await run("unclaimed", () => reply({ state: "nothing", why: "unreadable" }));
+    const broken = await run("unclaimed", () => reply({ state: "nothing", helper: "unreadable" }));
     assert.match(broken.out, /cannot be read.*batolin doctor/);
     assert.doesNotMatch(broken.out, /want no helper/);
   });
@@ -112,7 +113,7 @@ describe("setup ask in a session", () => {
     assert.match(nobody.out, /in their own terminal, and answer there: batolin setup ask/);
     const silent = await run("unclaimed", () => reply({ state: "asked", page: true }));
     assert.deepEqual([silent.code, silent.now], [EXIT.error, 600_000]);
-    const no = await run("unclaimed", () => reply({ state: "declined" }));
+    const no = await run("unclaimed", () => reply({ state: "answered", helper: "declined" }));
     assert.equal(no.code, EXIT.ok);
     assert.match(no.out, /do not declare one yourself/);
   });
@@ -123,7 +124,7 @@ describe("setup ask in the person's terminal", () => {
     assert.equal(op, "setup.answer");
     if (p["request"] === undefined) return { requests: [ONE] };
     if (p["answer"] === undefined) return VIEW;
-    return { ...VIEW, state: p["answer"] === true ? "added" : "declined" };
+    return { ...VIEW, state: "answered", helper: p["answer"] === true ? "done" : "declined" };
   };
   const answers = (r: Awaited<ReturnType<typeof run>>) =>
     r.asked.flatMap((a) => ("answer" in a.params ? [a.params] : []));
@@ -154,7 +155,12 @@ describe("setup ask in the person's terminal", () => {
         ...(language === "zh" ? { language } : {}),
       });
       const page = setupPageOf(VIEW, language, true);
-      for (const line of [page.title, ...page.first, ...(page.item?.items ?? []), ...page.after])
+      for (const line of [
+        page.title,
+        ...page.first,
+        ...page.items.flatMap((x) => x.items),
+        ...page.after,
+      ])
         assert.ok(r.out.includes(line), line);
     }
   });
@@ -173,7 +179,7 @@ describe("setup ask in the person's terminal", () => {
 it("a note of its own", () => {
   const note = (o: Partial<SetupView>) => setupPageOf({ ...VIEW, ...o }, "en").note;
   assert.equal(note({}), null);
-  assert.match(note({ failed: true }) ?? "", /could not be set up, and nothing was changed/);
+  assert.match(note({ failed: "other" }) ?? "", /could not be set up, and nothing was changed/);
   assert.match(note({ changed: true }) ?? "", /Something changed while this page was open/);
 });
 
@@ -181,7 +187,9 @@ it("a note of its own", () => {
 // is so or is not known; or says it where it is not.
 it("what is said only where it holds", () => {
   const items = (o: Partial<SetupView>) =>
-    (setupPageOf({ ...VIEW, ...o }, "en").item?.items ?? []).join("\n");
+    setupPageOf({ ...VIEW, ...o }, "en")
+      .items.flatMap((x) => x.items)
+      .join("\n");
   assert.doesNotMatch(items({}), /wake the helper|trusts that directory/);
   assert.match(items({ others: true }), /team has other people on it/);
   assert.match(items({ others: null }), /does not know yet whether team/);

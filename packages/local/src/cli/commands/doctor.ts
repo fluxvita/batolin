@@ -53,6 +53,7 @@ import {
   sandboxCovers,
 } from "../../local/sandbox-cover.ts";
 import { builtinSeatFacts } from "../../local/seat-session.ts";
+import { readPasskey, SETUP_PASSKEY } from "../../local/setup-passkey.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
@@ -65,7 +66,7 @@ import {
   validateConfig,
 } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
-import { helperDeclined, SETUP_ANSWERS } from "../../setup-answers.ts";
+import { SETUP_ANSWERS, saidNo } from "../../setup-answers.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -1651,9 +1652,21 @@ export async function doctorReport(
   for (const message of hookEntryProblems(language, own.home)) {
     checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
   }
+  // Always said: a program of the same user could have registered one of its own (8.2).
+  const passkey = readPasskey(join(own.home, SETUP_PASSKEY));
+  if (passkey !== null) {
+    const file = seen(join(own.home, SETUP_PASSKEY));
+    const unread = "why" in passkey;
+    checks.push({
+      ...{ level: unread ? "warning" : "info", code: "setup_passkey", host: "batolin" },
+      message: unread
+        ? say("setup_passkey_unread", { file, why: shown(passkey.why) })
+        : say("setup_passkey", { time: localTime(passkey.made * 1000) }),
+    });
+  }
   // What was said no to on the page after setup (4.13): not known, nobody is asked.
-  const said = helperDeclined(own.home);
-  if (typeof said === "object") {
+  const said = saidNo(own.home);
+  if ("why" in said) {
     const file = seen(join(own.home, SETUP_ANSWERS));
     const message = say("setup_answers", { file, why: shown(said.why) });
     checks.push({ level: "warning", code: "setup_answers", host: "batolin", message });
