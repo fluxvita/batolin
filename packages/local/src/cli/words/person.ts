@@ -45,12 +45,12 @@ export const en = {
   in_use_none:
     "{account} was in use and has no computer left, so it gets no new pairing code. {remove}",
   remove_owner:
-    "Removing the account deletes the lines it owns ({lines}), with other people's seats on them, and cannot be undone: batolin hub user remove {name}, then batolin hub user add with another name, as this one cannot be used again. To keep those lines, remove nothing, and only add them under another name",
+    "Removing the account deletes the lines it owns ({lines}), with other people's seats on them, takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add with another name, as this one cannot be used again. To keep those lines, remove nothing, and only add them under another name: others go on using the lines, but nobody can manage them any more, and the new account cannot get into them",
   remove_plain:
-    "Remove the account and add them again: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more",
+    "Removing the account takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more",
   // A hub before 0.7.3 does not say which lines.
   remove_unknown:
-    "Removing the account deletes the lines it owns, if any, with other people's seats on them, and cannot be undone: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more. To keep such lines, remove nothing, and only add them under another name",
+    "Removing the account deletes the lines it owns, if any, with other people's seats on them, takes it off other people's lines, whose owners then have to invite the new one, and cannot be undone: batolin hub user remove {name}, then batolin hub user add {name}, or another name if this one cannot be used any more. To keep such lines, remove nothing, and only add them under another name: others go on using the lines, but nobody can manage them any more, and the new account cannot get into them",
   // The hub's own refusals, by the word for each it gives beside its English (`why`).
   add_admin: "lan:{name} is this hub's administrator",
   add_kept:
@@ -272,16 +272,16 @@ export const zh: Chinese<typeof en> = {
   ],
   in_use_none: ["8a6a9356", "{account} 用过，现在一台电脑都不剩，给不了新的配对码。{remove}"],
   remove_owner: [
-    "7a8cac42",
-    "删除账号会带走它自己的 line（{lines}），连同别人在上面的席位，撤不回。要删：先 batolin hub user remove {name}，再用别的名字 batolin hub user add，原来的名字不能再用。想留着这些 line，就不要删，只用别的名字再加一个",
+    "a61b6197",
+    "删除账号会带走它自己的 line（{lines}），连同别人在上面的席位；它参加的别人的 line，要由那边的所有者重新邀请新账号。删了撤不回。要删：先 batolin hub user remove {name}，再用别的名字 batolin hub user add，原来的名字不能再用。想留着这些 line，就不要删，只用别的名字再加一个：这些 line 别人照常用，但是再没有人能管，新账号也进不去",
   ],
   remove_plain: [
-    "278f599e",
-    "先删掉账号再重新添加：batolin hub user remove {name}，然后 batolin hub user add {name}，这个名字不能再用的就换一个",
+    "ce092a68",
+    "删除账号撤不回；它参加的别人的 line，要由那边的所有者重新邀请新账号。要删：先 batolin hub user remove {name}，再 batolin hub user add {name}，这个名字不能再用的就换一个",
   ],
   remove_unknown: [
-    "ead2d655",
-    "它要是有自己的 line，删除账号会一起带走，连同别人在上面的席位，撤不回。要删：先 batolin hub user remove {name}，再 batolin hub user add {name}，这个名字不能再用的就换一个。想留着它的 line，就不要删，只用别的名字再加一个",
+    "363ffb5b",
+    "它要是有自己的 line，删除账号会一起带走，连同别人在上面的席位；它参加的别人的 line，要由那边的所有者重新邀请新账号。删了撤不回。要删：先 batolin hub user remove {name}，再 batolin hub user add {name}，这个名字不能再用的就换一个。想留着它的 line，就不要删，只用别的名字再加一个：这些 line 别人照常用，但是再没有人能管，新账号也进不去",
   ],
   add_admin: ["07f903ab", "lan:{name} 是这个中枢的管理员"],
   add_kept: [

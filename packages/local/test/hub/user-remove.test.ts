@@ -365,7 +365,7 @@ describe("names that are not given again", () => {
   });
 
   // Fails if it is not said which lines go with the account, before how to remove it; or if what is
-  // said to keep them does not.
+  // said to keep them does not, or costs something else than it says.
   it("no computer left, and lines of its own: named; another name keeps them", async (t) => {
     const h = await hub(t, AWAY);
     addLanUser(h.db, "bob");
@@ -386,6 +386,18 @@ describe("names that are not given again", () => {
     }
     result(await h.decide(h.admin, await again(h, "bob-new")));
     assert.notEqual(h.db.prepare("SELECT 1 FROM lines WHERE name = 'bobs'").get(), undefined);
+    // What it costs, as said: nobody is left who can let anyone into it, the new account neither.
+    const anew = await h.device(h.user("bob-new"), "b2");
+    const into = h.invite({ line: "bobs", bind: "lan:bob-new", prefix: "bob-" });
+    for (const m of [h.admin, anew])
+      assert.equal(code(await h.ask(m, "invite.create", into)), "not_joined");
+    const add = { device: anew.m.device.id, lines: ["bobs"], base: [] };
+    const joined = (await h.ask(anew, "device.lines", add)) as { error?: Record<string, unknown> };
+    assert.equal(code(joined), "not_allowed");
+    assert.match(
+      String(joined.error?.["message"]),
+      /neither owns nor collaborates on the line bobs/,
+    );
   });
 
   // Fails if whoever got hold of a pairing code spoils the name for the person it was meant for; or
