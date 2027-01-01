@@ -64,6 +64,7 @@ import {
   validateConfig,
 } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
+import { helperDeclined, SETUP_ANSWERS } from "../../setup-answers.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -1619,6 +1620,13 @@ export async function doctorReport(
   // temporary place, this command line's version, paths that pass the ownership check.
   for (const message of hookEntryProblems(language, own.home)) {
     checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
+  }
+  // What was said no to on the page after setup (4.13): not known, nobody is asked.
+  const said = helperDeclined(own.home);
+  if (typeof said === "object") {
+    const file = seen(join(own.home, SETUP_ANSWERS));
+    const message = say("setup_answers", { file, why: shown(said.why) });
+    checks.push({ level: "warning", code: "setup_answers", host: "batolin", message });
   }
 
   // Each line's state objects (each line asked as that line): the seat checks (4.11), and on

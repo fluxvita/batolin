@@ -126,6 +126,9 @@ export interface RunEvent {
   outcome?: "intended" | "failed";
   /** `setup` events with outcome failed: the command line's own words. */
   message?: string;
+  /** `setup` events of what a person answered after setup (4.13): where, and who had them asked. */
+  answered?: "page" | "terminal";
+  asked_by?: Exclude<SetupCaller, "operator" | "batolin">;
   /** In log.query and log.follow only: an event too large for a frame, given as its stub. */
   truncated?: true;
 }
@@ -147,7 +150,16 @@ export interface SetupAccount {
   action: "add" | "remove";
 }
 
-const SETUP_FIELDS = ["caller", "command", "files", "accounts", "outcome", "message"] as const;
+const SETUP_FIELDS = [
+  "caller",
+  "command",
+  "files",
+  "accounts",
+  "outcome",
+  "message",
+  "answered",
+  "asked_by",
+] as const;
 
 export interface StoreOptions {
   /** The clock (tests). */
