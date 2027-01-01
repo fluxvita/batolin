@@ -103,12 +103,11 @@ async function rig<N extends string>(all: Devices, others: readonly N[], old?: N
   return { box, rest, ports, lan, boxName: self.name, got, sent, passesOn, accept, at };
 }
 
-/** go-back on `from` says that the hub is on `to`; on `to`, that has it, only that no copy is there. */
+/** go-back on `from` says that the hub is on `to`; on `to`, that has it, that no copy is there. */
 async function noWayBack(from: Device, to: Device): Promise<void> {
   assert.match((await from.ok(["local", "go-back", "--yes"])).stdout, /was handed over to /);
-  const there = await to.cli(["local", "go-back", "--yes"]);
-  assert.notEqual(there.code, 0);
-  assert.match(there.stderr, /no data from before an upgrade/);
+  const there = await to.ok(["local", "go-back", "--yes"]);
+  assert.match(there.stdout, /The hub on this computer .*no copy from before that upgrade is here/);
 }
 
 describe("a hub handed over and back, every part a process of its own", {

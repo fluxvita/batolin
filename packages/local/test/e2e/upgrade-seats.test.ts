@@ -99,10 +99,11 @@ async function old(t: TestContext, sb: Sandbox, src: string) {
 }
 
 /** The releases whose new installations take no session by its name (#1233). */
-const NAMES_ASKED: ReadonlySet<string> = new Set(["v0.7.1"]);
+const NAMES_ASKED: ReadonlySet<string> = new Set(["v0.7.1", "v0.7.2"]);
 
 /** The seats each release remembers a session by (0045): from 0.2.2 on, those an operator gave. */
 const REMEMBERED: Readonly<Record<string, readonly string[]>> = {
+  "v0.7.2": ["rebound"],
   "v0.7.1": ["rebound"],
   "v0.7.0": ["rebound"],
   "v0.6.0": ["rebound"],
