@@ -322,6 +322,7 @@ const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
 const EXPECTED_PAGE_SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",

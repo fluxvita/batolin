@@ -228,13 +228,19 @@ const FLIGHT_MS = 900;
  *
  * It only lands: the ripple is emitTargetRipple's, for what is delivered (message-flight.js).
  * @param {SVGElement | null} fxSvg
- * @param {() => SVGPathElement | null} line the line on the board, or null when it has none
+ * @param {() => SVGPathElement | { path: SVGPathElement, reverse?: boolean } | null} line the line on the board, or null when it has none
  * @param {{ tone?: "gold" | "blue", count?: number, onLanded?: () => void }} [o] `onLanded`: called
  *   once, also when there is nothing to go along.
  */
 export function launchSignalPulse(fxSvg, line, o = {}) {
   const landed = o.onLanded ?? (() => {});
-  if (fxSvg === null || line() === null) return landed();
+  const resolveLine = () => {
+    const raw = line();
+    if (raw === null) return null;
+    if ("path" in raw) return { path: raw.path, reverse: raw.reverse === true };
+    return { path: raw, reverse: false };
+  };
+  if (fxSvg === null || resolveLine() === null) return landed();
   const doc = fxSvg.ownerDocument;
   const gold = o.tone === "gold";
   const cls = gold ? " is-gold" : "";
@@ -252,11 +258,13 @@ export function launchSignalPulse(fxSvg, line, o = {}) {
   const carrying = ["is-carrying", ...(gold ? ["is-urgent"] : [])];
   /** @param {number} e how far along, 0 to 1 */
   const place = (e) => {
-    const path = line();
+    const resolved = resolveLine();
     // Gone from the board (its card folded away): the bead stays where it was, for what is left.
-    if (path === null) return;
+    if (resolved === null) return;
+    const { path, reverse } = resolved;
     path.classList.add(...carrying);
-    const pt = path.getPointAtLength(path.getTotalLength() * e);
+    const t = reverse ? 1 - e : e;
+    const pt = path.getPointAtLength(path.getTotalLength() * t);
     bead.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
   };
   place(0);
@@ -266,7 +274,7 @@ export function launchSignalPulse(fxSvg, line, o = {}) {
     const p = Math.min(1, Math.max(0, (now - t0) / FLIGHT_MS));
     if (p === 1) {
       bead.remove();
-      line()?.classList.remove(...carrying);
+      resolveLine()?.path.classList.remove(...carrying);
       landed();
       return;
     }

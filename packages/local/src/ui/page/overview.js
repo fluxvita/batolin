@@ -30,6 +30,7 @@ export {
 export { renderTriageDock } from "./triage-dock.js";
 
 import { appendSvgPeekingAvatar, getAvatarRevision, getSeatAvatar } from "./avatars.js";
+import { buildBoardPairEdges } from "./board-edges.js";
 import { renderCanvasMiniMap } from "./canvas-camera.js";
 import {
   emitTargetRipple,
@@ -293,6 +294,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   seenPairs: Set<string>,
+ *   rejectedMessages?: Iterable<{ type?: string, messageId: string, line?: string, seat: string | null, reason: string, from?: string | null }>,
  *   sent?: Iterable<{ from: string, to: string, ts: number }>,
  *   localDevice: string,
  *   me: string,
@@ -365,6 +367,19 @@ export function renderTerritoryCanvas(ctx) {
     ctx.localDevice,
     { sent: ctx.sent ?? [] },
   );
+  const rejectedList = ctx.rejectedMessages ? [...ctx.rejectedMessages] : [];
+  const pairModel = buildBoardPairEdges({
+    objects: allObjs,
+    rules: ctx.rules,
+    me: ctx.me,
+    localDevice: ctx.localDevice,
+    line: ctx.line ?? null,
+    lineRole: ctx.lineRole ?? "unknown",
+    flowEdges,
+    messages: ctx.messages.values(),
+    seenPairs: ctx.seenPairs,
+    rejectedMessages: rejectedList,
+  });
   const acctPools = accountQuotaPools(
     allObjs,
     ctx.me,
@@ -498,6 +513,11 @@ export function renderTerritoryCanvas(ctx) {
       ephSig,
       rbSig,
       [...c.seenPairs].sort().join(","),
+      c.messages.size,
+      (c === ctx ? rejectedList : c.rejectedMessages ? [...c.rejectedMessages] : [])
+        .map((r) => `${r.messageId}:${r.seat ?? ""}:${r.reason}`)
+        .sort()
+        .join(","),
       c.rules !== null ? JSON.stringify(c.rules) : "",
       typeof c.onAddAgent === "function" ? 1 : 0,
       typeof c.onImportSeats === "function" ? 1 : 0,
@@ -679,6 +699,19 @@ export function renderTerritoryCanvas(ctx) {
         }
       }
     }
+
+    const restNoteEl = doc.getElementById("board-rest-note");
+    if (restNoteEl !== null) {
+      const nextNote =
+        activeLive().lens === "perm" || curLay.restSummary === ""
+          ? ""
+          : visible(curLay.restSummary);
+      restNoteEl.hidden = nextNote === "";
+      if (restNoteEl.textContent !== nextNote) {
+        restNoteEl.textContent = nextNote;
+        restNoteEl.title = nextNote;
+      }
+    }
   };
 
   const sig = buildCanvasSig(ctx);
@@ -751,6 +784,7 @@ export function renderTerritoryCanvas(ctx) {
       collabVisibility: live().collabVisibility,
       openGatesList: gates,
       flowEdges,
+      pairModel,
       nodeOffsets: live().nodeOffsets,
     });
 
@@ -840,6 +874,7 @@ export function renderTerritoryCanvas(ctx) {
       class: live().showRules && !isPerm ? "t-svg" : "t-svg t-rules-hidden",
       role: "img",
       "aria-label": isPerm ? "batolin permission lens canvas" : "batolin board canvas",
+      ...(!isPerm && lay.restSummary !== "" ? { "data-rest-summary": lay.restSummary } : {}),
     });
 
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
@@ -875,12 +910,22 @@ export function renderTerritoryCanvas(ctx) {
     const enclGroupRefs = new Map();
     /** @type {Map<string, { el: SVGElement, d: string }>} */
     const busPathRefs = new Map();
-    /** @type {Map<string, { el: SVGElement, d: string }>} */
-    const rulePathRefs = new Map();
     /** @type {{ el: SVGElement | null, d: string }} */
     const opLinkRef = { el: null, d: lay.operator.linkPath ?? "" };
-    /** @type {Map<string, { el: SVGElement, d: string }>} */
-    const flowPathRefs = new Map();
+    /**
+     * @type {Map<string, {
+     *   groupEl: SVGElement,
+     *   lineEl: SVGElement,
+     *   hitEl: SVGElement,
+     *   pipEl: SVGElement | null,
+     *   seatA: string,
+     *   seatB: string,
+     *   baseMx: number,
+     *   baseMy: number,
+     *   d: string,
+     * }>}
+     */
+    const boardEdgeRefs = new Map();
     /**
      * @type {{
      *   toName: string,
@@ -972,13 +1017,6 @@ export function renderTerritoryCanvas(ctx) {
         }
       }
       if (!isPerm) {
-        for (const r of nextLay.rulePaths) {
-          const ref = rulePathRefs.get(r.key);
-          if (ref !== undefined && ref.d !== r.d) {
-            ref.d = r.d;
-            ref.el.setAttribute("d", r.d);
-          }
-        }
         const nextOpD = nextLay.operator.linkPath ?? "";
         if (opLinkRef.el !== null && opLinkRef.d !== nextOpD) {
           opLinkRef.d = nextOpD;
@@ -988,11 +1026,16 @@ export function renderTerritoryCanvas(ctx) {
             opLinkRef.el.setAttribute("d", nextOpD);
           }
         }
-        for (const fp of nextLay.flowPaths) {
-          const ref = flowPathRefs.get(fp.id);
-          if (ref !== undefined && ref.d !== fp.d) {
-            ref.d = fp.d;
-            ref.el.setAttribute("d", fp.d);
+        for (const be of nextLay.boardEdges) {
+          const ref = boardEdgeRefs.get(be.id);
+          if (ref === undefined) continue;
+          if (ref.d !== be.d) {
+            ref.d = be.d;
+            ref.lineEl.setAttribute("d", be.d);
+            ref.hitEl.setAttribute("d", be.d);
+          }
+          if (ref.pipEl !== null) {
+            setTranslate(ref.pipEl, be.mx - ref.baseMx, be.my - ref.baseMy);
           }
         }
       } else if (permEdgeRefs.length > 0) {
@@ -1425,15 +1468,15 @@ export function renderTerritoryCanvas(ctx) {
     );
     defs.append(hatch);
 
-    /** @param {string} id @param {string} fill */
-    const mkArrow = (id, fill) => {
+    /** @param {string} id @param {string} fill @param {number} [sz] */
+    const mkArrow = (id, fill, sz = 5.5) => {
       const m = svgEl(doc, "marker", {
         id,
         viewBox: "0 0 8 8",
         refX: 6.5,
         refY: 4,
-        markerWidth: 5.5,
-        markerHeight: 5.5,
+        markerWidth: sz,
+        markerHeight: sz,
         orient: "auto-start-reverse",
       });
       m.append(svgEl(doc, "path", { d: "M 1 1.5 L 6.8 4 L 1 6.5 Z", fill }));
@@ -1444,6 +1487,68 @@ export function renderTerritoryCanvas(ctx) {
     mkArrow("arr-indigo", "#0284c7");
     mkArrow("arr-ok", "#10b981");
     mkArrow("arr-bad", "#ef4444");
+    mkArrow("arr-oneway", "#0284c7", 6.2);
+    mkArrow("arr-oneway-gold", "#d99316", 6.2);
+
+    const mkBothDot = svgEl(doc, "marker", {
+      id: "mk-both-dot",
+      viewBox: "0 0 8 8",
+      refX: 4,
+      refY: 4,
+      markerWidth: 4.4,
+      markerHeight: 4.4,
+      orient: "auto",
+    });
+    mkBothDot.append(
+      svgEl(doc, "circle", { cx: 4, cy: 4, r: 2, fill: "#64748b", "fill-opacity": "0.75" }),
+    );
+    defs.append(mkBothDot);
+
+    /** @param {string} id @param {string} stroke */
+    const mkPassiveRing = (id, stroke) => {
+      const m = svgEl(doc, "marker", {
+        id,
+        viewBox: "0 0 8 8",
+        refX: 4,
+        refY: 4,
+        markerWidth: 5.4,
+        markerHeight: 5.4,
+        orient: "auto",
+      });
+      m.append(
+        svgEl(doc, "circle", {
+          cx: 4,
+          cy: 4,
+          r: 2.5,
+          fill: "#ffffff",
+          stroke,
+          "stroke-width": 1.45,
+        }),
+      );
+      defs.append(m);
+    };
+    mkPassiveRing("mk-passive-ring", "#0284c7");
+    mkPassiveRing("mk-passive-gold", "#d99316");
+
+    const mkRefused = svgEl(doc, "marker", {
+      id: "mk-refused",
+      viewBox: "0 0 8 8",
+      refX: 4,
+      refY: 4,
+      markerWidth: 5.6,
+      markerHeight: 5.6,
+      orient: "auto",
+    });
+    mkRefused.append(
+      svgEl(doc, "path", {
+        d: "M 1.8 1.8 L 6.2 6.2 M 6.2 1.8 L 1.8 6.2",
+        fill: "none",
+        stroke: "#dc2626",
+        "stroke-width": 1.65,
+        "stroke-linecap": "round",
+      }),
+    );
+    defs.append(mkRefused);
     svg.append(defs);
 
     // 1. Cross-User Territories (only draw legacy outer boxes when frameless medallions are absent)
@@ -1803,30 +1908,17 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(eg);
     }
 
-    // 4. Static Rule Skeleton Layer + Operator Link
+    // 4. Structural Bus Trunks + Operator Link (seat-to-seat pairs live in the unified single-edge layer below)
     const rulesLayer = svgEl(doc, "g", { class: "t-layer-rules" });
     for (const b of lay.busPaths) {
       const bEl = svgEl(doc, "path", { d: b.d, class: "t-bus" });
       busPathRefs.set(b.key, { el: bEl, d: b.d });
       rulesLayer.append(bEl);
     }
-    if (!isPerm) {
-      for (const r of lay.rulePaths) {
-        const cls = `t-rule${r.kind === "deny" ? " is-deny" : r.kind === "manage" ? " is-manage" : ""}${r.used ? "" : " is-unused"}`;
-        const rEl = svgEl(doc, "path", {
-          d: r.d,
-          class: cls,
-          "data-from": r.from,
-          "data-to": r.to,
-        });
-        rulePathRefs.set(r.key, { el: rEl, d: r.d });
-        rulesLayer.append(rEl);
-      }
-      if (lay.operator.linkPath !== null) {
-        const opL = svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" });
-        opLinkRef.el = opL;
-        rulesLayer.append(opL);
-      }
+    if (!isPerm && lay.operator.linkPath !== null) {
+      const opL = svgEl(doc, "path", { d: lay.operator.linkPath, class: "t-op-link" });
+      opLinkRef.el = opL;
+      rulesLayer.append(opL);
     }
     svg.append(rulesLayer);
 
@@ -1969,9 +2061,18 @@ export function renderTerritoryCanvas(ctx) {
                   ? "you"
                   : `@${ctx.permActor}`;
           const permTipHead = `${actorLbl} → @${toName} · ${formatPermRelationSummary(rel)}`;
+          const revRel =
+            editActorSeats.length === 1 && permMatrix !== null
+              ? (permMatrix.incoming.get(toName) ?? null)
+              : null;
+          const revNote =
+            revRel !== null &&
+            (revRel.effect !== rel.effect || revRel.maxDeliver !== rel.maxDeliver)
+              ? ` · reverse @${toName} → ${actorLbl}: ${formatPermRelationSummary(revRel)}`
+              : "";
           const permTipSub = ctx.permReadOnly
-            ? `${rel.ruleSource} · only the line owner can change rules`
-            : `${rel.ruleSource} · click for how to change rules`;
+            ? `${rel.ruleSource}${revNote} · only the line owner can change rules`
+            : `${rel.ruleSource}${revNote} · click for how to change rules`;
           const bg = svgEl(doc, "g", {
             class: `t-perm-badge ${tierCls} is-editable${ctx.permAnimateDraw ? " is-drawing" : ""}`,
             "data-rule-toggle-to": toName,
@@ -2033,49 +2134,221 @@ export function renderTerritoryCanvas(ctx) {
       }
     } else {
       const hasThreadFocus = ctx.highlightedThread !== null;
-      for (const fp of lay.flowPaths) {
+      for (const be of lay.boardEdges) {
+        const isSeatPair = be.kind === "seat_pair";
+        const seatA = isSeatPair ? be.seatA : be.from;
+        const seatB = isSeatPair ? be.seatB : be.to;
+        const isChosen = isSeatPair
+          ? ctx.selectedSeat === be.seatA ||
+            ctx.selectedSeat === be.seatB ||
+            ctx.selectedNodes.has(be.seatA) ||
+            ctx.selectedNodes.has(be.seatB)
+          : ctx.selectedSeat === be.to ||
+            ctx.selectedNodes.has(be.to) ||
+            ctx.selectedNodes.has(`src:${be.from}`);
+        const shownAtRest = be.atRest && (be.activeNow || ctx.showRules);
+        const quiet = !shownAtRest && !isChosen ? be.quietMs : null;
+        const visibleByDefault = shownAtRest || isChosen;
+        const isRestHidden = !visibleByDefault && quiet === null;
+        const hasFlowClass = visibleByDefault || quiet !== null;
+
         const isDim =
-          (hasThreadFocus && !fp.highlighted) ||
+          (hasThreadFocus && !be.highlighted) ||
           (ctx.highlightAccount !== null &&
             hiSeats !== null &&
-            !hiSeats.has(fp.from) &&
-            !hiSeats.has(fp.to));
-        const quiet = fp.quietMs ?? null;
+            !hiSeats.has(seatA) &&
+            !hiSeats.has(seatB));
+
+        let symCls = "";
+        /** @type {string | null} */
+        let markerStart = null;
+        /** @type {string | null} */
+        let markerEnd = null;
+        /** @type {{ text: string, tone: "wake" | "refused" } | null} */
+        let asymPip = null;
+
+        if (isSeatPair) {
+          const isCross = be.boundary === "cross_user";
+          const allowArrow = isCross ? "url(#arr-oneway-gold)" : "url(#arr-oneway)";
+          const passiveRing = isCross ? "url(#mk-passive-gold)" : "url(#mk-passive-ring)";
+          if (be.symmetry === "rules_unloaded") {
+            symCls = be.isRefused ? "is-rules-unloaded is-refused" : "is-rules-unloaded";
+            if (be.isRefused) {
+              if (be.reverse.refused || !be.forward.refused) markerStart = "url(#mk-refused)";
+              if (be.forward.refused) markerEnd = "url(#mk-refused)";
+            }
+          } else if (be.symmetry === "both_wake") {
+            symCls = "is-both-wake";
+            markerStart = "url(#mk-both-dot)";
+            markerEnd = "url(#mk-both-dot)";
+          } else if (be.symmetry === "both_passive") {
+            symCls = "is-both-passive";
+            markerStart = passiveRing;
+            markerEnd = passiveRing;
+          } else if (be.symmetry === "asymmetric_wake" || be.symmetry === "asymmetric_tier") {
+            symCls = "is-asym-wake";
+            markerStart = passiveRing;
+            markerEnd = allowArrow;
+            asymPip = {
+              text:
+                be.symmetry === "asymmetric_wake"
+                  ? "1 wakes"
+                  : `${be.forward.maxDeliver ?? "now"}/${be.reverse.maxDeliver ?? "turn"}`,
+              tone: "wake",
+            };
+          } else if (be.symmetry === "one_way") {
+            symCls = "is-one-way";
+            markerEnd = allowArrow;
+          } else if (be.symmetry === "one_way_refused") {
+            symCls = "is-one-way-refused";
+            markerStart = "url(#mk-refused)";
+            markerEnd = allowArrow;
+            asymPip = { text: "1 refused", tone: "refused" };
+          } else if (be.symmetry === "refused") {
+            symCls = "is-refused";
+            if (be.reverse.refused || !be.forward.refused) markerStart = "url(#mk-refused)";
+            markerEnd = "url(#mk-refused)";
+          } else {
+            symCls = "is-disallowed-history";
+            markerStart = "url(#mk-refused)";
+            markerEnd = "url(#mk-refused)";
+          }
+        } else {
+          symCls = "is-non-seat";
+          const showArrow = be.highlighted || be.conditional || !be.activeNow;
+          if (showArrow) {
+            markerEnd = be.conditional ? "url(#arr-indigo)" : "url(#arr-blue)";
+          }
+        }
+
         const cls = [
-          "t-flow",
-          fp.conditional ? "is-cond" : "",
-          fp.boundary === "cross_user"
+          hasFlowClass ? "t-flow" : "",
+          "t-pair-edge",
+          symCls,
+          isRestHidden ? "is-rest-only" : "",
+          isChosen ? "is-chosen-hi" : "",
+          be.activeNow ? "is-active-now" : "is-rule-only",
+          be.conditional ? "is-cond" : "",
+          be.boundary === "cross_user"
             ? "is-cross-user"
-            : fp.boundary === "cross_device"
+            : be.boundary === "cross_device"
               ? "is-cross-dev"
               : "",
-          fp.live && !fp.conditional ? "is-live" : "",
-          fp.highlighted ? "is-hi" : "",
+          be.live && !be.conditional ? "is-live" : "",
+          be.highlighted ? "is-hi" : "",
           isDim ? "is-dim" : "",
           quiet !== null ? "is-quiet" : "",
         ]
           .filter(Boolean)
           .join(" ");
-        const showArrow = fp.highlighted || fp.conditional || fp.boundary === "cross_user";
-        const marker = fp.conditional
-          ? "url(#arr-indigo)"
-          : fp.boundary === "cross_user"
-            ? "url(#arr-gold)"
-            : "url(#arr-blue)";
-        const line = svgEl(doc, "path", {
-          d: fp.d,
+
+        const pgEl = svgEl(doc, "g", {
+          class: `t-pair-group${isRestHidden ? " is-rest-hidden" : ""}`,
+          "data-pair": be.pairKey,
+          "data-from": be.pathFrom,
+          "data-to": be.pathTo,
+          "data-at-rest": shownAtRest ? "1" : "0",
+          ...(isSeatPair
+            ? {
+                "data-seat-a": be.seatA,
+                "data-seat-b": be.seatB,
+                "data-ways": be.ways,
+                "data-symmetry": be.symmetry,
+                "data-alike": be.alike ? "1" : "0",
+                "data-dir-ab": `${be.directions.aToB.effect}:${be.directions.aToB.maxDeliver ?? "none"}`,
+                "data-dir-ba": `${be.directions.bToA.effect}:${be.directions.bToA.maxDeliver ?? "none"}`,
+                "data-written": be.hasWritten ? String(be.writtenTotal) : "0",
+              }
+            : {}),
+        });
+
+        const lineEl = svgEl(doc, "path", {
+          d: be.d,
           class: cls,
-          "data-from": fp.from,
-          "data-to": fp.to,
-          ...(showArrow ? { "marker-end": marker } : {}),
+          "data-from": be.pathFrom,
+          "data-to": be.pathTo,
+          "data-pair": be.pairKey,
+          ...(markerStart !== null ? { "marker-start": markerStart } : {}),
+          ...(markerEnd !== null ? { "marker-end": markerEnd } : {}),
         });
         // The board is drawn anew all the time: how far it has faded goes by when that began. Not as
         // a `style` attribute, which the page's Content-Security-Policy drops.
         if (quiet !== null) {
-          line.style.setProperty("animation-delay", `-${Math.round(quiet)}ms`);
+          lineEl.style.setProperty("animation-delay", `-${Math.round(quiet)}ms`);
         }
-        flowPathRefs.set(fp.id, { el: line, d: fp.d });
-        flowLayer.append(line);
+        const hitEl = svgEl(doc, "path", {
+          d: be.d,
+          class: "t-pair-hit",
+          "aria-label": be.tooltipHead,
+        });
+        pgEl.append(lineEl, hitEl);
+
+        /** @type {SVGElement | null} */
+        let pipEl = null;
+        if (asymPip !== null) {
+          const pw = Math.max(38, asymPip.text.length * 5.6 + 10);
+          const ph = 15;
+          pipEl = svgEl(doc, "g", {
+            class: `t-asym-pip is-${asymPip.tone}`,
+            "data-asym-pip": be.pairKey,
+          });
+          pipEl.append(
+            svgEl(doc, "rect", {
+              x: be.mx - pw / 2,
+              y: be.my - ph / 2,
+              width: pw,
+              height: ph,
+              rx: 7.5,
+              class: "t-asym-pip-bg",
+            }),
+          );
+          const pt = svgEl(doc, "text", {
+            x: be.mx,
+            y: be.my + 2.8,
+            "text-anchor": "middle",
+            class: "t-asym-pip-txt",
+          });
+          pt.textContent = asymPip.text;
+          pipEl.append(pt);
+          pgEl.append(pipEl);
+        }
+
+        pgEl.addEventListener("mouseenter", (e) => {
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          pgEl.classList.add("is-edge-hover");
+          showTip(e, be.tooltipHead, be.tooltipSub);
+        });
+        pgEl.addEventListener("mousemove", (e) => {
+          if (viewportEl.classList.contains("is-dragging-node")) return;
+          showTip(e, be.tooltipHead, be.tooltipSub);
+        });
+        pgEl.addEventListener("mouseleave", (e) => {
+          pgEl.classList.remove("is-edge-hover");
+          const relEl = /** @type {Element | null} */ (e.relatedTarget);
+          if (hoveredSeatViaEdge !== null) {
+            const backOnSeat =
+              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== null &&
+              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== undefined;
+            if (!backOnSeat) {
+              hoveredSeatViaEdge = null;
+              setHoverSeatFocus(null);
+            }
+          }
+          hideTip();
+        });
+
+        boardEdgeRefs.set(be.id, {
+          groupEl: pgEl,
+          lineEl,
+          hitEl,
+          pipEl,
+          seatA,
+          seatB,
+          baseMx: be.mx,
+          baseMy: be.my,
+          d: be.d,
+        });
+        flowLayer.append(pgEl);
       }
     }
     svg.append(flowLayer);
@@ -2322,9 +2595,10 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(pg);
     }
 
-    // Zero-re-render hover & drag silk-filament focus:
-    // Illuminates BOTH live message flows (.t-flow, animated gradient silk) AND static topology links
-    // (.t-rule, soft solid tether) so EVERY managed seat shows its connection to Hub on hover or drag!
+    /** @type {string | null} */
+    let hoveredSeatViaEdge = null;
+
+    // Zero-re-render, zero-DOM-query hover & drag focus: reveals all single-pair lines touching `seatName`!
     /** @param {string | null} seatName */
     const setHoverSeatFocus = (seatName) => {
       if (isPerm) return;
@@ -2332,41 +2606,18 @@ export function renderTerritoryCanvas(ctx) {
       svg.classList.toggle("is-seat-hover", active);
       /** @type {Set<string>} */
       const peers = new Set();
-      /** @type {Set<string>} */
-      const activeFlowPairs = new Set();
       if (seatName !== null) peers.add(seatName);
-      for (const fpEl of flowLayer.querySelectorAll(".t-flow[data-from]")) {
-        const from = fpEl.getAttribute("data-from") ?? "";
-        const to = fpEl.getAttribute("data-to") ?? "";
-        const hit = seatName !== null && (from === seatName || to === seatName);
-        fpEl.classList.toggle("is-hover-hi", hit);
+      for (const ref of boardEdgeRefs.values()) {
+        const hit = seatName !== null && (ref.seatA === seatName || ref.seatB === seatName);
+        ref.groupEl.classList.toggle("is-hover-open", hit);
+        ref.lineEl.classList.toggle("is-hover-hi", hit);
         if (hit) {
-          peers.add(from);
-          peers.add(to);
-          activeFlowPairs.add([from, to].sort().join("|"));
+          peers.add(ref.seatA);
+          peers.add(ref.seatB);
         }
       }
-      /** @type {Set<string>} */
-      const shownRulePairs = new Set();
-      for (const rEl of rulesLayer.querySelectorAll(".t-rule[data-from]")) {
-        const from = rEl.getAttribute("data-from") ?? "";
-        const to = rEl.getAttribute("data-to") ?? "";
-        const pairKey = [from, to].sort().join("|");
-        const hit =
-          seatName !== null &&
-          (from === seatName || to === seatName) &&
-          !activeFlowPairs.has(pairKey) &&
-          !shownRulePairs.has(pairKey);
-        rEl.classList.toggle("is-hover-hi", hit);
-        if (hit) {
-          peers.add(from);
-          peers.add(to);
-          shownRulePairs.add(pairKey);
-        }
-      }
-      for (const nEl of svg.querySelectorAll(".t-node[data-seat]")) {
-        const s = nEl.getAttribute("data-seat") ?? "";
-        nEl.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
+      for (const [s, nRef] of nodeGroupRefs) {
+        nRef.el.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
       }
     };
 
@@ -3419,6 +3670,7 @@ export function renderTerritoryCanvas(ctx) {
 
       ng.addEventListener("mouseenter", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
+        hoveredSeatViaEdge = null;
         setHoverSeatFocus(n.name);
         showTip(e, nodeTipHead, nodeTipSub);
       });
@@ -3426,7 +3678,19 @@ export function renderTerritoryCanvas(ctx) {
         if (viewportEl.classList.contains("is-dragging-node")) return;
         showTip(e, nodeTipHead, nodeTipSub);
       });
-      ng.addEventListener("mouseleave", () => {
+      ng.addEventListener("mouseleave", (e) => {
+        const relPair = /** @type {Element | null} */ (e.relatedTarget)?.closest?.(".t-pair-group");
+        if (
+          relPair !== null &&
+          relPair !== undefined &&
+          (relPair.getAttribute("data-seat-a") === n.name ||
+            relPair.getAttribute("data-seat-b") === n.name ||
+            relPair.getAttribute("data-to") === n.name)
+        ) {
+          hoveredSeatViaEdge = n.name;
+          return;
+        }
+        hoveredSeatViaEdge = null;
         setHoverSeatFocus(null);
         hideTip();
       });
