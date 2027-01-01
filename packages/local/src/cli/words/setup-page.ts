@@ -44,7 +44,7 @@ export const en = {
   answer_yes: "Turn on what is ticked",
   answer_no: "None of it",
   then_no:
-    "If you choose none of it, or take the tick away, sessions cannot open this page for it again",
+    'What you leave unticked counts as a no, and so does "None of it": sessions cannot open this page for it again',
   title_answered: "Done",
   allow_done:
     "Sessions of this account run batolin's commands without asking you now. To take it back: {command}",
@@ -115,7 +115,7 @@ export const zh: Chinese<typeof en> = {
   undo: ["5a5a4bec", "不想要了：btl seat rm {seat}"],
   answer_yes: ["b72fa442", "打开勾上的"],
   answer_no: ["0c5d5de7", "都不要"],
-  then_no: ["f6c2eee2", "点了「都不要」或者去掉了勾，会话就不能再为它打开这一页"],
+  then_no: ["53b58722", "没勾上的就算不要，点「都不要」也一样：会话不能再为它打开这一页"],
   title_added: ["d007fbb8", "帮手配好了"],
   added: ["17ba3b13", "第一条消息来的时候，{name} 就会启动。回到刚才那个会话就行"],
   title_declined: ["0e61def9", "没有配帮手"],

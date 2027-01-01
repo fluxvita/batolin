@@ -156,6 +156,7 @@ function show(page, anew = false) {
 
   /** @type {HTMLInputElement[]} */
   const boxes = [];
+  const sections = el("div", "", "join-sections");
   for (const { item, label: name, ticked, items } of page.items) {
     const box = document.createElement("input");
     box.type = "checkbox";
@@ -170,8 +171,9 @@ function show(page, anew = false) {
     list.append(...items.map((t) => el("li", t)));
     const sec = el("section", "", "join-section");
     sec.append(label, list);
-    parts.push(sec);
+    sections.append(sec);
   }
+  if (boxes.length > 0) parts.push(sections);
   parts.push(...page.after.map((t) => el("p", t, "join-after-note")));
 
   if (page.buttons.length > 0) {
@@ -192,6 +194,8 @@ function show(page, anew = false) {
     parts.push(row);
   }
   root.replaceChildren(...parts);
+  // Said at the top, and they clicked at the bottom.
+  if (anew && note !== null) scrollTo(0, 0);
 }
 
 /**

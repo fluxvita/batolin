@@ -9136,10 +9136,15 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await cdp.clickReal(".join-sure input");
         if (n === 1) {
           await cdp.screenshot("setup-3-allow");
+          // So low that the buttons are out of sight at first.
+          const low = { width: 1360, height: 420, deviceScaleFactor: 1, mobile: false };
+          await cdp.send("Emulation.setDeviceMetricsOverride", low);
           await cdp.clickReal(yes);
           await cdp.waitFor(
             'document.querySelector(".setup-note")?.textContent.includes("nothing was changed") === true',
           );
+          const top = 'document.querySelector(".setup-note").getBoundingClientRect().top';
+          assert.ok(Number(await cdp.eval(top)) >= 0, "in sight");
           assert.deepEqual(allowed, []);
           await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
           await cdp.waitFor(ready);
