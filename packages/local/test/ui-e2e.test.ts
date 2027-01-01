@@ -9109,6 +9109,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     const yes = ".join-buttons button:nth-child(1)";
     const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
     const { cdp, targetId } = await openPage("about:blank");
+    // Scrolled to, as a person does: the click itself does not.
+    const press = async () => {
+      await cdp.eval(
+        `document.querySelector(${JSON.stringify(yes)}).scrollIntoView({ block: "center", behavior: "instant" })`,
+      );
+      await cdp.clickReal(yes);
+    };
     try {
       await cdp.send("WebAuthn.enable");
       const { authenticatorId } = (await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -9139,7 +9146,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           // So low that the buttons are out of sight at first.
           const low = { width: 1360, height: 420, deviceScaleFactor: 1, mobile: false };
           await cdp.send("Emulation.setDeviceMetricsOverride", low);
-          await cdp.clickReal(yes);
+          await press();
           await cdp.waitFor(
             'document.querySelector(".setup-note")?.textContent.includes("nothing was changed") === true',
           );
@@ -9149,7 +9156,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
           await cdp.waitFor(ready);
         }
-        await cdp.clickReal(yes);
+        await press();
         await cdp.waitFor('document.title === "Done"');
         assert.equal(allowed.length, n);
         clock += SETUP_AGAIN_MS;
