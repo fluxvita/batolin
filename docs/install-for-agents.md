@@ -92,7 +92,7 @@ In the JSON:
 
 - `accounts` lists each account batolin found.
   - `found_by` says how it was found: `default` (the default account), `scan` (taken in before), `resident` (a running Claude Code session uses it), `home` (a directory under the home directory that looks like an account), or `given` (you passed it with `--account`).
-  - `selected` says whether it was taken in. An account with `selected: false` was not taken in: name it to your user at the end, do not ask now. To take it in later, `btl start` again with `--account` for it and every other account they want.
+  - `selected` says whether it was taken in; where `hook` is `absent`, the directory is not there, and nothing was. An account with `selected: false` was not taken in: name it to your user at the end, do not ask now. To take it in later, `btl start` again with `--account` for it and every other account they want.
   - `hook` and `skill` are the results of installing batolin's hook and its skill into the account.
 - `line` is the line now in use.
 - `doctor` is the check's result.
@@ -111,7 +111,7 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directories>, and changed the settings file of each. I am <seat> on <line>; tell me if you want that changed. To take in another Claude account: `batolin account add <directory>`." Name every account that `btl start` printed with `selected: true`, the default one and ones from before too. Do not say that nothing else was changed. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
+**6. Tell your user** what you did, in their language: "batolin is set up. It took in <account directories>, and changed the settings file of each. I am <seat> on <line>; tell me if you want that changed. To take in another Claude account: `batolin account add <directory>`." Name every account that `btl start` printed with `selected: true` and a `hook` that is not `absent`, the default one and ones from before too. Do not say that nothing else was changed. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 
 Then run `btl guide` to learn how to send work to other seats and wait for them.
 
