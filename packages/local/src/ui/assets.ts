@@ -77,6 +77,7 @@ const SHELL = `<!doctype html>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
+<button type="button" id="hub-notices-pill" class="needs-btn is-hub-notice-pill" title="Hub notices" aria-expanded="false" hidden></button>
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" aria-expanded="false" hidden></button>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
