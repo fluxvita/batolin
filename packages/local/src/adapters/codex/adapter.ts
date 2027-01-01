@@ -8,8 +8,8 @@
 // whose id Codex chooses, and sends start.prompt; a `deliver` (turn only) resumes it with the
 // batch's text, as the local process framed it. One batch at a time in a session.
 //
-// Not here yet: the sessions a person opens (through Codex's app server) and the signals.
-// Approvals never reach the adapter: exec refuses them itself.
+// Not here yet: the sessions a person opens (through Codex's app server) and signals beyond
+// context usage. Approvals never reach the adapter: exec refuses them itself.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -57,6 +57,8 @@ export interface CodexOptions {
   batchTimeoutMs?: number;
   /** Finds a session's rollout record (transcript.ts findRecord); replaced in tests. */
   findRecord?: (codexHome: string, sessionId: string) => Promise<CodexRecord | null>;
+  /** Reads the latest context from a rollout (transcript.ts readLatestContext); replaced in tests. */
+  readLatestContext?: typeof readLatestContext;
   /** How often a followed record is looked at for new lines. */
   transcriptPollMs?: number;
 }
@@ -129,6 +131,7 @@ export class CodexAdapter {
       backoffMaxMs: 30_000,
       now: Date.now,
       findRecord,
+      readLatestContext,
       transcriptPollMs: 500,
       ...options,
     };
@@ -621,7 +624,7 @@ export class CodexAdapter {
       if (record === null) return;
       stat = undefined;
     }
-    let read = await readLatestContext(record, stat);
+    let read = await this.o.readLatestContext(record, stat);
     if (read === null) {
       // Rollout may have rotated (e.g. `.jsonl` -> `.jsonl.zst`); resolve once more.
       try {
@@ -634,7 +637,7 @@ export class CodexAdapter {
         this.contextCache.delete(id);
         return;
       }
-      read = await readLatestContext(record);
+      read = await this.o.readLatestContext(record);
       if (read === null) return;
     }
     if (read.unchanged) return;

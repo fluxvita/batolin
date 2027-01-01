@@ -340,3 +340,33 @@ test("readLatestContext: reads token_count (full window and numerator-only), cac
     source: "rollout",
   });
 });
+
+test("readLatestContext: oversized unpacked or corrupt zstd returns stat with null context and caches unchanged", async (t) => {
+  const h = home(t);
+  // Compressed bytes are tiny, while unpacked output exceeds the 16 MiB limit.
+  const compressed = zstdCompressSync(Buffer.alloc(17 * 1024 * 1024, "a"));
+  assert.ok(compressed.length < 16 * 1024 * 1024);
+  const zpath = rollout(h, "2026-12-23T10-00-00", S1, compressed, ".zst");
+  const rec = await findRecord(h, S1);
+  assert.ok(rec !== null && rec.framing === "zstd");
+
+  const first = await readLatestContext(rec);
+  assert.ok(first !== null);
+  assert.equal(first.context, null);
+  assert.equal(first.unchanged, undefined);
+  assert.equal(first.stat.size, compressed.length);
+
+  const second = await readLatestContext(rec, first.stat);
+  assert.ok(second !== null);
+  assert.equal(second.unchanged, true);
+  assert.equal(second.context, null);
+
+  // Malformed zstd bytes also preserve stat instead of returning null.
+  writeFileSync(zpath, Buffer.from("not-a-valid-zstd-frame"));
+  const bad = await readLatestContext(rec, first.stat);
+  assert.ok(bad !== null);
+  assert.equal(bad.context, null);
+  assert.equal(bad.unchanged, undefined);
+  const badAgain = await readLatestContext(rec, bad.stat);
+  assert.equal(badAgain?.unchanged, true);
+});

@@ -258,9 +258,17 @@ export async function readLatestContext(
     if (record.framing === "zstd") {
       if (st.size > CONTEXT_MAX_ZSTD_BYTES) return { stat, context: null };
       const raw = await fh.readFile();
-      const text = zstdDecompressSync(raw, { maxOutputLength: CONTEXT_MAX_ZSTD_BYTES }).toString(
-        "utf8",
-      );
+      let text: string;
+      try {
+        text = zstdDecompressSync(raw, { maxOutputLength: CONTEXT_MAX_ZSTD_BYTES }).toString(
+          "utf8",
+        );
+      } catch {
+        // Unpacked size exceeded CONTEXT_MAX_ZSTD_BYTES or the frame is corrupt/partial: return
+        // `{ stat, context: null }` rather than `null` so the adapter caches `stat` and skips the
+        // unchanged file on subsequent scans instead of re-resolving and decompressing it again.
+        return { stat, context: null };
+      }
       const lines = text.split("\n");
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]?.trim();

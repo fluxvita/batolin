@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { zstdCompressSync } from "node:zlib";
 import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import {
@@ -24,6 +25,7 @@ import {
 import type { BatchOptions, BatchResult } from "../src/adapters/codex/batch.ts";
 import { declaration } from "../src/adapters/codex/declaration.ts";
 import { startFailure } from "../src/adapters/codex/failures.ts";
+import { findRecord, readLatestContext } from "../src/adapters/codex/transcript.ts";
 import { hasArgs, looksLikeHostProcess } from "../src/local/proctree.ts";
 import { until } from "./helpers.ts";
 
@@ -563,6 +565,109 @@ test("context signals: reads rollout token_count on scan (restart backfill) and 
       used_percentage: 50,
       context_window_size: 258_400,
       used_tokens: 129_200,
+      source: "rollout",
+    },
+  });
+});
+
+test("context signals: unchanged >16 MiB unpacked zstd rollout is read at most once across scans", async (t) => {
+  const codexHome = realpathSync(mkdtempSync(join(tmpdir(), "bl-codex-zst-big-")));
+  t.after(() => rmSync(codexHome, { recursive: true, force: true }));
+  const dayDir = join(codexHome, "sessions", "2026", "12", "31");
+  mkdirSync(dayDir, { recursive: true });
+  const zstPath = join(dayDir, `rollout-2026-12-31T03-00-00-${S1}.jsonl.zst`);
+  const oversizedZst = zstdCompressSync(Buffer.alloc(17 * 1024 * 1024, "x"));
+  assert.ok(oversizedZst.length < 16 * 1024 * 1024);
+  writeFileSync(zstPath, oversizedZst);
+
+  let finds = 0;
+  let readCalls = 0;
+  let actualReads = 0;
+  let unchangedHits = 0;
+  const r = await rig(t, {
+    findRecord: async (home, id) => {
+      finds++;
+      return findRecord(home, id);
+    },
+    readLatestContext: async (rec, cached) => {
+      readCalls++;
+      const res = await readLatestContext(rec, cached);
+      if (res?.unchanged) unchangedHits++;
+      else actualReads++;
+      return res;
+    },
+  });
+  await r.adapter.onEvent({
+    event: "instances",
+    instances: [
+      {
+        ...ref,
+        launch: {
+          ...launch({
+            env: { PATH: "/usr/bin", CODEX_HOME: codexHome, BATOLIN_SEAT: "review" },
+          }),
+          seat_socket: null,
+        },
+      },
+    ],
+    scan: [{}],
+  });
+
+  const ctxReports = () =>
+    r
+      .ops("seat.report")
+      .map((p) => p["observed"] as Record<string, unknown>)
+      .filter((o) => "context_window" in o);
+
+  // Scan 1: finds once, attempts decompression once (fails >16 MiB cap), caches stat without re-walking.
+  await r.adapter.scanOnce();
+  assert.deepEqual([finds, readCalls, actualReads, unchangedHits], [1, 1, 1, 0]);
+  assert.equal(ctxReports().length, 0);
+
+  // Scans 2 & 3: cached stat matches -> zero extra findRecord walks and zero re-reads/decompressions.
+  await r.adapter.scanOnce();
+  await r.adapter.scanOnce();
+  assert.deepEqual([finds, readCalls, actualReads, unchangedHits], [1, 3, 1, 2]);
+  assert.equal(ctxReports().length, 0);
+
+  const tc = (used: number, window: number) =>
+    `${JSON.stringify({
+      timestamp: "2026-12-31T03:05:00.000Z",
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: used, output_tokens: 0, total_tokens: used },
+          model_context_window: window,
+        },
+      },
+    })}\n`;
+
+  // Once modified on disk, the cache invalidates and the updated rollout is read and reported.
+  writeFileSync(zstPath, zstdCompressSync(Buffer.from(tc(129_200, 258_400))));
+  await r.adapter.scanOnce();
+  assert.deepEqual([finds, actualReads], [1, 2]);
+  assert.deepEqual(ctxReports(), [
+    {
+      context_window: {
+        used_percentage: 50,
+        context_window_size: 258_400,
+        used_tokens: 129_200,
+        source: "rollout",
+      },
+    },
+  ]);
+
+  // Rotation (.jsonl.zst removed and replaced with .jsonl) still re-resolves cleanly.
+  rmSync(zstPath);
+  writeFileSync(join(dayDir, `rollout-2026-12-31T03-10-00-${S1}.jsonl`), tc(206_720, 258_400));
+  await r.adapter.scanOnce();
+  assert.equal(finds, 2);
+  assert.deepEqual(ctxReports().at(-1), {
+    context_window: {
+      used_percentage: 80,
+      context_window_size: 258_400,
+      used_tokens: 206_720,
       source: "rollout",
     },
   });

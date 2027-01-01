@@ -862,13 +862,6 @@ export class AntigravityAdapter {
     }
   }
 
-  /**
-   * An instance's state from its conversation's row (4.11 "Antigravity"), as `seat.report`'s
-   * observed host status the local process synthesizes (4.7, 4.11): working while the host runs
-   * the conversation or work remains in the background (`not_fully_idle`), idle once neither
-   * does; a status it does not know is not reported. Reported when it changes, and again every
-   * fullReportMs. The host has no waiting on a person: never blocked.
-   */
   private nextSeq(id: string, at: number): number {
     const prev = this.lastSeq.get(id) ?? 0;
     const next = Math.max(at, prev);
@@ -938,6 +931,13 @@ export class AntigravityAdapter {
     }
   }
 
+  /**
+   * An instance's state from its conversation's row (4.11 "Antigravity"), as `seat.report`'s
+   * observed host status the local process synthesizes (4.7, 4.11): working while the host runs
+   * the conversation or work remains in the background (`not_fully_idle`), idle once neither
+   * does; a status it does not know is not reported. Reported when it changes, and again every
+   * fullReportMs. The host has no waiting on a person: never blocked.
+   */
   private async reportState(
     link: AdapterLink,
     i: ConversationInstance,
