@@ -76,7 +76,7 @@ export const screens = (language: Language): string =>
   [
     ...Object.entries(FOUND).map(([what, s]) => [
       `# ${what}`,
-      ...hubStatusLines(s as unknown as HubStatus, language),
+      ...hubStatusLines(s as unknown as HubStatus, "/nowhere", language),
     ]),
     ["# retired here", ...handedOverLines(gone as never, language)],
     [

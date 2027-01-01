@@ -18,6 +18,7 @@ import {
   willComeAlong,
 } from "./coming-along.ts";
 import type { CommandContext } from "./command.ts";
+import { whyNoKey } from "./no-confirm-key.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
 import { shownUpstream, type WaitDeps } from "./proposal-wait.ts";
@@ -47,7 +48,8 @@ export async function isTheirs(
     if (cloud.kind === "present" && cloud.file.mode !== "lan") return true;
     const key = readConfirmKey(dir);
     if (key === null) {
-      throw new RequestError({ code: "not_found", message: linesWords(language)("own_no_key") });
+      const message = whyNoKey(dir, language, linesWords(language)("own_no_key"));
+      throw new RequestError({ code: "not_found", message });
     }
     const given = await askPassphrase(ctx, {
       ...{ prompt: confirmWords(language)("ask_confirm"), language, option: "--passphrase-file" },

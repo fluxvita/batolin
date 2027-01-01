@@ -9,45 +9,47 @@ import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, connect, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
 assertNotRoot();
+process.env["TZ"] = "UTC";
 
 const plugin = (o: object = {}) => ({
   ...{ host: "dsh", version: "0.2.1", profile: "web", home: "/home/alice/.dsh", refused: false },
+  ...{ pid: null, started_at: null },
   ...o,
 });
 
 describe("an open dsh with another version of batolin's plugin", () => {
-  // Fails if one that has this version is told of, two of the same are told twice, one that did not
-  // say its profile is not told apart by its directory, or one turned away is said to work.
+  // Fails if one that has this version is told of, two of the same are told twice, or two that are
+  // open are not told apart; if the plugin on disk is said to be up to date where it was not read to
+  // be; if a restart is asked for that would load an old one; or if one turned away is said to work.
   it("what is said of each", () => {
-    const said = otherPlugins(
-      "en",
-      {
-        host_plugins: [
-          plugin(),
-          plugin(),
-          plugin({ version: "0.2.4" }),
-          plugin({ profile: null }),
-          plugin({ version: "1.0.0", profile: "tui", refused: true }),
-        ],
-      },
-      "0.2.4",
-    );
-    assert.deepEqual(said, [
-      {
-        refused: false,
-        message: "dsh (profile web) still runs batolin's plugin 0.2.1: restart it to load 0.2.4",
-      },
-      {
-        refused: false,
-        message:
-          "a dsh with /home/alice/.dsh still runs batolin's plugin 0.2.1: restart it to load 0.2.4",
-      },
-      {
-        refused: true,
-        message:
-          "dsh (profile tui) still runs batolin's plugin 1.0.0, which does not work with batolin 0.2.4: no message reaches its sessions until you restart it",
-      },
+    const opened = { pid: 4242, started_at: Date.parse("2026-12-20T09:05:00.000Z") };
+    const said = (disk: string | null | undefined, ...host_plugins: ReturnType<typeof plugin>[]) =>
+      otherPlugins("en", { host_plugins }, "0.2.4", () => disk).map((n) => n.message);
+    assert.deepEqual(said("0.2.4", plugin(opened), plugin({ ...opened, pid: 4300 })), [
+      "the plugin is up to date (0.2.4), but dsh (profile web), open since 2026-12-20 09:05 (process 4242), still runs the older 0.2.1. Only that one needs a restart",
+      "the plugin is up to date (0.2.4), but dsh (profile web), open since 2026-12-20 09:05 (process 4300), still runs the older 0.2.1. Only that one needs a restart",
     ]);
+    assert.deepEqual(said("0.2.4", plugin(), plugin(), plugin({ version: "0.2.4" })), [
+      "the plugin is up to date (0.2.4), but dsh (profile web), which is open, still runs the older 0.2.1: restart it",
+    ]);
+    assert.deepEqual(said("0.2.2", plugin(opened)), [
+      "the plugin of dsh (profile web) is an older one, 0.2.2, on disk too: run batolin start, which brings it up to date, then restart that dsh",
+    ]);
+    const unread = "dsh (profile web) still runs batolin's plugin 0.2.1: restart it to load 0.2.4";
+    for (const disk of [null, undefined])
+      assert.deepEqual(said(disk, plugin(opened)), [unread], String(disk));
+    // Which profile it is was not said, so neither is what that has on disk.
+    assert.match(
+      said("0.2.4", plugin({ ...opened, profile: null }))[0] ?? "",
+      /^a dsh with \/home/,
+    );
+    const refused = { ...{ version: "1.0.0", profile: "tui", refused: true } };
+    assert.deepEqual(said("0.2.4", plugin({ ...refused, ...opened }), plugin(refused)), [
+      "no message reaches dsh (profile tui), open since 2026-12-20 09:05 (process 4242): it still runs the older plugin 1.0.0, which does not work with batolin 0.2.4. The plugin is up to date (0.2.4); only that one needs a restart",
+      "no message reaches the sessions of dsh (profile tui): it still runs the older plugin 1.0.0, which does not work with batolin 0.2.4. The plugin is up to date (0.2.4); restart it",
+    ]);
+    const all = [plugin({ ...refused, ...opened })];
+    assert.equal(otherPlugins("en", { host_plugins: all }, "0.2.4")[0]?.refused, true);
     // Fails if a restart is asked for that loads nothing new (#1072), or not where it does.
     const of = (version: string, refused = false) =>
       otherPlugins("en", { host_plugins: [plugin({ version, refused })] }, "99.1.0").length;
@@ -119,7 +121,8 @@ describe("start's word on an open dsh after an upgrade", () => {
       ...o,
     });
   const OLD = "dsh (profile web) still runs batolin's plugin 0.2.1: restart it to load 0.2.4";
-  const MAY = "a dsh that is open may still run batolin's older plugin: restart it to load 0.2.4";
+  const MAY =
+    "the plugin is up to date (0.2.4), but a dsh that is open may still run the older one: restart it";
 
   // Fails if a dsh that is still connecting again, as after every upgrade, is taken for none: the
   // person would believe the new plugin to be in use.

@@ -35,6 +35,7 @@ import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry, writeHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
+import { compareVersions } from "../src/semver.ts";
 import { VERSION } from "../src/version.ts";
 import {
   alive,
@@ -1422,13 +1423,19 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
     const commands = TEST_COMMANDS.map((c) => (c.name === "start" ? startCommand(deps) : c));
     await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
-    assert.match(seen.join(""), /a dsh that is open may still run batolin's older plugin: restart/);
+    assert.match(
+      seen.join(""),
+      /the plugin is up to date \(\S+\), but a dsh that is open may still run the older one: restart it/,
+    );
     // The same, from a version whose plugin is this one (#1072): updated, and no word of restarting.
-    version(PLUGIN_SINCE);
-    seen.length = 0;
-    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
-    assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
-    assert.doesNotMatch(seen.join(""), /restart/);
+    // There is none before the release PLUGIN_SINCE names is out (loaded-plugins.test.ts has the rest).
+    if ((compareVersions(PLUGIN_SINCE, VERSION) as number) < 0) {
+      version(PLUGIN_SINCE);
+      seen.length = 0;
+      await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+      assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
+      assert.doesNotMatch(seen.join(""), /restart/);
+    }
     // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
     assert.doesNotMatch(said, /restart/);
     const conn = await s.sb.raw();
@@ -1441,7 +1448,7 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
     const open = (await cli(["start", "--yes", "--exe", `dsh=${dsh}`], s.env)).stdout;
     assert.match(
       open,
-      /dsh \(profile web\) still runs batolin's plugin 0\.1\.0: restart it to load \S+\n/,
+      /the plugin is up to date \(\S+\), but dsh \(profile web\), which is open, still runs the older 0\.1\.0: restart it\n/,
     );
     const doctor = (await cli(["doctor", "--json"], s.env)).stdout;
     const checks = JSON.parse(doctor).checks as { code: string; level: string }[];
@@ -1967,7 +1974,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.match(out, /batolin \S+ 正在运行/);
     assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
     assert.match(out, /默认的 line：proj（规则： ?\S+）/);
-    assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
+    assert.match(out, /在要一起干活的每个会话里说：[\s│]+参加 batolin/);
     // After what to do next, not in its way.
     assert.match(
       out,

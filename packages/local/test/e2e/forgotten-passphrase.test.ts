@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import { Client } from "../../src/client.ts";
+import { theRegistration } from "../../src/cloud/registrations.ts";
+import { noConfirmKeyYet, noteNoConfirmKey } from "../../src/confirm-key-none.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
@@ -56,7 +59,8 @@ async function alice(t: TestContext) {
 
 describe("every passphrase forgotten", { skip: NOT_AMONG_FEW }, () => {
   // Fails if a wrong code changes this computer's key, or five of them leave a code good; a new code
-  // is no good; the new passphrase does not confirm; or either person is not told.
+  // is no good; the new passphrase does not confirm; either person is not told; or one who had set none
+  // on this computer is still told so afterwards.
   it("five wrong codes, then a new one", { timeout: 240_000 }, async (t) => {
     const a = await alice(t);
     const first = await a.given("reset");
@@ -79,8 +83,14 @@ describe("every passphrase forgotten", { skip: NOT_AMONG_FEW }, () => {
         : null,
     );
     const second = await a.given("reset");
+    // As a computer let in with an invitation, where none was set yet.
+    const { dir } = theRegistration(a.laptop.home);
+    const device = deviceKey(dir).thumbprint;
+    noteNoConfirmKey(dir, device);
+    assert.ok(noConfirmKeyYet(dir, device));
     const done = await a.use(second.code);
     assert.equal(done.code, 0, done.stderr);
+    assert.equal(noConfirmKeyYet(dir, device), false);
     assert.ok(!done.stdout.includes(second.code), "not echoed");
     assert.equal(a.old().length, 1);
     assert.ok(done.stdout.includes(a.old()[0] as string), done.stdout);

@@ -751,8 +751,24 @@ const team = line(
     ],
   },
   [
-    seat("design", { user: ME, host: "antigravity", account: "antigravity" }),
-    seat("spec", { user: ME, account: "~/.claude" }),
+    seat("design", {
+      user: ME,
+      host: "antigravity",
+      account: "antigravity",
+      asks: null,
+      mode: null,
+      opened_to: [{ user: "lan:sam", name: "Sam", deliver: "passive" }],
+    }),
+    seat("spec", {
+      user: ME,
+      account: "~/.claude",
+      asks: "never",
+      mode: "bypassPermissions",
+      opened_to: [
+        { user: "lan:sam", name: "Sam", deliver: "passive" },
+        { user: "lan:mia", name: "Mia", deliver: "turn" },
+      ],
+    }),
     seat("pm", {
       user: ME,
       device_name: "alice-desktop",

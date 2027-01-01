@@ -42,7 +42,7 @@ function el(tag, text, cls) {
 
 /**
  * Builds a small crisp vector icon with `aria-hidden="true"` and zero external assets.
- * @param {"check" | "settled" | "ended"} kind
+ * @param {"check" | "one-more" | "settled" | "ended"} kind
  */
 function emblemOf(kind) {
   const wrap = el("div", "", `join-emblem is-${kind}`);
@@ -57,6 +57,8 @@ function emblemOf(kind) {
   path.setAttribute("stroke-linejoin", "round");
   if (kind === "check") {
     path.setAttribute("d", "M6.5 12.5l3.8 3.8L17.8 8.8");
+  } else if (kind === "one-more") {
+    path.setAttribute("d", "M6.5 12h11M13 7.5L17.5 12 13 16.5");
   } else if (kind === "settled") {
     path.setAttribute("d", "M8 12h8");
   } else {
@@ -107,15 +109,23 @@ async function ask(body) {
  * Renders the 4-stage horizontal progress track (`join` -> `read code` -> `wait` -> `in`).
  * Keeps each `<li>`'s `textContent` strictly equal to its `label`.
  * @param {Page["steps"]} steps
- * @param {boolean} allDone
+ * @param {ReturnType<typeof stageOf>} stage
  */
-function stepsOf(steps, allDone) {
-  const list = el("ol", "", allDone ? "join-steps is-complete" : "join-steps");
+function stepsOf(steps, stage) {
+  const cls =
+    stage === "admitted"
+      ? "join-steps is-complete"
+      : stage === "one-more"
+        ? "join-steps is-one-more"
+        : "join-steps";
+  const list = el("ol", "", cls);
   for (let i = 0; i < steps.length; i++) {
     const { label = "", at = "next" } = steps[i] ?? {};
     const coupled = at === "now" && steps[i + 1]?.at === "now" ? " join-step-coupled" : "";
     const item = el("li", "", `join-step join-step-${at}${coupled}`);
-    if (at === "now") item.setAttribute("aria-current", "step");
+    if (at === "now" || (stage === "one-more" && i === steps.length - 1)) {
+      item.setAttribute("aria-current", "step");
+    }
     const track = el("span", "", "join-step-track");
     track.setAttribute("aria-hidden", "true");
     track.append(el("span", "", "join-step-node"));
@@ -179,11 +189,12 @@ function show(page) {
   /** @type {HTMLElement[]} */
   const parts = [];
   if (page.steps.length > 0) {
-    parts.push(stepsOf(page.steps, stage === "admitted"));
+    parts.push(stepsOf(page.steps, stage));
   }
 
   const head = el("div", "", "join-head");
   if (stage === "admitted") head.append(emblemOf("check"));
+  else if (stage === "one-more") head.append(emblemOf("one-more"));
   else if (stage === "calm-end") head.append(emblemOf("settled"));
   else if (stage === "ended") head.append(emblemOf("ended"));
   head.append(el("h1", page.title));
@@ -191,14 +202,28 @@ function show(page) {
 
   if (page.first.length > 0) {
     const lead = el("div", "", "join-lead");
-    for (const t of page.first) {
-      lead.append(
-        el(
-          "p",
-          t,
-          stage === "admitted" ? "join-said is-in" : page.calm ? "join-said" : "join-first",
-        ),
-      );
+    for (let i = 0; i < page.first.length; i++) {
+      const t = page.first[i] ?? "";
+      if (stage === "one-more" && i === page.first.length - 1) {
+        const card = el("div", "", "join-one-more-card");
+        const beacon = el("span", "", "join-one-more-beacon");
+        beacon.setAttribute("aria-hidden", "true");
+        beacon.append(el("span", "", "join-one-more-ring"), el("span", "", "join-one-more-dot"));
+        card.append(beacon, el("p", t, "join-one-more-text"));
+        lead.append(card);
+      } else {
+        lead.append(
+          el(
+            "p",
+            t,
+            stage === "admitted"
+              ? "join-said is-in"
+              : stage === "one-more" || page.calm
+                ? "join-said"
+                : "join-first",
+          ),
+        );
+      }
     }
     parts.push(lead);
   }

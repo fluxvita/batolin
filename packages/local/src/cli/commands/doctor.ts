@@ -92,6 +92,7 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { neverSet } from "../no-confirm-key.ts";
 import { putAwayOfLate } from "../notices.ts";
 import { opensUnasked, waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { localTime } from "../person-time.ts";
@@ -100,6 +101,7 @@ import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
+import { NOT_BY_NAME, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
@@ -357,6 +359,13 @@ export function connectsNoMore(language: Language, c: CloudStatus): Finding | nu
     };
   }
   return null;
+}
+
+/** Let in with an invitation, and no passphrase set yet (5.11 "第一把确认密钥"): nothing is wrong. */
+export function noPassphraseYet(home: string, language: Language): Finding[] {
+  if (!neverSet(theRegistration(home).dir)) return [];
+  const message = doctorWords(language)("no_passphrase_yet");
+  return [{ level: "info", code: "no_passphrase_yet", host: "cloud", message }];
 }
 
 /** The cloud checks of 4.13 on local.status's cloud. */
@@ -1538,6 +1547,13 @@ export async function doctorReport(
     });
   }
 
+  // Named as seats were made once, where names make none (4.2): or it looks broken.
+  for (const { host, name, reason } of unclaimedNames(local)) {
+    if (reason !== NOT_BY_NAME) continue;
+    const message = doctorWords(language)("not_by_name", { name: shown(name) });
+    checks.push({ level: "info", code: "not_by_name", host, message });
+  }
+
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.
   for (const r of joinsRefused(local)) {
@@ -1829,6 +1845,7 @@ export async function doctorReport(
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
+    ...noPassphraseYet(home, language),
     ...putAway.map(({ time, text, advice }) => ({
       ...{ level: "info" as const, code: "notice_put_away", host: "cloud" },
       message:

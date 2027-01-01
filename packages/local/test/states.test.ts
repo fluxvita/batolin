@@ -56,6 +56,7 @@ async function setup(
       .run(instance.seq);
   }
   let clock = 1_000_000;
+  const online = { now: true };
   const declarations = new AdapterDeclarations();
   declarations.record(
     testDeclaration("claude-code", {
@@ -64,15 +65,21 @@ async function setup(
       ...(options.perBatch === true ? { instances: "per_batch" as const } : {}),
     }),
   );
-  const states = new States({
-    store: w.store,
-    declarations,
-    declaredPermissionMode: () => options.declared ?? null,
-    now: () => clock,
-    ...(options.signals === undefined ? {} : { signals: options.signals }),
-    ...(options.accountRefOf === undefined ? {} : { accountRefOf: options.accountRefOf }),
-  });
-  t.after(() => states.stop());
+  /** On the same store: the first, and one as after the local process started again. */
+  const anew = () => {
+    const made = new States({
+      store: w.store,
+      declarations,
+      declaredPermissionMode: () => options.declared ?? null,
+      now: () => clock,
+      online: () => online.now,
+      ...(options.signals === undefined ? {} : { signals: options.signals }),
+      ...(options.accountRefOf === undefined ? {} : { accountRefOf: options.accountRefOf }),
+    });
+    t.after(() => made.stop());
+    return made;
+  };
+  const states = anew();
   const handler = states.handlers()[0]?.[1] as (ctx: RequestContext) => unknown;
   const adapter: Caller = { kind: "adapter", host: "claude-code" };
   const own: Caller = { kind: "seat", line: "default", name: "dev", instance: instance.instance };
@@ -98,7 +105,10 @@ async function setup(
   const advance = (ms: number) => {
     clock += ms;
   };
-  return { w, states, instance, report, fromAdapter, fromHook, state, adapter, own, advance };
+  return {
+    ...{ w, states, instance, report, fromAdapter, fromHook, state, adapter, own, advance },
+    ...{ online, anew },
+  };
 }
 
 /** A delivery to dev handed over on the push path, as the push path will record it. */
@@ -849,6 +859,32 @@ describe("take expires (4.14 capabilities)", () => {
   });
 });
 
+describe("whether a turn is known to be open", () => {
+  // Fails if a turn's end told by the hook does not count while its host goes on being busy with
+  // what is in the background (#1198), or counts in the next turn, with nothing in the background
+  // (the host is yet to say that it is idle), while a person is waited for, or without a hook.
+  it("none is between turns, whatever goes on in the background", async (t) => {
+    const s = await setup(t);
+    const none = () => s.states.noTurnOpen("default", "dev");
+    s.fromAdapter("busy");
+    assert.equal(none(), false, "no hook has told of an end");
+    s.fromHook({ turn: "start" });
+    assert.equal(none(), false);
+    s.fromHook({ turn: "end", background_tasks: 1 });
+    assert.deepEqual([s.state(), none()], ["working", true]);
+    s.fromAdapter("waiting");
+    assert.equal(none(), false);
+    s.fromAdapter("busy");
+    assert.equal(none(), true);
+    s.fromHook({ turn: "start" });
+    assert.equal(none(), false, "the next turn");
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    assert.deepEqual([s.state(), none()], ["working", false]);
+    s.fromAdapter("idle");
+    assert.deepEqual([s.state(), none()], ["idle", true]);
+  });
+});
+
 describe("a seat that skips confirmation (4.11)", () => {
   // Fails if push stays on for a seat whose hook reports a skipping mode, or the adapter's
   // later push report turns it back on.
@@ -871,6 +907,71 @@ describe("a seat that skips confirmation (4.11)", () => {
     assert.deepEqual(push(), [], "stays off");
     assert.equal(s.states.view("default", "dev")?.skipsConfirmation, true);
     assert.deepEqual(degraded(s.w), ["skip_permission_hook"]);
+  });
+
+  // Fails if push stays off once the hook reports a mode that asks (#1218), whatever it was judged
+  // by; if it comes back as anything but what the adapter reported, or while that one is away; if a
+  // report without a mode brings it back; if a push held all the same is not found out again, or is
+  // forgotten with the next report of the mode it was held in.
+  it("a mode that asks, set in the running session: push comes back", async (t) => {
+    type Set = Awaited<ReturnType<typeof setup>>;
+    const judged = {
+      hook: { options: {}, by: (s: Set) => s.fromHook({ permission_mode: "bypassPermissions" }) },
+      declared: { options: { declared: "bypassPermissions", launched: true }, by: () => null },
+      blocked: {
+        options: {},
+        by: (s: Set) => {
+          s.fromAdapter("idle");
+          s.fromHook({ turn: "end", background_tasks: 0 });
+          s.states.pushed("default", "dev");
+          s.fromAdapter("waiting");
+        },
+      },
+    };
+    for (const [what, { options, by }] of Object.entries(judged)) {
+      const s = await setup(t, options);
+      const now = () => s.w.store.identities.instance(s.instance.seq);
+      s.fromAdapter("idle", {}, { capabilities: { push: ["turn"], confirms: false } });
+      by(s);
+      s.fromAdapter("idle");
+      s.fromHook({ turn: "end", background_tasks: 0 });
+      assert.deepEqual(now()?.capabilities.push, [], what);
+      s.fromHook({ permission_mode: "auto" });
+      assert.deepEqual(now()?.capabilities.push, ["turn"], what);
+      assert.equal(now()?.skipsConfirmation, null, "nor after a restart");
+      assert.equal(s.states.view("default", "dev")?.skipsConfirmation, false);
+      assert.equal(degraded(s.w).at(-1), "skip_permission_over");
+      s.states.pushed("default", "dev");
+      s.fromAdapter("waiting");
+      assert.deepEqual(now()?.capabilities.push, [], `${what}: held all the same`);
+      // Not back and held again with each report of the same mode.
+      s.fromHook({ permission_mode: "auto" });
+      assert.deepEqual(now()?.capabilities.push, [], `${what}: the mode says nothing new`);
+      s.fromHook({ permission_mode: "default" });
+      assert.deepEqual(now()?.capabilities.push, ["turn"], `${what}: another mode`);
+    }
+    const away = await setup(t);
+    away.fromHook({ permission_mode: "bypassPermissions" });
+    away.online.now = false;
+    away.fromHook({ permission_mode: "auto" });
+    const i = away.w.store.identities.instance(away.instance.seq);
+    assert.deepEqual([i?.capabilities.push, i?.skipsConfirmation], [[], null]);
+  });
+
+  // Fails if batolin, started again, goes by how the session was launched, and not by the mode its
+  // person has set in it since: push would be off until its next turn, for no reason it has now.
+  it("the mode told of last goes before the declared one, over a restart", async (t) => {
+    for (const [mode, skips] of [
+      ["auto", false],
+      ["bypassPermissions", true],
+    ] as const) {
+      const s = await setup(t, { declared: "bypassPermissions", launched: true });
+      s.fromAdapter("idle");
+      s.fromHook({ permission_mode: mode });
+      const again = s.anew();
+      again.pushed("default", "dev");
+      assert.equal(again.view("default", "dev")?.skipsConfirmation, skips, mode);
+    }
   });
 
   // Fails if the declared start mode is not taken for an instance the launcher started, or is
@@ -941,6 +1042,44 @@ describe("a seat that skips confirmation (4.11)", () => {
     const r = await firstPush(t, "idle", ["waiting"], BLOCKED_AFTER_PUSH_MS);
     assert.deepEqual(r.push, []);
     assert.deepEqual(r.reasons, ["skip_permission_blocked"]);
+  });
+
+  // Fails if a push between turns, what runs in the background asking for something right after, is
+  // taken for a mode that skips confirmation; or if none is looked at after it: the next one to the
+  // idle seat tells.
+  it("first pushed to between turns: the next to the idle seat tells", async (t) => {
+    const s = await setup(t);
+    const push = () => s.w.store.identities.instance(s.instance.seq)?.capabilities.push;
+    s.fromHook({ turn: "start" });
+    s.fromHook({ turn: "end", background_tasks: 1 });
+    s.fromAdapter("busy");
+    assert.deepEqual([s.state(), s.states.noTurnOpen("default", "dev")], ["working", true]);
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    assert.deepEqual(push(), ["now", "turn"], "the background's own question");
+    s.fromHook({ turn: "start" });
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle");
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    assert.deepEqual(push(), []);
+    assert.deepEqual(degraded(s.w), ["skip_permission_blocked"]);
+  });
+
+  // Fails if a first push into a turn leaves the matter open: one long after would be judged by.
+  it("first pushed to within a turn: a later one to the idle seat tells nothing", async (t) => {
+    const s = await setup(t);
+    s.fromHook({ turn: "start" });
+    s.fromAdapter("busy");
+    s.states.pushed("default", "dev");
+    s.fromHook({ turn: "end", background_tasks: 0 });
+    s.fromAdapter("idle");
+    assert.equal(s.state(), "idle");
+    s.states.pushed("default", "dev");
+    s.fromAdapter("waiting");
+    const push = s.w.store.identities.instance(s.instance.seq)?.capabilities.push;
+    assert.deepEqual(push, ["now", "turn"]);
   });
 
   // Fails if a confirmation asked for later, after work in between, or by a seat that was busy

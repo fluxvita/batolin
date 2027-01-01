@@ -13,6 +13,7 @@ import {
   constellationLayout,
   cosmosTetherPath,
   fitPebbleLabel,
+  hasOverlappingCosmosPebbles,
   isForeignSeat,
   MORANDI_HUE_KEYS,
   MORANDI_HUES,
@@ -111,7 +112,7 @@ function buildGrainPatternDefs(doc) {
     svgEl(doc, "feTurbulence", {
       type: "fractalNoise",
       baseFrequency: "0.92",
-      numOctaves: "3",
+      numOctaves: "2",
       seed: "7",
       stitchTiles: "stitch",
       result: "noise",
@@ -3702,12 +3703,15 @@ export function renderConstellationCosmos(ctx) {
     }
   });
 
-  // Pre-settle initial un-persisted mount synchronously (skip while in Solar Easter mode)
+  // Pre-settle initial un-persisted mount OR any compressed/overlapping edge pair (skip while in Solar Easter mode)
+  const needsOverlapRelax =
+    !runtime.solarActive && hasOverlappingCosmosPebbles(pebbleNodes, lay.bounds);
   if (
     !runtime.solarActive &&
-    prevRuntime === undefined &&
-    (ctx.savedPositions?.size ?? 0) === 0 &&
-    pebbleNodes.length > 1
+    ((prevRuntime === undefined &&
+      (ctx.savedPositions?.size ?? 0) === 0 &&
+      pebbleNodes.length > 1) ||
+      needsOverlapRelax)
   ) {
     const preSteps = reducedMotion ? 120 : 24;
     for (let s = 0; s < preSteps; s++) {
@@ -3721,6 +3725,8 @@ export function renderConstellationCosmos(ctx) {
     }
     if (reducedMotion) {
       stopPhysicsLoop();
+    } else if (needsOverlapRelax) {
+      pendingPersist = true;
     }
   }
 

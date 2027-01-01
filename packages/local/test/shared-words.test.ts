@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, describe, it } from "node:test";
 import { otherVersion } from "../src/cli/doctor-lan.ts";
 import { remoteWildcardLine, wildcardChecks, wildcardLine } from "../src/cli/doctor-wildcard.ts";
 import {
@@ -24,7 +28,19 @@ const failed = { at: AT, reason: "not_found", message: "no such （x） file" };
 const session = { host: "claude-code", session_id: "s-1", name: NAME, line: "team", seat: "dev" };
 const wild = { prefix: "so", line: "team", kind: "claude-code", argv: ["claude", "-p"], cwd: "/w" };
 const grown = { ...wild, max_running: 3, max_names: 9, running: 1, names: ["so-a", "so-b"] };
-const hub = { running: true, pid: 1, admin: "lan:alice", storage_unread: false };
+const hub = {
+  ...{ running: true, pid: 1, admin: "lan:alice", storage_unread: false },
+  ...{ moved_away: null, handover: null, others: [], allow_idle_sleep: false },
+};
+
+/** A hub's directory whose data this batolin knows the form of. */
+const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-sharedwords-")));
+after(() => rmSync(dir, { recursive: true, force: true }));
+for (const file of ["control.db", "relay.db"]) {
+  const db = new DatabaseSync(join(dir, file));
+  db.exec("CREATE TABLE meta (key TEXT, value TEXT)");
+  db.close();
+}
 
 /** What each of them says in `language`, of the same made-up things. */
 const said = (language: Language): (string | null)[] => {
@@ -95,9 +111,11 @@ const said = (language: Language): (string | null)[] => {
       [],
       l,
     ).map((c) => c.message),
-    otherVersion({ ...hub, version: "99.0.0" } as never, l),
-    otherVersion({ ...hub, version: "0.0.1" } as never, l),
-    otherVersion({ ...hub, version: null, listen: [] } as never, l),
+    otherVersion({ ...hub, version: "99.0.0" } as never, "/nowhere", l),
+    otherVersion({ ...hub, version: "99.0.0" } as never, dir, l),
+    otherVersion({ ...hub, version: "99.0.0", handover: {} } as never, dir, l),
+    otherVersion({ ...hub, version: "0.0.1" } as never, dir, l),
+    otherVersion({ ...hub, version: null, listen: [] } as never, dir, l),
     ...["network", "epoch"].flatMap((reason) =>
       [null, 1_800_000_000_000].map((last_run) =>
         leftHub(

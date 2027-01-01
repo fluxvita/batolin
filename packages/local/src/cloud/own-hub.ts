@@ -13,6 +13,7 @@ import { DEFAULT_PORT } from "../hub/lan/addresses.ts";
 import { HUB_DIR } from "../hub/lan/control.ts";
 import { type Hub, readHub } from "../hub/lan/hub-data.ts";
 import type { CloudFile } from "./cloud-file.ts";
+import { usableRegistrations } from "./registrations.ts";
 
 /** The hub in this data directory when `file` (cloud.json) is pinned to it; else null. */
 export function ownHub(home: string, file: CloudFile): Hub | null {
@@ -24,6 +25,13 @@ export function ownHub(home: string, file: CloudFile): Hub | null {
     // Its files refused: not known to be this one's.
     return null;
   }
+}
+
+/** Whether the hub `device` is registered to is the one in this data directory. */
+export function onOwnHub(home: string, device: string | null): boolean {
+  return usableRegistrations(home).some(
+    ({ file }) => file.device_id === device && ownHub(home, file) !== null,
+  );
 }
 
 /** This computer itself, by any of its loopback names. */
@@ -39,6 +47,21 @@ export function listensAt(hub: Hub, origin: string): boolean {
   const port = url.port === "" ? 443 : Number(url.port);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   return port === hub.file.port && (isLoopback(host) || host === hub.file.listen.address);
+}
+
+/**
+ * The hub's address for another computer, its port always there; null: it listens on this one only.
+ * On the hub's own computer cloud.json has 127.0.0.1, which is nobody else's way to it.
+ */
+export function hubOrigin(home: string, file: CloudFile): string | null {
+  const own = ownHub(home, file);
+  if (own === null) {
+    const { hostname, port } = new URL(file.origin);
+    return `https://${hostname}:${port === "" ? 443 : port}`;
+  }
+  const { address } = own.file.listen;
+  if (address === null || isLoopback(address)) return null;
+  return `https://${address.includes(":") ? `[${address}]` : address}:${own.file.port}`;
 }
 
 /** `origin` as a person gives it to device join --lan: the hub's own port left out. */

@@ -1658,8 +1658,15 @@ test("join and leave: through adapter.join and adapter.leave", async (t) => {
   assert.deepEqual((await ask({ action: "join", seat: "taem:dev" }))["error"], {
     ...{ code: "unknown_name", message: "there is no line taem", lines: ["team"] },
   });
-  assert.equal(code(await ask({ action: "join", seat: "dev" })), "bad_request");
-  assert.equal(p.ops("adapter.join").length, 2, "no line given: not asked");
+  assert.equal(code(await ask({ action: "join", seat: "a:b:c" })), "bad_request");
+  assert.equal(p.ops("adapter.join").length, 2, "no seat's name: not asked");
+  // The line left to the local process, and not given as an empty one.
+  answer = () => ({ joined: true, line: "team", seat: "dev", instance: "i-9", line_by: "current" });
+  assert.equal((await ask({ action: "join", seat: "dev" }))["ok"], true);
+  const alone = p.ops("adapter.join").at(-1)?.params ?? {};
+  assert.deepEqual([alone["name"], "line" in alone], ["dev", false]);
+  answer = () => ({ left: { line: "team", seat: "dev" } });
+  await ask({ action: "leave" });
   for (const [why, said] of [
     ["waiting", /waits for team:dev/],
     ["superseded", /is team:dev no more.*join it again/],
@@ -1878,7 +1885,16 @@ test("the plugins loaded are reported with the sessions, and none once the dsh i
     await new Promise((x) => setTimeout(x, 5));
     await p.adapter.scanOnce();
   }
-  assert.deepEqual(told(), [{ version: "0.0.0", profile: "web", home: p.dshHome, refused: false }]);
+  assert.deepEqual(told(), [
+    {
+      version: "0.0.0",
+      profile: "web",
+      home: p.dshHome,
+      refused: false,
+      pid: null,
+      started_at: null,
+    },
+  ]);
   p.drop();
   for (let i = 0; i < 400 && told() !== undefined; i++) {
     await new Promise((x) => setTimeout(x, 5));

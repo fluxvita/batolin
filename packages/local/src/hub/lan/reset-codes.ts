@@ -22,6 +22,7 @@ import {
   replaceConfirmKey,
   revokeConfirmKeysOfUser,
 } from "./confirm-keys.ts";
+import { linesOwned, removeFirst } from "./removal.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -77,10 +78,11 @@ function mayReset(db: DatabaseSync, name: string) {
   }
   const devices = devicesOf(db, user);
   if (devices.length === 0) {
+    const lines = linesOwned(db, user);
     throw new ControlError(
       "not_allowed",
-      `lan:${name} has no device left to use a code on, and bringing the account back is not possible yet: for now, give the person an account with another name (batolin hub user add)`,
-      { why: "reset_no_device" },
+      `lan:${name} has no computer left to use a code on. ${removeFirst(name, lines)}`,
+      { why: "reset_no_device", lines },
     );
   }
   return { user, devices };

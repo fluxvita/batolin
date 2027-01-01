@@ -6,6 +6,8 @@
 import { isSamePlugin } from "../adapters/dsh/plugin-files.ts";
 import type { HostPlugin } from "../local/adapters.ts";
 import { type CommandTable, looksLikeHostProcess } from "../local/proctree.ts";
+import { pluginVersion } from "./commands/dsh-account.ts";
+import { personTime } from "./person-time.ts";
 import type { Language } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 
@@ -23,11 +25,19 @@ export interface LoadedPluginNote {
   message: string;
 }
 
-/** One for each dsh that runs with another plugin than that of `version`; the same said once. */
+/** The plugin's version on disk, in a profile (dsh-account.ts pluginVersion); tests give their own. */
+export type OnDisk = (dshHome: string, profile: string) => string | null | undefined;
+
+/**
+ * One for each dsh that runs with another plugin than that of `version`; the same said once. Which
+ * one is open, by its process, and that the plugin on disk is up to date: "the old plugin" alone was
+ * taken for the one on disk. Where that is old as well, a restart loads nothing new.
+ */
 export function otherPlugins(
   language: Language,
   local: Loaded,
   version: string,
+  onDisk: OnDisk = pluginVersion,
 ): LoadedPluginNote[] {
   const say = doctorWords(language);
   const notes = (local.host_plugins ?? [])
@@ -37,12 +47,19 @@ export function otherPlugins(
         p.profile === null
           ? say("plugin_home", { host: p.host, home: p.home })
           : say("plugin_profile", { host: p.host, profile: p.profile });
-      return {
-        refused: p.refused,
-        message: say(p.refused ? "plugin_refused" : "plugin_not_reloaded", {
-          ...{ which, was: String(p.version), version },
-        }),
+      const disk = p.profile === null ? undefined : onDisk(p.home, p.profile);
+      const its = { which, was: String(p.version), batolin: version };
+      const key = p.refused ? "plugin_refused" : "plugin_not_reloaded";
+      const told = () => {
+        // Which one it is on disk is not known, or it is not there any more.
+        if (typeof disk !== "string") return say(`${key}_disk_unknown`, its);
+        if (!isSamePlugin(disk, version)) return say("plugin_old_on_disk", { ...its, disk });
+        // An older adapter or plugin does not say in which process.
+        if (p.pid == null || p.started_at == null) return say(key, { ...its, version: disk });
+        const time = personTime(p.started_at / 1000);
+        return say(`${key}_which`, { ...its, version: disk, time, pid: String(p.pid) });
       };
+      return { refused: p.refused, message: told() };
     });
   return notes.filter((n, i) => notes.findIndex((m) => m.message === n.message) === i);
 }

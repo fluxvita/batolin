@@ -11,7 +11,7 @@ import { removeTree } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { LATEST, released, withoutTag } from "./release.ts";
+import { LATEST, OLDER_DATA, released, withoutTag } from "./release.ts";
 import { connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // batolin updated on the hub's computer (upgrade.test.ts), and the computer going off in the middle
@@ -117,7 +117,7 @@ const waiting = async (d: Device, name: string) =>
 const KILLED: readonly (readonly [string, readonly Chain[]])[] = [
   // The invitations of joining with one text (0063). Once a release has the step, the check below
   // asks for the last one without it by name.
-  [LATEST, ["control.db, LAN"]],
+  [OLDER_DATA, ["control.db, LAN"]],
   ["v0.5.1", ["local.db"]],
   ["v0.4.2", ["control.db", "control.db, LAN"]],
   ["v0.2.0", ["local.db", "control.db", "control.db, LAN"]],

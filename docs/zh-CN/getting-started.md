@@ -77,7 +77,7 @@ btl start
 
 ## 4. 开两个会话，让它们加入
 
-**谁来做**：会话由你打开，每个当哪个席位由你说；命令由会话里的 Agent 执行。
+**谁来做**：会话由你打开，由你叫它参加；命令由会话里的 Agent 执行。
 
 **只有一个账号的**，在两个终端里都执行 `claude`，接着往下做。
 
@@ -95,11 +95,17 @@ claude                                    # your usual account
 CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 ```
 
-在第一个会话里说：
+在一个会话里说这一句就够了：
+
+> 参加 batolin。
+
+Agent 按它手上的活给自己起名字，写明这个席位负责什么，再用一句话告诉你它选了什么。想改就跟它说。不用给会话改名：会话叫什么都行。
+
+也可以由你指定它当哪个席位。为了照着做下面几步，对第一个会话说：
 
 > 加入 batolin 的 default 这条 line，当 orch。
 
-第二个里说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。Claude Code 第一次可能要你批准这条命令（怎么事先放开见第 3 节）。然后：
+对第二个说同样的话，换成 `review`。Agent 执行 `batolin join default:orch`，然后告诉你它现在是哪个席位、这条 line 上还有谁。Claude Code 第一次可能要你批准这条命令（怎么事先放开见第 3 节）。然后：
 
 ```sh
 batolin status
@@ -115,9 +121,7 @@ batolin status
 - **要把席位彻底删掉**，在你自己的终端里执行 `btl seat unregister <席位>`：席位没有了，在等它的消息也作废。（写在 `config.json` 里的席位用 `btl seat rm`，见第 6 节。）
 - **把席位换给另一个会话**：用 `btl session ls` 看开着哪些会话，再在你自己的终端里执行 `btl seat rebind review <会话 ID>`。席位的消息和规则不变；原来的会话照常继续，只是没有席位，batolin 启动的那种会在空闲时停掉。
 - **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
-- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
-
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位。加入过的会话，或者用 `batolin seat rebind` 指定了席位的，改成什么名字都还是原来的席位：要换就执行 `batolin join`。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
+- **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。也可能是因为会话名：从 0.7.0 或更早升级上来的电脑上，名字写成 `<line>:<席位>` 的会话会按名字被认领成那个席位，改名就跟着换，加入过的除外。新装的电脑不看会话名。新装的也想按名字认领，在 `config.json` 的 `adapters` 里给那种宿主写 `"claim": "named"`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -236,7 +240,7 @@ batolin join default:dev
 - 关掉再打开，它还是那个席位，但没有人替它占着：别的会话加入同一个席位，就接走了。
 - 已经有别的会话是那个席位时，它不排队：加入时只说席位被占着，过后再让它加入。
 
-在 Antigravity 应用里把标题改成 `<line>:<席位>` 的对话占得住席位。
+在按会话名认领席位的电脑上（第 4 节），在 Antigravity 应用里把标题改成 `<line>:<席位>` 的对话占得住席位。
 
 对话在 batolin 带给它的第一条消息里得知自己是哪个席位，在它下一轮开始时。它的子代理不算这个席位：`batolin join`、`send`、`reply` 都由对话自己来执行。
 
@@ -424,7 +428,7 @@ Look at the hub's computer: if batolin start waits there, it asks about this dev
 Approve it only if the check code shown there is this one. Waiting for the approval…
 ```
 
-批准要在 5 分钟内做；过了时间，再执行一次 `device join`。
+批准要在 5 分钟内做；过了时间，再执行一次 `device join`。Mac 上中枢那台明明开着、这台却一直连不上的，见 8.12 末尾。
 
 ### 8.3 批准它（在 box 上）
 
@@ -725,6 +729,26 @@ the device "desk" is revoked
 
 在会话里执行时，`doctor` 不检查中枢那台电脑；要检查，在你自己的终端里执行。
 
+**Mac 上，中枢那台电脑开着，这台却连不上。** 从 macOS 15 起，程序要系统允许才能连本地网络里别的电脑，而 batolin 有没有这个许可，看它是从哪个程序里启动的。从没有许可的程序里启动，batolin 就只能在这台电脑上用：常见于更新之后，这次的 `btl start` 换了个地方执行。怎么分辨：在系统自带的「终端」里（它不需要许可）执行
+
+```sh
+nc -vz 192.168.1.20 7443
+```
+
+它通，而 batolin 连不上，就这样做：
+
+1. 在「系统设置 → 隐私与安全性 → 本地网络」里，把你开会话用的程序都打开：终端程序（例如 Ghostty）、编辑器、桌面版。batolin 没在跑时，随便哪条 `batolin` 命令都会把它启动，会话里执行的也算，那时看的就是那个会话所在的程序。
+2. 在其中一个程序里把 batolin 重新启动一次。已经在跑的一直是启动时的样子，只打开开关不管用：
+
+   ```sh
+   btl local stop
+   btl start
+   ```
+
+一个程序试过连本地网络以后，才会出现在列表里。你的不在里面，就在系统自带的「终端」里执行同样两条。那样管到 batolin 下一次从别处启动为止，最晚到重启电脑。「终端」关掉以后还管不管用，没有试过。
+
+中枢那台电脑要让别人连上，用不着这些。不要为此关防火墙，也不要用 `sudo` 启动 batolin：原因不在那里。
+
 ### 8.13 备份中枢，丢了再恢复
 
 中枢那台电脑丢了又没有备份，每台设备都要加入一个新的网络。在中枢那台电脑上，在你自己的终端里：
@@ -767,7 +791,7 @@ btl hub rekey
 
 ## 9. 局域网中枢上的另一个人
 
-**谁来做**：你自己，在你自己的终端里、在写明的那台电脑上；对方在对方的电脑上。这一章的事，你们两边的会话都不能代做。
+**谁来做**：你自己，在你自己的终端里、在写明的那台电脑上；对方在对方的电脑上。短的走法里，会话可以替你要邀请、替对方申请加入；要点头、要确认的，都由人自己做。
 
 同一个局域网里的另一个人，用自己的电脑和账号，可以在你的一条 line 上和你一起干活。下面你是 `alice`，`box` 上那个中枢的管理员；对方是 `bob`，电脑是 `desk`。一台电脑一次只能在一个中枢里：已经在别的中枢里的，先退出那边。
 
@@ -778,6 +802,32 @@ btl hub rekey
 - 各花各的额度。
 - 两边都一样：你放开的席位写给对方的话，对方的会话也可能照着做（9.1）。
 - **中枢在谁的电脑上，谁就读得到经过它的东西**：这些 line 上的消息，席位和电脑的名字，席位的状态和它们问自己主人的问题，还有加入的电脑报上来的 Agent 账号的名字和用量。**存心的话，也改得了**：改这些 line 的规则，往上面的会话里送消息。除了上面说过的，batolin 不会把这些显示给你，也没有给你这样改的命令，但是在你自己的电脑上，除了信任，没有什么拦得住。请在对方加入之前就告诉 TA。
+
+### 短的走法：一段话，点一次
+
+同事第一次上你的中枢，而且你们能当面或打电话说上话时用，0.7.0 起有。这条 line 要已经在中枢上（8.4）。
+
+1. **你要一段话**（在 box 上，或者让你在那条 line 上的会话替你要）：
+
+   ```sh
+   btl invite new bob --line team
+   ```
+
+   把它打印的整段发给 bob，走平常的聊天就行，里面没有秘密。24 小时内有效。
+2. **TA 粘给自己的 Claude Code。** 它装好 batolin、接入、申请加入，浏览器里打开一页。页上写着这段话说这是谁的中枢，这一点 batolin 核实不了，所以 TA 先问你一句是不是你发的；还写着你能看到什么、能做什么，哪个会话会收消息。TA 在页上点一次，页上显示核对码。TA 的 Claude Code 要是每条命令都问，batolin 的命令也要 TA 逐条点允许。
+3. **你放行**：
+
+   ```sh
+   btl invite admit bob
+   ```
+
+   当面或打电话，请 bob 把页上的核对码念给你，你对着看，别先念给 TA 听。对上了，输口令确认。不一样、或者还没有问的，停在它默认的那一项，什么都不会发生。
+
+之后 TA 的会话坐上 `bob-desk`，接着做：执行 batolin 的命令不用问的，自己就接着做；要问的，停在下一条命令上，等 TA 点允许。想事先放行，bob 在自己的终端里执行 `batolin account allow-batolin`：它列出要改的账号、问过再改，之后这些账号的每个会话执行所有 batolin 命令都不再问，别的命令照旧（第 3 节）。这个席位和你名字以 `-desk` 结尾的席位能互发消息、互相叫醒，别的都不通；放行时可以改。9.1 里「放开哪些席位」那一段照样要看。`btl invite ls` 列出还没用掉的，`btl invite cancel bob` 作废。
+
+TA 没有设过口令。第一次要用时才设，例如加第二台电脑、参加别的 line：在自己的终端里执行 `btl device passphrase`。离开不要口令：`btl line leave team`。
+
+下面用配对码的走法，留给别的情形：你们当时说不上话，TA 的电脑以前在这个中枢上待过，或者那台电脑上已经有一条同名的 line。
 
 ### 9.1 添加并邀请对方（在 box 上）
 
@@ -872,7 +922,7 @@ btl hub user reset bob
 
 - 先看 `batolin doctor`。`built-in adapter: claude-code unavailable` 表示本机进程的 `PATH` 上没有 `claude`；`backoff` 表示适配器一直在退出（它的输出在 `~/.batolin/adapter-claude-code.log`）。`batolin doctor --verbose` 还会列出 Claude Code 的后台服务在环境里带着什么。
 - 升级 Claude Code 之后，`batolin doctor` 可能提示这个版本还没有为 `turn` 实测过：消息照样送到，在会话空闲时、或者它来取时。`batolin doctor --probe`（它会起一个测试会话，用掉一点额度）启用 `turn`。
-- 会话不是你以为的那个席位：batolin 知道它加入过、或者名字是某个席位的，`batolin status` 在末尾说明原因。否则让会话加入（第 4 节），或者检查它的名字正好是 `<line>:<席位>`，并且它的账号是 batolin 会去找的：`btl account ls` 列出它们，`btl account add <配置目录>` 加一个。
+- 会话不是你以为的那个席位：batolin 知道它加入过、或者名字是某个席位的，`batolin status` 在末尾说明原因。否则让会话加入（第 4 节），并检查它的账号是 batolin 会去找的：`btl account ls` 列出它们，`btl account add <配置目录>` 加一个。
 - `batolin log --seat <席位>` 显示这个席位的消息经历了什么。
 - 要暂时停掉本机进程：`batolin local stop`。batolin 拉起的会话照常跑，下一个本机进程会重新认领它们。要全部停掉，包括这些会话，并拿掉 hook：`btl uninstall`（`btl start` 会重新启用 batolin）。
 
@@ -883,7 +933,7 @@ btl hub user reset bob
 **一台电脑**（第一部分）：
 
 ```text
-请在这台电脑上替我装好 batolin。照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md）。这段话已经回答了它第 3 步的两个问题，不要再问：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
+请在这台电脑上替我装好 batolin。照 batolin 写给 Agent 的安装步骤做（https://github.com/fluxvita/batolin/blob/main/docs/install-for-agents.md）。它第 3 步要定的，这段话已经定了，不要问我：line 是 <line>，除了默认账号要接入的 Claude 账号是 <配置目录，或者没有>。这些账号都用 --account 写明。正在跑的 Claude Code 会话用的账号也可能被接入，所以告诉我 btl start 接入了哪些账号。这台电脑上用不用 Antigravity：<用/不用>。用的话执行 btl account add --host antigravity --yes；如果它说要先打开 Antigravity，告诉我，等我。这台电脑上用不用 dsh：<不用，或者我打开 dsh 的 web 用的 profile>。给了 profile 的话执行 btl account add --host dsh --profile <那个 profile> --yes；如果它说 dsh 不是 0.3 或者没有那个 profile，告诉我，等我。核对结果时写明 line：btl status <line>。只做 batolin 允许会话做的步骤。到了要我做的步骤（接受信任提示、batolin 拒绝会话执行的任何命令），停下来，告诉我确切的命令，等我。batolin 拒绝的命令，绝不要找办法绕过去。
 ```
 
 **当中枢的电脑**（第二部分）：

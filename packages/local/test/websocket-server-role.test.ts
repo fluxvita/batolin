@@ -286,3 +286,18 @@ describe("a peer that does not read", () => {
     });
   });
 });
+
+// Fails if a peer that answers the close and never ends its side of the connection is waited for
+// without an end (#1249): the socket stays, and whatever stops with it.
+it("closed by both, the peer's side never ended: the socket goes after the close timeout", async () => {
+  const socket = new Duplex({ allowHalfOpen: true, read() {}, write: (_c, _e, done) => done() });
+  const c = new WebSocketConnection(socket, {
+    role: "client",
+    handlers: { message: () => {}, ping: () => {}, close: () => {} },
+    closeTimeoutMs: 50,
+  });
+  c.start(Buffer.from([0x88, 0x02, 0x03, 0xe8]));
+  assert.equal(socket.destroyed, false, "its time to end first");
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(socket.destroyed, true);
+});

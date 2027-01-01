@@ -171,8 +171,10 @@ describe("batolin local status", () => {
           skew_ms: null,
           mode: null,
           last_connected_at: null,
+          last_failure: null,
           not_followed: null,
           hub_waiting: false,
+          not_known: false,
           other_hubs: [],
           hub_followed: null,
           user_reset_at: null,
@@ -449,4 +451,26 @@ describe("batolin doctor", () => {
     assert.equal(r.code, EXIT.ok, r.stdout);
     assert.match(r.stdout, /\nrules and config\.json: ok\n/);
   });
+});
+
+// Fails if a session that runs what is its person's to run is told the name of a request between the
+// command and the local process (#1099), in the text or with --json.
+it("a session runs what is a person's: the command is named, and where to run it", async (t) => {
+  const { env } = await serve(t);
+  const session = { ...env, CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "s-1" };
+  for (const argv of [
+    ["invite", "accept", "team"],
+    ["invite", "decline", "team"],
+    ["rules", "forget", "default"],
+  ]) {
+    const name = argv.slice(0, 2).join(" ");
+    const said = `batolin ${name} is for operators: run it in your own terminal`;
+    const r = await run(argv, session);
+    assert.equal(r.code, EXIT.error, name);
+    assert.ok(r.stderr.includes(`not_allowed: ${said}`), r.stderr);
+    assert.doesNotMatch(r.stderr, /[a-z]\.[a-z]+ is for/);
+    const json = await run([...argv, "--json"], session);
+    const { error } = JSON.parse(json.stdout) as { error: { code: string; message: string } };
+    assert.deepEqual([error.code, error.message.startsWith(said)], ["not_allowed", true], name);
+  }
 });

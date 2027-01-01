@@ -32,6 +32,7 @@ import {
   floorSubHundredPercent,
   formatTranscriptTime,
   groupTranscriptTurns,
+  hasOverlappingCosmosPebbles,
   hostCapabilities,
   inbox,
   isAskQuestionTool,
@@ -1637,20 +1638,141 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
     assert.deepEqual(secondFold.toolNames, ["run_command"]);
     assert.equal(t0.active, false);
 
-    // While the last turn is still running, trailing assistant stays folded and gap stays inline
+    // While the last turn is still running, a trailing assistant reply after the last tool
+    // surfaces visibly below the live Working fold (earlier steps stay folded, gap stays inline,
+    // and retroactive mid-turn promotion waits until the turn stops working).
     const liveTurns = groupTranscriptTurns(entries, { isWorking: true });
-    assert.equal(liveTurns[0]?.finalReply, null);
+    assert.equal(liveTurns[0]?.finalReply?.text, "Done.");
     assert.equal(liveTurns[0]?.promotedReply, null);
     assert.equal(liveTurns[0]?.active, true);
     assert.deepEqual(
       liveTurns[0]?.segments.map((s) => s.type),
-      ["fold", "gap", "fold"],
+      ["fold", "gap", "fold", "final"],
     );
     const liveTailFold = liveTurns[0]?.segments[2];
     assert.ok(liveTailFold?.type === "fold");
     assert.equal(liveTailFold.active, true);
-    assert.equal(liveTailFold.messageCount, 2);
+    assert.equal(liveTailFold.messageCount, 1);
     assert.equal(liveTailFold.toolCount, 1);
+
+    // When a tool call/result is still the newest activity on a working turn, everything stays
+    // folded under Working with no surfaced final reply yet.
+    const midToolTurns = groupTranscriptTurns(entries.slice(0, -1), { isWorking: true });
+    assert.equal(midToolTurns[0]?.finalReply, null);
+    assert.equal(midToolTurns[0]?.promotedReply, null);
+    assert.equal(midToolTurns[0]?.active, true);
+    assert.deepEqual(
+      midToolTurns[0]?.segments.map((s) => s.type),
+      ["fold", "gap", "fold"],
+    );
+    const midToolTailFold = midToolTurns[0]?.segments[2];
+    assert.ok(midToolTailFold?.type === "fold");
+    assert.equal(midToolTailFold.active, true);
+    assert.equal(midToolTailFold.messageCount, 1);
+    assert.equal(midToolTailFold.toolCount, 1);
+  });
+
+  it("surfaces the latest assistant reply while a seat remains working (background task, step-free reply, trailing tool, and pending ask_question)", () => {
+    // 1. Seat stays working (e.g. background listener) after 12 tool calls + final reply
+    const bgRaw: Array<Record<string, unknown>> = [
+      { at: "2026-12-31T03:00:00Z", kind: "user", text: "Check inbox and report status." },
+    ];
+    for (let i = 0; i < 12; i++) {
+      bgRaw.push(
+        {
+          at: `2026-12-31T03:00:${String(i * 2 + 1).padStart(2, "0")}Z`,
+          kind: "tool_call",
+          tool: "run_command",
+          text: `step-${i}`,
+        },
+        {
+          at: `2026-12-31T03:00:${String(i * 2 + 2).padStart(2, "0")}Z`,
+          kind: "tool_result",
+          tool: "run_command",
+          text: "ok",
+        },
+      );
+    }
+    bgRaw.push({
+      at: "2026-12-31T03:00:40Z",
+      kind: "assistant",
+      text: "Checked all 12 items; waiting on background inbox watcher.",
+    });
+    const bgTurns = groupTranscriptTurns(normalizeTranscript(bgRaw), { isWorking: true });
+    assert.equal(bgTurns.length, 1);
+    assert.equal(bgTurns[0]?.active, true);
+    assert.equal(
+      bgTurns[0]?.finalReply?.text,
+      "Checked all 12 items; waiting on background inbox watcher.",
+    );
+    assert.deepEqual(
+      bgTurns[0]?.segments.map((s) => s.type),
+      ["fold", "final"],
+    );
+    const bgFold = bgTurns[0]?.segments[0];
+    assert.ok(bgFold?.type === "fold");
+    assert.equal(bgFold.active, true);
+    assert.equal(bgFold.messageCount, 0);
+    assert.equal(bgFold.toolCount, 12);
+
+    // 2. Step-free working reply: emits an empty live Working indicator above the visible reply
+    const stepFree = normalizeTranscript([
+      { at: "2026-12-31T03:05:00Z", kind: "user", text: "Ping" },
+      { at: "2026-12-31T03:05:02Z", kind: "assistant", text: "Pong — still listening." },
+    ]);
+    const stepFreeTurns = groupTranscriptTurns(stepFree, { isWorking: true });
+    assert.equal(stepFreeTurns.length, 1);
+    assert.equal(stepFreeTurns[0]?.active, true);
+    assert.equal(stepFreeTurns[0]?.finalReply?.text, "Pong — still listening.");
+    assert.deepEqual(
+      stepFreeTurns[0]?.segments.map((s) => s.type),
+      ["fold", "final"],
+    );
+    const emptyFold = stepFreeTurns[0]?.segments[0];
+    assert.ok(emptyFold?.type === "fold");
+    assert.equal(emptyFold.active, true);
+    assert.equal(emptyFold.steps.length, 0);
+    assert.equal(emptyFold.messageCount, 0);
+    assert.equal(emptyFold.toolCount, 0);
+
+    // 3. When a new tool call starts after an earlier assistant message, everything folds back in
+    const activeTool = normalizeTranscript([
+      { at: "2026-12-31T03:06:00Z", kind: "user", text: "Run checks" },
+      { at: "2026-12-31T03:06:01Z", kind: "assistant", text: "Starting lint and build now." },
+      { at: "2026-12-31T03:06:02Z", kind: "tool_call", tool: "run_command", text: "pnpm lint" },
+    ]);
+    const activeToolTurns = groupTranscriptTurns(activeTool, { isWorking: true });
+    assert.equal(activeToolTurns[0]?.finalReply, null);
+    assert.equal(activeToolTurns[0]?.active, true);
+    assert.deepEqual(
+      activeToolTurns[0]?.segments.map((s) => s.type),
+      ["fold"],
+    );
+    const activeToolFold = activeToolTurns[0]?.segments[0];
+    assert.ok(activeToolFold?.type === "fold");
+    assert.equal(activeToolFold.active, true);
+    assert.equal(activeToolFold.messageCount, 1);
+    assert.equal(activeToolFold.toolCount, 1);
+
+    // 4. Pending ask_question followed by an assistant note while working does not add a live Working fold
+    const pendingAsk = normalizeTranscript([
+      { at: "2026-12-31T03:07:00Z", kind: "user", text: "Deploy" },
+      {
+        at: "2026-12-31T03:07:01Z",
+        kind: "tool_call",
+        tool: "ask_question",
+        text: JSON.stringify({
+          questions: [{ question: "Target environment?", options: ["staging", "prod"] }],
+        }),
+      },
+      { at: "2026-12-31T03:07:02Z", kind: "assistant", text: "Pick a target to continue." },
+    ]);
+    const pendingAskTurns = groupTranscriptTurns(pendingAsk, { isWorking: true });
+    assert.equal(pendingAskTurns[0]?.finalReply?.text, "Pick a target to continue.");
+    assert.deepEqual(
+      pendingAskTurns[0]?.segments.map((s) => s.type),
+      ["ask_question", "final"],
+    );
   });
 
   it("keeps intermediate assistant paragraphs folded when the turn already has a substantive final reply", () => {
@@ -2914,6 +3036,87 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       assert.equal(simNodes[idx]?.x, dropX, `${targetLine} must hold X after immediate drag`);
       assert.equal(simNodes[idx]?.y, dropY, `${targetLine} must hold Y after immediate drag`);
     }
+
+    // 12. Edge-crush protection: Power-Voronoi never overlaps even at small d, and wall-trapped
+    //     pebbles glide tangentially away (with corner recoil) instead of crushing into neighbors.
+    const edgeBounds = { left: 220, right: 980, top: 18, bottom: 520 };
+    for (const d of [36, 50, 65, 85, 125]) {
+      const tightPair = [
+        { x: 500, y: 260, r: 74 },
+        { x: 500 + d, y: 260, r: 54 },
+      ];
+      const p1 = computePowerVoronoiPebble(0, tightPair, edgeBounds);
+      const p2 = computePowerVoronoiPebble(1, tightPair, edgeBounds);
+      const maxX1 = Math.max(...p1.map((p) => p.x));
+      const minX2 = Math.min(...p2.map((p) => p.x));
+      const expectedGap = Math.min(SOFT_COSMOS_CONFIG.GAP, d * 0.25);
+      assert.ok(
+        minX2 - maxX1 >= expectedGap - 1,
+        `Voronoi pebbles at d=${d} must preserve non-overlapping channel (got ${(minX2 - maxX1).toFixed(2)}, want >= ${expectedGap - 1})`,
+      );
+    }
+
+    // Dragging/pinning a larger pebble against a smaller pebble flush at the right wall
+    const wallPair = [
+      { x: edgeBounds.right - 98, y: 260, vx: 0, vy: 0, r: 74, pinned: true, pinOrder: 2 },
+      { x: edgeBounds.right - 58, y: 266, vx: 0, vy: 0, r: 54, pinned: false, pinOrder: 0 },
+    ];
+    assert.equal(hasOverlappingCosmosPebbles(wallPair, edgeBounds), true);
+    for (let step = 1; step <= 240; step++) {
+      const res = stepSoftCosmosPhysics(wallPair, 1 / 60, { x: 600, y: 269 }, edgeBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    const wallDist = Math.hypot(
+      (wallPair[1]?.x ?? 0) - (wallPair[0]?.x ?? 0),
+      (wallPair[1]?.y ?? 0) - (wallPair[0]?.y ?? 0),
+    );
+    assert.ok(
+      wallDist >= (74 + 54) * 0.88,
+      `wall-pressed pebbles must glide apart instead of staying crushed (got d=${wallDist.toFixed(1)})`,
+    );
+    assert.equal(hasOverlappingCosmosPebbles(wallPair, edgeBounds), false);
+    const wp1 = computePowerVoronoiPebble(0, wallPair, edgeBounds);
+    const wp2 = computePowerVoronoiPebble(1, wallPair, edgeBounds);
+    assert.ok(wp1.length >= 6 && wp2.length >= 6);
+
+    // Corner-trapped pair (both pinned at bottom-right corner after narrowing viewport)
+    const cornerPair = [
+      {
+        x: edgeBounds.right - 78,
+        y: edgeBounds.bottom - 78,
+        vx: 0,
+        vy: 0,
+        r: 74,
+        pinned: true,
+        pinOrder: 1,
+      },
+      {
+        x: edgeBounds.right - 58,
+        y: edgeBounds.bottom - 58,
+        vx: 0,
+        vy: 0,
+        r: 54,
+        pinned: true,
+        pinOrder: 0,
+      },
+    ];
+    assert.equal(hasOverlappingCosmosPebbles(cornerPair, edgeBounds), true);
+    for (let step = 1; step <= 240; step++) {
+      const res = stepSoftCosmosPhysics(cornerPair, 1 / 60, { x: 600, y: 269 }, edgeBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    const cornerDist = Math.hypot(
+      (cornerPair[1]?.x ?? 0) - (cornerPair[0]?.x ?? 0),
+      (cornerPair[1]?.y ?? 0) - (cornerPair[0]?.y ?? 0),
+    );
+    assert.ok(
+      cornerDist >= (74 + 54) * 0.88,
+      `corner-trapped pebbles must separate cleanly (got d=${cornerDist.toFixed(1)})`,
+    );
   });
 
   it("classifies 3-tier seat-arc layouts purely by seat count and aligns working arcs with busy count", () => {

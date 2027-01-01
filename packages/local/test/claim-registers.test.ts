@@ -157,6 +157,22 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
     assert.equal(s.store.identities.seat("team", "dev"), null);
   });
 
+  // Fails if a session that chose its name itself is not told to choose another when the control
+  // plane has that one, but what is said to who meant that very seat.
+  it("a name of its own choice, taken on another computer: another one", async (t) => {
+    const s = await serve(t);
+    s.store.setCurrentLine("team");
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "todo" }]);
+    const session_hint = { host: "claude-code", session_id: "s1" };
+    const conn = await s.open({ session_hint });
+    s.control.answer = "name_taken";
+    const r = await conn.request("session.join", { name: "dev" });
+    assert.equal(code(r), "taken");
+    const { message } = r["error"] as { message: string };
+    assert.equal(message, "there is a seat team:dev already: choose another name");
+    assert.deepEqual(s.asked, ["team:dev"]);
+  });
+
   // Fails if a refused name is claimed, asked of the control plane again within REFUSAL_MS
   // (the adapter claims at every scan), or not asked again once the line changed or the time
   // passed.

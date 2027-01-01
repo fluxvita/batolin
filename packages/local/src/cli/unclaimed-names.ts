@@ -19,6 +19,12 @@ export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedN
   );
 }
 
+/** Those a person has to do something about: not where names make no seats (doctor says it). */
+export const namesToMend = (local: { unclaimed_names?: unknown }): UnclaimedName[] =>
+  unclaimedNames(local).filter((u) => u.reason !== NOT_BY_NAME);
+
+export const NOT_BY_NAME = "not_by_name";
+
 /** One line of it; the name is a person's words, shown plain. */
 export function unclaimedNameLine(
   { host, name, reason }: UnclaimedName,
