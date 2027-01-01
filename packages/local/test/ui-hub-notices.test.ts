@@ -53,6 +53,7 @@ type FakeNode = {
     add: (...c: string[]) => void;
     remove: (...c: string[]) => void;
     contains: (c: string) => boolean;
+    toggle: (c: string, force?: boolean) => void;
   };
   append: (...ns: FakeNode[]) => void;
   replaceChildren: (...ns: FakeNode[]) => void;
@@ -89,6 +90,11 @@ function installDom() {
           for (const c of cs) set.delete(c);
         },
         contains: (c) => set.has(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !set.has(c) : force;
+          if (on) set.add(c);
+          else set.delete(c);
+        },
       },
       append: (...ns) => {
         for (const n of ns) node.children.push(n);
@@ -113,7 +119,7 @@ function installDom() {
     return node;
   };
 
-  for (const id of ["hub-notices", "hub-notices-panel"]) {
+  for (const id of ["hub-notices", "hub-notices-panel", "hub-notices-pill"]) {
     const el = makeEl("div", id);
     el.hidden = true;
     byId.set(id, el);
@@ -914,6 +920,98 @@ describe("hub-notices.js page controller (#1004)", () => {
       await flush();
       assert.equal(ctrl.waitingCount(), 1);
       assert.equal(listCalls, 2);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("supports true-close banner hiding to the top-right reopen pill without dismissing, and auto-resurfaces on new waiting notices", async () => {
+    const dom = installDom();
+    try {
+      const dismissCalls: unknown[] = [];
+      let currentNotices: Record<string, unknown>[] = [
+        {
+          id: "n-sec",
+          action: "device.added",
+          at: 1_760_000_200,
+          said_at: null,
+          put_away_at: null,
+          text: 'device "studio" was registered on your account',
+          of_own_account: true,
+          not_you: "check your devices",
+        },
+      ];
+      const ctrl = createHubNoticesController({
+        page: { localRawStatus: { cloud: { mode: "lan" } } },
+        ask: async (op, params) => {
+          if (op === "notice.list") {
+            return { ok: true, result: { notices: currentNotices, next: null } };
+          }
+          if (op === "notice.dismiss") {
+            dismissCalls.push(params);
+            return { ok: true, result: {} };
+          }
+          return { ok: false, error: { code: "unknown_op" } };
+        },
+        topEl: () => dom.el("hub-notices") as never,
+        opsEl: () => dom.el("hub-notices-panel") as never,
+        pillEl: () => dom.el("hub-notices-pill") as never,
+        showReceipt: () => {},
+      });
+
+      ctrl.applySummary({ waiting: 1, rev: 1 }, { initial: true, reset: true });
+      await flush();
+
+      const top = dom.el("hub-notices") as FakeNode;
+      const pill = dom.el("hub-notices-pill") as FakeNode;
+      assert.equal(top.hidden, false);
+      assert.equal(pill.hidden, true, "reopen pill stays hidden while floating banner is visible");
+
+      // Closing the collapsed pill hides #hub-notices and reveals #hub-notices-pill without calling notice.dismiss
+      const pillClose = dom.findAll(top, (n) =>
+        n.className.includes("hn-pill-close"),
+      )[0] as FakeNode;
+      assert.ok(pillClose !== undefined, "collapsed pill must expose close button");
+      pillClose.click();
+      assert.equal(top.hidden, true, "clicking × on collapsed pill hides floating banner");
+      assert.equal(pill.hidden, false, "top-right reopen pill appears when banner is closed");
+      assert.equal(dom.textOf(pill).trim(), "1");
+      assert.deepEqual(dismissCalls, [], "closing the banner must never call notice.dismiss");
+
+      // Clicking the reopen pill brings the banner back expanded
+      pill.click();
+      assert.equal(top.hidden, false);
+      assert.equal(pill.hidden, true);
+      assert.equal(ctrl.isTopListOpen(), true);
+
+      // Closing the expanded card also hides the banner cleanly back to the reopen pill
+      const expandedClose = dom.findAll(top, (n) =>
+        n.className.includes("hn-collapse-btn"),
+      )[0] as FakeNode;
+      assert.ok(expandedClose !== undefined);
+      expandedClose.click();
+      assert.equal(top.hidden, true);
+      assert.equal(pill.hidden, false);
+      assert.deepEqual(dismissCalls, []);
+
+      // A new notice arriving on a higher rev resurfaces the floating banner automatically
+      currentNotices = [
+        ...currentNotices,
+        {
+          id: "n-info",
+          action: "collaborator.left",
+          at: 1_760_000_300,
+          said_at: null,
+          put_away_at: null,
+          text: 'lan:bob left your line "team"',
+          of_own_account: false,
+          not_you: null,
+        },
+      ];
+      ctrl.applySummary({ waiting: 2, rev: 2 });
+      await flush();
+      assert.equal(top.hidden, false, "new waiting notice resurfaces floating banner");
+      assert.equal(pill.hidden, true);
     } finally {
       dom.restore();
     }
