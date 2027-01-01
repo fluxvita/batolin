@@ -2139,6 +2139,8 @@ const UNNAMED_COMPUTER_LABEL = "computer not named";
  *   condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
  *   last?: number, quietMs?: number | null,
  *   d: string, mx: number, my: number }} TFlowPath
+ * @typedef {(import("./board-edges.js").BoardPairEdge | import("./board-edges.js").BoardNonSeatEdge) & {
+ *   d: string, mx: number, my: number }} TBoardEdge
  * @typedef {{ x: number, y: number, w: number, h: number, cx: number, cy: number, r: number,
  *   name: string, linkPath: string | null }} TOperator
  * @typedef {{ x: number, y: number, w: number, h: number, user: string, label: string,
@@ -2155,7 +2157,9 @@ const UNNAMED_COMPUTER_LABEL = "computer not named";
  *   anchors: Map<string, Box>,
  *   busPaths: { key: string, d: string }[],
  *   rulePaths: { key: string, from: string, to: string, kind: string, used: boolean, d: string }[],
- *   flowPaths: TFlowPath[] }} TerritoryLayout
+ *   flowPaths: TFlowPath[],
+ *   boardEdges: TBoardEdge[],
+ *   restSummary: string }} TerritoryLayout
  */
 
 /**
@@ -2237,6 +2241,7 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
  *   flowEdges?: { id: string, from: string, to: string, boundary: string, conditional: boolean,
  *     condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
  *     last?: number, quietMs?: number | null }[],
+ *   pairModel?: ReturnType<typeof import("./board-edges.js").buildBoardPairEdges>,
  *   nodeOffsets?: ReadonlyMap<string, { dx: number, dy: number }>,
  * }} opts
  * @returns {TerritoryLayout}
@@ -3466,12 +3471,25 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
-  // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
+  // ── STATIC RULE EDGES (deduplicated to at most 1 path per unordered pair) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());
+  /** @type {Map<string, StaticRuleEdge>} */
+  const staticByPair = new Map();
+  const kindRank = (/** @type {string} */ k) =>
+    k === "deny" ? 3 : k === "manage" ? 2 : k === "subscribe" ? 1 : 0;
+  for (const e of staticEdges) {
+    const pk = [e.from, e.to].sort().join("|");
+    const prev = staticByPair.get(pk);
+    if (prev === undefined || kindRank(e.kind) > kindRank(prev.kind)) {
+      staticByPair.set(pk, prev !== undefined ? { ...e, used: prev.used || e.used } : e);
+    } else if (e.used && !prev.used) {
+      staticByPair.set(pk, { ...prev, used: true });
+    }
+  }
   /** @type {{ key: string, from: string, to: string, kind: string, used: boolean, d: string }[]} */
   const rulePaths = [];
-  for (let i = 0; i < staticEdges.length; i++) {
-    const e = /** @type {StaticRuleEdge} */ (staticEdges[i]);
+  let rIdx = 0;
+  for (const e of staticByPair.values()) {
     const a = anchorOf.get(e.from);
     const b = anchorOf.get(e.to);
     if (a === undefined || b === undefined || a === b) continue;
@@ -3479,7 +3497,7 @@ export function territoryLayout(opts) {
     const ay = a.y + a.h / 2;
     const bx = b.x + b.w / 2;
     const by = b.y + b.h / 2;
-    const arch = e.kind === "deny" ? 42 : -36 - (i % 2) * 14;
+    const arch = e.kind === "deny" ? 42 : -36 - (rIdx++ % 2) * 14;
     const mx = (ax + bx) / 2;
     const my = Math.min(ay, by) + arch;
     rulePaths.push({
@@ -3492,22 +3510,23 @@ export function territoryLayout(opts) {
     });
   }
 
-  // ── LIVE CAUSAL FLOW EDGES (reply_to / refs) ──
-  /** @type {TFlowPath[]} */
-  const flowPaths = [];
-  const rawFlows = opts.flowEdges ?? [];
-  /** @type {Map<string, number>} */
-  const pairSeen = new Map();
+  /**
+   * Computes a single clean SVG curve `{ d, mx, my }` between `fromName` and `toName`,
+   * routing cross-user edges through their matching `open` airlock gate when present.
+   * @param {string} fromName
+   * @param {string} toName
+   * @param {string} boundary
+   * @param {boolean} conditional
+   * @returns {{ d: string, mx: number, my: number } | null}
+   */
+  const routeBoardCurve = (fromName, toName, boundary, conditional) => {
+    const a = anchorOf.get(fromName);
+    const b = anchorOf.get(toName);
+    if (a === undefined || b === undefined || a === b) return null;
 
-  for (const fe of rawFlows) {
-    const a = anchorOf.get(fe.from);
-    const b = anchorOf.get(fe.to);
-    if (a === undefined || b === undefined || a === b) continue;
-
-    // Cross-user flows visibly route THROUGH their matching `open` Gate Bridge!
-    if (fe.boundary === "cross_user" && gates.length > 0) {
-      const fromObj = seats.find((s) => s["seat"] === fe.from);
-      const toObj = seats.find((s) => s["seat"] === fe.to);
+    if (boundary === "cross_user" && gates.length > 0) {
+      const fromObj = seats.find((s) => s["seat"] === fromName);
+      const toObj = seats.find((s) => s["seat"] === toName);
       const fromU = fromObj !== undefined ? userOf(fromObj) : me;
       const toU = toObj !== undefined ? userOf(toObj) : me;
       const gate =
@@ -3515,10 +3534,17 @@ export function territoryLayout(opts) {
           (g) =>
             g.fromUser === fromU &&
             g.toUser === toU &&
-            (g.seats.includes(fe.to) || g.seats.includes(fe.from)),
+            (g.seats.includes(toName) || g.seats.includes(fromName)),
+        ) ??
+        gates.find(
+          (g) =>
+            g.fromUser === toU &&
+            g.toUser === fromU &&
+            (g.seats.includes(toName) || g.seats.includes(fromName)),
         ) ??
         gates.find((g) => g.fromUser === fromU && g.toUser === toU) ??
-        gates.find((g) => g.seats.includes(fe.to) || g.seats.includes(fe.from));
+        gates.find((g) => g.fromUser === toU && g.toUser === fromU) ??
+        gates.find((g) => g.seats.includes(toName) || g.seats.includes(fromName));
       if (gate !== undefined && (gate.fromUser === me || gate.toUser === me)) {
         const fromLeft = a.x < gate.x;
         const sx = fromLeft ? a.x + a.w : a.x;
@@ -3528,40 +3554,57 @@ export function territoryLayout(opts) {
         const gy = gate.y + gate.h / 2;
         const c1 = (sx + gx1) / 2;
 
-        // If conditional cross-user edge enters a right-hand column seat (like mia-qa behind mia-docs),
-        // sweep cleanly below the row into the target's bottom port so the pill sits in open whitespace
-        // and NEVER touches the collaborator header toggle or sibling seats!
-        if (fe.conditional && fromLeft && b.x > gx2 + 120) {
-          const ex = b.x + b.w / 2;
-          const ey = b.y + b.h;
-          const botY = Math.max(gy + 16, ey + 24);
-          const d = `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${gx2 + 34} ${gy} ${gx2 + 44} ${botY} ${ex} ${botY} L ${ex} ${ey}`;
-          flowPaths.push({
-            ...fe,
-            d,
-            mx: Math.round(ex),
+        const foreignBox = fromLeft ? b : a;
+        const gateRightX = Math.max(gx1, gx2);
+        if (foreignBox.x > gateRightX + 120) {
+          if (fromLeft) {
+            const ex = b.x + b.w / 2;
+            const ey = b.y + b.h;
+            const botY = Math.max(gy + 16, ey + 18);
+            return {
+              d: `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${gx2 + 34} ${gy} ${gx2 + 44} ${botY} ${ex} ${botY} L ${ex} ${ey}`,
+              mx: Math.round(ex),
+              my: Math.round(botY),
+            };
+          }
+          const startX = a.x + a.w / 2;
+          const startY = a.y + a.h;
+          const botY = Math.max(gy + 16, startY + 18);
+          const endX = b.x + b.w;
+          const endY = b.y + b.h / 2;
+          const c2 = (gx2 + endX) / 2;
+          return {
+            d: `M ${startX} ${startY} L ${startX} ${botY} C ${gx1 + 44} ${botY} ${gx1 + 34} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${endY} ${endX} ${endY}`,
+            mx: Math.round(startX),
             my: Math.round(botY),
-          });
-          continue;
+          };
         }
 
         const ex = fromLeft ? b.x : b.x + b.w;
         const ey = b.y + b.h / 2;
         const c2 = (gx2 + ex) / 2;
-        const d = `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${ey} ${ex} ${ey}`;
-        flowPaths.push({
-          ...fe,
-          d,
-          mx: Math.round(fe.conditional ? b.x + b.w / 2 : (gx2 + ex) / 2),
-          my: Math.round(fe.conditional ? b.y - 14 : (gy + ey) / 2),
-        });
-        continue;
+        return {
+          d: `M ${sx} ${sy} C ${c1} ${sy} ${c1} ${gy} ${gx1} ${gy} L ${gx2} ${gy} C ${c2} ${gy} ${c2} ${ey} ${ex} ${ey}`,
+          mx: Math.round(conditional ? b.x + b.w / 2 : (gx2 + ex) / 2),
+          my: Math.round(conditional ? b.y - 14 : (gy + ey) / 2),
+        };
+      }
+      if (gate !== undefined) {
+        const fromAbove = a.y <= b.y;
+        const sx = a.x + a.w / 2;
+        const sy = fromAbove ? a.y + a.h : a.y;
+        const gx = gate.x + gate.w / 2;
+        const gy1 = fromAbove ? gate.y : gate.y + gate.h;
+        const gy2 = fromAbove ? gate.y + gate.h : gate.y;
+        const ex = b.x + b.w / 2;
+        const ey = fromAbove ? b.y : b.y + b.h;
+        return {
+          d: `M ${Math.round(sx)} ${Math.round(sy)} C ${Math.round(sx)} ${Math.round((sy + gy1) / 2)} ${Math.round(gx)} ${Math.round((sy + gy1) / 2)} ${Math.round(gx)} ${Math.round(gy1)} L ${Math.round(gx)} ${Math.round(gy2)} C ${Math.round(gx)} ${Math.round((gy2 + ey) / 2)} ${Math.round(ex)} ${Math.round((gy2 + ey) / 2)} ${Math.round(ex)} ${Math.round(ey)}`,
+          mx: Math.round((gx + ex) / 2),
+          my: Math.round((gy2 + ey) / 2),
+        };
       }
     }
-
-    const pairKey = [fe.from, fe.to].sort().join("|");
-    const idx = pairSeen.get(pairKey) ?? 0;
-    pairSeen.set(pairKey, idx + 1);
 
     const acx = a.x + a.w / 2;
     const acy = a.y + a.h / 2;
@@ -3577,46 +3620,164 @@ export function territoryLayout(opts) {
     let cx = (acx + bcx) / 2;
     let cy = (acy + bcy) / 2;
 
-    const isHubVerticalFan =
-      placedHub !== null &&
-      (fe.from === placedHub.name || fe.to === placedHub.name) &&
-      Math.abs(dy) > 44;
+    const fromIsHub = placedHub !== null && fromName === placedHub.name;
+    const toIsHub = placedHub !== null && toName === placedHub.name;
+    const isHubVerticalFan = (fromIsHub || toIsHub) && Math.abs(dy) > 44;
 
     if (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) {
-      // Vertical / star-fan flow: spread port across Hub bottom/top so outer arcs arch cleanly over neighbor cards
       const down = dy > 0;
-      const spread = Math.max(-0.44, Math.min(0.44, dx / 440)) * a.w;
-      const sideOffset = (idx === 0 ? 0 : idx % 2 === 1 ? -14 : 14) + (fe.conditional ? -14 : 0);
-      sx = acx + spread + sideOffset * 0.22;
+      const sideOffset = conditional ? -14 : 0;
+      sx = fromIsHub
+        ? acx + Math.max(-0.44, Math.min(0.44, dx / 440)) * a.w + sideOffset * 0.22
+        : acx;
       sy = down ? a.y + a.h : a.y;
-      ex = bcx + (idx === 0 ? 0 : sideOffset * 0.35);
+      ex = toIsHub
+        ? bcx - Math.max(-0.44, Math.min(0.44, dx / 440)) * b.w + sideOffset * 0.22
+        : bcx;
       ey = down ? b.y : b.y + b.h;
       cx = (sx + ex) / 2 + sideOffset;
-      cy = isHubVerticalFan && Math.abs(dx) > 220 ? sy + (ey - sy) * 0.24 : (sy + ey) / 2;
+      cy =
+        isHubVerticalFan && Math.abs(dx) > 220
+          ? fromIsHub
+            ? sy + (ey - sy) * 0.24
+            : ey + (sy - ey) * 0.24
+          : (sy + ey) / 2;
     } else {
-      // Horizontal / peer flow (Mesh or cross-enclosure)
-      const right = dx >= 0;
-      sx = right ? a.x + a.w : a.x;
-      sy = acy + (idx === 0 ? -6 : 6);
-      ex = right ? b.x : b.x + b.w;
-      ey = bcy + (idx === 0 ? -6 : 6);
-      const lift = (idx % 2 === 0 ? -1 : 1) * (fe.conditional ? 38 : 26);
-      cx = (sx + ex) / 2;
-      cy = (sy + ey) / 2 + lift;
+      const spansOverPeer = Math.abs(acy - bcy) < 18 && Math.abs(dx) > T_SEAT_W + 132;
+      if (spansOverPeer) {
+        sx = acx;
+        sy = a.y + a.h;
+        ex = bcx;
+        ey = b.y + b.h;
+        cx = (sx + ex) / 2;
+        cy = Math.max(sy, ey) + 34;
+      } else {
+        const right = dx >= 0;
+        sx = right ? a.x + a.w : a.x;
+        sy = acy;
+        ex = right ? b.x : b.x + b.w;
+        ey = bcy;
+        const lift = -(conditional ? 38 : 22);
+        cx = (sx + ex) / 2;
+        cy = (sy + ey) / 2 + lift;
+      }
     }
 
-    // Place conditional pills cleanly in open corridor space (never colliding with enclosure borders or node text)
     const tParam =
-      fe.conditional && (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) ? 0.28 : 0.5;
+      conditional && (isHubVerticalFan || Math.abs(dy) > Math.abs(dx) * 0.55) ? 0.28 : 0.5;
     const inv = 1 - tParam;
     const mx = Math.round(inv * inv * sx + 2 * inv * tParam * cx + tParam * tParam * ex);
     const my = Math.round(inv * inv * sy + 2 * inv * tParam * cy + tParam * tParam * ey);
-    flowPaths.push({
-      ...fe,
+    return {
       d: `M ${Math.round(sx)} ${Math.round(sy)} Q ${Math.round(cx)} ${Math.round(cy)} ${Math.round(ex)} ${Math.round(ey)}`,
       mx,
       my,
-    });
+    };
+  };
+
+  // ── MERGED SINGLE-LINE BOARD EDGES & CAUSAL FLOW PATHS (#1149) ──
+  /** @type {TBoardEdge[]} */
+  const boardEdges = [];
+  /** @type {TFlowPath[]} */
+  const flowPaths = [];
+  let restSummary = "";
+
+  if (opts.pairModel !== undefined) {
+    restSummary = opts.pairModel.restSummary;
+    for (const pe of opts.pairModel.pairEdges) {
+      const curve = routeBoardCurve(pe.pathFrom, pe.pathTo, pe.boundary, pe.conditional);
+      if (curve === null) continue;
+      boardEdges.push({ ...pe, ...curve });
+      if (pe.atRest || pe.quietMs !== null) {
+        flowPaths.push({
+          id: pe.id,
+          from: pe.pathFrom,
+          to: pe.pathTo,
+          boundary: pe.boundary,
+          conditional: pe.conditional,
+          condId: pe.condId,
+          waitCount: pe.waitCount,
+          live: pe.live,
+          highlighted: pe.highlighted,
+          ...(pe.last !== undefined ? { last: pe.last } : {}),
+          quietMs: pe.quietMs,
+          ...curve,
+        });
+      }
+    }
+    for (const nf of opts.pairModel.nonSeatFlows) {
+      const curve = routeBoardCurve(nf.pathFrom, nf.pathTo, nf.boundary, nf.conditional);
+      if (curve === null) continue;
+      boardEdges.push({ ...nf, ...curve });
+      if (nf.atRest || nf.quietMs !== null) {
+        flowPaths.push({
+          id: nf.id,
+          from: nf.pathFrom,
+          to: nf.pathTo,
+          boundary: nf.boundary,
+          conditional: nf.conditional,
+          condId: nf.condId,
+          waitCount: nf.waitCount,
+          live: nf.live,
+          highlighted: nf.highlighted,
+          ...(nf.last !== undefined ? { last: nf.last } : {}),
+          quietMs: nf.quietMs,
+          ...curve,
+        });
+      }
+    }
+  } else {
+    // Fallback for direct `territoryLayout({ flowEdges })` callers: merge opposite seat-to-seat
+    // flows into a single canonical path per pair so two seats never get two lines.
+    const seatNameSet = new Set(seats.map((s) => String(s["seat"])));
+    /** @type {Map<string, NonNullable<typeof opts.flowEdges>[number]>} */
+    const mergedRaw = new Map();
+    for (const fe of opts.flowEdges ?? []) {
+      const bothSeats = seatNameSet.has(fe.from) && seatNameSet.has(fe.to);
+      if (!bothSeats) {
+        mergedRaw.set(`${fe.from}->${fe.to}`, fe);
+        continue;
+      }
+      const sorted = [fe.from, fe.to].sort();
+      const s0 = /** @type {string} */ (sorted[0]);
+      const s1 = /** @type {string} */ (sorted[1]);
+      const canonFrom = hubName !== null && s1 === hubName ? s1 : s0;
+      const canonTo = canonFrom === s0 ? s1 : s0;
+      const pk = `${s0}|${s1}`;
+      const prev = mergedRaw.get(pk);
+      if (prev === undefined) {
+        mergedRaw.set(pk, {
+          ...fe,
+          id: `pair:${pk}`,
+          from: canonFrom,
+          to: canonTo,
+        });
+      } else {
+        const prevQuiet = prev.quietMs ?? null;
+        const curQuiet = fe.quietMs ?? null;
+        const nextQuiet =
+          prevQuiet === null || curQuiet === null ? null : Math.min(prevQuiet, curQuiet);
+        const nextLast =
+          prev.last !== undefined && fe.last !== undefined
+            ? Math.max(prev.last, fe.last)
+            : (prev.last ?? fe.last);
+        mergedRaw.set(pk, {
+          ...prev,
+          conditional: prev.conditional || fe.conditional,
+          condId: prev.condId ?? fe.condId,
+          waitCount: prev.waitCount + fe.waitCount,
+          live: prev.live || fe.live,
+          highlighted: prev.highlighted || fe.highlighted,
+          ...(nextLast !== undefined ? { last: nextLast } : {}),
+          quietMs: nextQuiet,
+        });
+      }
+    }
+    for (const fe of mergedRaw.values()) {
+      const curve = routeBoardCurve(fe.from, fe.to, fe.boundary, fe.conditional);
+      if (curve === null) continue;
+      flowPaths.push({ ...fe, ...curve });
+    }
   }
 
   return {
@@ -3638,6 +3799,8 @@ export function territoryLayout(opts) {
     busPaths,
     rulePaths,
     flowPaths,
+    boardEdges,
+    restSummary,
   };
 }
 

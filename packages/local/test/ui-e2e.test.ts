@@ -5102,7 +5102,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await session.chooseLine("my-fleet");
       await session.waitFor(
-        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 16 && document.querySelectorAll("#territory-graph .t-primary-star").length >= 2 && document.querySelectorAll("#log > *").length >= 50 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
+        'document.querySelector(\'#territory-graph .t-node.is-hub[data-seat="orch"]\') !== null && document.querySelectorAll("#territory-graph .t-flow").length >= 10 && document.querySelectorAll("#territory-graph .t-primary-star").length >= 2 && document.querySelectorAll("#log > *").length >= 50 && !document.getElementById("account-rail").hidden && document.querySelector("#triage-dock .triage-pill") !== null',
       );
       await session.eval(`new Promise((resolve) => {
         const host = document.getElementById("territory-graph");
@@ -10835,6 +10835,240 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.match(drawerAudit.composeHint, /owner is unknown/i);
 
       await cdp.screenshot("owner-attribution-unknown-drawer");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("draws one merged line per seat pair, keeps routine pairs quiet at rest with a summary sentence, and reveals them on hover or selection (#1149)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.__logStreams = [];
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") ${BOARD_FOLLOWED}
+                if (m.follow === "log.follow") {
+                  window.__logStreams.push({ ws: this, id: m.id, line: m.line });
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+          window.__pushLog = (line, record) => {
+            for (const s of window.__logStreams) {
+              if (s.line === line) {
+                s.ws.dispatchEvent(new MessageEvent("message", {
+                  data: JSON.stringify({ type: "event", id: s.id, event: { event: "log", record } }),
+                }));
+              }
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+
+      // 1. Mesh line `default`: restore @gamma if an earlier test removed it and push fresh live
+      //    traffic in BOTH directions (alpha -> beta and beta -> alpha) so the test is immune to
+      //    suite wall-clock aging while proving bidirectional flights share a single line.
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="alpha"]\') !== null && window.__board?.syncedLines?.["default"] === true && window.__logStreams.some((s) => s.line === "default")',
+      );
+      await cdp.eval(`(() => {
+        window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "gamma",
+            state: "stopped",
+            host: "codex",
+            account: "~/.codex",
+            instance: null,
+            user: "alice",
+            reply_blocked: "declared",
+            signals: {},
+          },
+        })});
+        const nowIso = new Date().toISOString();
+        window.__pushLog("default", {
+          type: "accepted",
+          ts: nowIso,
+          from: { kind: "seat", name: "alpha" },
+          subject: "seat.beta",
+          message_id: "01JF1149LIVE00000000000001",
+        });
+        window.__pushLog("default", {
+          type: "accepted",
+          ts: nowIso,
+          from: { kind: "seat", name: "beta" },
+          subject: "seat.alpha",
+          message_id: "01JF1149LIVE00000000000002",
+        });
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-pair-group[data-pair="alpha|beta"][data-at-rest="1"]\') !== null && document.querySelector(\'#territory-graph .t-pair-group[data-pair="beta|gamma"]\') !== null && !document.getElementById("board-rest-note").hidden',
+      );
+
+      const meshAudit = await cdp.eval<{
+        pairKeys: string[];
+        uniqueCount: number;
+        abOpacity: number;
+        abSymmetry: string;
+        bgOpacity: number;
+        bgSymmetry: string;
+        bgPipText: string;
+        agOpacity: number;
+        restNote: string;
+        noteOverlapsJump: boolean;
+      }>(`(() => {
+        const groups = [...document.querySelectorAll("#territory-graph .t-pair-group")];
+        const pairKeys = groups.map((g) => g.getAttribute("data-pair") ?? "");
+        const edgeOf = (k) => document.querySelector('#territory-graph .t-pair-edge[data-pair="' + k + '"]');
+        const groupOf = (k) => document.querySelector('#territory-graph .t-pair-group[data-pair="' + k + '"]');
+        const note = document.getElementById("board-rest-note");
+        const jump = document.getElementById("skydive-pill");
+        const nr = note.getBoundingClientRect();
+        const jr = jump.getBoundingClientRect();
+        const noteOverlapsJump =
+          nr.width > 0 &&
+          jr.width > 0 &&
+          nr.left < jr.right &&
+          nr.right > jr.left &&
+          nr.top < jr.bottom &&
+          nr.bottom > jr.top;
+        return {
+          pairKeys,
+          uniqueCount: new Set(pairKeys).size,
+          abOpacity: Number(getComputedStyle(edgeOf("alpha|beta")).opacity),
+          abSymmetry: groupOf("alpha|beta")?.getAttribute("data-symmetry") ?? "",
+          bgOpacity: Number(getComputedStyle(edgeOf("beta|gamma")).opacity),
+          bgSymmetry: groupOf("beta|gamma")?.getAttribute("data-symmetry") ?? "",
+          bgPipText: (document.querySelector('#territory-graph [data-asym-pip="beta|gamma"]')?.textContent ?? "").trim(),
+          agOpacity: Number(getComputedStyle(edgeOf("alpha|gamma")).opacity),
+          restNote: (note.textContent ?? "").trim(),
+          noteOverlapsJump,
+        };
+      })()`);
+
+      assert.equal(
+        meshAudit.pairKeys.length,
+        meshAudit.uniqueCount,
+        `must never draw two lines for the same pair: ${JSON.stringify(meshAudit.pairKeys)}`,
+      );
+      assert.equal(meshAudit.abSymmetry, "both_wake");
+      assert.ok(meshAudit.abOpacity > 0.25, "active alpha|beta pair is visible at rest");
+      assert.equal(meshAudit.bgSymmetry, "one_way_refused");
+      assert.equal(meshAudit.bgPipText, "1 refused");
+      assert.ok(meshAudit.bgOpacity > 0.5, "refused beta|gamma pair is visible at rest");
+      assert.equal(meshAudit.agOpacity, 0, "idle mutual alpha|gamma pair stays quiet at rest");
+      assert.match(meshAudit.restNote, /Your seats may write to each other/);
+      assert.equal(
+        meshAudit.noteOverlapsJump,
+        false,
+        "#board-rest-note must stay clear of #skydive-pill",
+      );
+      await cdp.screenshot("1149-default-rest");
+
+      // Hovering @alpha reveals its quiet allowed line alpha|gamma
+      const alphaPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const box = document.querySelector('#territory-graph [data-seat="alpha"] > .t-node-box');
+        const r = box.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.4), y: Math.round(r.top + r.height * 0.5) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...alphaPt });
+      await cdp.waitFor(
+        "Number(getComputedStyle(document.querySelector('#territory-graph .t-pair-edge[data-pair=\"alpha|gamma\"]')).opacity) > 0.7",
+      );
+      await cdp.screenshot("1149-default-hover");
+
+      // Hovering the asymmetric beta|gamma midpoint badge reports both directions' rules and 'none in the messages loaded here'
+      const pipPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const pip = document.querySelector('#territory-graph [data-asym-pip="beta|gamma"]');
+        const r = pip.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...pipPt });
+      await cdp.waitFor(
+        '!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes("refused by rule")',
+      );
+      const asymTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.match(asymTip, /@gamma → @beta: allowed, wakes/);
+      assert.match(asymTip, /@beta → @gamma: refused by rule/);
+      assert.match(asymTip, /Written: none in the messages loaded here/);
+
+      // 2. Federated multi-user line `team-line`: single merged cross-user lines across membrane, zero duplicate pairs
+      await cdp.chooseLine("team-line");
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-pair-group[data-pair="pm|sam-core"][data-written="3"]\') !== null && document.querySelector(\'#territory-graph .t-pair-group[data-pair="mia-docs|pm"]\') !== null',
+      );
+      const teamAudit = await cdp.eval<{
+        pairKeys: string[];
+        uniqueCount: number;
+        samSymmetry: string;
+        miaDocsAtRest: string;
+        miaDocsWritten: string;
+        designPmAtRest: string;
+      }>(`(() => {
+        const groups = [...document.querySelectorAll("#territory-graph .t-pair-group")];
+        const pairKeys = groups.map((g) => g.getAttribute("data-pair") ?? "");
+        const groupOf = (k) => document.querySelector('#territory-graph .t-pair-group[data-pair="' + k + '"]');
+        return {
+          pairKeys,
+          uniqueCount: new Set(pairKeys).size,
+          samSymmetry: groupOf("pm|sam-core")?.getAttribute("data-symmetry") ?? "",
+          miaDocsAtRest: groupOf("mia-docs|pm")?.getAttribute("data-at-rest") ?? "",
+          miaDocsWritten: groupOf("mia-docs|pm")?.getAttribute("data-written") ?? "",
+          designPmAtRest: groupOf("design|pm")?.getAttribute("data-at-rest") ?? "",
+        };
+      })()`);
+      assert.equal(teamAudit.pairKeys.length, teamAudit.uniqueCount);
+      assert.equal(teamAudit.samSymmetry, "both_passive");
+      assert.equal(
+        teamAudit.miaDocsAtRest,
+        "1",
+        "opened cross-user pair mia-docs|pm is shown at rest even before any message is written",
+      );
+      assert.equal(teamAudit.miaDocsWritten, "0");
+      assert.equal(
+        teamAudit.designPmAtRest,
+        "0",
+        "idle own-seat pair design|pm stays quiet at rest",
+      );
+      await cdp.screenshot("1149-team-rest");
+
+      // 3. 18-seat multi-device `scale-fleet`: zero duplicate pair keys and calm at-rest summary
+      await cdp.chooseLine("scale-fleet");
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="dispatch"]\') !== null && !document.getElementById("board-rest-note").hidden',
+      );
+      const scalePairs = await cdp.eval<string[]>(
+        '[...document.querySelectorAll("#territory-graph .t-pair-group")].map((g) => g.getAttribute("data-pair") ?? "")',
+      );
+      assert.equal(scalePairs.length, new Set(scalePairs).size);
+      await cdp.screenshot("1149-scale-fleet-rest");
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
