@@ -1244,13 +1244,21 @@ function startBrowserApp() {
    * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
    */
   const sentOn = new Map();
-  /** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
-  const flowLine = (from, to) =>
-    /** @type {SVGPathElement | null} */ (
+  /** The single merged line between two cards on the board now, forward or reverse (#1149). @param {string} from @param {string} to */
+  const flowLine = (from, to) => {
+    const fwd = /** @type {SVGPathElement | null} */ (
       document.querySelector(
         `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
       )
     );
+    if (fwd !== null) return { path: fwd, reverse: false };
+    const rev = /** @type {SVGPathElement | null} */ (
+      document.querySelector(
+        `#territory-graph .t-flow[data-from="${CSS.escape(to)}"][data-to="${CSS.escape(from)}"]`,
+      )
+    );
+    return rev !== null ? { path: rev, reverse: true } : null;
+  };
   let quietTimer = 0;
   /** Draws the board again when the next line on it is to fade. */
   function drawWhenQuiet() {
@@ -3795,6 +3803,7 @@ function startBrowserApp() {
           messages: page.messages,
           threads: page.threads,
           seenPairs: page.seenPairs,
+          rejectedMessages: page.rejectedMessages.values(),
           sent: sentOn.get(page.line ?? "")?.values() ?? [],
           localDevice: page.localDevice,
           me: page.me,
