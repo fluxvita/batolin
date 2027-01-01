@@ -2,6 +2,7 @@
 // to be told to their sender is one notice, which counts them.
 
 import assert from "node:assert/strict";
+import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { notice, refusedIn } from "../src/local/format.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -95,6 +96,23 @@ describe("messages refused for one reason", () => {
     assert.doesNotMatch(next, /messages for seat/);
     r.refused();
     assert.match(r.waiting()[0]?.body ?? "", /^message /, "nothing of those told of already");
+  });
+
+  // Fails if a notice that did not get into the session at its first try is replaced: its tries are
+  // counted by it, and it may be there after all.
+  it("one tried already stays as it is, and what comes then is told of in another", async (t) => {
+    const r = await rig(t);
+    const first = r.refused();
+    const { db } = r.w.store as unknown as { db: DatabaseSync };
+    db.prepare("UPDATE deliveries SET attempts = 1 WHERE seat = 'dev'").run();
+    const [tried] = r.waiting();
+    r.refused();
+    r.refused();
+    const [one, other, ...more] = r.waiting();
+    assert.deepEqual(one, tried);
+    assert.match(one?.body ?? "", new RegExp(`^message ${first} `));
+    assert.match(other?.body ?? "", /^2 messages /);
+    assert.deepEqual(more, []);
   });
 
   // Fails if a process that ends between taking the one notice away and writing the other leaves
