@@ -72,6 +72,7 @@ account_taken: ~/.claude：开始用；hook 已加上；skill 没有变；batoli
 allowed: ；batolin 的命令已允许
 not_allowed: ；batolin 的命令没能允许
 odd: （不像账号目录）
+default_left: 没有动 ~/.claude。要接入它：batolin account add ~/.claude
 not_used: ~/.claude 还没用过：先用这个账号打开一次 Claude Code，再执行 batolin start
 not_taken: dsh：没能用上：EACCES
 no_hook: ~/.claude：hook 没有装上：EACCES
