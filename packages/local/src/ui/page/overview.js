@@ -337,6 +337,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   onPortConnect: (fromSeat: string, toSeat: string) => void,
  *   onPortClick?: (seat: string, triggerEl?: Element | null) => void,
  *   onTogglePool: (poolKey: string) => void,
+ *   onFoldPools?: (poolKeys: string[]) => void,
  *   onCollapseAllPools?: () => void,
  *   onToggleCollabVis: (user: string) => void,
  *   onHoverAccount: (acctId: string | null) => void,
@@ -1769,7 +1770,8 @@ export function renderTerritoryCanvas(ctx) {
         "t-encl-ic",
       );
       const dn = svgEl(doc, "text", { x: enc.x + 27, y: enc.y + 20, class: "t-encl-name" });
-      dn.textContent = visible(clip(enc.name, 18));
+      const rawShownName = clip(enc.name, 18);
+      dn.textContent = visible(rawShownName);
       headLeftG.append(dn);
       eg.append(headLeftG);
 
@@ -1797,27 +1799,63 @@ export function renderTerritoryCanvas(ctx) {
       });
       tag.textContent = hasWildcard ? `${baseTag} · *` : baseTag;
 
-      // Local one-click fold chips right inside the device enclosure header for any expanded pool
-      const expList = enc.expandedPools ?? [];
+      // Local one-click fold chip right inside the device enclosure header for expanded pool(s).
+      // Bounded against `.t-encl-name` so multiple pools or narrow single-column enclosures never overlap.
+      const expList = (enc.expandedPools ?? []).filter((p) => p !== undefined);
       if (expList.length > 0) {
-        let foldRightX =
+        const foldRightX =
           enc.x +
           enc.w -
           (canSpawnHere ? 32 : 11) -
           (hasWildcard ? baseTag.length * 6.5 + 24 : baseTag.length * 6.5 + 10);
-        for (let ei = expList.length - 1; ei >= 0; ei--) {
-          const ep = expList[ei];
-          if (ep === undefined) continue;
-          const lbl = `Fold ${ep.prefix}`;
-          const chipW = Math.max(58, Math.round(lbl.length * 5.8 + 22));
-          const chipX = Math.round(foldRightX - chipW);
+        const fullNameRight = enc.x + 27 + Math.ceil(rawShownName.length * 7) + 8;
+        const minNameRight = enc.x + 27 + Math.ceil(Math.min(rawShownName.length, 4) * 7) + 8;
+        /** @param {string} text */
+        const measureChipW = (text) => Math.max(48, Math.round(text.length * 5.8 + 22));
+
+        let lbl = "Fold";
+        if (expList.length === 1 && expList[0] !== undefined) {
+          const cand = `Fold ${clip(expList[0].prefix, 10)}`;
+          if (foldRightX - measureChipW(cand) >= fullNameRight) {
+            lbl = cand;
+          }
+        } else {
+          const cand = `Fold (${expList.length})`;
+          if (foldRightX - measureChipW(cand) >= minNameRight) {
+            lbl = cand;
+          }
+        }
+
+        const chipW = measureChipW(lbl);
+        const chipX = Math.round(foldRightX - chipW);
+        if (chipX >= minNameRight) {
+          if (chipX < fullNameRight) {
+            const maxChars = Math.max(4, Math.floor((chipX - 8 - (enc.x + 27)) / 7));
+            dn.textContent = visible(clip(enc.name, maxChars));
+          }
           const chipY = enc.y + 7;
+          const singlePool = expList.length === 1 ? expList[0] : undefined;
+          const foldKeys = expList.map((ep) => ep.key);
+          const totalCount = expList.reduce((acc, ep) => acc + ep.count, 0);
+          const tipHead =
+            singlePool !== undefined
+              ? `Fold ${singlePool.prefix}`
+              : `Fold ${expList.length} groups`;
+          const tipSub =
+            singlePool !== undefined
+              ? `Collapse ${singlePool.count} seats back into one group card`
+              : `Collapse ${totalCount} seats across ${expList.length} groups (${expList.map((ep) => ep.prefix).join(", ")})`;
+          const ariaLbl =
+            singlePool !== undefined
+              ? `Fold ${singlePool.prefix} (${singlePool.count} seats) back into group`
+              : `Fold ${expList.length} expanded groups (${totalCount} seats) on ${enc.name}`;
+
           const fg = svgEl(doc, "g", {
             class: "t-encl-fold-btn",
             role: "button",
             tabindex: "0",
-            "data-fold-pool": ep.key,
-            "aria-label": `Fold ${ep.prefix} (${ep.count} seats) back into group`,
+            "data-fold-pool": singlePool !== undefined ? singlePool.key : "all-encl",
+            "aria-label": ariaLbl,
           });
           fg.append(
             svgEl(doc, "rect", {
@@ -1845,23 +1883,39 @@ export function renderTerritoryCanvas(ctx) {
             11,
             "t-encl-fold-ic",
           );
+          const triggerFold = () => {
+            hideTip();
+            const handlers = live();
+            if (foldKeys.length === 1 && foldKeys[0] !== undefined) {
+              handlers.onTogglePool(foldKeys[0]);
+            } else if (typeof handlers.onFoldPools === "function") {
+              handlers.onFoldPools(foldKeys);
+            } else {
+              for (const k of foldKeys) handlers.onTogglePool(k);
+            }
+          };
           fg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
           fg.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            hideTip();
-            live().onTogglePool(ep.key);
+            triggerFold();
+          });
+          fg.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              ev.stopPropagation();
+              triggerFold();
+            }
           });
           fg.addEventListener("mouseenter", (ev) => {
             ev.stopPropagation();
-            showTip(ev, `Fold ${ep.prefix}`, `Collapse ${ep.count} seats back into one group card`);
+            showTip(ev, tipHead, tipSub);
           });
           fg.addEventListener("mousemove", (ev) => {
             ev.stopPropagation();
-            showTip(ev, `Fold ${ep.prefix}`, `Collapse ${ep.count} seats back into one group card`);
+            showTip(ev, tipHead, tipSub);
           });
           fg.addEventListener("mouseleave", hideTip);
           headRightG.append(fg);
-          foldRightX = chipX - 6;
         }
       }
       if (wcTip !== null) {
@@ -2404,9 +2458,15 @@ export function renderTerritoryCanvas(ctx) {
           pgEl.classList.remove("is-edge-hover");
           const relEl = /** @type {Element | null} */ (e.relatedTarget);
           if (hoveredSeatViaEdge !== null) {
+            const relNode = relEl?.closest?.(".t-node");
+            const relFlame = relEl?.closest?.(".t-rescue-flame");
             const backOnSeat =
-              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== null &&
-              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== undefined;
+              (relNode !== null &&
+                relNode !== undefined &&
+                relNode.getAttribute("data-seat") === hoveredSeatViaEdge) ||
+              (relFlame !== null &&
+                relFlame !== undefined &&
+                relFlame.getAttribute("data-ephemeral-seat") === hoveredSeatViaEdge);
             if (!backOnSeat) {
               hoveredSeatViaEdge = null;
               setHoverSeatFocus(null);
@@ -2725,6 +2785,9 @@ export function renderTerritoryCanvas(ctx) {
       }
       for (const [s, nRef] of nodeGroupRefs) {
         nRef.el.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
+      }
+      for (const [s, rRef] of rescueBadgeRefs) {
+        rRef.el.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
       }
     };
 
@@ -3134,7 +3197,9 @@ export function renderTerritoryCanvas(ctx) {
       let rescueBadge = null;
       if (isEphemeral) {
         const fg = svgEl(doc, "g", {
-          class: "t-rescue-flame",
+          class: ["t-rescue-flame", isSel && !isPerm ? "is-selected" : "", isDim ? "is-dim" : ""]
+            .filter(Boolean)
+            .join(" "),
           "data-ephemeral-seat": n.name,
         });
         const fx = n.x + n.w - 22;
@@ -3146,6 +3211,8 @@ export function renderTerritoryCanvas(ctx) {
         fg.addEventListener("mouseenter", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
+          hoveredSeatViaEdge = null;
+          setHoverSeatFocus(n.name);
           showTip(e, "Needs rescue", ephTipSub);
         });
         fg.addEventListener("mousemove", (e) => {
@@ -3153,7 +3220,31 @@ export function renderTerritoryCanvas(ctx) {
           if (viewportEl.classList.contains("is-dragging-node")) return;
           showTip(e, "Needs rescue", ephTipSub);
         });
-        fg.addEventListener("mouseleave", hideTip);
+        fg.addEventListener("mouseleave", (e) => {
+          const relEl = /** @type {Element | null} */ (e.relatedTarget);
+          const relNode = relEl?.closest?.(".t-node");
+          if (
+            relNode !== null &&
+            relNode !== undefined &&
+            relNode.getAttribute("data-seat") === n.name
+          ) {
+            return;
+          }
+          const relPair = relEl?.closest?.(".t-pair-group");
+          if (
+            relPair !== null &&
+            relPair !== undefined &&
+            (relPair.getAttribute("data-seat-a") === n.name ||
+              relPair.getAttribute("data-seat-b") === n.name ||
+              relPair.getAttribute("data-to") === n.name)
+          ) {
+            hoveredSeatViaEdge = n.name;
+            return;
+          }
+          hoveredSeatViaEdge = null;
+          setHoverSeatFocus(null);
+          hideTip();
+        });
         fg.addEventListener("pointerdown", (e) => e.stopPropagation());
         fg.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -3789,7 +3880,16 @@ export function renderTerritoryCanvas(ctx) {
         showTip(e, nodeTipHead, nodeTipSub);
       });
       ng.addEventListener("mouseleave", (e) => {
-        const relPair = /** @type {Element | null} */ (e.relatedTarget)?.closest?.(".t-pair-group");
+        const relEl = /** @type {Element | null} */ (e.relatedTarget);
+        const relFlame = relEl?.closest?.(".t-rescue-flame");
+        if (
+          relFlame !== null &&
+          relFlame !== undefined &&
+          relFlame.getAttribute("data-ephemeral-seat") === n.name
+        ) {
+          return;
+        }
+        const relPair = relEl?.closest?.(".t-pair-group");
         if (
           relPair !== null &&
           relPair !== undefined &&

@@ -3838,7 +3838,7 @@ function startBrowserApp() {
           highlightedThread: page.highlightedThread,
           highlightAccount: page.highlightAccount,
           expandedPools: expandedPoolsForLine(page.line),
-          ephemeralSeats: deriveRescueSeats(page.status.objects, page.me),
+          ephemeralSeats: deriveRescueSeats(page.status.objects, page.me, page.localDevice),
           collabVisibility: page.collabVisibility,
           nodeOffsets: currentNodeOffsets(),
           primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
@@ -3917,6 +3917,25 @@ function startBrowserApp() {
               before,
               poolKey,
               isExpanding,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
+          },
+          onFoldPools: (poolKeys) => {
+            if (poolKeys.length === 0) return;
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            const set = expandedPoolsForLine(page.line);
+            for (const k of poolKeys) set.delete(k);
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey: poolKeys.length === 1 ? (poolKeys[0] ?? null) : null,
+              isExpanding: false,
               camScale: panZoom?.getScale() ?? camScale,
             });
           },

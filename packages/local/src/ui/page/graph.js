@@ -2234,20 +2234,26 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
 }
 
 /**
- * Derives live rescue-flame seats strictly from real state signals:
+ * Derives live rescue-flame seats strictly from real state signals on the viewer's own seats:
  *   1. Failed / start_failed seat
  *   2. Context overload (`contextHealth >= 82%`, tier `"critical"`)
  *   3. Blocked seat with elevated context (`>= 65%`, tier `"warm"`) or undelivered messages
- * Foreign seats are excluded.
+ * Foreign collaborators and unknown-owner off-computer seats (§4.13, #1134) are excluded.
  * @param {Map<string, Record<string, unknown>>} objects
  * @param {string} me
+ * @param {string | null | undefined} [localDevice]
  * @returns {Map<string, { taskTitle: string }>}
  */
-export function deriveRescueSeats(objects, me) {
+export function deriveRescueSeats(objects, me, localDevice = null) {
   /** @type {Map<string, { taskTitle: string }>} */
   const out = new Map();
+  const self = typeof me === "string" ? me.trim() : "";
   for (const [name, o] of objects.entries()) {
-    if (!isSeat(o) || isForeignSeat(o, me)) continue;
+    if (!isSeat(o) || isForeignSeat(o, me, localDevice)) continue;
+    const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
+    const isOwn =
+      owner !== "" ? self !== "" && owner === self : isSeatOnThisComputer(o, localDevice);
+    if (!isOwn) continue;
     const st = String(o["state"] ?? "");
     const h = contextHealth(o);
     const lost = Number(o["failed_deliveries"] ?? 0);
@@ -2579,7 +2585,9 @@ export function territoryLayout(opts) {
       d,
       m: measureEnclosure(d.seats, `${me}|${d.name}`, 2),
     }));
-    const useEnclosures = ownDevices.length > 1 || devMeasured.some((x) => x.m.pList.length > 0);
+    const useEnclosures =
+      ownDevices.length > 1 ||
+      devMeasured.some((x) => x.m.pList.length > 0 || x.m.expandedGroups.length > 0);
     const devRowW =
       devMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, devMeasured.length - 1) * 16;
     const ownMinW = Math.max(

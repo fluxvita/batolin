@@ -47,6 +47,7 @@ type FakeEl = {
   getAttribute: (k: string) => string | null;
   removeAttribute: (k: string) => void;
   addEventListener: (ev: string, fn: (e?: unknown) => unknown) => void;
+  closest: (sel: string) => FakeEl | null;
   querySelector: (sel: string) => FakeEl | null;
   querySelectorAll: (sel: string) => FakeEl[];
   dispatch: (ev: string, payload?: Record<string, unknown>) => Promise<void>;
@@ -142,7 +143,11 @@ function installFakeDom(ids: string[]) {
       },
       setAttribute: (k, v) => {
         node.attrs[k] = String(v);
-        if (k === "class") node.className = String(v);
+        if (k === "class") {
+          node.className = String(v);
+          set.clear();
+          for (const c of String(v).split(/\s+/).filter(Boolean)) set.add(c);
+        }
       },
       getAttribute: (k) =>
         k === "class" ? (node.attrs["class"] ?? node.className) : (node.attrs[k] ?? null),
@@ -153,6 +158,14 @@ function installFakeDom(ids: string[]) {
         const list = node.listeners[ev] ?? [];
         list.push(fn);
         node.listeners[ev] = list;
+      },
+      closest: (sel) => {
+        let cur: FakeEl | null = node;
+        while (cur !== null) {
+          if (sel.startsWith(".") && cur.classList.contains(sel.slice(1))) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
       },
       querySelector: (sel) => {
         if (sel === "svg") return findAll(node, (n) => n.tag === "svg")[0] ?? null;
@@ -504,6 +517,328 @@ describe("stacked pool deck (166x54), local fold chips, live rescue flames, and 
         "rescue flame must be a sibling of .t-node so seat bounding box stays 166x54",
       );
       assert.equal(brokenFlame.parentNode, brokenNode.parentNode);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("excludes unknown-owner off-computer seats (#1134) from deriveRescueSeats while keeping own local and remote seats", () => {
+    const objects = new Map<string, Record<string, unknown>>([
+      [
+        "own-local-legacy",
+        {
+          seat: "own-local-legacy",
+          user: null,
+          device_name: "mac-a",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+      [
+        "own-remote",
+        {
+          seat: "own-remote",
+          user: "lan:alice",
+          device_name: "mac-b",
+          remote_reason: "hub",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+      [
+        "unknown-off-computer",
+        {
+          seat: "unknown-off-computer",
+          user: null,
+          device_name: "mac-b",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+      [
+        "unknown-offline",
+        {
+          seat: "unknown-offline",
+          user: null,
+          remote_reason: "offline",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+      [
+        "collab-fail",
+        {
+          seat: "collab-fail",
+          user: "lan:bob",
+          device_name: "bob-mac",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+    ]);
+
+    const rescues = deriveRescueSeats(objects, "lan:alice", "mac-a");
+    assert.deepEqual([...rescues.keys()].sort(), ["own-local-legacy", "own-remote"]);
+  });
+
+  it("collapses multiple expanded pools on one device into a single bounded Fold (N) chip with keyboard support and syncs rescue flame dim/hover", async () => {
+    const objects = new Map<string, Record<string, unknown>>([
+      [
+        "broken",
+        {
+          seat: "broken",
+          user: "lan:alice",
+          device_name: "macbook-pro-studio",
+          instance: "1",
+          state: "failed",
+          host: "codex",
+        },
+      ],
+      [
+        "peer",
+        {
+          seat: "peer",
+          user: "lan:alice",
+          device_name: "mac-a",
+          instance: "1",
+          state: "working",
+          host: "codex",
+        },
+      ],
+      [
+        "other-dev-worker",
+        {
+          seat: "other-dev-worker",
+          user: "lan:alice",
+          device_name: "mac-a",
+          instance: "1",
+          state: "working",
+          host: "codex",
+        },
+      ],
+      [
+        "idle-fail",
+        {
+          seat: "idle-fail",
+          user: "lan:alice",
+          device_name: "macbook-pro-studio",
+          instance: "1",
+          state: "idle",
+          host: "codex",
+          signals: { context: { state: "known", used_percent: 88 } },
+        },
+      ],
+    ]);
+    for (let i = 1; i <= 4; i++) {
+      objects.set(`alpha-${i}`, {
+        seat: `alpha-${i}`,
+        user: "lan:alice",
+        device_name: "macbook-pro-studio",
+        instance: String(i),
+        state: "idle",
+        host: "codex",
+      });
+      objects.set(`beta-${i}`, {
+        seat: `beta-${i}`,
+        user: "lan:alice",
+        device_name: "macbook-pro-studio",
+        instance: String(i),
+        state: "idle",
+        host: "codex",
+      });
+    }
+
+    const rules = {
+      version: 2,
+      star: { hub: "peer" },
+    };
+
+    const rescues = deriveRescueSeats(objects, "lan:alice", "mac-a");
+    assert.deepEqual([...rescues.keys()].sort(), ["broken", "idle-fail"]);
+
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    try {
+      const foldedBatches: string[][] = [];
+      // First pass to discover exact pool keys on macbook-pro-studio
+      const initialLay = renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        line: "fleet",
+        objects,
+        rules,
+        localDevice: "mac-a",
+        me: "lan:alice",
+        threads: new Map(),
+        messages: new Map(),
+        localAccounts: [],
+        seenPairs: new Set(),
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        ephemeralSeats: rescues,
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const poolKeys = initialLay.pools.map((p) => p.key);
+      assert.equal(poolKeys.length, 2);
+
+      // Re-render with BOTH pools expanded and activeOnly=true (so idle-fail is dimmed!)
+      renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        line: "fleet",
+        objects,
+        rules,
+        localDevice: "mac-a",
+        me: "lan:alice",
+        threads: new Map(),
+        messages: new Map(),
+        localAccounts: [],
+        seenPairs: new Set(),
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: true,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(poolKeys),
+        ephemeralSeats: rescues,
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onFoldPools: (keys) => {
+          foldedBatches.push([...keys].sort());
+        },
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const graph = dom.el("territory-graph");
+      const foldBtns = dom.findAll(graph, (n) => n.classList.contains("t-encl-fold-btn"));
+      assert.equal(
+        foldBtns.length,
+        1,
+        "2 expanded pools on the same enclosure collapse into 1 combined Fold (2) chip",
+      );
+      const foldBtn = foldBtns[0];
+      assert.ok(foldBtn !== undefined);
+      assert.equal(foldBtn.attrs["data-fold-pool"], "all-encl");
+      const foldTxt = dom.findAll(foldBtn, (n) => n.classList.contains("t-encl-fold-txt"))[0];
+      assert.equal(foldTxt?.textContent, "Fold (2)");
+      const foldRect = dom.findAll(foldBtn, (n) => n.classList.contains("t-encl-fold-bg"))[0];
+      const encl = foldBtn.closest(".t-encl-group");
+      assert.ok(foldRect !== undefined && encl !== null);
+      const devNameEl = dom.findAll(encl, (n) => n.classList.contains("t-encl-name"))[0];
+      assert.ok(devNameEl !== undefined);
+      const nameRightEst =
+        Number(devNameEl.attrs["x"]) + Math.ceil(devNameEl.textContent.length * 7) + 8;
+      assert.ok(
+        Number(foldRect.attrs["x"]) >= nameRightEst,
+        `fold chip x=${foldRect.attrs["x"]} must clear device name right=${nameRightEst}`,
+      );
+
+      // Keyboard Enter folds all expanded pools on that enclosure
+      await foldBtn.dispatch("keydown", { key: "Enter" });
+      assert.deepEqual(foldedBatches, [[...poolKeys].sort()]);
+
+      // Dimming & hover focus sync on .t-rescue-flame
+      const brokenNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "broken")[0];
+      const brokenFlame = dom.findAll(graph, (n) => n.attrs["data-ephemeral-seat"] === "broken")[0];
+      const idleFlame = dom.findAll(
+        graph,
+        (n) => n.attrs["data-ephemeral-seat"] === "idle-fail",
+      )[0];
+      assert.ok(brokenNode !== undefined && brokenFlame !== undefined && idleFlame !== undefined);
+      assert.equal(
+        idleFlame.classList.contains("is-dim"),
+        true,
+        "dimmed seat must dim its sibling rescue flame too",
+      );
+      assert.equal(brokenFlame.classList.contains("is-dim"), false);
+
+      const svg = dom.findAll(graph, (n) => n.tag === "svg")[0];
+      assert.ok(svg !== undefined);
+      await brokenNode.dispatch("mouseenter", { clientX: 80, clientY: 80 });
+      assert.equal(svg.classList.contains("is-seat-hover"), true);
+      assert.equal(brokenFlame.classList.contains("is-hover-peer"), true);
+
+      // Moving pointer from seat card onto its sibling rescue flame preserves hover focus
+      await brokenNode.dispatch("mouseleave", { relatedTarget: brokenFlame });
+      assert.equal(svg.classList.contains("is-seat-hover"), true);
+      assert.equal(brokenFlame.classList.contains("is-hover-peer"), true);
+
+      // Leaving rescue flame to empty canvas clears hover focus
+      await brokenFlame.dispatch("mouseleave", { relatedTarget: svg });
+      assert.equal(svg.classList.contains("is-seat-hover"), false);
+      assert.equal(brokenFlame.classList.contains("is-hover-peer"), false);
     } finally {
       dom.restore();
     }
