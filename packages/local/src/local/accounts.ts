@@ -106,6 +106,11 @@ export interface AccountsOptions {
    * (checkAgainstAdapter, once its adapter declared itself): the first problem, or null.
    */
   hostCheck?: (config: Config, host: string) => string | null;
+  /**
+   * Whether ~/.claude has hooks of this data directory: it was taken in before, though nothing
+   * says so in config.json. Absent, or not to be told: it counts as taken in.
+   */
+  defaultHooked?: () => boolean;
   /** batolin's own, which a seat's sandbox may not reach (4.8); none by default. */
   guarded?: Guarded;
   /**
@@ -749,7 +754,13 @@ export function accountRequests(o: AccountsOptions) {
         const label = labelOf(ctx);
         const profile = profileOf(ctx);
         const dsh = dshParamOf(ctx, profile);
-        const result = addAccount(ctx, host, env);
+        const { instead_of_default: instead = false, check = false } = ctx.request.frame;
+        if (typeof instead !== "boolean" || typeof check !== "boolean" || (check && !instead)) {
+          throw bad("instead_of_default and check are true or false, check only with the other");
+        }
+        const first = instead ? insteadOfDefault(ctx, host, env, check) : null;
+        if (check && first !== null) return first;
+        const result = first ?? addAccount(ctx, host, env);
         // Its identifier made (or kept), then the display name it was given, if any.
         o.refs?.sync();
         if (label !== null)
@@ -831,14 +842,50 @@ export function accountRequests(o: AccountsOptions) {
     }
     checkSessionDir(ctx.caller, env);
     const want = key(host, env);
+    // The host's own directory goes in as such: named, it is another account to Claude Code (its
+    // .claude.json is elsewhere, 4.13).
+    const entry = key(host, {}) === want ? {} : env;
     return editScan(
       host,
       (scan, defaultEnv) =>
         key(host, defaultEnv) === want || scan.some((e) => key(host, e) === want)
           ? null
-          : [...scan, env],
+          : [...scan, entry],
       () => (key(host, {}) === want ? null : [env]),
     );
+  }
+
+  /**
+   * account.add's `instead_of_default` (4.14, #1278): the account is the first taken in, and the
+   * only one asked for, so it becomes the default one and the host's own directory is left alone.
+   * Whether it did: not where that one was taken in before, by config.json or by its hooks. Null:
+   * it is to be added as any other. `check`: only whether it would.
+   */
+  function insteadOfDefault(ctx: RequestContext, host: string, env: Env, check: boolean) {
+    checkSessionDir(ctx.caller, env);
+    const not = { changed: false, backup: null, default_out: false };
+    if (
+      host !== "claude-code" ||
+      key(host, env) === key(host, {}) ||
+      o.defaultHooked === undefined ||
+      o.defaultHooked()
+    ) {
+      return check ? not : null;
+    }
+    let free = true;
+    const done = edit(
+      host,
+      (settings) => {
+        free = settings?.envGiven !== true && (settings?.scan ?? []).length === 0;
+        if (!free || check) return null;
+        return (mine) => {
+          mine["env"] = env;
+        };
+      },
+      () => (check ? null : { env }),
+    );
+    if (!free) return check ? not : null;
+    return { ...done, default_out: true };
   }
 
   function removeAccount(ctx: RequestContext) {
@@ -880,22 +927,29 @@ export function accountRequests(o: AccountsOptions) {
         () => null,
       );
     }
-    const refuseDefault = (defaultEnv: Env) => {
-      if (key(host, defaultEnv) === want) {
-        throw bad(
-          `that is the default ${host} account (adapters.${host}.env): change config.json to change it`,
-        );
-      }
-    };
-    return editScan(
+    const only = () =>
+      bad(
+        `that is the only ${host} account taken in: take another one in first (batolin account add), or batolin uninstall`,
+      );
+    return edit(
       host,
-      (scan, defaultEnv) => {
-        refuseDefault(defaultEnv);
-        const kept = scan.filter((e) => key(host, e) !== want);
-        return kept.length === scan.length ? null : kept;
+      (settings) => {
+        const scan = settings?.scan ?? [];
+        const others = scan.filter((e) => key(host, e) !== want);
+        const isDefault = key(host, settings?.env ?? {}) === want;
+        if (!isDefault && others.length === scan.length) return null;
+        // The next one takes its place: written down, the host's own directory is out.
+        const [next, ...rest] = isDefault ? others : [];
+        if (isDefault && next === undefined) throw only();
+        const kept = isDefault ? rest : others;
+        return (mine) => {
+          if (next !== undefined) mine["env"] = next;
+          if (kept.length > 0) mine["scan"] = kept;
+          else delete mine["scan"];
+        };
       },
       () => {
-        refuseDefault({});
+        if (key(host, {}) === want) throw only();
         return null;
       },
     );

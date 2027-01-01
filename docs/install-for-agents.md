@@ -63,12 +63,12 @@ If npm fails with a permission error (`EACCES`), as it does where your user inst
 
 - *The line* is the one this computer uses already, or `default` where there is none: `btl start` sees to that. A line is a group of agent sessions that can message each other. Only if your user named one, add `--line <line>`.
 - *The account* is this session's own. Pass it with `--account`, as step 4 has it. Reading your own `CLAUDE_CONFIG_DIR` is not choosing for your user.
-- *The default account*, `~/.claude`, is taken in as well wherever that directory is there, whether you list it or not. Taking an account in writes batolin's hooks into its `settings.json` and adds a skill. So if this session's account is another one (`CLAUDE_CONFIG_DIR` is set, to something else than `~/.claude`) and `~/.claude` is there, tell your user before step 4 that both are changed, and name both. If they do not want that, stop: do not run `btl start`.
+- *The default account*, `~/.claude`: from 0.8.0 on (`btl --version`), it is left alone when you pass another account and nothing was set up here before. An earlier version takes it in as well wherever that directory is there, whether you list it or not. Taking an account in writes batolin's hooks into its `settings.json` and adds a skill. So before 0.8.0, if this session's account is another one (`CLAUDE_CONFIG_DIR` is set, to something else than `~/.claude`) and `~/.claude` is there, tell your user before step 4 that both are changed, and name both. If they do not want that, stop: do not run `btl start`.
 
 What you need to know about accounts:
 
-- With `--account`, batolin takes in the accounts you list, the default account, and those taken in before. Without it, it would also take in those that running Claude Code sessions use: do not leave it out.
-- To take batolin's hooks and skill out of the default account again: `btl hook uninstall --config-dir ~/.claude --yes`. The next `btl start` puts them back. `btl account rm` does not take the default account.
+- With `--account`, batolin takes in the accounts you list and those taken in before (before 0.8.0, the default account too). Without it, it would also take in those that running Claude Code sessions use: do not leave it out.
+- To take batolin's hooks and skill out of the default account again: `btl hook uninstall --config-dir ~/.claude --yes`. The next `btl start` puts them back. To take the account out for good, where another one is taken in: `btl account rm ~/.claude` (from 0.8.0 on).
 - Do not search their home directory and pick accounts for them. If they named other accounts, list those too: each one's configuration directory (the directory `CLAUDE_CONFIG_DIR` points to).
 - An account directory you pass must already have been used by Claude Code (it has `projects/` or `.claude.json`), and must not be inside a repository (git, Mercurial, Jujutsu, Subversion). From a session, batolin refuses any other directory.
 
@@ -94,6 +94,7 @@ In the JSON:
   - `found_by` says how it was found: `default` (the default account), `scan` (taken in before), `resident` (a running Claude Code session uses it), `home` (a directory under the home directory that looks like an account), or `given` (you passed it with `--account`).
   - `selected` says whether it was taken in; where `hook` is `absent`, the directory is not there, and nothing was. An account with `selected: false` was not taken in: name it to your user at the end, do not ask now. To take it in later, `btl start` again with `--account` for it and every other account they want.
   - `hook` and `skill` are the results of installing batolin's hook and its skill into the account.
+- `default_left`, when it is not `null`, is the default account, which was left as it is. Tell your user so at the end, and that `btl account add ~/.claude` takes it in.
 - `line` is the line now in use.
 - `doctor` is the check's result.
 

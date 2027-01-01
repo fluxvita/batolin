@@ -139,7 +139,9 @@ describe("batolin start", () => {
     const r = await cli(["start", "--yes", "--line", "proj", "--json"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
+    assert.deepEqual(Object.keys(json).sort(), [
+      ...["accounts", "default_left", "doctor", "hosts", "line", "local"],
+    ]);
     // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
     // shape does not.
     assert.deepEqual(Object.keys(json.hosts).sort(), [
@@ -195,7 +197,7 @@ describe("batolin start", () => {
     );
     assert.ok(!json.accounts.some((a: { found_by: string }) => a.found_by === "home"));
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
-    assert.deepEqual(config.adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: s.elsewhere }]);
+    assert.deepEqual(config.adapters["claude-code"].env, { CLAUDE_CONFIG_DIR: s.elsewhere });
   });
 
   // Fails if, not in a terminal and without --yes, it is not a usage error; a session may run
@@ -240,6 +242,82 @@ describe("batolin start run by a session on a new computer", () => {
     const reg = await cli(["seat", "register", "proj:dev"], env);
     assert.equal(reg.code, EXIT.ok, reg.stderr);
     assert.equal(existsSync(file), true);
+  });
+});
+
+describe("batolin start --account on a new computer (#1278)", () => {
+  const configOf = (s: Awaited<ReturnType<typeof serve>>) => {
+    const text = readFileSync(join(s.sb.home, "config.json"), "utf8");
+    const { env, scan } = JSON.parse(text).adapters["claude-code"];
+    return { ...(env !== undefined && { env }), ...(scan !== undefined && { scan }) };
+  };
+  const claude = (s: Awaited<ReturnType<typeof serve>>) => join(s.home, ".claude");
+  const go = async (s: Awaited<ReturnType<typeof serve>>, ...argv: string[]) => {
+    const r = await cli(["start", "--yes", "--line", "default", "--json", ...argv], s.env);
+    return { ...r, json: JSON.parse(r.stdout) as Record<string, unknown> };
+  };
+
+  // Fails if anything is written into the default account, it counts as taken in, nobody is told,
+  // or the next start or hook install takes it in after all.
+  it("only those named: ~/.claude is left as it is, and stays so", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-accounts", "work");
+    const before = readdirSync(claude(s), { recursive: true });
+    const r = await go(s, "--account", s.elsewhere, "--account", work);
+    assert.deepEqual(dirsOf(r.json), [s.elsewhere, work]);
+    assert.equal(r.json["default_left"], claude(s));
+    const of = (dir: string) => ({ CLAUDE_CONFIG_DIR: dir });
+    const written = { env: of(s.elsewhere), scan: [of(work)] };
+    assert.deepEqual(configOf(s), written);
+    for (const argv of [[], ["--account", work]]) {
+      const again = await go(s, ...argv);
+      assert.ok(!dirsOf(again.json).includes(claude(s)), JSON.stringify(argv));
+    }
+    assert.equal((await cli(["hook", "install", "--yes"], s.env)).code, EXIT.ok);
+    assert.deepEqual(configOf(s), written);
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
+    const doctor = await cli(["doctor", "--json"], s.env);
+    assert.ok(!doctor.stdout.includes(`${claude(s)}/settings.json`), doctor.stdout);
+  });
+
+  // Fails if a person is not told that it was left, or how to take it in.
+  it("said at the end", async (t) => {
+    const s = await serve(t);
+    const r = await cli(["start", "--yes", "--line", "proj", "--account", s.elsewhere], s.env);
+    const said = /~\/\.claude was left as it is\. To take it in: batolin account add ~\/\.claude/;
+    assert.match(r.stdout + r.stderr, said);
+  });
+
+  // Fails if an account taken in before goes because another is named.
+  it("taken in before: it stays", async (t) => {
+    const s = await serve(t);
+    await go(s);
+    const r = await go(s, "--account", s.elsewhere);
+    assert.deepEqual(dirsOf(r.json), [claude(s), s.elsewhere]);
+    assert.equal(r.json["default_left"], null);
+    assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
+  });
+
+  // Fails if naming the default account beside another leaves it out.
+  it("named itself: taken in", async (t) => {
+    const s = await serve(t);
+    const r = await go(s, "--account", s.elsewhere, "--account", claude(s));
+    assert.deepEqual(dirsOf(r.json).sort(), [claude(s), s.elsewhere].sort());
+    assert.equal(r.json["default_left"], null);
+  });
+
+  // Fails if the seats that go on using the account are not told of before it goes.
+  it("account rm of it: the seats that name no account are listed", async (t) => {
+    const s = await serve(t);
+    await go(s, "--account", s.elsewhere, "--account", claude(s));
+    const seat = ["seat", "add", "default:aide", "--host", "claude-code", "--cwd", s.home, "--yes"];
+    const added = await cli(seat, s.env);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    const r = await cli(["account", "rm", claude(s), "--yes"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stderr, /go on using \S+\.claude, and its quota: default:aide\./);
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: s.elsewhere } });
+    assert.ok(!readFileSync(join(claude(s), "settings.json"), "utf8").includes("batolin"));
   });
 });
 

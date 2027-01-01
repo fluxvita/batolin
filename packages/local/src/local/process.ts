@@ -14,6 +14,7 @@ import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { dropOldCopies } from "../before-upgrade.ts";
+import { hookedAt } from "../cli/hook-check.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -54,7 +55,7 @@ import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/c
 import { perBatch } from "../protocol/hello.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
+import { accountDir, accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters, type OpenSession } from "./adapters.ts";
 import {
@@ -1953,6 +1954,7 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
+                defaultHooked: () => hookedAt(accountDir("claude-code", {}), this.paths.home),
                 guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);

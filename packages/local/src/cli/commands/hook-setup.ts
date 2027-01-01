@@ -164,7 +164,8 @@ function accountDirs(ctx: CommandContext, accounts: readonly Account[]): (string
  * The configuration directories batolin's hooks go into by default (4.13 `hook install`), each
  * once by its real path: this command's own, then the accounts the adopted config.json has
  * batolin look for Claude Code sessions in (adapters.claude-code env, then scan; not written,
- * ~/.claude). Accounts only in a declared seat's start.env are not among them: those instances
+ * ~/.claude). Where ~/.claude is not among those and nothing names it, it is left alone (4.13
+ * `account rm`). Accounts only in a declared seat's start.env are not among them: those instances
  * get their hooks from the adapter (4.11). Without the accounts, only the first, and `note` says
  * why (`why`, when the caller knows it).
  */
@@ -181,7 +182,12 @@ export function hookDirs(
     note =
       "config.json is not adopted (batolin rules check says why): only this command's own configuration directory";
   } else {
-    found.push(...accountDirs(ctx, accounts));
+    const taken = accountDirs(ctx, accounts);
+    const own = found[0];
+    const named = (ctx.env["CLAUDE_CONFIG_DIR"] ?? "") !== "";
+    const among = (d: string) => taken.some((t) => t !== null && realOrSame(t) === realOrSame(d));
+    if (own != null && !named && !among(own)) found.pop();
+    found.push(...taken);
   }
   return { dirs: distinct(found.filter((d): d is string => d !== null)), note };
 }
@@ -650,6 +656,17 @@ async function runHooks(
       )
       .join("\n"),
   );
+  // An account is not out by this: start puts its hooks back (4.13).
+  if (mode === "uninstall" && given.length > 0 && values["setup-command"] === undefined) {
+    const read = configFileAccounts(own.home);
+    const taken = "accounts" in read ? accountDirs(ctx, read.accounts) : [];
+    const real = new Set(taken.flatMap((d) => (d === null ? [] : [realOrSame(d)])));
+    for (const r of results.filter((x) => real.has(x.config_dir))) {
+      ctx.stderr.write(
+        `${seen(r.config_dir)} is still taken in, and batolin start puts its hooks back. To take it out: batolin account rm <config directory>\n`,
+      );
+    }
+  }
   // A skill occupied or skipped is said and left for doctor; one that failed fails, as a hook.
   return results.some(
     (r) =>

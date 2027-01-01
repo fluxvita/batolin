@@ -8,6 +8,8 @@ import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { HOOK_EVENTS } from "../adapters/claude-code/launch.ts";
 import { type HookOwner, ownHook, planHookInstall } from "../adapters/claude-code/user-settings.ts";
+import { resolveHome } from "../home.ts";
+import { isHookEntryFile } from "../hook-entry.ts";
 import { inARow, type Language } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 
@@ -38,6 +40,20 @@ export function installedHooks(
     }
   }
   return found;
+}
+
+/** Whether `dir` has any hook of the data directory `home`; true when that cannot be told. */
+export function hookedAt(dir: string | null, home: string): boolean {
+  if (dir === null) return true;
+  let text: string;
+  try {
+    text = readFileSync(join(dir, "settings.json"), "utf8");
+    JSON.parse(text);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  const own = { home, defaultHome: resolveHome({}), isFixedEntry: isHookEntryFile };
+  return installedHooks(text, own).length > 0;
 }
 
 export interface HookWarning {
