@@ -674,11 +674,18 @@ export function createHubNoticesController(deps) {
     pill.setAttribute("aria-expanded", String(!bannerHidden && listOpen));
     if (!showPill) return;
     const hasAccountSafety = waitingItems.some((n) => n.ofOwnAccount);
+    const heading = hubNoticesHeading(deps.page.localRawStatus?.["cloud"]);
     pill.classList.toggle("is-warn", hasAccountSafety);
-    pill.title = `${hubNoticesHeading(deps.page.localRawStatus?.["cloud"])} (${waitingCount} waiting · click to open)`;
+    pill.dataset["accountSafety"] = hasAccountSafety ? "1" : "0";
+    pill.dataset["waitingCount"] = String(waitingCount);
+    const pillSummary = hasAccountSafety
+      ? `${heading} — includes account security (${waitingCount} waiting)`
+      : `${heading} (${waitingCount} waiting)`;
+    pill.title = `${pillSummary} · click to open`;
+    pill.setAttribute("aria-label", pillSummary);
     pill.replaceChildren(
       iconEl(document, hasAccountSafety ? "shield" : "bell", { size: 12 }),
-      t("span", String(waitingCount)),
+      t("span", String(waitingCount), { className: "hn-pill-cnt mono" }),
     );
     if (pill.dataset["hnBound"] !== "1") {
       pill.dataset["hnBound"] = "1";

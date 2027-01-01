@@ -689,7 +689,7 @@ export function renderTriageDock(ctx) {
           "span",
           (() => {
             const exp = formatExpiryShort(p.expires_at_ms);
-            return `${p.may_confirm ? "Review & sign" : "Waiting on another device"}${exp ? ` · expires ${exp}` : ""}`;
+            return `${p.may_confirm ? "Review & sign" : "Withdraw only"}${exp ? ` · expires ${exp}` : ""}`;
           })(),
           { className: "tr-gov-sub" },
         ),

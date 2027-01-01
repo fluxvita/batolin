@@ -975,7 +975,15 @@ describe("hub-notices.js page controller (#1004)", () => {
       pillClose.click();
       assert.equal(top.hidden, true, "clicking × on collapsed pill hides floating banner");
       assert.equal(pill.hidden, false, "top-right reopen pill appears when banner is closed");
-      assert.equal(dom.textOf(pill).trim(), "1");
+      assert.equal(dom.textOf(pill).trim(), "1", "reopen pill must visibly show waiting count");
+      assert.equal(
+        pill.classList.contains("is-warn"),
+        true,
+        "reopen pill must visibly distinguish account-safety notices",
+      );
+      assert.equal(pill.dataset["accountSafety"], "1");
+      assert.equal(pill.dataset["waitingCount"], "1");
+      assert.match(pill.attrs["aria-label"] ?? "", /account security.*1 waiting/i);
       assert.deepEqual(dismissCalls, [], "closing the banner must never call notice.dismiss");
 
       // Clicking the reopen pill brings the banner back expanded
@@ -992,6 +1000,7 @@ describe("hub-notices.js page controller (#1004)", () => {
       expandedClose.click();
       assert.equal(top.hidden, true);
       assert.equal(pill.hidden, false);
+      assert.equal(dom.textOf(pill).trim(), "1");
       assert.deepEqual(dismissCalls, []);
 
       // A new notice arriving on a higher rev resurfaces the floating banner automatically
@@ -1012,6 +1021,26 @@ describe("hub-notices.js page controller (#1004)", () => {
       await flush();
       assert.equal(top.hidden, false, "new waiting notice resurfaces floating banner");
       assert.equal(pill.hidden, true);
+
+      // Closing with 2 notices waiting shows count "2" and still flags account safety
+      (dom.findAll(top, (n) => n.className.includes("hn-pill-close"))[0] as FakeNode).click();
+      assert.equal(pill.hidden, false);
+      assert.equal(dom.textOf(pill).trim(), "2");
+      assert.equal(pill.classList.contains("is-warn"), true);
+      assert.equal(pill.dataset["accountSafety"], "1");
+
+      // When only non-account-safety notices remain and banner is closed, pill shows count without warn state
+      currentNotices = currentNotices.filter((n) => n["id"] === "n-info");
+      ctrl.applySummary({ waiting: 1, rev: 3 });
+      await flush();
+      assert.equal(pill.hidden, false);
+      assert.equal(dom.textOf(pill).trim(), "1");
+      assert.equal(
+        pill.classList.contains("is-warn"),
+        false,
+        "non-account-safety notices must not carry account-safety warning styling",
+      );
+      assert.equal(pill.dataset["accountSafety"], "0");
     } finally {
       dom.restore();
     }

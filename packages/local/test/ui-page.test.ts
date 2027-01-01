@@ -27689,6 +27689,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               expires_at: new Date(Date.now() + 60_000).toISOString(),
               expires_at_ms: Date.now() + 60_000,
             },
+            {
+              proposal_id: "prop-2",
+              kind: "device.approve",
+              title: "Approve studio-mac",
+              may_confirm: false,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
           ],
           joins: [],
         };
@@ -27768,7 +27778,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(govPane()?.hidden, true);
         assert.equal(dom.findAll(dockEl, (n) => n.id === "for-you-sec")[0], fyEl);
 
-        // Switch to Account tab: only Account governance pane stays visible
+        // Switch to Account tab: only Account governance pane stays visible, and may_confirm:false reads "Withdraw only"
         const acctTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "account")[0];
         assert.ok(acctTabBtn !== undefined);
         await acctTabBtn.dispatch("click");
@@ -27776,6 +27786,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(fyEl.hidden, true);
         assert.equal(attnPane()?.hidden, true);
         assert.equal(govPane()?.hidden, false);
+        const withdrawCard = dom.findAll(
+          dockEl,
+          (n) => n.dataset["triageProposal"] === "prop-2",
+        )[0];
+        assert.ok(withdrawCard !== undefined);
+        const withdrawSub = dom.findAll(withdrawCard, (n) => n.className === "tr-gov-sub")[0];
+        assert.ok(withdrawSub !== undefined);
+        assert.match(withdrawSub.textContent, /^Withdraw only\b/);
+        assert.equal(withdrawSub.textContent.includes("Waiting on another device"), false);
 
         // Switch to Attention tab: only Attention pane stays visible
         const attnTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "attention")[0];
