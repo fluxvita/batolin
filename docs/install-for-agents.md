@@ -111,7 +111,7 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Offer a helper.** Only if you are Claude Code; with another agent go on to step 7. A helper is a second session that batolin starts when there is a message for it. It uses your user's quota, so your user decides, on a page that batolin opens in their browser. Tell them to look there, then run:
+**6. Offer a helper.** Only if you are Claude Code and `btl --version` is 0.8.0 or later; otherwise go on to step 7. A helper is a second session that batolin starts when there is a message for it. It uses your user's quota, so your user decides, on a page that batolin opens in their browser. Tell them to look there, then run:
 
 ```sh
 btl setup ask --json
