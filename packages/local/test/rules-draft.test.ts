@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
@@ -18,6 +18,7 @@ import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import type { ProposalChannel } from "../src/local/cloud-proposals.ts";
 import type { RequestContext, RequestHandler } from "../src/local/connections.ts";
 import { rulesDraftHandlers } from "../src/local/rules-draft.ts";
+import { memoryAdoption, RulesStore } from "../src/local/rules-store.ts";
 import { Store } from "../src/local/store/store.ts";
 import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { assertNotRoot, Sandbox, writeFileSync } from "./helpers.ts";
@@ -133,6 +134,63 @@ describe("rules.pull", () => {
     assert.deepEqual(again, { rules_version: "rv-2", backup: `${r.draft}.bak` });
     assert.equal(readFileSync(`${r.draft}.bak`, "utf8"), '{"version":1}\n');
     assert.equal(r.store.cloudLines.get("ops")?.draftBase, "rv-2");
+  });
+
+  // Fails if more than one draft is said to be kept, or the one kept is not the last there was.
+  it("one draft kept: an earlier .bak is replaced", async (t) => {
+    const r = rig(t);
+    await r.call("rules.pull", { line: "ops" });
+    for (const limits of [{ seat_hour: 1 }, { seat_hour: 2 }]) {
+      writeFileSync(r.draft, JSON.stringify({ version: 1, limits }));
+      await r.call("rules.pull", { line: "ops" });
+    }
+    assert.match(readFileSync(`${r.draft}.bak`, "utf8"), /"seat_hour":2/);
+    assert.deepEqual(
+      readdirSync(dirname(r.draft)).filter((f) => f.startsWith("rules.json")),
+      ["rules.json", "rules.json.bak"],
+    );
+  });
+
+  // Fails if a draft is said to be fit to push that is refused, or the other way round: changed
+  // since it was pulled; the hub's rules changed since; never pulled at all.
+  it("what doctor says of a draft is what a push comes to", async (t) => {
+    const r = rig(t);
+    const drift = (of = r) =>
+      new RulesStore({ home: of.home, adoption: memoryAdoption(), cloud: of.store.cloudLines })
+        .check()
+        .problems.find((p) => p.drift !== undefined)?.drift;
+    const mine = JSON.stringify({ ...RULES, limits: { seat_hour: 3 } });
+    const base = async () => {
+      r.replies.push({ proposal_id: ID, confirm_url: `${ORIGIN}/p/${ID}` });
+      await r.call("rules.push", { line: "ops" });
+      const jws = r.sent.at(-1)?.params["proposal"] as string;
+      const body = JSON.parse(Buffer.from(jws.split(".")[1] as string, "base64url").toString());
+      return body.params.base as string;
+    };
+    await r.call("rules.pull", { line: "ops" });
+    assert.equal(drift(), undefined);
+    writeFileSync(r.draft, mine);
+    assert.deepEqual(drift(), { line: "ops", keys: ["limits"], behind: false, at: "the cloud" });
+    assert.equal(await base(), "rv-1", "what the hub goes by: accepted");
+    // Somebody else's change comes in by itself; the draft's base stays, and the hub refuses it.
+    const comesIn = (of: typeof r, rulesVersion: string) =>
+      of.store.cloudLines.put({
+        ...{ line: "ops", version: 9, retention_days: 30, names: [], subscriptions: [] },
+        ...{ rulesText: JSON.stringify(RULES), rulesProblem: null, rulesVersion },
+      });
+    comesIn(r, "rv-2");
+    assert.equal(drift()?.behind, true);
+    assert.equal(await base(), "rv-1", "not rv-2, which the hub has now: refused there");
+    // Never pulled: refused here.
+    const never = rig(t);
+    comesIn(never, "rv-1");
+    mkdirSync(dirname(never.draft), { recursive: true, mode: 0o700 });
+    writeFileSync(never.draft, mine);
+    assert.equal(drift(never)?.behind, true);
+    await assert.rejects(
+      never.call("rules.push", { line: "ops" }),
+      refusedWith("bad_request", /pull/),
+    );
   });
 
   // Fails if a device that has not joined a cloud, a line not taken part in (default included),
