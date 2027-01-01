@@ -290,6 +290,8 @@ export const en = {
   the_cloud: "the cloud",
   key_unusable: "cloud.json or the device key cannot be used: {why}",
   unknown: "unknown",
+  setup_answers:
+    "{file} cannot be read ({why}), so no session can have you asked whether you want a helper. Delete it, and they can again",
   leaving:
     "{why}; no line on {hub} is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)",
   not_asked:
@@ -844,6 +846,10 @@ export const zh: Chinese<typeof en> = {
   the_cloud: ["51c1d66e", "云端"],
   key_unusable: ["68a5de19", "cloud.json 或这台电脑的密钥用不了：{why}"],
   unknown: ["b23a6a84", "不清楚"],
+  setup_answers: [
+    "0f437d01",
+    "{file} 读不出来（{why}），所以会话没法请你决定要不要帮手。删掉它，就又可以了",
+  ],
   leaving: [
     "c37b85ff",
     "{why}。修好之前，不会参加 {hub} 上新的 line（删掉 leaving.json，等于放弃还没有告诉对方的那几次退出）",

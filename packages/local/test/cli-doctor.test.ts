@@ -298,6 +298,25 @@ describe("batolin doctor: the adapters", () => {
     assert.deepEqual(said.sort(), ["seat bot on line ops", "seat wk-1 on line ops"]);
   });
 
+  // Fails if what a person answered after setup cannot be read, and nobody says so: no session can have
+  // them asked again (4.13).
+  it("setup-answers.json that cannot be read: a warning, and what to do", async (t) => {
+    const { env } = await serve(t, []);
+    const file = join(String(env["BATOLIN_HOME"]), "setup-answers.json");
+    const said = async () => {
+      const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout);
+      const found = checks.find((c: { code: string }) => c.code === "setup_answers");
+      return found === undefined ? null : `${found.level}: ${found.message}`;
+    };
+    writeFileSync(file, '{"version": 1, "helper": "declined"}', { mode: 0o600 });
+    assert.equal(await said(), null);
+    writeFileSync(file, "{", { mode: 0o600 });
+    assert.match(
+      (await said()) ?? "",
+      /^warning: .*setup-answers\.json cannot be read .*Delete it/,
+    );
+  });
+
   // Fails if a host of declared seats with no adapter online is not named in a warning, whatever
   // the seats' run (manual too) and line, a warning changes the exit code, or "none online" is
   // not said.
