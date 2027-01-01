@@ -9,6 +9,7 @@ import type { Asset } from "./server.ts";
 const SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -207,6 +208,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
 <button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
+<p id="board-rest-note" class="board-rest-note" role="note" hidden></p>
 </div>
 
 <!-- Bottom-Center Quick Jump Trigger -->
