@@ -2244,7 +2244,7 @@ export function renderTerritoryCanvas(ctx) {
           .join(" ");
 
         const pgEl = svgEl(doc, "g", {
-          class: `t-pair-group${isRestHidden ? " is-rest-hidden" : ""}`,
+          class: `t-pair-group${isRestHidden ? " is-rest-hidden" : ""}${quiet !== null ? " is-quiet-hidden" : ""}`,
           "data-pair": be.pairKey,
           "data-from": be.pathFrom,
           "data-to": be.pathTo,

@@ -3317,13 +3317,13 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: none;
   stroke-width: 1.75;
 }
-.t-flow.is-active-now:not(.is-refused):not(.is-disallowed-history) {
+.t-flow.is-active-now:where(:not(.is-refused):not(.is-disallowed-history)) {
   stroke: url(#bat-flow-grad);
   stroke-width: 1.75;
   opacity: 0.72;
   --flow-opacity: 0.72;
 }
-.t-flow.is-live:not(.is-refused):not(.is-disallowed-history) {
+.t-flow.is-live:where(:not(.is-refused):not(.is-disallowed-history)) {
   stroke: url(#bat-flow-grad);
   stroke-width: 1.9;
   opacity: 0.84;
@@ -3334,13 +3334,14 @@ button.skydive-pill:not(:disabled):active {
   stroke-width: 1.55;
   stroke-dasharray: 3 4;
   opacity: 0.84;
+  --flow-opacity: 0.84;
 }
 .t-flow.is-hi {
   stroke: url(#bat-flow-grad);
   stroke-width: 2.2;
   opacity: 0.96;
 }
-.t-pair-edge.is-chosen-hi:not(.is-dim) {
+.t-pair-edge.is-chosen-hi:where(:not(.is-dim)) {
   opacity: 0.88;
 }
 .t-pair-edge.is-chosen-hi.is-both-wake:not(.is-active-now):not(.is-cross-user) {
@@ -3388,7 +3389,8 @@ button.skydive-pill:not(:disabled):active {
   pointer-events: stroke;
   cursor: pointer;
 }
-.t-pair-group.is-rest-hidden:not(.is-hover-open) .t-pair-hit {
+.t-pair-group.is-rest-hidden:not(.is-hover-open) .t-pair-hit,
+.t-pair-group.is-quiet-hidden:not(.is-hover-open) .t-pair-hit {
   pointer-events: none;
 }
 .t-asym-pip {
@@ -3402,7 +3404,8 @@ button.skydive-pill:not(:disabled):active {
 .t-svg.is-seat-hover .t-pair-group.is-hover-open .t-asym-pip {
   opacity: 1;
 }
-.t-pair-group.is-rest-hidden:not(.is-hover-open) .t-asym-pip {
+.t-pair-group.is-rest-hidden:not(.is-hover-open) .t-asym-pip,
+.t-pair-group.is-quiet-hidden:not(.is-hover-open) .t-asym-pip {
   opacity: 0;
   pointer-events: none;
 }
@@ -3443,8 +3446,8 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: none;
   opacity: 0.84;
 }
-.t-svg.is-seat-hover .t-flow,
-.t-svg.is-seat-hover .t-pair-edge {
+.t-svg.is-seat-hover .t-flow:where(:not(.is-quiet)),
+.t-svg.is-seat-hover .t-pair-edge:where(:not(.is-quiet)) {
   opacity: 0.04;
   animation: none;
 }
@@ -3452,6 +3455,7 @@ button.skydive-pill:not(:disabled):active {
 .t-svg.is-seat-hover .t-pair-edge.is-hover-hi {
   stroke-width: 2.1;
   opacity: 0.96;
+  animation: none;
 }
 .t-svg.is-seat-hover .t-pair-edge.is-both-wake.is-hover-hi:not(.is-active-now):not(.is-cross-user) {
   stroke: rgba(2, 132, 199, 0.74);
