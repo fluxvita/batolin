@@ -664,6 +664,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return canonical(accountOnly(s.host_env, this.o.declarations.get(host)?.account_env ?? []));
   }
 
+  /** The account variables an open session of `host` runs with; null: it is not listed. */
+  accountEnvOf(host: string, sessionId: string): HostEnv | null {
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    if (s === undefined) return null;
+    return accountOnly(s.host_env, this.o.declarations.get(host)?.account_env ?? []);
+  }
+
   /** The record of the session that is this instance, if it joined a seat. */
   private joinOf(host: string, sessionId: string): JoinRecord | null {
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
