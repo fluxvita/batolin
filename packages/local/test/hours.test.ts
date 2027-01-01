@@ -251,6 +251,24 @@ describe("the computer's hours and a seat's own together", () => {
     assert.ok(performance.now() - began < 2_000);
   });
 
+  // Fails if the answer kept is that of the zone the computer was in before: who travels would have
+  // the hours of the place they left.
+  it("asked again once the computer is in another zone", () => {
+    let now = at("2026-12-29T15:00:00Z");
+    let zone = "Asia/Shanghai";
+    const h = new LocalHours({
+      hours: () => ({ ...noHours(), closed: [NIGHT] }),
+      kept: { get: () => null, set: () => {} },
+      parties: () => NO_PARTIES,
+      now: () => now,
+      zone: () => zone,
+    });
+    assert.deepEqual(h.of("team", "ci"), { closed: true, until: at("2026-12-30T00:00:00Z") });
+    zone = "Europe/Paris";
+    now += 1000;
+    assert.deepEqual(h.of("team", "ci"), { closed: false, until: at("2026-12-29T21:00:00Z") });
+  });
+
   // Fails if, with any two lists of spans and anything set for now over the computer's, it is not as
   // each of them has it by itself, or changes at another moment than it says.
   it("as each has it by itself, and until when", () => {
