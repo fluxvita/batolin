@@ -409,7 +409,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         words("hooks"),
         ...(revoke ? [words(onHub ? "revoke_hub" : "revoke_cloud")] : []),
         words("stop"),
-        ...(hub ? [words("stop_hub")] : []),
+        ...(hub ? [words(keepHub ? "stop_hub" : "stop_hub_goes")] : []),
         !purge
           ? words("keep", { dir: home })
           : keepHub

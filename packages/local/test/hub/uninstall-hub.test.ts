@@ -159,6 +159,9 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
       /the LAN hub's data \(hub\/\) with it: the network ends for good, as there is no backup of it/,
     );
     assert.doesNotMatch(done.stdout, /takeover/);
+    // What the next step deletes is not said to stay.
+    assert.match(done.stdout, /stop the LAN hub's process\n/);
+    assert.doesNotMatch(done.stdout, /stays as it is/);
     assert.equal(processAlive(pid), false, "the hub's process stopped");
     assert.equal(existsSync(box.home), false, "deleted");
   });

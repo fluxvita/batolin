@@ -30,6 +30,7 @@ export const en = {
   revoke_cloud: "revoke this computer on its cloud (you confirm it in the browser)",
   stop: "stop the local process and the instances batolin started; sessions you opened go on",
   stop_hub: "stop the LAN hub's process (its data in hub/ stays as it is)",
+  stop_hub_goes: "stop the LAN hub's process",
   keep: "keep the data directory {dir} (batolin start carries on from it)",
   keep_hub:
     "keep the data directory {dir}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network",
@@ -149,6 +150,7 @@ export const zh: Chinese<typeof en> = {
   revoke_cloud: ["26fba22b", "在云端吊销这台电脑（在浏览器里确认）"],
   stop: ["305d3026", "停掉后台进程，和 batolin 启动的会话；你自己开的会话照常"],
   stop_hub: ["a9f21292", "停掉中枢的进程（hub/ 里的数据不动）"],
+  stop_hub_goes: ["dfef3f47", "停掉中枢的进程"],
   keep: ["54fdb0c3", "留着数据目录 {dir}（以后执行 batolin start 接着用）"],
   keep_hub: [
     "8d358826",
