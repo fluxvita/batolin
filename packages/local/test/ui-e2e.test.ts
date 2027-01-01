@@ -9815,4 +9815,341 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("asks whose a new computer is before passphrase and approval, blocks approval without the first answer, shows somebody-else guidance, and skips the gate on rejoin (#1132)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const SHA_NEW = "n".repeat(43);
+      const SHA_REJOIN = "r".repeat(43);
+      const PID_NEW = "newDeviceApproveProp01";
+      const PID_REJOIN = "rejoinDeviceApproveP02";
+      const nowIso = new Date().toISOString();
+      const expSec = Math.floor(Date.now() / 1000) + 900;
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__rpcOps = [];
+          const realFetch = window.fetch.bind(window);
+          const joins = [
+            {
+              index: 101,
+              device_name: "colleague-book",
+              address: "192.168.1.88",
+              created: ${JSON.stringify(nowIso)},
+              rejoin: false,
+            },
+            {
+              index: 102,
+              device_name: "alice-mini",
+              address: "192.168.1.89",
+              created: ${JSON.stringify(nowIso)},
+              rejoin: true,
+            },
+          ];
+          const proposals = new Map();
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            addEventListener(type, listener, opts) {
+              if (type === "message" && typeof listener === "function") {
+                const wrapped = (ev) => {
+                  try {
+                    const m = JSON.parse(String(ev.data));
+                    if (m.type === "following" && m.result && m.result.inbox) {
+                      m.result.inbox = {
+                        ...m.result.inbox,
+                        joins: [...joins],
+                        proposals: [...proposals.values()].map((p) => ({
+                          proposal_id: p.proposal_id,
+                          kind: p.kind,
+                          created: ${JSON.stringify(nowIso)},
+                          expires_at: ${expSec} * 1000,
+                          may_confirm: true,
+                          title: p.page.title,
+                        })),
+                      };
+                      listener.call(this, new MessageEvent("message", { data: JSON.stringify(m) }));
+                      return;
+                    }
+                    if (m.type === "event" && m.event && m.event.type === "inbox") {
+                      m.event = {
+                        ...m.event,
+                        joins: [...joins],
+                        proposals: [...proposals.values()].map((p) => ({
+                          proposal_id: p.proposal_id,
+                          kind: p.kind,
+                          created: ${JSON.stringify(nowIso)},
+                          expires_at: ${expSec} * 1000,
+                          may_confirm: true,
+                          title: p.page.title,
+                        })),
+                      };
+                      listener.call(this, new MessageEvent("message", { data: JSON.stringify(m) }));
+                      return;
+                    }
+                  } catch {}
+                  listener.call(this, ev);
+                };
+                return super.addEventListener(type, wrapped, opts);
+              }
+              return super.addEventListener(type, listener, opts);
+            }
+          };
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+            if ((url === "api" || url.endsWith("/api")) && init?.body) {
+              try {
+                const body = JSON.parse(String(init.body));
+                window.__rpcOps.push({ op: body.op, params: body.params });
+                const ok = (result) => new Response(JSON.stringify({ ok: true, result }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+                if (body.op === "joins.list") return ok([...joins]);
+                if (body.op === "proposals.list") return ok([...proposals.values()].map((p) => ({
+                  proposal_id: p.proposal_id,
+                  kind: p.kind,
+                  created: ${JSON.stringify(nowIso)},
+                  expires_at: ${expSec} * 1000,
+                  may_confirm: true,
+                  title: p.page.title,
+                })));
+                if (body.op === "join.claim") {
+                  const idx = Number(body.params?.index);
+                  const j = joins.find((x) => x.index === idx);
+                  if (j) {
+                    const isRejoin = j.rejoin === true;
+                    const pid = isRejoin ? ${JSON.stringify(PID_REJOIN)} : ${JSON.stringify(PID_NEW)};
+                    proposals.set(pid, {
+                      proposal_id: pid,
+                      kind: "device.approve",
+                      may_confirm: true,
+                      target_here: null,
+                      rejoin: isRejoin,
+                      expires_at: ${expSec},
+                      content_sha256: isRejoin ? ${JSON.stringify(SHA_REJOIN)} : ${JSON.stringify(SHA_NEW)},
+                      page: isRejoin
+                        ? {
+                            title: 'Let the computer "alice-mini" of lan:alice join the hub again',
+                            widens: [],
+                            lines: [
+                              "  a device of lan:alice joins again: the same device, its name, lines and confirm key kept",
+                              "  check code: B4C9-7712 (refuse if the device is not at hand)",
+                            ],
+                          }
+                        : {
+                            title: 'Make the computer "colleague-book" one of yours',
+                            widens: [],
+                            lines: [
+                              "  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
+                              "  check code: F91A-30E8 (refuse if the device is not at hand)",
+                            ],
+                          },
+                    });
+                    return ok({ proposal_id: pid });
+                  }
+                }
+                if (body.op === "proposal.show") {
+                  const p = proposals.get(String(body.params?.proposal_id ?? ""));
+                  if (p) return ok(p);
+                }
+                if (body.op === "proposal.confirm") {
+                  proposals.delete(String(body.params?.proposal_id ?? ""));
+                  return ok({ state: "confirmed" });
+                }
+                if (body.op === "proposal.reject") {
+                  proposals.delete(String(body.params?.proposal_id ?? ""));
+                  return ok({ state: "rejected" });
+                }
+              } catch {}
+            }
+            return realFetch(input, init);
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor('document.getElementById("needs-pill") !== null');
+      await cdp.click("#needs-pill");
+      await cdp.waitFor('document.querySelectorAll("#triage-dock [data-triage-join]").length >= 2');
+
+      // 1. Open new computer join (#101) and claim it -> 3-choice ownership gate appears before passphrase
+      await cdp.click('#triage-dock [data-triage-join="101"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.click('#proposal-sheet [data-join-claim="1"]');
+      await cdp.waitFor('document.getElementById("prop-owner-gate") !== null');
+
+      const initialAudit = await cdp.eval<{
+        labels: string[];
+        checkedValues: string[];
+        gateBeforePass: boolean;
+        passHidden: boolean;
+        passDisabled: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+        overflowX: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const gate = document.getElementById("prop-owner-gate");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        const form = sheet.querySelector("form");
+        const labels = Array.from(gate.querySelectorAll("label.prop-owner-opt")).map((l) => l.textContent.trim());
+        const checkedValues = Array.from(gate.querySelectorAll('input[type="radio"]:checked')).map((i) => i.value);
+        const children = Array.from(form.children);
+        return {
+          labels,
+          checkedValues,
+          gateBeforePass: children.indexOf(gate) >= 0 && children.indexOf(gate) < children.indexOf(pass),
+          passHidden: Boolean(pass?.hidden),
+          passDisabled: Boolean(pass?.disabled),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+          overflowX: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.deepEqual(initialAudit.labels, [
+        "The same, and it is mine",
+        "It is somebody else's",
+        "It is not the same, or I am not adding a computer",
+      ]);
+      assert.deepEqual(initialAudit.checkedValues, ["no"]);
+      assert.equal(initialAudit.gateBeforePass, true);
+      assert.equal(initialAudit.passHidden, true);
+      assert.equal(initialAudit.passDisabled, true);
+      assert.equal(initialAudit.confirmHidden, true);
+      assert.equal(initialAudit.confirmDisabled, true);
+      assert.ok(initialAudit.overflowX <= 1, `horizontal overflow: ${initialAudit.overflowX}`);
+      await cdp.screenshot("device-approve-owner-default");
+
+      // Dispatching submit on the form while option 3 is chosen cannot trigger proposal.confirm
+      await cdp.eval(`(() => {
+        const form = document.querySelector("#proposal-sheet form");
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        await cdp.eval<boolean>('window.__rpcOps.some((x) => x.op === "proposal.confirm")'),
+        false,
+        "approving must be unreachable while option 3 is selected",
+      );
+
+      // 2. Choose option 2 ("It is somebody else's") -> verbatim guidance shown, approving still unreachable
+      await cdp.click('#prop-owner-gate input[data-owner-choice="theirs"]');
+      await cdp.waitFor(
+        '(document.getElementById("prop-owner-note")?.textContent ?? "").includes("batolin hub user add <name>")',
+      );
+      const theirsAudit = await cdp.eval<{
+        noteText: string;
+        passHidden: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        return {
+          noteText: document.getElementById("prop-owner-note")?.textContent ?? "",
+          passHidden: Boolean(pass?.hidden),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+        };
+      })()`);
+      assert.ok(
+        theirsAudit.noteText.includes(
+          "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code",
+        ),
+        theirsAudit.noteText,
+      );
+      assert.equal(theirsAudit.passHidden, true);
+      assert.equal(theirsAudit.confirmHidden, true);
+      assert.equal(theirsAudit.confirmDisabled, true);
+      await cdp.screenshot("device-approve-owner-theirs");
+
+      await cdp.eval(`(() => {
+        const form = document.querySelector("#proposal-sheet form");
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        await cdp.eval<boolean>('window.__rpcOps.some((x) => x.op === "proposal.confirm")'),
+        false,
+        "approving must be unreachable while option 2 is selected",
+      );
+
+      // 3. Choose option 1 ("The same, and it is mine") -> unlocks passphrase and Approve
+      await cdp.click('#prop-owner-gate input[data-owner-choice="mine"]');
+      await cdp.waitFor(
+        '!document.getElementById("prop-passphrase").hidden && !document.querySelector(\'#proposal-sheet [data-prop-confirm="1"]\').disabled',
+      );
+      await cdp.screenshot("device-approve-owner-mine");
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("prop-passphrase");
+        inp.value = "my-local-passphrase";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click('#proposal-sheet [data-prop-confirm="1"]');
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+      const confirmedOp = await cdp.eval<{ op: string; proposal_id: string; sha: string } | null>(
+        `(() => {
+          const hit = window.__rpcOps.find((x) => x.op === "proposal.confirm");
+          return hit ? { op: hit.op, proposal_id: hit.params?.proposal_id ?? "", sha: hit.params?.content_sha256 ?? "" } : null;
+        })()`,
+      );
+      assert.deepEqual(confirmedOp, {
+        op: "proposal.confirm",
+        proposal_id: PID_NEW,
+        sha: SHA_NEW,
+      });
+
+      // 4. Open rejoining computer (#102, rejoin: true) -> NO 3-choice ownership gate, passphrase & Approve immediately visible
+      await cdp.waitFor(
+        "document.querySelector('#triage-dock [data-triage-join=\"102\"]') !== null",
+      );
+      await cdp.click('#triage-dock [data-triage-join="102"]');
+      await cdp.waitFor('!document.getElementById("proposal-sheet").hidden');
+      await cdp.click('#proposal-sheet [data-join-claim="1"]');
+      await cdp.waitFor(
+        '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("B4C9-7712")',
+      );
+      const rejoinAudit = await cdp.eval<{
+        hasOwnerGate: boolean;
+        passHidden: boolean;
+        confirmHidden: boolean;
+        confirmDisabled: boolean;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const pass = document.getElementById("prop-passphrase");
+        const confirmBtn = sheet.querySelector('[data-prop-confirm="1"]');
+        return {
+          hasOwnerGate: document.getElementById("prop-owner-gate") !== null,
+          passHidden: Boolean(pass?.hidden),
+          confirmHidden: Boolean(confirmBtn?.hidden),
+          confirmDisabled: Boolean(confirmBtn?.disabled),
+        };
+      })()`);
+      assert.equal(
+        rejoinAudit.hasOwnerGate,
+        false,
+        "rejoin must not render ownership 3-choice gate",
+      );
+      assert.equal(rejoinAudit.passHidden, false);
+      assert.equal(rejoinAudit.confirmHidden, false);
+      assert.equal(rejoinAudit.confirmDisabled, false);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
