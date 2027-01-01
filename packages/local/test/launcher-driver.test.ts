@@ -832,6 +832,25 @@ test("seat stop pauses and stops; seat start starts it again, not as a restart",
   assert.equal(w.store.launcher.restarts("default", "dev", w.clock.now).length, 0);
 });
 
+// Fails if batolin starts a seat of its own accord in the hours without work (0061), does not once
+// they are over, or does not start one that a person asks for.
+test("the hours without work: started when they are over, or when a person asks", (t) => {
+  let closed = true;
+  const hours = { startsNone: () => closed };
+  const w = world(t, ONE);
+  const l = w.launcher({ hours });
+  assert.equal(w.adapters.launches.length, 0);
+  assert.equal(l.reason("default", "dev")?.code, "closed");
+  closed = false;
+  l.poke();
+  assert.equal(w.adapters.launches.length, 1);
+  const asked = world(t, ONE);
+  closed = true;
+  const other = asked.launcher({ hours });
+  other.resumeSeat("default", "dev");
+  assert.equal(asked.adapters.launches.length, 1);
+});
+
 // Fails if a launch an earlier local process left without a result stays pending (blocking the
 // seat forever) instead of counting as a failure.
 test("a launch left pending by an earlier local process is a failure at startup", (t) => {

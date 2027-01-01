@@ -267,6 +267,8 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The seat was taken away by this computer's user: what they set for it goes too (0061). */
+  takenAway?: (line: string, seat: string) => void;
   /** The seat of this instance was unregistered (Adapters.leftByUnregister): its session, when listed. */
   leftByUnregister?: (
     line: string,
@@ -1973,6 +1975,8 @@ export class Callers {
       const instance = identities.seat(line, name)?.instance ?? null;
       const session = transaction(() => {
         identities.removeSeat(line, name);
+        // Not by the session itself: it could take its user's hours away so, and be that seat again.
+        if (caller.kind === "operator") this.o.takenAway?.(line, name);
         // Before what is kept of the sessions that joined it goes (seatUnregistered).
         const its = this.o.leftByUnregister?.(line, name, instance) ?? null;
         this.o.seatUnregistered?.(line, name);

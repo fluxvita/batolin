@@ -45,6 +45,7 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { HoursView } from "../../local/hours-requests.ts";
 import {
   type Guarded,
   guardedBy,
@@ -112,6 +113,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
+import { ignoredHours, longWaits } from "./hours.ts";
 import { type CheckResult, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -496,6 +498,34 @@ export function dayCheck(language: Language, line: string, objects: readonly obj
       }),
     },
   ];
+}
+
+/** The hours without work; null of an earlier batolin, which has none. */
+async function hoursThere(client: Client): Promise<HoursView | null> {
+  try {
+    return (await client.request("hours.get")) as HoursView;
+  } catch (err) {
+    if (err instanceof RequestError) return null;
+    throw err;
+  }
+}
+
+/** What is set of them and is not in effect (4.13, 0061): its person counts on it. */
+async function ignoredCheck(client: Client, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  return (h === null ? [] : ignoredHours(h, language)).map((message) => ({
+    ...{ level: "warning", code: "hours_ignored", host: "local", message },
+  }));
+}
+
+/** The seats of the line whose messages have waited long, as they take no work (4.13, 0061). */
+async function longCheck(client: Client, line: string, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  if (h === null) return [];
+  const waiting_long = h.waiting_long.filter((w) => w.line === line);
+  return longWaits({ ...h, waiting_long }, language).map((message) => ({
+    ...{ level: "warning", code: "hours_long", host: line, message },
+  }));
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -1690,6 +1720,7 @@ export async function doctorReport(
       if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
     checks.push(...dayCheck(language, line, objects));
+    checks.push(...(await longCheck(there, line, language)));
     checks.push(
       ...seatChecks(
         language,
@@ -1742,6 +1773,8 @@ export async function doctorReport(
       }),
     });
   }
+
+  checks.push(...(await ignoredCheck(client, language)));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
