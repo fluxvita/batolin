@@ -41,7 +41,7 @@ export const en = {
   not_needed:
     "This computer does not need this: install {from} again, and it goes on with the same data",
   hub_too:
-    "The hub on this computer goes on with the newer version until you have {from} run it: batolin hub stop, then {start}. {older} or earlier cannot read its data, and no copy from before that upgrade is here",
+    "The hub on this computer goes on with the newer version until you have {from} run it: batolin hub stop, then {start}. It cannot go back to {older} or earlier: those cannot read its data, and no copy from before that upgrade is here",
   handed_over:
     "This computer's hub was handed over to {to} and goes on there, so there is nothing to go back to here, and nothing changed. To have {from} on this computer again, install it: npm install --global @fluxvita/batolin@{from}",
   points_no_more:
@@ -136,8 +136,8 @@ export const zh: Chinese<typeof en> = {
   ],
   not_needed: ["8360109c", "这台电脑不用这条命令：直接装回 {from} 就行，数据照旧能用"],
   hub_too: [
-    "0d1c2ad0",
-    "这台电脑上的中枢会接着用新版本，要让 {from} 来运行它：先执行 batolin hub stop，再执行 {start}。{older} 和更早的版本读不了它的数据，这里也没有那次升级之前留的副本",
+    "ffa9bfe6",
+    "这台电脑上的中枢会接着用新版本，要让 {from} 来运行它：先执行 batolin hub stop，再执行 {start}。退不到 {older} 或更早：那些版本读不了现在的数据，这里也没有那次升级之前的副本",
   ],
   handed_over: [
     "db46d739",

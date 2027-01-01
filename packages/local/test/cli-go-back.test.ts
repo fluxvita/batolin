@@ -110,7 +110,7 @@ describe("batolin local go-back (4.13, 0066)", () => {
     assert.match(r.text, /^This computer does not need this: install 0\.7\.1 again/);
     assert.match(
       r.text,
-      /hub stop, then batolin hub start --allow-idle-sleep\. 0\.6\.1 or earlier/,
+      /hub stop, then batolin hub start --allow-idle-sleep\. It cannot go back to 0\.6\.1 or earlier: /,
     );
     Object.assign(goBackHooks, { before: "0.6.1" });
     await assert.rejects(run(h.home, { yes: true }), /There is no data from before an upgrade/);
