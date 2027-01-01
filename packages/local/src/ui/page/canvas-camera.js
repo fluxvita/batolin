@@ -245,6 +245,126 @@ export function pruneStaleSelectedNodes(selectedNodes, objects, pools = null) {
 }
 
 /**
+ * Cancels any running plane-transition WAAPI animations and clears inline transform overrides.
+ * @param {HTMLElement | null} node
+ */
+export function clearCanvasPlaneAnimations(node) {
+  if (node === null) return;
+  if (typeof node.getAnimations === "function") {
+    for (const anim of node.getAnimations()) anim.cancel();
+  }
+  node.classList.remove("is-canvas-zoom-ghost");
+  node.style.opacity = "";
+  node.style.transform = "";
+  node.style.transformOrigin = "";
+}
+
+/**
+ * Runs a 60fps two-plane spatial zoom transition between `#territory-viewport` (single-line seat
+ * board) and `#constellation-view` (`All lines` Star-Island cosmos) anchored at the target
+ * Star-Island's screen coordinates (or pointer position).
+ *
+ * @param {{
+ *   stageEl: HTMLElement | null,
+ *   viewportEl: HTMLElement | null,
+ *   constViewEl: HTMLElement | null,
+ *   toConstellation: boolean,
+ *   animate?: boolean,
+ *   originPoint?: { x: number, y: number } | null,
+ *   startScale?: number,
+ * }} opts
+ * @returns {() => void}
+ */
+export function transitionCanvasModePlane(opts) {
+  const {
+    stageEl,
+    viewportEl,
+    constViewEl,
+    toConstellation,
+    animate = false,
+    originPoint = null,
+  } = opts;
+
+  clearCanvasPlaneAnimations(viewportEl);
+  clearCanvasPlaneAnimations(constViewEl);
+
+  if (viewportEl === null || constViewEl === null) return () => {};
+
+  const reduced =
+    typeof globalThis.matchMedia === "function" &&
+    globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const canAnimate =
+    animate &&
+    !reduced &&
+    stageEl !== null &&
+    typeof viewportEl.animate === "function" &&
+    typeof constViewEl.animate === "function";
+
+  if (!canAnimate) {
+    constViewEl.hidden = !toConstellation;
+    viewportEl.hidden = toConstellation;
+    return () => {};
+  }
+
+  let originCss = "50% 50%";
+  if (
+    originPoint !== null &&
+    (originPoint.x !== 0 || originPoint.y !== 0) &&
+    typeof stageEl.getBoundingClientRect === "function"
+  ) {
+    const sr = stageEl.getBoundingClientRect();
+    if (sr.width > 0 && sr.height > 0) {
+      const ox = Math.max(0, Math.min(sr.width, originPoint.x - sr.left));
+      const oy = Math.max(0, Math.min(sr.height, originPoint.y - sr.top));
+      originCss = `${Math.round(ox)}px ${Math.round(oy)}px`;
+    }
+  }
+
+  const incoming = toConstellation ? constViewEl : viewportEl;
+  const outgoing = toConstellation ? viewportEl : constViewEl;
+
+  // Hide outgoing synchronously so DOM invariants (`#territory-viewport.hidden` in Overview) hold
+  // on frame 0 while `#spatial-flight-layer` carries the shared-element FLIP clones across planes.
+  outgoing.hidden = true;
+  incoming.hidden = false;
+  incoming.style.transformOrigin = originCss;
+
+  const inAnim = incoming.animate(
+    toConstellation
+      ? [
+          { opacity: 0, transform: "scale(1.16)" },
+          { opacity: 1, transform: "scale(1)" },
+        ]
+      : [
+          { opacity: 0, transform: "scale(0.84)" },
+          { opacity: 1, transform: "scale(1)" },
+        ],
+    { duration: 320, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+  );
+
+  let settled = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let fallbackTimer = null;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    clearCanvasPlaneAnimations(incoming);
+    clearCanvasPlaneAnimations(outgoing);
+    outgoing.hidden = true;
+  };
+  inAnim.onfinish = finish;
+  fallbackTimer = setTimeout(finish, 360);
+  if (typeof (/** @type {any} */ (fallbackTimer)?.unref) === "function") {
+    /** @type {any} */ (fallbackTimer).unref();
+  }
+  return finish;
+}
+
+/**
  * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
  * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
  *
