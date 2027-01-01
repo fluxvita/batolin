@@ -1162,6 +1162,8 @@ function startBrowserApp() {
     showMiniMap: true,
     triageOpen: false,
     triageFocusForYou: false,
+    /** @type {"all" | "for_you" | "attention" | "account"} */
+    triageTab: "all",
     /** @type {"all" | "needs" | "mine"} */
     timelineFilter: "all",
     /** @type {"normal" | "compact" | "expanded"} */
@@ -1817,6 +1819,7 @@ function startBrowserApp() {
           setEntryMode(false);
           setConstellationMode(false);
           page.triageOpen = true;
+          page.triageTab = "for_you";
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
           void forYouCtrl.refreshNotDelivered();
@@ -1832,6 +1835,8 @@ function startBrowserApp() {
     ask,
     topEl: () => document.getElementById("hub-notices"),
     opsEl: () => document.getElementById("hub-notices-panel"),
+    pillEl: () =>
+      /** @type {HTMLButtonElement | null} */ (document.getElementById("hub-notices-pill")),
     showReceipt,
   });
 
@@ -3532,9 +3537,17 @@ function startBrowserApp() {
       notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
+      activeTab: page.triageTab,
+      onSelectTab: (tab) => {
+        page.triageTab = tab;
+        page.triageFocusForYou = tab === "for_you";
+        if (tab === "for_you") void forYouCtrl.refreshNotDelivered();
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
       priorityOverrides: page.priorityOverrides,
       triageOpen: page.triageOpen,
-      suppressDock: page.entryMode || page.constellationMode,
+      suppressDock: page.entryMode || (page.constellationMode && !page.triageOpen),
       activeIndex: 0,
       now,
       onToggleOpen: () => {
@@ -4324,13 +4337,14 @@ function startBrowserApp() {
     // Topbar popovers
     document.getElementById("for-you-pill")?.addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      if (page.triageOpen && page.triageFocusForYou) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab === "for_you") {
         page.triageOpen = false;
         page.triageFocusForYou = false;
       } else {
         page.triageOpen = true;
+        page.triageTab = "for_you";
         page.triageFocusForYou = true;
         void forYouCtrl.refreshNotDelivered();
       }
@@ -4344,11 +4358,15 @@ function startBrowserApp() {
     });
     el("needs-pill").addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      page.triageOpen = !page.triageOpen;
-      page.triageFocusForYou = false;
-      if (page.triageOpen) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab !== "for_you") {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+      } else {
+        page.triageOpen = true;
+        page.triageTab = "all";
+        page.triageFocusForYou = false;
         popoversCtrl.hideUiTooltip();
         void forYouCtrl.refreshNotDelivered();
       }
@@ -4792,6 +4810,9 @@ function startBrowserApp() {
         el("triage-dock").removeAttribute("data-sig");
         draw();
       }
+      if (hubNoticesCtrl.isTopListOpen() && target.closest("#hub-notices") === null) {
+        hubNoticesCtrl.collapseTopList();
+      }
     });
 
     // Global keyboard shortcuts
@@ -4850,6 +4871,9 @@ function startBrowserApp() {
           page.triageFocusForYou = false;
           el("triage-dock").removeAttribute("data-sig");
           draw();
+        } else if (hubNoticesCtrl.isTopListOpen()) {
+          e.preventDefault();
+          hubNoticesCtrl.collapseTopList();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();

@@ -1029,7 +1029,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -1240,7 +1240,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -15055,7 +15055,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(filterAll?.textContent, "All");
         assert.equal(filterAll?.attrs["aria-pressed"], "true");
-        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.ok(
+          filterWait?.textContent === "Waiting" || filterWait?.textContent?.startsWith("Waiting ("),
+          `expected compact Waiting filter label, got ${filterWait?.textContent}`,
+        );
         assert.equal(filterWait?.attrs["aria-pressed"], "false");
 
         // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
@@ -27647,6 +27650,163 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           false,
           "status.follow lost->synced removal prevents an earlier status.get from putting alpha back",
         );
+      }
+    });
+  });
+
+  describe("triage dock one-click filter tabs (All / For you / Attention / Account)", () => {
+    it("switches panes cleanly without detaching forYouElement and updates tab aria-selected", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
+      try {
+        const dockEl = dom.el("triage-dock");
+        const needsPill = dom.el("needs-pill");
+        const forYouPill = dom.el("for-you-pill");
+        const fyEl = dom.doc.createElement("section");
+        fyEl.id = "for-you-sec";
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "worker",
+            {
+              seat: "worker",
+              user: "lan:alice",
+              instance: "1.1",
+              state: "failed",
+              device_name: "mac-a",
+              host: "codex",
+            },
+          ],
+        ]);
+        const inbox = {
+          rev: 1,
+          proposals: [
+            {
+              proposal_id: "prop-1",
+              kind: "line.rules",
+              title: "Update line rules",
+              may_confirm: true,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+            {
+              proposal_id: "prop-2",
+              kind: "device.approve",
+              title: "Approve studio-mac",
+              may_confirm: false,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+          ],
+          joins: [],
+        };
+
+        let activeTab: "all" | "for_you" | "attention" | "account" = "all";
+        const render = () =>
+          renderTriageDock({
+            doc: dom.doc as never,
+            dockEl: dockEl as never,
+            needsPill: needsPill as never,
+            forYouPill: forYouPill as never,
+            objects,
+            threads: new Map(),
+            localDevice: "mac-a",
+            me: "lan:alice",
+            localAccounts: [],
+            adapters: [],
+            archivedAlerts: new Set(),
+            otherLineBlockers: [],
+            inbox,
+            forYouSupported: true,
+            forYouCounts: { unread: 2, questions: 1 },
+            notDeliveredCount: 0,
+            forYouElement: fyEl as never,
+            focusForYou: activeTab === "for_you",
+            activeTab,
+            onSelectTab: (tab) => {
+              activeTab = tab;
+              dockEl.removeAttribute("data-sig");
+              render();
+            },
+            triageOpen: true,
+            suppressDock: false,
+            activeIndex: 0,
+            now: Date.now(),
+            onToggleOpen: () => {},
+            onClear: () => {},
+            onOpenThread: () => {},
+            onInspectSeat: () => {},
+            onJumpOtherLine: () => {},
+          });
+
+        render();
+        const tabIds = () =>
+          dom
+            .findAll(
+              dockEl,
+              (n) =>
+                n.className.includes("tr-tab") &&
+                !n.className.includes("tr-tabs") &&
+                !n.className.includes("tr-tab-cnt"),
+            )
+            .map((n) => ({
+              id: n.dataset["triageTab"],
+              selected: n.attrs["aria-selected"],
+            }));
+        assert.deepEqual(tabIds(), [
+          { id: "all", selected: "true" },
+          { id: "for_you", selected: "false" },
+          { id: "attention", selected: "false" },
+          { id: "account", selected: "false" },
+        ]);
+
+        const attnPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-attn"))[0];
+        const govPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-gov"))[0];
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, false);
+
+        // Switch to For you tab: only For you stays visible, same DOM element preserved
+        const fyTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "for_you")[0];
+        assert.ok(fyTabBtn !== undefined);
+        await fyTabBtn.dispatch("click");
+        assert.equal(activeTab, "for_you");
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, true);
+        assert.equal(dom.findAll(dockEl, (n) => n.id === "for-you-sec")[0], fyEl);
+
+        // Switch to Account tab: only Account governance pane stays visible, and may_confirm:false reads "Withdraw only"
+        const acctTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "account")[0];
+        assert.ok(acctTabBtn !== undefined);
+        await acctTabBtn.dispatch("click");
+        assert.equal(activeTab, "account");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, false);
+        const withdrawCard = dom.findAll(
+          dockEl,
+          (n) => n.dataset["triageProposal"] === "prop-2",
+        )[0];
+        assert.ok(withdrawCard !== undefined);
+        const withdrawSub = dom.findAll(withdrawCard, (n) => n.className === "tr-gov-sub")[0];
+        assert.ok(withdrawSub !== undefined);
+        assert.match(withdrawSub.textContent, /^Withdraw only\b/);
+        assert.equal(withdrawSub.textContent.includes("Waiting on another device"), false);
+
+        // Switch to Attention tab: only Attention pane stays visible
+        const attnTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "attention")[0];
+        assert.ok(attnTabBtn !== undefined);
+        await attnTabBtn.dispatch("click");
+        assert.equal(activeTab, "attention");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, true);
+      } finally {
+        dom.restore();
       }
     });
   });
