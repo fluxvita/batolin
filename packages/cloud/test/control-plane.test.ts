@@ -1980,6 +1980,41 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
     assert.deepEqual(saidOf(r.cp.statusGet(B2, bobs)), {}, "taken away");
   });
 
+  // Fails if until when a seat takes no work is given to another user (0061), by any of the three
+  // ways or by being told that only that changed, though its owner did not say it is for others; if
+  // it is not given to the user's own; or if one that is not right has the whole report refused.
+  it("a seat that takes no work: until when, for the user's own devices only", (t) => {
+    const { r, report } = seated(t);
+    const theirs: object[] = [];
+    r.cp.statusFollow(A1, bobs, { status: (s) => theirs.push(s), end() {} });
+    const until = "2026-12-30T00:00:00.000Z";
+    const list = (c: typeof B2) =>
+      r.cp.statusList(c, { line: "team" }).find((s) => s.seat === "bobs") ?? {};
+    const closed = (s: object) => (s as { closed?: unknown }).closed;
+    report({ closed: { until, others_only: true } });
+    for (const s of [r.cp.statusGet(B2, bobs), list(B2)]) {
+      assert.deepEqual(closed(s), { until, others_only: true });
+    }
+    for (const s of [r.cp.statusGet(A1, bobs), list(A1), theirs.at(-1) ?? {}]) {
+      assert.deepEqual(closed(s), { until: null, others_only: true });
+      assert.ok(!JSON.stringify(s).includes(until), JSON.stringify(s));
+    }
+    const told = theirs.length;
+    report({ closed: { until: "2026-12-30T01:00:00.000Z", others_only: true } });
+    assert.equal(theirs.length, told, "not told that the time changed");
+    // For others too, as its owner says.
+    report({ closed: { until, others_only: true, tell: true } });
+    for (const s of [r.cp.statusGet(A1, bobs), list(A1), theirs.at(-1) ?? {}]) {
+      assert.deepEqual(closed(s), { until, others_only: true });
+    }
+    for (const wrong of [null, "x", {}, { others_only: 1 }, [until]]) {
+      report({ closed: wrong });
+      assert.equal(closed(r.cp.statusGet(B2, bobs)), undefined, JSON.stringify(wrong));
+    }
+    report({ closed: { until: "soon", others_only: false } });
+    assert.deepEqual(closed(r.cp.statusGet(B2, bobs)), { until: null, others_only: false });
+  });
+
   // Fails if one that is not right has the whole report refused, is kept, or takes the other one
   // with it; or if they go when the device does, or come back to life for the next holder.
   it("not right: only that one dropped; the device gone: they stay; released: gone", (t) => {

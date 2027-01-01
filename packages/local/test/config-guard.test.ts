@@ -44,6 +44,8 @@ const REQUESTS: [string, Record<string, unknown>][] = [
   ["seat.add", {}],
   ["seat.remove", { name: "dev" }],
   ["setup.ask", {}],
+  ["hours.set", { spans: [] }],
+  ["hours.now", { state: "open" }],
 ];
 
 async function serve(t: TestContext, read: () => Promise<string>, extra: Partial<Registry> = {}) {
