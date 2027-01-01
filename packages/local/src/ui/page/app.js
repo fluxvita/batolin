@@ -46,6 +46,12 @@ import {
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
+import {
+  createDesktopBadgeSync,
+  initHostSurface,
+  notifyDesktopHost,
+  syncHostQuietMode,
+} from "./host-bridge.js";
 import { createHubNoticesController } from "./hub-notices.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -142,6 +148,8 @@ import {
 import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
+const desktopSurface = initHostSurface();
+const desktopBadgeSync = createDesktopBadgeSync();
 const MSG_FETCH_CONCURRENCY = 4;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
@@ -1504,7 +1512,7 @@ function startBrowserApp() {
     const btn = el("quiet-toggle-btn");
     btn.classList.toggle("is-on", enabled);
     btn.setAttribute("aria-pressed", String(enabled));
-    postNativeOverlay({ type: "quietMode", enabled });
+    syncHostQuietMode(enabled);
     draw();
   }
 
@@ -1782,6 +1790,13 @@ function startBrowserApp() {
     onNotifyQuestion: (item) => {
       maybeTriggerDesktopNotifyHint();
       const copy = formatForYouQuestionNotification(item.seat, item.line);
+      if (desktopSurface === "desktop" && page.notifyPrefs.forYouDesktop) {
+        notifyDesktopHost({
+          kind: "question",
+          count: 1,
+          urgent: false,
+        });
+      }
       fireForYouDesktopNotification({
         enabled: Boolean(page.notifyPrefs.forYouDesktop),
         isOverlay: isOverlaySurface,
@@ -3115,6 +3130,18 @@ function startBrowserApp() {
     if (document.title !== alertState.title) document.title = alertState.title;
     const fav = /** @type {HTMLLinkElement | null} */ (document.getElementById("app-favicon"));
     if (fav !== null && !fav.href.endsWith(alertState.favicon)) fav.href = alertState.favicon;
+    if (desktopSurface === "desktop") {
+      const statusNode = document.getElementById("status");
+      const statusClass = statusNode?.className ?? "";
+      const offline = !page.connected || statusClass.includes("off") || statusClass.includes("err");
+      desktopBadgeSync.sync({
+        pending: alertState.total,
+        working: workingCount,
+        hasAlert: alertState.tone === "alert",
+        offline,
+        quietMode: page.quietMode,
+      });
+    }
 
     // Gate live nudge / desktop notification seeding until initial backfill & msg.get drain finish,
     // persist bounded seen IDs in sessionStorage, and ignore historical threads predating activation.
@@ -3213,6 +3240,13 @@ function startBrowserApp() {
         urgent: it.priority === "P0",
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
+      if (desktopSurface === "desktop" && page.notifyPrefs.desktop) {
+        notifyDesktopHost({
+          kind: it.kind,
+          count: 1,
+          urgent: it.priority === "P0",
+        });
+      }
     }
     if (
       !triggeredHintFromNudge &&
