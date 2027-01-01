@@ -23,11 +23,29 @@ function t(tag, text, o) {
 }
 
 /**
+ * Security-critical answers for approving a new computer (Issue #1132 / #1131).
+ * Kept verbatim from `packages/local/src/cli/words/device-approve.ts`; the third option
+ * (`"no"`) MUST be selected initially and only `"mine"` unlocks passphrase + approval.
+ */
+export const DEVICE_APPROVE_OWNER_OPTIONS = Object.freeze([
+  Object.freeze({ value: /** @type {const} */ ("mine"), label: "The same, and it is mine" }),
+  Object.freeze({ value: /** @type {const} */ ("theirs"), label: "It is somebody else's" }),
+  Object.freeze({
+    value: /** @type {const} */ ("no"),
+    label: "It is not the same, or I am not adding a computer",
+  }),
+]);
+
+export const DEVICE_APPROVE_SOMEBODY_ELSE_NOTE =
+  "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code";
+
+/**
  * @typedef {{
  *   proposal_id: string,
  *   kind: string,
  *   may_confirm: boolean,
  *   target_here: boolean | null,
+ *   rejoin: boolean | null,
  *   expires_at: string | null,
  *   expires_at_ms: number | null,
  *   content_sha256: string,
@@ -75,6 +93,7 @@ export async function fetchProposalDetail(askFn, proposalId) {
   const expiresAtMs = parseTimestampMs(raw["expires_at"], "s");
   const targetHere =
     raw["target_here"] === true ? true : raw["target_here"] === false ? false : null;
+  const rejoin = raw["rejoin"] === true ? true : raw["rejoin"] === false ? false : null;
   return {
     ok: true,
     detail: {
@@ -82,6 +101,7 @@ export async function fetchProposalDetail(askFn, proposalId) {
       kind: typeof raw["kind"] === "string" ? raw["kind"] : "proposal",
       may_confirm: raw["may_confirm"] === true,
       target_here: targetHere,
+      rejoin,
       expires_at: expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null,
       expires_at_ms: expiresAtMs,
       content_sha256,
@@ -406,7 +426,7 @@ export function createInboxSheetController(deps) {
   /**
    * Opens a proposal sheet by fetching `proposal.show` from the server.
    * @param {import("./threads.js").DecisionProposal | string} proposalOrId
-   * @param {{ fromJoin?: boolean, banner?: string }} [opts]
+   * @param {{ fromJoin?: boolean, joinRejoin?: boolean | null, banner?: string }} [opts]
    */
   async function openProposalSheet(proposalOrId, opts = {}) {
     const proposalId = typeof proposalOrId === "string" ? proposalOrId : proposalOrId.proposal_id;
@@ -422,6 +442,7 @@ export function createInboxSheetController(deps) {
       hubAddressesLoaded: false,
       hubAddressesError: null,
       fromJoin: opts.fromJoin === true,
+      joinRejoin: typeof opts.joinRejoin === "boolean" ? opts.joinRejoin : null,
       banner: opts.banner ?? "",
     };
     page.activeJoin = null;
@@ -687,7 +708,10 @@ export function createInboxSheetController(deps) {
         retryBtn.className = "btn-gold sm";
         retryBtn.textContent = "Retry";
         retryBtn.addEventListener("click", () => {
-          void openProposalSheet(pState.proposal_id, { fromJoin: pState.fromJoin });
+          void openProposalSheet(pState.proposal_id, {
+            fromJoin: pState.fromJoin,
+            joinRejoin: pState.joinRejoin,
+          });
         });
         foot.append(retryBtn);
         sheet.append(foot);
@@ -695,13 +719,22 @@ export function createInboxSheetController(deps) {
         return;
       }
 
-      if (pState.fromJoin || detail.kind === "device.join") {
+      const isDeviceApproval = detail.kind === "device.approve" || detail.kind === "device.join";
+      // Prefer the authoritative `rejoin` field from `proposal.show` when present; otherwise fall
+      // back to `joins.list` when claimed from this sheet, and fail-safe to treating unknown
+      // `device.approve` proposals as a new computer so the ownership gate is never bypassed.
+      const isRejoin =
+        detail.rejoin !== null ? detail.rejoin : pState.fromJoin && pState.joinRejoin === true;
+
+      if (pState.fromJoin || isDeviceApproval) {
         const verifyNotice = document.createElement("div");
         verifyNotice.className = "prop-verify";
         verifyNotice.append(
           t(
             "span",
-            "Match the verification code below character-for-character with the new device before signing.",
+            isRejoin
+              ? "Compare the check code below on both screens before signing."
+              : "A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.",
             {
               className: "hint",
             },
@@ -711,7 +744,7 @@ export function createInboxSheetController(deps) {
       }
 
       const parsedLines = parseProposalPageLines(detail.page.lines);
-      if (parsedLines.checkCode !== null) {
+      if (detail.kind === "device.approve" && parsedLines.checkCode !== null) {
         const codeCard = document.createElement("div");
         codeCard.className = "prop-code-card";
         codeCard.append(
@@ -737,7 +770,10 @@ export function createInboxSheetController(deps) {
         wHead.className = "prop-widens-head";
         wHead.append(
           iconEl(document, "alert", { size: 13 }),
-          t("span", `Access changes to review (${detail.page.widens.length})`),
+          t(
+            "span",
+            `Changes that may widen access (${detail.page.widens.length}) — review carefully`,
+          ),
         );
         const ul = document.createElement("ul");
         for (const line of detail.page.widens) ul.append(t("li", line));
@@ -853,6 +889,50 @@ export function createInboxSheetController(deps) {
         );
       }
 
+      const needsDeviceOwnerConfirm = isDeviceApproval && !isRejoin && detail.may_confirm;
+      /** @type {"mine" | "theirs" | "no"} */
+      let ownerChoice = "no";
+      let rejectPassOpen = false;
+
+      /** @type {HTMLDivElement | null} */
+      let ownerNote = null;
+      /** @type {{ value: "mine" | "theirs" | "no", input: HTMLInputElement, label: HTMLLabelElement }[]} */
+      const ownerRadios = [];
+
+      if (needsDeviceOwnerConfirm) {
+        const gate = document.createElement("div");
+        gate.id = "prop-owner-gate";
+        gate.className = "prop-owner-gate";
+        gate.setAttribute("role", "radiogroup");
+        gate.setAttribute("aria-labelledby", "prop-owner-legend");
+        const legend = t("p", "Does that computer show the same check code, and whose is it?", {
+          className: "prop-owner-legend",
+        });
+        legend.id = "prop-owner-legend";
+        gate.append(legend);
+        const optsWrap = document.createElement("div");
+        optsWrap.className = "prop-owner-opts";
+        for (const opt of DEVICE_APPROVE_OWNER_OPTIONS) {
+          const lbl = document.createElement("label");
+          lbl.className = `prop-owner-opt${opt.value === ownerChoice ? " is-selected" : ""}`;
+          const radio = document.createElement("input");
+          radio.type = "radio";
+          radio.name = "prop-owner-choice";
+          radio.value = opt.value;
+          radio.dataset["ownerChoice"] = opt.value;
+          radio.checked = opt.value === ownerChoice;
+          lbl.append(radio, t("span", opt.label));
+          optsWrap.append(lbl);
+          ownerRadios.push({ value: opt.value, input: radio, label: lbl });
+        }
+        ownerNote = document.createElement("div");
+        ownerNote.id = "prop-owner-note";
+        ownerNote.className = "prop-owner-note";
+        ownerNote.setAttribute("role", "status");
+        gate.append(optsWrap, ownerNote);
+        form.append(gate);
+      }
+
       const pass = document.createElement("input");
       pass.id = "prop-passphrase";
       pass.type = "password";
@@ -887,8 +967,85 @@ export function createInboxSheetController(deps) {
         );
       }
 
+      const canApproveNow = () => !needsDeviceOwnerConfirm || ownerChoice === "mine";
+
+      const syncOwnerGate = () => {
+        if (!needsDeviceOwnerConfirm) return;
+        const allowApprove = ownerChoice === "mine";
+        for (const r of ownerRadios) {
+          r.label.className = `prop-owner-opt${r.value === ownerChoice ? " is-selected" : ""}`;
+        }
+        if (ownerNote !== null) {
+          ownerNote.replaceChildren();
+          if (ownerChoice === "theirs") {
+            ownerNote.hidden = false;
+            ownerNote.className = "prop-owner-note is-theirs";
+            ownerNote.append(
+              t("p", DEVICE_APPROVE_SOMEBODY_ELSE_NOTE, { className: "prop-owner-note-main" }),
+              t("p", "The request can be rejected below, or left until its time is over.", {
+                className: "prop-owner-note-sub",
+              }),
+            );
+          } else if (ownerChoice === "no") {
+            ownerNote.hidden = false;
+            ownerNote.className = "prop-owner-note is-no";
+            ownerNote.append(
+              t(
+                "p",
+                "Not approved. Only the first answer goes on to the passphrase and to approving. The request can be rejected below, or left until its time is over.",
+                { className: "prop-owner-note-sub" },
+              ),
+            );
+          } else {
+            ownerNote.hidden = true;
+            ownerNote.className = "prop-owner-note";
+          }
+        }
+        const showPass = allowApprove || rejectPassOpen;
+        pass.hidden = !showPass;
+        pass.disabled = !showPass;
+        if (!showPass) pass.value = "";
+        pass.placeholder = allowApprove
+          ? "Enter local passphrase (used once, cleared immediately)"
+          : "Enter local passphrase to reject this request (not approved)";
+        if (confirmBtn !== null) {
+          confirmBtn.hidden = !allowApprove;
+          confirmBtn.disabled = !allowApprove;
+        }
+        rejectBtn.textContent = allowApprove
+          ? "Reject proposal"
+          : rejectPassOpen
+            ? "Confirm rejection"
+            : "Reject request";
+      };
+
+      for (const r of ownerRadios) {
+        r.input.addEventListener("change", () => {
+          if (!r.input.checked) return;
+          for (const other of ownerRadios) {
+            if (other.input !== r.input) other.input.checked = false;
+          }
+          ownerChoice = r.value;
+          rejectPassOpen = false;
+          pass.value = "";
+          errP.hidden = true;
+          errP.textContent = "";
+          syncOwnerGate();
+        });
+      }
+      syncOwnerGate();
+
       /** @param {"confirm" | "reject"} action */
       const submitDecision = async (action) => {
+        if (action === "confirm" && !canApproveNow()) {
+          errP.textContent =
+            ownerChoice === "theirs"
+              ? DEVICE_APPROVE_SOMEBODY_ELSE_NOTE
+              : "Choose the first answer to confirm that the check code matches and the computer is yours before approving.";
+          errP.hidden = false;
+          pass.value = "";
+          return;
+        }
         if (action === "confirm" && isHandoverUnknown) {
           errP.textContent =
             "Missing target_here; cannot choose proposal.confirm vs hub.accept (upgrade or use the CLI).";
@@ -929,6 +1086,7 @@ export function createInboxSheetController(deps) {
             if (r.error.code === "content_changed") {
               await openProposalSheet(detail.proposal_id, {
                 fromJoin: pState.fromJoin,
+                joinRejoin: pState.joinRejoin,
                 banner:
                   "Proposal content changed (content_changed). Nothing was signed; the latest version was reloaded for review.",
               });
@@ -1006,16 +1164,30 @@ export function createInboxSheetController(deps) {
         } finally {
           // 0034 guardrail: never retain passphrase anywhere in DOM or memory.
           pass.value = "";
-          if (confirmBtn !== null) confirmBtn.disabled = false;
+          if (confirmBtn !== null) confirmBtn.disabled = !canApproveNow();
           rejectBtn.disabled = false;
         }
       };
 
       form.addEventListener("submit", (e) => {
         e.preventDefault();
+        if (needsDeviceOwnerConfirm && !canApproveNow()) {
+          if (rejectPassOpen) void submitDecision("reject");
+          return;
+        }
         if (detail.may_confirm) void submitDecision("confirm");
       });
-      rejectBtn.addEventListener("click", () => void submitDecision("reject"));
+      rejectBtn.addEventListener("click", () => {
+        if (needsDeviceOwnerConfirm && !canApproveNow() && !rejectPassOpen) {
+          rejectPassOpen = true;
+          errP.hidden = true;
+          errP.textContent = "";
+          syncOwnerGate();
+          pass.focus();
+          return;
+        }
+        void submitDecision("reject");
+      });
       foot.append(rejectBtn, ...(confirmBtn !== null ? [confirmBtn] : []));
       form.append(errP, foot);
       sheet.append(form);
@@ -1122,7 +1294,10 @@ export function createInboxSheetController(deps) {
             return;
           }
           await deps.refreshInbox();
-          await openProposalSheet(res.proposal_id, { fromJoin: true });
+          await openProposalSheet(res.proposal_id, {
+            fromJoin: true,
+            joinRejoin: j.rejoin === true,
+          });
           deps.draw();
         } finally {
           rejectBtn.disabled = false;

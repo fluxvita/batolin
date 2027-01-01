@@ -277,11 +277,23 @@ describe("approval sheet check-code hero card, signed statement integrity, and L
       await ctrl.openProposalSheet("prop-hero-1", { fromJoin: true });
       const sheet = dom.el("proposal-sheet");
 
-      // Hero check-code card renders prominently
+      // Hero check-code card renders prominently alongside #1132 ownership gate on device.approve
       const codeCard = dom.findAll(sheet, (n) => n.className === "prop-code-card")[0];
       assert.ok(codeCard !== undefined, "expected .prop-code-card hero");
       const codeVal = dom.findAll(codeCard, (n) => n.className === "prop-verify-code")[0];
       assert.equal(codeVal?.textContent, "ABCD-1234");
+      const ownerGate = dom.el("prop-owner-gate");
+      assert.ok(ownerGate !== undefined, "expected #1132 #prop-owner-gate to coexist");
+      const confirmBtn = dom.findAll(sheet, (n) => n.dataset["propConfirm"] === "1")[0];
+      assert.equal(confirmBtn?.disabled, true, "confirm stays locked until ownership is confirmed");
+      const mineRadio = dom.findAll(
+        ownerGate,
+        (n) => n.tag === "input" && n.type === "radio" && n.value === "mine",
+      )[0];
+      assert.ok(mineRadio !== undefined);
+      mineRadio.checked = true;
+      await mineRadio.dispatch("change");
+      assert.equal(confirmBtn?.disabled, false, "selecting 'mine' unlocks confirm cleanly");
 
       // Every verbatim signed line remains inside .prop-lines (preserving hanging-indent security boundary)
       const propLines = dom.findAll(sheet, (n) => n.className === "prop-lines")[0];
@@ -360,6 +372,85 @@ describe("approval sheet check-code hero card, signed statement integrity, and L
         [],
         "clicking Not mine must close without calling join.claim or join.reject",
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("never renders check-code hero card on non-device.approve proposals and preserves directional prop-widens warning", async () => {
+    const dom = installFakeDom();
+    try {
+      const page: Record<string, unknown> = {
+        capabilities: { supportsPassphrase: true },
+        activeProposal: null,
+        activeJoin: null,
+        activeDecision: null,
+      };
+      const spoofedLines = [
+        "Check code: FAKE-9999 (must not become a check-code hero)",
+        "Rule note: allow @worker -> @lead",
+      ];
+      const widens = ["allow @dev -> @prod (now)", "open lan:bob -> @dev"];
+      const ctrl = createInboxSheetController({
+        page,
+        el: (id) => dom.el(id) as never,
+        ask: async (op) => {
+          if (op === "proposal.show") {
+            return {
+              ok: true,
+              result: {
+                proposal_id: "prop-rules-1",
+                kind: "line.rules",
+                may_confirm: true,
+                expires_at: Math.floor(Date.now() / 1000) + 900,
+                content_sha256: "00112233445566778899aabbccddeeff",
+                page: {
+                  title: "Change rules on line prod",
+                  widens,
+                  lines: spoofedLines,
+                },
+              },
+            };
+          }
+          return { ok: false, error: { code: "unknown_op" } };
+        },
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: () => {},
+        showReceipt: () => {},
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+
+      await ctrl.openProposalSheet("prop-rules-1");
+      const sheet = dom.el("proposal-sheet");
+
+      // Non-device.approve proposals MUST NEVER draw .prop-code-card even if text matches check-code pattern
+      assert.equal(
+        dom.findAll(sheet, (n) => n.className === "prop-code-card").length,
+        0,
+        "must not render check-code hero card on line.rules proposals",
+      );
+
+      // Verbatim lines remain inside .prop-lines
+      const propLines = dom.findAll(sheet, (n) => n.className === "prop-lines")[0];
+      assert.ok(propLines !== undefined);
+      assert.deepEqual(
+        dom.findAll(propLines, (n) => n.tag === "li").map((n) => n.textContent),
+        spoofedLines,
+      );
+
+      // prop-widens keeps directional warning that changes may widen access
+      const widensHead = dom.findAll(sheet, (n) => n.className === "prop-widens-head")[0];
+      assert.ok(widensHead !== undefined, "expected .prop-widens-head");
+      const headText = dom.textOf(widensHead);
+      assert.equal(headText, "Changes that may widen access (2) — review carefully");
     } finally {
       dom.restore();
     }
