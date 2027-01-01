@@ -91,6 +91,20 @@ export class DeclaredSeats {
   }
 
   /**
+   * A person starts the seat: its registration, failed before or not tried yet, is tried at once
+   * (4.13). Whether the control plane answered: if not (offline), lastError is of an earlier time.
+   */
+  async tryNow(line: string, seat: string): Promise<boolean> {
+    if (!this.notRegistered(line, seat)) return true;
+    const k = key("register", line, seat);
+    const before = this.failures.get(k);
+    if (before !== undefined) before.retryAt = 0;
+    await this.reconcile();
+    // Each failure is a new entry.
+    return !this.notRegistered(line, seat) || this.failures.get(k) !== before;
+  }
+
+  /**
    * A new hello: every seat that failed is tried again (after the pulls). The failures are kept
    * (due now), so the same failure on a connection that keeps coming back is not recorded again,
    * and last_error stays until a try says otherwise.

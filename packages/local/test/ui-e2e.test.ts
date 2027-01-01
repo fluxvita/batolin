@@ -171,6 +171,10 @@ class CdpSession {
       deviceScaleFactor: 2,
       mobile: false,
     });
+    const cpuThrottle = Number(process.env["BATOLIN_E2E_CPU_THROTTLE"] ?? 0);
+    if (cpuThrottle > 1) {
+      await session.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
+    }
     return session;
   }
 
@@ -287,16 +291,39 @@ class CdpSession {
   }
 
   /**
-   * A press and release of the mouse where `selector` is. After a line switch or initial load,
-   * asynchronous `rules.show` / `log.query` / `status.get` replies and the 250 ms timeline settle
-   * `fitToView()` glide can shift seats across the board: pressing before the target settles and
-   * passes `elementFromPoint` can click a neighbouring seat and open `#seat-drawer` over the
-   * target. Wait until in-flight layout RPCs settle, `selector`'s box holds steady across
+   * A press and release of the mouse where `selector` is. After a line switch, initial load, or
+   * sheet/drawer opening, asynchronous layout RPCs, `fitToView()` camera glides, and finite CSS
+   * transitions on ancestors (such as `#seat-drawer`'s `0.21s` `scaleX(0.72 -> 1)` expansion) can
+   * keep moving the target: pressing early can hit a neighbouring control (e.g. a `Remove` button
+   * next to `#drawer-close`, opening `#seat-form-backdrop`, #1253). Wait until layout RPCs and
+   * finite ancestor animations/transitions finish, `selector`'s box holds steady across
    * consecutive animation frames, and `elementFromPoint` hits `whole` before dispatching mouse
-   * input; retry cleanly if a concurrent update still moves it.
+   * input; stop immediately if a missed click opens another overlay surface.
    */
   async clickReal(selector: string): Promise<void> {
     const q = JSON.stringify(selector);
+    const OVERLAY_SURFACES = [
+      "#seat-drawer",
+      "#drawer-backdrop",
+      "#proposal-sheet",
+      "#proposal-backdrop",
+      "#link-confirm-sheet",
+      "#link-confirm-backdrop",
+      "#seat-form-sheet",
+      "#seat-form-backdrop",
+      "#seat-rebind-sheet",
+      "#seat-rebind-backdrop",
+      "#line-describe-sheet",
+      "#line-describe-backdrop",
+      "#cmd-palette",
+      "#palette-backdrop",
+      "#bg-popover",
+      "#history-popover",
+      "#notify-popover",
+      "#avatar-popover",
+      "#ui-menu",
+    ];
+    const overlayListJson = JSON.stringify(OVERLAY_SURFACES);
     let firstDiag = "";
     let lastDiag = "";
     const noteDiag = (detail: string) => {
@@ -304,20 +331,15 @@ class CdpSession {
       lastDiag = detail;
     };
 
-    const drawerClosedAtStart = await this.eval<boolean>(`(() => {
-      const drawer = document.getElementById("seat-drawer");
-      if (!drawer || !drawer.hidden) return false;
-      const n = document.querySelector(${q});
-      return n?.closest("#seat-drawer") == null;
-    })()`);
-
     for (let attempt = 0; attempt < 5; attempt++) {
       const settleMs = attempt === 0 ? 4500 : 1800;
       const probe = await this.eval<{
-        status: "ready" | "invisible" | "covered";
+        status: "ready" | "invisible" | "moving" | "covered";
         x: number;
         y: number;
         topName: string;
+        movingReason: string;
+        openOverlays: string[];
       }>(`(async () => {
         const describeNode = (t) => {
           if (!t) return "nothing";
@@ -327,6 +349,39 @@ class CdpSession {
             "." +
             (t.getAttribute?.("class") ?? "")
           );
+        };
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        const findMovingAncestor = (el) => {
+          const SCALED_SURFACE_SEL =
+            ".seat-drawer, .cmd-palette, .perm-inspector, .proposal-sheet, .link-confirm-sheet, .seat-form-sheet";
+          for (let cur = el; cur; cur = cur.parentElement) {
+            if (cur.matches?.(SCALED_SURFACE_SEL)) {
+              if (!cur.classList.contains("is-open") || cur.classList.contains("is-closing")) {
+                return describeNode(cur) + "[not-open]";
+              }
+              const m = new DOMMatrixReadOnly(getComputedStyle(cur).transform);
+              if (Math.abs(m.a - 1) > 0.002 || Math.abs(m.d - 1) > 0.002) {
+                return describeNode(cur) + "[scale=" + m.a.toFixed(3) + "," + m.d.toFixed(3) + "]";
+              }
+            }
+            const anims = cur.getAnimations?.() ?? [];
+            if (anims.some(isFiniteRunningAnim)) {
+              return describeNode(cur) + "[animating]";
+            }
+          }
+          return "";
+        };
+        const listOpenOverlays = () => {
+          const open = [];
+          for (const sel of ${overlayListJson}) {
+            const el = document.querySelector(sel);
+            if (el && !el.hidden && !el.classList.contains("is-closing")) open.push(sel);
+          }
+          return open;
         };
         const CANDIDATES = [
           [0.5, 0.5],
@@ -340,9 +395,11 @@ class CdpSession {
         const deadline = t0 + ${settleMs};
         const rpcDeadline = t0 + 3500;
         let prevRect = null;
+        let prevWorldTransform = null;
         let stableFrames = 0;
         let lastVisible = false;
         let lastTopName = "nothing";
+        let lastMovingReason = "";
         let bestX = 0;
         let bestY = 0;
 
@@ -350,6 +407,7 @@ class CdpSession {
           const n = document.querySelector(${q});
           if (!n) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -359,6 +417,7 @@ class CdpSession {
           const r = n.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) {
             prevRect = null;
+            prevWorldTransform = null;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
@@ -378,8 +437,12 @@ class CdpSession {
               document
                 .getElementById("timeline-dock")
                 ?.getAnimations?.()
-                .some((a) => a.playState === "running"),
+                .some(isFiniteRunningAnim),
             );
+          const ancestorMoving = findMovingAncestor(n);
+          const curWorldTransform = inBoard
+            ? (document.getElementById("territory-world")?.style.transform ?? "")
+            : "";
 
           let hitPt = null;
           for (const [rx, ry] of CANDIDATES) {
@@ -394,22 +457,37 @@ class CdpSession {
             if (rx === 0.5 && ry === 0.5) lastTopName = describeNode(topEl);
           }
 
-          if (rpcBusy || bootFitPending || dockAnimating || hitPt === null) {
+          if (rpcBusy || bootFitPending || dockAnimating || ancestorMoving !== "") {
+            lastMovingReason =
+              ancestorMoving ||
+              (dockAnimating ? "#timeline-dock[animating]" : rpcBusy ? "layout-rpc" : "boot-fit");
             prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
             stableFrames = 0;
             await new Promise((r) => requestAnimationFrame(r));
             continue;
           }
+          if (hitPt === null) {
+            lastMovingReason = "";
+            prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+            prevWorldTransform = curWorldTransform;
+            stableFrames = 0;
+            await new Promise((r) => requestAnimationFrame(r));
+            continue;
+          }
+          lastMovingReason = "";
 
           bestX = hitPt.x;
           bestY = hitPt.y;
           const sameRect =
             prevRect !== null &&
-            Math.abs(r.left - prevRect.left) < 0.5 &&
-            Math.abs(r.top - prevRect.top) < 0.5 &&
-            Math.abs(r.width - prevRect.width) < 0.5 &&
-            Math.abs(r.height - prevRect.height) < 0.5;
+            prevWorldTransform === curWorldTransform &&
+            Math.abs(r.left - prevRect.left) < 0.25 &&
+            Math.abs(r.top - prevRect.top) < 0.25 &&
+            Math.abs(r.width - prevRect.width) < 0.25 &&
+            Math.abs(r.height - prevRect.height) < 0.25;
           prevRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          prevWorldTransform = curWorldTransform;
           stableFrames = sameRect ? stableFrames + 1 : 1;
 
           if (stableFrames >= 3) {
@@ -435,26 +513,55 @@ class CdpSession {
               capture: true,
               once: true,
             });
-            return { status: "ready", x: bestX, y: bestY, topName: "" };
+            return {
+              status: "ready",
+              x: bestX,
+              y: bestY,
+              topName: "",
+              movingReason: "",
+              openOverlays: listOpenOverlays(),
+            };
           }
           await new Promise((r) => requestAnimationFrame(r));
         }
 
         if (!lastVisible) {
-          return { status: "invisible", x: 0, y: 0, topName: "nothing" };
+          return {
+            status: "invisible",
+            x: 0,
+            y: 0,
+            topName: "nothing",
+            movingReason: "",
+            openOverlays: [],
+          };
         }
-        return { status: "covered", x: bestX, y: bestY, topName: lastTopName };
+        if (lastMovingReason !== "") {
+          return {
+            status: "moving",
+            x: bestX,
+            y: bestY,
+            topName: lastTopName,
+            movingReason: lastMovingReason,
+            openOverlays: [],
+          };
+        }
+        return {
+          status: "covered",
+          x: bestX,
+          y: bestY,
+          topName: lastTopName,
+          movingReason: "",
+          openOverlays: [],
+        };
       })()`);
 
       assert.notEqual(probe.status, "invisible", `clickReal target not visible: ${selector}`);
       if (probe.status !== "ready") {
-        noteDiag(`attempt#${attempt + 1} covered-by=${probe.topName}`);
-        if (drawerClosedAtStart) {
-          await this.eval(`(() => {
-            const drawer = document.getElementById("seat-drawer");
-            if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-          })()`);
-        }
+        noteDiag(
+          probe.status === "moving"
+            ? `attempt#${attempt + 1} moving=${probe.movingReason}`
+            : `attempt#${attempt + 1} covered-by=${probe.topName}`,
+        );
         await new Promise((r) => setTimeout(r, 200));
         continue;
       }
@@ -464,21 +571,35 @@ class CdpSession {
       const left = { ...at, button: "left", clickCount: 1 };
       await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
       await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
-      const pressed = await this.eval<{
-        down: boolean;
-        up: boolean;
-        downName: string;
-        upName: string;
-      } | null>("window.__pressed ?? null");
+      const afterMiss = await this.eval<{
+        pressed: {
+          down: boolean;
+          up: boolean;
+          downName: string;
+          upName: string;
+        } | null;
+        newlyOpened: string[];
+      }>(`(async () => {
+        const pressed = window.__pressed ?? null;
+        if (pressed?.down && pressed?.up) return { pressed, newlyOpened: [] };
+        await new Promise((r) => requestAnimationFrame(r));
+        const before = new Set(${JSON.stringify(probe.openOverlays)});
+        const newlyOpened = [];
+        for (const sel of ${overlayListJson}) {
+          if (before.has(sel)) continue;
+          const el = document.querySelector(sel);
+          if (el && !el.hidden && !el.classList.contains("is-closing")) newlyOpened.push(sel);
+        }
+        return { pressed, newlyOpened };
+      })()`);
+      const pressed = afterMiss.pressed;
       if (pressed?.down && pressed?.up) return;
-      noteDiag(
-        `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`,
-      );
-      if (drawerClosedAtStart) {
-        await this.eval(`(() => {
-          const drawer = document.getElementById("seat-drawer");
-          if (drawer && !drawer.hidden) document.getElementById("drawer-close")?.click();
-        })()`);
+      const attemptDiag = `attempt#${attempt + 1} down=${pressed?.downName ?? "nothing"}[${Boolean(pressed?.down)}] up=${pressed?.upName ?? "nothing"}[${Boolean(pressed?.up)}]`;
+      noteDiag(attemptDiag);
+      if (afterMiss.newlyOpened.length > 0) {
+        assert.fail(
+          `clickReal missed ${selector} and opened ${afterMiss.newlyOpened.join(", ")} (${attemptDiag})`,
+        );
       }
       await new Promise((r) => setTimeout(r, 200));
     }
@@ -621,6 +742,235 @@ class CdpSession {
     })()`);
     throw new Error(
       `hoverForUiTooltip timed out for ${selector} (${expectedText}): ${finalDiag}\npageErrors=${JSON.stringify(this.pageErrors)}\nconsoleErrors=${JSON.stringify(this.consoleErrors)}`,
+    );
+  }
+
+  /**
+   * Moves the pointer onto a board SVG target (`selector`), waiting for in-flight layout RPCs and
+   * re-measuring / re-moving whenever asynchronous board layout (`rules.show`, `log.query`,
+   * `#timeline-dock`, or `fitToView` camera animation) shifts or rebuilds `#territory-graph`,
+   * until `#canvas-tooltip` remains visible on a stationary target (and matches optional
+   * `expectedText`, #1253).
+   */
+  async hoverForCanvasTooltip(
+    selector: string,
+    opts: {
+      expectedText?: string;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<{ x: number; y: number; text: string }> {
+    const q = JSON.stringify(selector);
+    const want = JSON.stringify(opts.expectedText ?? "");
+    const startedAt = Date.now();
+    const rpcGraceUntil = startedAt + 2000;
+    const deadline = startedAt + (opts.timeoutMs ?? 8000);
+    let lastX = -1;
+    let lastY = -1;
+    let lastRectKey = "";
+    let jitter = 0;
+
+    while (Date.now() < deadline) {
+      const allowRpcWait = Date.now() < rpcGraceUntil;
+      const probe = await this.eval<{
+        layoutBusy: boolean;
+        ready: boolean;
+        satisfied: boolean;
+        tipShowingForTarget: boolean;
+        tipText: string;
+        rectKey: string;
+        hx: number;
+        hy: number;
+        pointerInside: boolean;
+      }>(`(async () => {
+        const CANDIDATES = [
+          [0.45, 0.5],
+          [0.3, 0.5],
+          [0.65, 0.5],
+          [0.45, 0.32],
+          [0.45, 0.68],
+          [0.72, 0.32],
+          [0.72, 0.68],
+        ];
+        const subBadgeSel = ".t-port, .t-dream-cloud, .t-rescue-flame, .t-seat-rule-btn";
+        const el = document.querySelector(${q});
+        const tip = document.getElementById("canvas-tooltip");
+        if (!el) {
+          return {
+            layoutBusy: false,
+            ready: false,
+            satisfied: false,
+            tipShowingForTarget: false,
+            tipText: "",
+            rectKey: "",
+            hx: -1,
+            hy: -1,
+            pointerInside: false,
+          };
+        }
+        const isFiniteRunningAnim = (a) => {
+          if (!a || a.playState !== "running") return false;
+          const iters = a.effect?.getComputedTiming?.().iterations;
+          return iters !== Infinity;
+        };
+        let ancestorAnimating = false;
+        for (let cur = el; cur; cur = cur.parentElement) {
+          if ((cur.getAnimations?.() ?? []).some(isFiniteRunningAnim)) {
+            ancestorAnimating = true;
+            break;
+          }
+        }
+        const inBoard = el.closest("#territory-viewport") !== null;
+        const rpcBusy = (window.__btlLayoutRpcInFlight || 0) > 0;
+        const bootFitPending = inBoard && performance.now() < 280;
+        const dockAnimating =
+          inBoard &&
+          Boolean(
+            document
+              .getElementById("timeline-dock")
+              ?.getAnimations?.()
+              .some(isFiniteRunningAnim),
+          );
+        const layoutBusy =
+          ancestorAnimating || (${allowRpcWait} && (rpcBusy || bootFitPending || dockAnimating));
+
+        const box = el.querySelector(":scope > .t-node-box") ?? el;
+        const r = box.getBoundingClientRect();
+        const ownSubBadge = el.closest(subBadgeSel);
+        const isCleanHit = (node) =>
+          node !== null && el.contains(node) && node.closest(subBadgeSel) === ownSubBadge;
+
+        let hx = r.left + r.width * 0.45;
+        let hy = r.top + r.height * 0.5;
+        let unobstructed = false;
+        if (r.width > 0 && r.height > 0) {
+          for (const [rx, ry] of CANDIDATES) {
+            const px = r.left + r.width * rx;
+            const py = r.top + r.height * ry;
+            if (px < 0 || py < 0 || px >= window.innerWidth || py >= window.innerHeight) continue;
+            if (isCleanHit(document.elementFromPoint(px, py))) {
+              hx = px;
+              hy = py;
+              unobstructed = true;
+              break;
+            }
+          }
+        }
+
+        const rectKeyOf = (b) =>
+          Math.round(b.left) + "," + Math.round(b.top) + "," + Math.round(b.width) + "," + Math.round(b.height);
+        const rectKey = r.width > 0 && r.height > 0 ? rectKeyOf(r) : "";
+        const lastHit = ${lastX} >= 0 ? document.elementFromPoint(${lastX}, ${lastY}) : null;
+        const pointerInside = isCleanHit(lastHit);
+        const wantText = ${want};
+        const tipVisibleNow = () => {
+          const curTip = document.getElementById("canvas-tooltip");
+          if (!curTip || curTip.hidden) return false;
+          const txt = curTip.textContent ?? "";
+          return wantText === "" || txt.includes(wantText);
+        };
+
+        const initialOk = !layoutBusy && unobstructed && pointerInside && tipVisibleNow();
+        if (!initialOk) {
+          return {
+            layoutBusy,
+            ready: !layoutBusy && r.width > 0 && r.height > 0 && unobstructed,
+            satisfied: false,
+            tipShowingForTarget: tipVisibleNow(),
+            tipText: tip?.textContent ?? "",
+            rectKey,
+            hx,
+            hy,
+            pointerInside,
+          };
+        }
+
+        // Confirm across one animation frame that fitToView / SVG rebuild did not move the node
+        // or hide #canvas-tooltip immediately after mouseMoved.
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        const el2 = document.querySelector(${q});
+        const box2 = el2?.querySelector(":scope > .t-node-box") ?? el2;
+        const r2 = box2 ? box2.getBoundingClientRect() : null;
+        const settledRectKey = r2 && r2.width > 0 && r2.height > 0 ? rectKeyOf(r2) : "";
+        const stillHit =
+          el2 === el &&
+          settledRectKey === rectKey &&
+          isCleanHit(document.elementFromPoint(${lastX}, ${lastY})) &&
+          tipVisibleNow();
+        return {
+          layoutBusy: false,
+          ready: r2 !== null && r2.width > 0 && r2.height > 0 && unobstructed,
+          satisfied: stillHit,
+          tipShowingForTarget: tipVisibleNow(),
+          tipText: document.getElementById("canvas-tooltip")?.textContent ?? "",
+          rectKey: settledRectKey || rectKey,
+          hx,
+          hy,
+          pointerInside: stillHit,
+        };
+      })()`);
+
+      if (probe.satisfied) {
+        return {
+          x: lastX >= 0 ? lastX : probe.hx,
+          y: lastY >= 0 ? lastY : probe.hy,
+          text: probe.tipText,
+        };
+      }
+
+      if (probe.ready) {
+        if (!probe.pointerInside || probe.rectKey !== lastRectKey || !probe.tipShowingForTarget) {
+          lastRectKey = probe.rectKey;
+          const dx = jitter % 2 === 0 ? 0 : 1;
+          jitter++;
+          lastX = Math.round(probe.hx) + dx;
+          lastY = Math.round(probe.hy);
+          await this.send("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: lastX,
+            y: lastY,
+          });
+        }
+      }
+
+      await new Promise((r) => setTimeout(r, 70));
+    }
+
+    const finalDiag = await this.eval<string>(`(() => {
+      const el = document.querySelector(${q});
+      const box = el?.querySelector(":scope > .t-node-box") ?? el;
+      const tip = document.getElementById("canvas-tooltip");
+      const r = box ? box.getBoundingClientRect() : null;
+      const hitAt = (x, y) => {
+        if (x < 0 || y < 0) return "none";
+        const h = document.elementFromPoint(x, y);
+        if (!h) return "null";
+        const cls = typeof h.className === "string" ? h.className : (h.getAttribute("class") ?? "");
+        return h.tagName + (h.id ? "#" + h.id : "") + "." + cls;
+      };
+      return JSON.stringify({
+        tipHidden: tip?.hidden ?? null,
+        tipTransform: tip?.style.transform ?? null,
+        tipText: tip?.textContent ?? null,
+        layoutRpcInFlight: window.__btlLayoutRpcInFlight || 0,
+        targetRect: r
+          ? {
+              left: Math.round(r.left),
+              top: Math.round(r.top),
+              width: Math.round(r.width),
+              height: Math.round(r.height),
+            }
+          : null,
+        pointerAt: {
+          x: Math.round(${lastX}),
+          y: Math.round(${lastY}),
+          elementFromPoint: hitAt(${lastX}, ${lastY}),
+        },
+        targetCenterHit: r ? hitAt(r.left + r.width * 0.45, r.top + r.height * 0.5) : "no-rect",
+      });
+    })()`);
+    const label = opts.expectedText ? ` (${opts.expectedText})` : "";
+    throw new Error(
+      `hoverForCanvasTooltip timed out for ${selector}${label}: ${finalDiag}\npageErrors=${JSON.stringify(this.pageErrors)}\nconsoleErrors=${JSON.stringify(this.consoleErrors)}`,
     );
   }
 
@@ -1485,6 +1835,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         tailFoldLabel: string;
         foldInitiallyOpen: boolean;
         hasFinalReply: boolean;
+        finalReplyText: string;
+        hasFinalCopyBtn: boolean;
       }>(`(() => {
         const pane = document.getElementById("drawer-transcript-pane");
         const list = document.getElementById("drawer-tx-list");
@@ -1492,6 +1844,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const folds = Array.from(list.querySelectorAll("details.tx-fold"));
         const tailFold = folds[folds.length - 1];
         const batolinRow = list.querySelector(".tx-row.tx-batolin");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
         return {
           activeFilter: activeBtn?.getAttribute("data-tx-filter") ?? "",
           resultHidden: Boolean(document.getElementById("drawer-result-sec")?.hidden),
@@ -1506,7 +1859,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           hasLiveDot: list.querySelector(".tx-live-dot") !== null,
           tailFoldLabel: tailFold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
           foldInitiallyOpen: Boolean(tailFold?.open),
-          hasFinalReply: list.querySelector(".tx-row.is-agent.is-final") !== null,
+          hasFinalReply: finalRow !== null,
+          finalReplyText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasFinalCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
         };
       })()`);
       assert.equal(workingTx.activeFilter, "chat", "default transcript filter must be chat");
@@ -1521,9 +1876,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(workingTx.isLiveTailFold, true, "working seat shows live progress fold");
       assert.equal(workingTx.hasLiveDot, true, "working fold renders live indicator dot");
       assert.ok(
-        workingTx.tailFoldLabel.includes("2 messages") &&
+        workingTx.tailFoldLabel.includes("Working") &&
+          workingTx.tailFoldLabel.includes("1 message") &&
           workingTx.tailFoldLabel.includes("1 tool call"),
-        `fold label must expose both messages and tool calls: ${workingTx.tailFoldLabel}`,
+        `fold label must keep prior steps under Working while surfacing the latest reply: ${workingTx.tailFoldLabel}`,
       );
       assert.equal(
         workingTx.foldInitiallyOpen,
@@ -1532,8 +1888,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(
         workingTx.hasFinalReply,
-        false,
-        "working seat must not promote trailing assistant message as final reply",
+        true,
+        "working seat must surface its trailing assistant reply visibly below the Working fold",
+      );
+      assert.ok(
+        workingTx.finalReplyText.includes("已替换 structuredClone transfer 选项"),
+        `visible working reply must show the latest assistant message: ${workingTx.finalReplyText}`,
+      );
+      assert.equal(
+        workingTx.hasFinalCopyBtn,
+        true,
+        "visible latest reply on a working seat exposes copy button",
       );
 
       // Expanding the progress fold reveals nested tool/progress rows; switching filters keeps unknown gaps visible
@@ -2327,43 +2692,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           return hit !== null && (hit === f || f.contains(hit));
         })()`,
       );
-      const hoverPts732 = await cdp.eval<{
-        fx: number;
-        fy: number;
-        cx: number;
-        cy: number;
-      }>(`(() => {
-        const mid = (sel) => {
-          const r = document.querySelector(sel).getBoundingClientRect();
-          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-        };
-        const f = mid('#territory-graph .t-src[data-source="feishu"]');
-        const c = mid('#territory-graph .t-src[data-source="cron"]');
-        return { fx: f.x, fy: f.y, cx: c.x, cy: c.y };
-      })()`);
-
       // Pointing at feishu (connected) and cron (not connected) explains what a source is and its connection state.
-      // Re-dispatch mouseMoved if a concurrent backfill re-render replaces the SVG before tooltip settles.
-      const hoverSourceForTip = async (pt: { x: number; y: number }, name: string) => {
-        for (let attempt = 0; attempt < 15; attempt++) {
-          await cdp.send("Input.dispatchMouseEvent", {
-            type: "mouseMoved",
-            x: pt.x + (attempt % 2 === 0 ? 0 : 1),
-            y: pt.y,
-          });
-          const ok = await cdp.eval<boolean>(
-            `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
-          );
-          if (ok) return;
-          await new Promise((r) => setTimeout(r, 120));
-        }
-        await cdp.waitFor(
-          `!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes(${JSON.stringify(name)})`,
-        );
-      };
-      await hoverSourceForTip({ x: hoverPts732.fx, y: hoverPts732.fy }, "feishu");
-      const feishuTip = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      const { text: feishuTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph .t-src[data-source="feishu"]',
+        { expectedText: "feishu" },
       );
       assert.ok(
         feishuTip.includes("feishu · connected") &&
@@ -2373,9 +2705,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           !feishuTip.includes("Connected."),
         `unexpected feishu source tooltip: ${feishuTip}`,
       );
-      await hoverSourceForTip({ x: hoverPts732.cx, y: hoverPts732.cy }, "cron");
-      const cronTip = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      const { text: cronTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph .t-src[data-source="cron"]',
+        { expectedText: "cron" },
       );
       assert.ok(
         cronTip.includes("cron · not connected") &&
@@ -4851,18 +5183,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board
-      const cardPt = await cdp.eval<{ seat: string; x: number; y: number }>(`(() => {
-        const n = document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
+      const cardSeat = await cdp.eval<string>(`(() => {
+        const n =
+          document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
           document.querySelector("#territory-graph .t-node[data-seat]:not(.is-hub)");
-        const r = n.querySelector(".t-node-box").getBoundingClientRect();
-        return {
-          seat: n.getAttribute("data-seat") ?? "",
-          x: Math.round(r.left + r.width * 0.45),
-          y: Math.round(r.top + r.height * 0.5),
-        };
+        return n?.getAttribute("data-seat") ?? "";
       })()`);
-      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPt.x, y: cardPt.y });
-      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      assert.notEqual(cardSeat, "", "expected a non-hub seat card on the board");
+      const hoveredCard = await cdp.hoverForCanvasTooltip(
+        `#territory-graph .t-node[data-seat=${JSON.stringify(cardSeat)}]`,
+      );
+      const cardPt = {
+        seat: cardSeat,
+        x: Math.round(hoveredCard.x),
+        y: Math.round(hoveredCard.y),
+      };
       const compositorCheck = await cdp.eval<{
         tipTransform: string;
         nodeFilter: string;
@@ -5537,18 +5872,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.screenshot("0065-board-open-unasked");
 
       // 2. Hover @spec card -> tooltip names peers and bypassPermissions mode
-      const pt = await cdp.eval<{ x: number; y: number }>(`(() => {
-        const r = document.querySelector('#territory-graph [data-seat="spec"]').getBoundingClientRect();
-        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-      })()`);
-      await cdp.send("Input.dispatchMouseEvent", {
-        type: "mouseMoved",
-        x: pt.x,
-        y: pt.y,
-      });
-      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
-      const tipText = await cdp.eval<string>(
-        'document.getElementById("canvas-tooltip")?.textContent ?? ""',
+      const { text: tipText } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="spec"]',
+        { expectedText: "Open, runs unasked" },
       );
       assert.match(tipText, /Open, runs unasked/);
       assert.match(tipText, /Sam \(passive\), Mia \(turn\)/);
@@ -9590,6 +9916,209 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(noTxAudit.text.includes("Ping headless seat"), noTxAudit.text);
 
       await cdp.screenshot("drawer-sent-no-tx-fallback");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows the latest reply visibly while a working seat runs background tasks, folds it back when a new tool starts, and renders a non-interactive Working indicator when step-free", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      const bgToolEntries: Array<Record<string, unknown>> = [
+        {
+          at: "2026-12-31T03:30:00Z",
+          kind: "user",
+          text: "Review the latest inbox batch and stay listening.",
+        },
+      ];
+      for (let i = 0; i < 12; i++) {
+        bgToolEntries.push(
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 1).padStart(2, "0")}Z`,
+            kind: "tool_call",
+            tool: "run_command",
+            text: `check-item-${i + 1}`,
+          },
+          {
+            at: `2026-12-31T03:30:${String(i * 2 + 2).padStart(2, "0")}Z`,
+            kind: "tool_result",
+            tool: "run_command",
+            text: "ok",
+          },
+        );
+      }
+      bgToolEntries.push({
+        at: "2026-12-31T03:30:40Z",
+        kind: "assistant",
+        text: "Finished checking all 12 items. Background inbox watcher remains active.",
+      });
+
+      const stepFreeEntries = [
+        { at: "2026-12-31T03:35:00Z", kind: "user", text: "Status check?" },
+        {
+          at: "2026-12-31T03:35:02Z",
+          kind: "assistant",
+          text: "Ready and waiting on the background watcher.",
+        },
+      ];
+
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const modes = {
+            bg_reply: ${JSON.stringify(bgToolEntries)},
+            step_free: ${JSON.stringify(stepFreeEntries)},
+          };
+          window.__workingTxMode = "bg_reply";
+          window.__pushWorkingTxEntry = null;
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "seat.transcript.follow" && m.params?.seat === "ui") {
+                  const ws = this;
+                  const subId = m.id;
+                  const entries = modes[window.__workingTxMode] ?? [];
+                  window.__pushWorkingTxEntry = (entry) => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                    }));
+                  };
+                  setTimeout(() => {
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "following", id: subId, result: { line_breaks: true } }),
+                    }));
+                    for (const entry of entries) {
+                      ws.dispatchEvent(new MessageEvent("message", {
+                        data: JSON.stringify({ type: "event", id: subId, event: { event: "entry", entry } }),
+                      }));
+                    }
+                    ws.dispatchEvent(new MessageEvent("message", {
+                      data: JSON.stringify({ type: "event", id: subId, event: { event: "synced" } }),
+                    }));
+                  }, 15);
+                  return;
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+
+      // 1. Working seat with 12 tool calls + latest reply surfaces reply below collapsed Working fold
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Finished checking all 12 items")',
+      );
+
+      const bgAudit = await cdp.eval<{
+        foldTag: string;
+        foldOpen: boolean;
+        foldLabel: string;
+        hasLiveDot: boolean;
+        finalVisible: boolean;
+        finalText: string;
+        hasCopyBtn: boolean;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const fold = list.querySelector(".tx-fold");
+        const finalRow = list.querySelector(".tx-row.is-agent.is-final");
+        const rect = finalRow?.getBoundingClientRect();
+        return {
+          foldTag: fold?.tagName.toLowerCase() ?? "",
+          foldOpen: Boolean(fold?.open),
+          foldLabel: fold?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: fold?.querySelector(".tx-live-dot") !== null,
+          finalVisible: Boolean(rect && rect.height > 16 && rect.width > 100),
+          finalText: finalRow?.querySelector(".tx-body")?.textContent ?? "",
+          hasCopyBtn: finalRow?.querySelector(".tx-copy-btn") !== null,
+        };
+      })()`);
+      assert.equal(bgAudit.foldTag, "details");
+      assert.equal(bgAudit.foldOpen, false);
+      assert.equal(bgAudit.foldLabel, "Working · 12 tool calls");
+      assert.equal(bgAudit.hasLiveDot, true);
+      assert.equal(bgAudit.finalVisible, true);
+      assert.ok(bgAudit.finalText.includes("Finished checking all 12 items"));
+      assert.equal(bgAudit.hasCopyBtn, true);
+      await cdp.screenshot("working-seat-latest-reply");
+
+      // 2. Streaming a new tool_call folds the previous reply back into Working
+      await cdp.eval(`window.__pushWorkingTxEntry({
+        at: "2026-12-31T03:31:00Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "check-item-13",
+      })`);
+      await cdp.waitFor(
+        'document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final") === null && (document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? "").includes("13 tool calls")',
+      );
+      const midToolLabel = await cdp.eval<string>(
+        'document.querySelector("#drawer-tx-list .tx-fold-lbl")?.textContent ?? ""',
+      );
+      assert.equal(midToolLabel, "Working · 1 message · 13 tool calls");
+
+      // 3. Step-free working seat reply renders non-interactive div indicator + visible reply
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.eval('window.__workingTxMode = "step_free"');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.querySelector("#drawer-tx-list .tx-row.is-agent.is-final .tx-body")?.textContent ?? "").includes("Ready and waiting")',
+      );
+
+      const stepFreeAudit = await cdp.eval<{
+        detailsCount: number;
+        indicatorTag: string;
+        indicatorClass: string;
+        label: string;
+        hasLiveDot: boolean;
+        beforeDisplay: string;
+        finalText: string;
+      }>(`(() => {
+        const list = document.getElementById("drawer-tx-list");
+        const ind = list.querySelector(".tx-fold");
+        const sum = ind?.querySelector(".tx-fold-sum");
+        return {
+          detailsCount: list.querySelectorAll("details.tx-fold").length,
+          indicatorTag: ind?.tagName.toLowerCase() ?? "",
+          indicatorClass: ind?.className ?? "",
+          label: ind?.querySelector(".tx-fold-lbl")?.textContent ?? "",
+          hasLiveDot: ind?.querySelector(".tx-live-dot") !== null,
+          beforeDisplay: sum ? getComputedStyle(sum, "::before").display : "",
+          finalText: list.querySelector(".tx-row.is-agent.is-final .tx-body")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(stepFreeAudit.detailsCount, 0);
+      assert.equal(stepFreeAudit.indicatorTag, "div");
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-live"));
+      assert.ok(stepFreeAudit.indicatorClass.includes("is-empty"));
+      assert.equal(stepFreeAudit.label, "Working");
+      assert.equal(stepFreeAudit.hasLiveDot, true);
+      assert.equal(stepFreeAudit.beforeDisplay, "none");
+      assert.ok(stepFreeAudit.finalText.includes("Ready and waiting"));
+      await cdp.screenshot("working-seat-step-free-reply");
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
