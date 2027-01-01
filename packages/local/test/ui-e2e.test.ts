@@ -10539,6 +10539,99 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         "document.querySelector('#territory-graph [data-seat=\"sam-core\"]') !== null",
       );
+
+      // 3-person proportional radial sectors on team-line: divider rays, 2 collaborator medallions,
+      // 4 cross-user open-gate airlocks, zero legacy .t-zone boxes, and zero overlapping seat cards
+      const radial3Audit = await cdp.eval<{
+        rayCount: number;
+        hubCount: number;
+        zoneCount: number;
+        fopUsers: string[];
+        airlockCount: number;
+        overlapPairs: string[];
+      }>(`(() => {
+        const g = document.getElementById("territory-graph");
+        const nodes = Array.from(g.querySelectorAll(".t-node[data-seat]")).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { name: el.getAttribute("data-seat") ?? "", x: r.left, y: r.top, w: r.width, h: r.height };
+        });
+        const overlapPairs = [];
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = nodes[i];
+            const b = nodes[j];
+            if (a.x < b.x + b.w - 1 && a.x + a.w > b.x + 1 && a.y < b.y + b.h - 1 && a.y + a.h > b.y + 1) {
+              overlapPairs.push(a.name + "<->" + b.name);
+            }
+          }
+        }
+        return {
+          rayCount: g.querySelectorAll(".t-trust-axis.is-y-split .t-membrane-line").length,
+          hubCount: g.querySelectorAll(".t-trust-axis.is-y-split .t-membrane-hub").length,
+          zoneCount: g.querySelectorAll(".t-zone").length,
+          fopUsers: Array.from(g.querySelectorAll("[data-foreign-operator]"))
+            .map((el) => el.getAttribute("data-foreign-operator") ?? "")
+            .sort(),
+          airlockCount: g.querySelectorAll(".t-airlock[data-airlock]").length,
+          overlapPairs,
+        };
+      })()`);
+      assert.equal(radial3Audit.rayCount, 3, "3-person team-line renders 3 radial divider rays");
+      assert.equal(radial3Audit.hubCount, 1, "radial junction hub circle renders");
+      assert.equal(radial3Audit.zoneCount, 0, "frameless radial view suppresses legacy zone boxes");
+      assert.deepEqual(radial3Audit.fopUsers, ["lan:mia", "lan:sam"]);
+      assert.ok(
+        radial3Audit.airlockCount >= 4,
+        `expected >= 4 cross-user airlocks on team-line, got ${radial3Audit.airlockCount}`,
+      );
+      assert.deepEqual(radial3Audit.overlapPairs, [], "radial seat cards must not overlap");
+
+      await cdp.screenshot("radial-3person-team-line");
+
+      // Drag a collaborator medallion (`lan:sam`) smoothly in place and verify its offset persists
+      const fopBefore = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const el = document.querySelector('#territory-graph [data-foreign-operator="lan:sam"]');
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: fopBefore.x,
+        y: fopBefore.y,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: fopBefore.x,
+        y: fopBefore.y,
+        button: "left",
+        clickCount: 1,
+      });
+      for (let step = 1; step <= 6; step++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: Math.round(fopBefore.x + (36 * step) / 6),
+          y: Math.round(fopBefore.y - (24 * step) / 6),
+          buttons: 1,
+        });
+      }
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: fopBefore.x + 36,
+        y: fopBefore.y - 24,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.waitFor(
+        `(() => {
+          const el = document.querySelector('#territory-graph [data-foreign-operator="lan:sam"]');
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const cx = Math.round(r.left + r.width / 2);
+          const cy = Math.round(r.top + r.height / 2);
+          return Math.abs(cx - ${fopBefore.x}) >= 18 || Math.abs(cy - ${fopBefore.y}) >= 12;
+        })()`,
+      );
+
       await cdp.eval(`window.__pushBoard({
         type: "status",
         line: "team-line",
@@ -10560,7 +10653,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         ownCardText: string;
         collabCardText: string;
         unknownCardText: string;
-        zoneLabels: string[];
+        unknownSeatOwnerAttr: string;
+        rayCount4: number;
+        fopUsers4: string[];
+        unknownMedallionLabel: string;
+        unknownMedallionClass: string;
         hasSec62Private: boolean;
         mysteryInNeeds: boolean;
       }>(`(() => {
@@ -10568,11 +10665,18 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const txt = (seat) => g.querySelector('[data-seat="' + seat + '"]')?.textContent ?? "";
         const dock = document.getElementById("triage-dock")?.textContent ?? "";
         const pill = document.getElementById("needs-pill")?.textContent ?? "";
+        const unkFop = g.querySelector('[data-foreign-operator="unknown"]');
         return {
           ownCardText: txt("pm"),
           collabCardText: txt("sam-core"),
           unknownCardText: txt("mystery-off"),
-          zoneLabels: Array.from(g.querySelectorAll(".t-zone-label")).map((el) => el.textContent.trim()),
+          unknownSeatOwnerAttr: g.querySelector('[data-seat="mystery-off"]')?.getAttribute("data-seat-owner") ?? "",
+          rayCount4: g.querySelectorAll(".t-trust-axis.is-y-split .t-membrane-line").length,
+          fopUsers4: Array.from(g.querySelectorAll("[data-foreign-operator]"))
+            .map((el) => el.getAttribute("data-foreign-operator") ?? "")
+            .sort(),
+          unknownMedallionLabel: unkFop?.querySelector(".t-fop-label")?.textContent?.trim() ?? "",
+          unknownMedallionClass: unkFop?.getAttribute("class") ?? "",
           hasSec62Private: (txt("sam-core") + txt("mystery-off")).includes("§6.2"),
           mysteryInNeeds: dock.includes("mystery-off") || pill.includes("mystery-off"),
         };
@@ -10580,11 +10684,15 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.match(boardAudit.ownCardText, /alice/i, boardAudit.ownCardText);
       assert.match(boardAudit.collabCardText, /sam/i, boardAudit.collabCardText);
       assert.match(boardAudit.unknownCardText, /unknown/i, boardAudit.unknownCardText);
-      assert.ok(
-        boardAudit.zoneLabels.includes("Owner unknown"),
-        `expected Owner unknown zone label: ${boardAudit.zoneLabels.join(", ")}`,
+      assert.equal(boardAudit.unknownSeatOwnerAttr, "unknown");
+      assert.equal(
+        boardAudit.rayCount4,
+        4,
+        "injecting unknown-owner sector expands team-line to 4 radial divider rays",
       );
-      assert.equal(boardAudit.zoneLabels.includes("@unknown"), false);
+      assert.deepEqual(boardAudit.fopUsers4, ["lan:mia", "lan:sam", "unknown"]);
+      assert.equal(boardAudit.unknownMedallionLabel, "UNKNOWN");
+      assert.ok(boardAudit.unknownMedallionClass.includes("is-unknown"));
       assert.equal(
         boardAudit.hasSec62Private,
         false,
@@ -10595,6 +10703,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         false,
         "blocked unknown-owner off-computer seat must be excluded from Needs you",
       );
+
+      await cdp.screenshot("radial-4person-with-unknown");
 
       // Open mystery-off Seat Drawer -> explicit Owner: unknown pill, zero local mutations, disabled composer
       await cdp.clickReal('#territory-graph [data-seat="mystery-off"]');

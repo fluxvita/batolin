@@ -850,6 +850,8 @@ export function renderTerritoryCanvas(ctx) {
     const srcGroupRefs = new Map();
     /** @type {{ el: SVGElement | null, x: number, y: number }} */
     const opGroupRef = { el: null, x: lay.operator.x, y: lay.operator.y };
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const fopGroupRefs = new Map();
     /** @type {SVGElement | null} */
     let srcHeadEl = null;
     /**
@@ -934,6 +936,12 @@ export function renderTerritoryCanvas(ctx) {
           nextLay.operator.x - opGroupRef.x,
           nextLay.operator.y - opGroupRef.y,
         );
+      }
+      for (const fop of nextLay.foreignOperators ?? []) {
+        const ref = fopGroupRefs.get(fop.user);
+        if (ref !== undefined) {
+          setTranslate(ref.el, fop.x - ref.x, fop.y - ref.y);
+        }
       }
       for (const enc of nextLay.enclosures) {
         const ref = enclGroupRefs.get(enc.key);
@@ -1051,6 +1059,19 @@ export function renderTerritoryCanvas(ctx) {
           minY = Math.min(minY, p.y);
           maxX = Math.max(maxX, p.x + p.w);
           maxY = Math.max(maxY, p.y + p.h);
+        }
+        if (sel.has("op:you")) {
+          minX = Math.min(minX, nextLay.operator.x);
+          minY = Math.min(minY, nextLay.operator.y);
+          maxX = Math.max(maxX, nextLay.operator.x + nextLay.operator.w);
+          maxY = Math.max(maxY, nextLay.operator.y + nextLay.operator.h);
+        }
+        for (const fop of nextLay.foreignOperators ?? []) {
+          if (!sel.has(`fop:${fop.user}`)) continue;
+          minX = Math.min(minX, fop.x);
+          minY = Math.min(minY, fop.y);
+          maxX = Math.max(maxX, fop.x + fop.w);
+          maxY = Math.max(maxY, fop.y + fop.h);
         }
         if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
           const pad = 10;
@@ -1425,76 +1446,147 @@ export function renderTerritoryCanvas(ctx) {
     mkArrow("arr-bad", "#ef4444");
     svg.append(defs);
 
-    // 1. Cross-User Territories
-    for (const z of lay.zones) {
-      const g = svgEl(doc, "g", { class: "t-zone" });
-      g.append(
-        svgEl(doc, "rect", {
-          x: z.x,
-          y: z.y,
-          width: z.w,
-          height: z.h,
-          rx: 12,
-          class: z.isForeign
-            ? `t-zone-foreign${z.visibility === "transparent" ? " is-transparent" : ""}`
-            : "t-zone-own",
-        }),
-      );
-      appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
-      const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
-      lbl.textContent = visible(
-        z.isForeign ? (z.user === "unknown" ? "Owner unknown" : `@${z.user}`) : `${z.user} · local`,
-      );
-      g.append(lbl);
+    // 1. Cross-User Territories (only draw legacy outer boxes when frameless medallions are absent)
+    if ((lay.foreignOperators?.length ?? 0) === 0) {
+      for (const z of lay.zones) {
+        const g = svgEl(doc, "g", { class: "t-zone" });
+        g.append(
+          svgEl(doc, "rect", {
+            x: z.x,
+            y: z.y,
+            width: z.w,
+            height: z.h,
+            rx: 12,
+            class: z.isForeign
+              ? `t-zone-foreign${z.visibility === "transparent" ? " is-transparent" : ""}`
+              : "t-zone-own",
+          }),
+        );
+        appendSvgIcon(doc, g, z.isForeign ? "lock" : "person", z.x + 12, z.y + 10, 12, "t-encl-ic");
+        const lbl = svgEl(doc, "text", { x: z.x + 29, y: z.y + 20, class: "t-zone-label" });
+        lbl.textContent = visible(
+          z.isForeign
+            ? z.user === "unknown"
+              ? "Owner unknown"
+              : `@${z.user}`
+            : `${z.user} · local`,
+        );
+        g.append(lbl);
 
-      if (z.isForeign && z.user !== "unknown") {
-        const isTrans = z.visibility === "transparent";
-        const btnW = isTrans ? 82 : 84;
-        const bx = z.x + z.w - btnW - 10;
-        const by = z.y + 7;
-        const btn = svgEl(doc, "g", {
-          class: `t-vis-btn${isTrans ? " is-on" : ""}`,
-          "data-vis-user": z.user,
-        });
-        btn.append(svgEl(doc, "rect", { x: bx, y: by, width: btnW, height: 21, rx: 5 }));
-        appendSvgIcon(doc, btn, isTrans ? "eye" : "eye-off", bx + 6, by + 4.5, 12);
-        const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
-        bt.textContent = isTrans ? "transparent" : "§6.2 private";
-        btn.append(bt);
-        const visTipHead = isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`;
-        const visTipSub = isTrans
-          ? "Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view."
-          : "Private by default: hides remote device names and private accounts, showing only open seat state.";
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          hideTip();
-          live().onToggleCollabVis(z.user);
-        });
-        btn.addEventListener("mouseenter", (e) => showTip(e, visTipHead, visTipSub));
-        btn.addEventListener("mousemove", (e) => showTip(e, visTipHead, visTipSub));
-        btn.addEventListener("mouseleave", hideTip);
-        g.append(btn);
+        if (z.isForeign && z.user !== "unknown") {
+          const isTrans = z.visibility === "transparent";
+          const btnW = isTrans ? 82 : 84;
+          const bx = z.x + z.w - btnW - 10;
+          const by = z.y + 7;
+          const btn = svgEl(doc, "g", {
+            class: `t-vis-btn${isTrans ? " is-on" : ""}`,
+            "data-vis-user": z.user,
+          });
+          btn.append(svgEl(doc, "rect", { x: bx, y: by, width: btnW, height: 21, rx: 5 }));
+          appendSvgIcon(doc, btn, isTrans ? "eye" : "eye-off", bx + 6, by + 4.5, 12);
+          const bt = svgEl(doc, "text", { x: bx + 22, y: by + 14 });
+          bt.textContent = isTrans ? "transparent" : "§6.2 private";
+          btn.append(bt);
+          const visTipHead = isTrans ? `Transparent · @${z.user}` : `§6.2 private · @${z.user}`;
+          const visTipSub = isTrans
+            ? "Showing explicitly shared device groups and active steps (credentials/accounts stay private). Click to return to private view."
+            : "Private by default: hides remote device names and private accounts, showing only open seat state.";
+          btn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            hideTip();
+            live().onToggleCollabVis(z.user);
+          });
+          btn.addEventListener("mouseenter", (e) => showTip(e, visTipHead, visTipSub));
+          btn.addEventListener("mousemove", (e) => showTip(e, visTipHead, visTipSub));
+          btn.addEventListener("mouseleave", hideTip);
+          g.append(btn);
+        }
+        svg.append(g);
       }
-      svg.append(g);
     }
 
-    // 2. Curved Translucent Cross-User Security Membrane (replaces flat flowchart divider!)
-    if (lay.divider !== null) {
-      const { x: dx, y1, y2 } = lay.divider;
-      const my = (y1 + y2) / 2;
-      const curveD = `M ${dx} ${y1} C ${dx - 16} ${(y1 + my) / 2} ${dx + 16} ${(my + y2) / 2} ${dx} ${y2}`;
-      const dg = svgEl(doc, "g", { class: "t-trust-axis" });
-      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-band" }));
-      dg.append(svgEl(doc, "path", { d: curveD, class: "t-membrane-line" }));
-      const dl = svgEl(doc, "text", {
-        x: dx,
-        y: y1 - 8,
-        "text-anchor": "middle",
-        class: "t-divider-lbl",
-      });
-      dl.textContent = "§6.2 ZERO-TRUST MEMBRANE";
-      dg.append(dl);
+    // 2. Spatial Cross-User Dividers (2-person vertical split or 3+ person radial rays)
+    if (Array.isArray(lay.dividerRays) && lay.dividerRays.length > 0) {
+      const dg = svgEl(doc, "g", { class: "t-trust-axis is-y-split" });
+      for (const ray of lay.dividerRays) {
+        const dStr = `M ${ray.x1} ${ray.y1} L ${ray.x2} ${ray.y2}`;
+        dg.append(svgEl(doc, "path", { d: dStr, class: "t-membrane-line" }));
+      }
+      const firstRay = lay.dividerRays[0];
+      if (firstRay !== undefined) {
+        dg.append(
+          svgEl(doc, "circle", {
+            cx: firstRay.x1,
+            cy: firstRay.y1,
+            r: 3.5,
+            class: "t-membrane-hub",
+          }),
+        );
+      }
       svg.append(dg);
+    } else if (lay.divider !== null) {
+      const { x: dx, y1, y2 } = lay.divider;
+      const lineD = `M ${dx} ${y1} L ${dx} ${y2}`;
+      const dg = svgEl(doc, "g", { class: "t-trust-axis" });
+      dg.append(svgEl(doc, "path", { d: lineD, class: "t-membrane-line" }));
+      svg.append(dg);
+    }
+
+    // 2b. Foreign Collaborator Person Medallions (draggable, paired with `YOU` across spatial territories)
+    for (const fop of lay.foreignOperators ?? []) {
+      const fopKey = `fop:${fop.user}`;
+      const isUnknown = fop.user === "unknown";
+      const isMulti = ctx.selectedNodes.has(fopKey);
+      const fog = svgEl(doc, "g", {
+        class: `t-foreign-operator${isUnknown ? " is-unknown" : ""}${isMulti ? " is-multi-selected" : ""}`,
+        "data-foreign-operator": fop.user,
+        "data-drag-key": fopKey,
+      });
+      fog.append(
+        svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r + 5, class: "t-fop-halo" }),
+        svgEl(doc, "circle", { cx: fop.cx, cy: fop.cy, r: fop.r - 1, class: "t-fop-core" }),
+      );
+      appendSvgIcon(
+        doc,
+        fog,
+        isUnknown ? "question" : "person",
+        fop.cx - 7,
+        fop.cy - 12,
+        14,
+        "t-fop-ic",
+      );
+      const ft = svgEl(doc, "text", {
+        x: fop.cx,
+        y: fop.cy + 13,
+        "text-anchor": "middle",
+        class: "t-fop-label",
+      });
+      ft.textContent = visible(isUnknown ? "UNKNOWN" : clip(fop.label.toUpperCase(), 7));
+      fog.append(ft);
+      bindDraggable(fog, {
+        offsetKey: fopKey,
+        multiSelectable: true,
+        leadBox: fop,
+        onClick: (upEv) => {
+          hideTip();
+          if (upEv.shiftKey) live().onToggleNodeSelect(fopKey);
+        },
+      });
+      const fTipHead = isUnknown ? "Owner unknown" : `${fop.label} (${fop.user})`;
+      const fTipSub = isUnknown
+        ? "Off-computer seat with unknown owner · treated as another person's · drag to move"
+        : "Collaborator territory · cross-user boundary · drag to move";
+      fog.addEventListener("mouseenter", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, fTipHead, fTipSub);
+      });
+      fog.addEventListener("mousemove", (e) => {
+        if (viewportEl.classList.contains("is-dragging-node")) return;
+        showTip(e, fTipHead, fTipSub);
+      });
+      fog.addEventListener("mouseleave", hideTip);
+      fopGroupRefs.set(fop.user, { el: fog, x: fop.x, y: fop.y });
+      svg.append(fog);
     }
 
     // 3. Hardware Enclosures (Draggable translucent hardware bays)
@@ -2360,6 +2452,7 @@ export function renderTerritoryCanvas(ctx) {
           .join(" "),
         "data-seat": n.name,
         "data-drag-key": n.name,
+        ...(lay.team ? { "data-seat-owner": n.user } : {}),
         ...(rb !== null ? { "data-reply-blocked": rb.reason } : {}),
         ...(unaskedOpen !== null ? { "data-open-unasked": "1" } : {}),
       });
@@ -3367,6 +3460,19 @@ export function renderTerritoryCanvas(ctx) {
         minY = Math.min(minY, p.y);
         maxX = Math.max(maxX, p.x + p.w);
         maxY = Math.max(maxY, p.y + p.h);
+      }
+      if (ctx.selectedNodes.has("op:you")) {
+        minX = Math.min(minX, lay.operator.x);
+        minY = Math.min(minY, lay.operator.y);
+        maxX = Math.max(maxX, lay.operator.x + lay.operator.w);
+        maxY = Math.max(maxY, lay.operator.y + lay.operator.h);
+      }
+      for (const fop of lay.foreignOperators ?? []) {
+        if (!ctx.selectedNodes.has(`fop:${fop.user}`)) continue;
+        minX = Math.min(minX, fop.x);
+        minY = Math.min(minY, fop.y);
+        maxX = Math.max(maxX, fop.x + fop.w);
+        maxY = Math.max(maxY, fop.y + fop.h);
       }
       if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
         const pad = 10;
