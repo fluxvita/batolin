@@ -5426,7 +5426,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("proposal-sheet");
       const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
       assert.equal(title(), "A new device asks to join");
-      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      assert.deepEqual(withName("proposal-sheet"), [said]);
       await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
       await flush();
       assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
