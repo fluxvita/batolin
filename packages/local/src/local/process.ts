@@ -719,6 +719,7 @@ export class LocalProcess {
             leftLine: (line) => this.endingLines?.leftOwner(line) ?? null,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
             policy,
+            goingOut: (id, seat) => this.delivery?.isReserved(id, seat) === true,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             ...(extra.declaredSeats === undefined
               ? {}
