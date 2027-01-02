@@ -86,9 +86,9 @@ In the demo decision inbox, any passphrase of at least 12 characters is accepted
 
 ## 5. Opt-in Headless Chromium E2E Test
 
-The Chromium E2E test (`packages/local/test/ui-e2e.test.ts`) is strictly opt-in so `pnpm test` never scans local directories or spawns a browser unless explicitly requested:
+The Chromium E2E suite (`packages/local/test/ui-e2e-*.test.ts`) is strictly opt-in so `pnpm test` never scans local directories or spawns a browser unless explicitly requested:
 
 ```sh
 BATOLIN_E2E_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  node --test packages/local/test/ui-e2e.test.ts
+  pnpm -C packages/local run test:browser
 ```
