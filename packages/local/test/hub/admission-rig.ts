@@ -8,7 +8,7 @@ import { FakeDevice } from "./fake-device.ts";
 import { result } from "./lan-rig.ts";
 import { type Hub, hub as people } from "./people.ts";
 
-const DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
+export const DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code";
 export const DESK = { match: ["main-desk"], to: "bob-desk", wake: true };
 
 export type Row = Record<string, unknown>;

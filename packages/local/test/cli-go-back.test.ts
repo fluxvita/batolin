@@ -11,7 +11,13 @@ import { copyKept, copyKeptOnce } from "../src/cli/kept-copy.ts";
 import { RequestError } from "../src/client.ts";
 import { addLanDevice, lanUser } from "../src/hub/lan/accounts.ts";
 import { initializeHub } from "../src/hub/lan/control.ts";
-import { commandsAfter, GoingBackError, goingBack, type Plan } from "../src/hub/lan/go-back.ts";
+import {
+  commandsAfter,
+  GoingBackError,
+  goingBack,
+  OLDER_DATA,
+  type Plan,
+} from "../src/hub/lan/go-back.ts";
 import { type HandedOver, handingOver } from "../src/hub/lan/handed-over.ts";
 import { leaveRecord, startLanHub } from "../src/hub/lan/start.ts";
 import { runLocalProcess } from "../src/local/process.ts";
@@ -83,6 +89,9 @@ async function run(home: string, values: object = {}, answers?: string[], langua
   return { code, text, json: JSON.parse(json) as Record<string, unknown>, asked };
 }
 
+/** A release, if there were one, after the last whose data this version changes. */
+const READS = OLDER_DATA.replace(/\d+$/, (n) => String(Number(n) + 1));
+
 describe("batolin local go-back (4.13, 0066)", () => {
   // Fails if a computer whose data is as the version before knows it is sent through all of this.
   it("no hub here: not needed, and nothing is done", async (t) => {
@@ -101,18 +110,20 @@ describe("batolin local go-back (4.13, 0066)", () => {
     const h = await upgraded(t);
     rmSync(join(h.home, "before-upgrade"), { recursive: true });
     t.after(() => Object.assign(goBackHooks, { before: RELEASE_BEFORE }));
-    Object.assign(goBackHooks, { before: "0.7.1" });
+    Object.assign(goBackHooks, { before: READS });
     const file = join(h.dir, "hub.json");
     const hub = { ...JSON.parse(readFileSync(file, "utf8")), allow_idle_sleep: true };
     writeFileSync(file, JSON.stringify(hub), { mode: 0o600 });
     const r = await run(h.home, { yes: true });
-    assert.deepEqual([r.code, r.json], [EXIT.ok, { state: "not_needed", from: "0.7.1" }]);
-    assert.match(r.text, /^This computer does not need this: install 0\.7\.1 again/);
+    assert.deepEqual([r.code, r.json], [EXIT.ok, { state: "not_needed", from: READS }]);
+    assert.match(r.text, new RegExp(`^This computer does not need this: install ${READS} again`));
     assert.match(
       r.text,
-      /hub stop, then batolin hub start --allow-idle-sleep\. It cannot go back to 0\.6\.1 or earlier: /,
+      new RegExp(
+        `hub stop, then batolin hub start --allow-idle-sleep\\. It cannot go back to ${OLDER_DATA} or earlier: `,
+      ),
     );
-    Object.assign(goBackHooks, { before: "0.6.1" });
+    Object.assign(goBackHooks, { before: OLDER_DATA });
     await assert.rejects(run(h.home, { yes: true }), /There is no data from before an upgrade/);
   });
 
@@ -122,7 +133,10 @@ describe("batolin local go-back (4.13, 0066)", () => {
     const before = readdirSync(h.dir).length;
     const r = await run(h.home, {}, [""]);
     assert.equal(r.code, EXIT.ok);
-    assert.match(r.asked, /This goes back to how it was before the upgrade from 0\.6\.1\./);
+    assert.match(
+      r.asked,
+      new RegExp(`This goes back to how it was before the upgrade from ${OLDER_DATA}\\.`),
+    );
     assert.match(r.asked, /nothing changed/);
     assert.ok(readdirSync(h.dir).length >= before);
     assert.equal(goingBack(h.home), null);
@@ -140,7 +154,7 @@ describe("batolin local go-back (4.13, 0066)", () => {
     const r = await run(h.home, {}, ["y"]);
     const commands = r.json["commands"] as string[];
     assert.deepEqual(commands.slice(0, 2), [
-      "npm install --global @fluxvita/batolin@0.6.1",
+      `npm install --global @fluxvita/batolin@${OLDER_DATA}`,
       "batolin start",
     ]);
     const path = join(h.home, "before-upgrade", "hub-to-restore");
@@ -236,17 +250,20 @@ describe("batolin local go-back (4.13, 0066)", () => {
     assert.equal(copyKept(h.home, "en"), null);
     t.after(() => Object.assign(goBackHooks, { before: RELEASE_BEFORE }));
     // The release before this one, whichever the copy was of; one that reads the data points on.
-    Object.assign(goBackHooks, { before: "0.7.1" });
+    Object.assign(goBackHooks, { before: READS });
     const reads = await run(h.home, { yes: true });
-    assert.match(reads.text, /handed over to spare and goes on there.*batolin@0\.7\.1$/m);
+    assert.match(
+      reads.text,
+      new RegExp(`handed over to spare and goes on there.*batolin@${READS}$`, "m"),
+    );
     assert.doesNotMatch(reads.text, /One thing stops/);
-    Object.assign(goBackHooks, { before: "0.6.1" });
+    Object.assign(goBackHooks, { before: OLDER_DATA });
     const pointing = await run(h.home, { yes: true });
     assert.equal(pointing.code, EXIT.ok);
     assert.equal(pointing.json["state"], "handed_over");
     assert.match(
       pointing.text,
-      /handed over to spare and goes on there.*batolin@0\.6\.1\n.*until /s,
+      new RegExp(`handed over to spare and goes on there.*batolin@${OLDER_DATA}\n.*until `, "s"),
     );
     assert.match((await run(h.home, {}, [], "zh")).text, /移交给 spare.*\n.*旧中枢/s);
     const record = handingOver(h.dir) as HandedOver;

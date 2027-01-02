@@ -3,7 +3,12 @@
 // being done leaves the join waiting, its check code the same: it is claimed and confirmed anew.
 
 import type { DatabaseSync } from "node:sqlite";
-import { type AdmissionOpen, type Admitted, isAdmissionOpen } from "../../protocol/admission.ts";
+import {
+  type AdmissionOpen,
+  type Admitted,
+  type AdmittedOwn,
+  isAdmissionOpen,
+} from "../../protocol/admission.ts";
 import { ControlError } from "../control/errors.ts";
 import { type ConfirmedOps, openingFits } from "../control/plane.ts";
 import { addNotice } from "../device/notices.ts";
@@ -12,6 +17,7 @@ import { LAN_NAME } from "./account-name.ts";
 import { addLanUser, LAN, lanAdmin } from "./account-rows.ts";
 import { admission, endAdmission, mustBeNew } from "./admissions.ts";
 import { markKnown } from "./openings.ts";
+import { admittedOwn, type DeviceAdmitParams } from "./own-computers.ts";
 
 /** user.admit's parameters as the content holds them: all the hub's, made as it is claimed. */
 export interface UserAdmitParams {
@@ -31,9 +37,22 @@ export interface UserAdmitParams {
   source: string;
   /** On which of their computers it was asked for, and by which seat, if a session did. */
   asked: { device_name: string; by_session: boolean; seat: string | null };
-  /** Who else waits with this invitation, as it was when this was claimed. */
-  others: { device_name: string; check_code: string; address: string; created: string }[];
+  others: OthersAsking;
 }
+
+/** Who else waits with this invitation, as it was when this was claimed. */
+export type OthersAsking = {
+  device_name: string;
+  check_code: string;
+  address: string;
+  created: string;
+}[];
+
+export const othersAsking = (others: readonly WaitingJoin[]): OthersAsking =>
+  others.map((o) => ({
+    ...{ device_name: o.device_name, check_code: o.check_code, address: o.source },
+    created: new Date(o.created).toISOString(),
+  }));
 
 /** A join that waits with an invitation, as joining.ts has it. */
 export interface WaitingJoin {
@@ -46,7 +65,7 @@ export interface WaitingJoin {
   admission: string;
 }
 
-const gone = () =>
+export const gone = () =>
   new ControlError("invite_invalid", "the invitation, or the join that came with it, is over");
 
 const versionOf = (db: DatabaseSync, line: string) =>
@@ -66,7 +85,7 @@ export function admitAsked(
   now: number,
 ): UserAdmitParams {
   const its = admission(db, join.admission, now);
-  if (its === null) throw gone();
+  if (its?.kind !== "person") throw gone();
   const name = given.name ?? its.name;
   if (typeof name !== "string" || !LAN_NAME.test(name)) {
     throw new ControlError("bad_request", "name is not an account's");
@@ -88,12 +107,25 @@ export function admitAsked(
     ...{ device_name: join.device_name, device: join.device, check_code: join.check_code },
     source: join.source,
     asked: { device_name: by?.name ?? "", by_session: its.bySession, seat: its.seat },
-    others: others.map((o) => ({
-      ...{ device_name: o.device_name, check_code: o.check_code, address: o.source },
-      created: new Date(o.created).toISOString(),
-    })),
+    others: othersAsking(others),
   };
 }
+
+/** Whether the very join a proposal was made for waits still, that one the last made of it. */
+export const joinOf = (
+  db: DatabaseSync,
+  p: { join: number; invite: string; device: string; check_code: string },
+  proposalId: string,
+  now: number,
+): boolean =>
+  db
+    .prepare(
+      `SELECT j.id FROM lan_joins j
+       JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
+       WHERE j.id = ? AND j.admission = ? AND j.device = ? AND j.check_code = ?
+         AND j.voided IS NULL AND j.expires > ? AND a.consumed IS NULL AND a.proposal_id = ?`,
+    )
+    .get(p.join, p.invite, p.device, p.check_code, now, proposalId) !== undefined;
 
 /**
  * A confirmed user.admit, in the confirmation's transaction (5.11): the account, its device, its
@@ -111,16 +143,8 @@ export function admit(
   proposalId: string,
   now: number,
 ): void {
-  // The very join it was made for, waiting still, this the last proposal made of it.
-  const join = db
-    .prepare(
-      `SELECT j.id FROM lan_joins j
-       JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
-       WHERE j.id = ? AND j.admission = ? AND j.device = ? AND j.check_code = ?
-         AND j.voided IS NULL AND j.expires > ? AND a.consumed IS NULL AND a.proposal_id = ?`,
-    )
-    .get(p.join, p.invite, p.device, p.check_code, now, proposalId);
-  if (join === undefined || admission(db, p.invite, now) === null) throw gone();
+  if (!joinOf(db, p, proposalId, now) || admission(db, p.invite, now)?.kind !== "person")
+    throw gone();
   if (lanAdmin(db) !== user) {
     throw new ControlError("not_allowed", "only the administrator lets somebody in");
   }
@@ -161,7 +185,7 @@ export function admit(
 }
 
 /** What the token's answer says of who was let in with the device code of `hash`; null: nobody. */
-export function admittedBy(db: DatabaseSync, hash: string): Admitted | null {
+export function admittedBy(db: DatabaseSync, hash: string): Admitted | AdmittedOwn | null {
   const r = db
     .prepare(
       `SELECT p.content, d.user FROM device_authorizations a
@@ -171,7 +195,11 @@ export function admittedBy(db: DatabaseSync, hash: string): Admitted | null {
     )
     .get(hash) as { content: string; user: string } | undefined;
   if (r === undefined) return null;
-  const { params } = JSON.parse(r.content) as { params: UserAdmitParams };
+  const content = JSON.parse(r.content) as
+    | { kind: "user.admit"; params: UserAdmitParams }
+    | { kind: "device.admit"; params: DeviceAdmitParams };
+  if (content.kind === "device.admit") return admittedOwn(db, r.user, content.params);
+  const { params } = content;
   const { n } = db
     .prepare("SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL")
     .get(r.user) as { n: number };

@@ -13,7 +13,8 @@ import { removeTree } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { NETWORK } from "./lan-rig.ts";
 
-export const LAN_THEN = 10;
+/** The LAN steps of OLDER_DATA (test/e2e/release.ts), whose hub `older` makes. */
+export const LAN_THEN = 11;
 const listen = { address: null, explicit: false, interface: null, network: null, gateway: null };
 
 /** A data directory with a hub whose storage is `lan` steps along its own chain. */

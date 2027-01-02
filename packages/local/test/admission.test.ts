@@ -170,6 +170,12 @@ describe("the check code of a join with an invitation", () => {
       "76c4f327cd575cff0e84d7e0559be85af14fc83eddd9fe92ca50ae5a76acb38a",
     );
     assert.equal(admitCheckCode(VECTOR), "EV2F6-9YDAX");
+    // For a computer of one's own: another domain, all else the same (0069).
+    assert.equal(
+      admitCheckDigest(VECTOR, "own").toString("hex"),
+      "79a289a1062b4db87d2032b50f25b34c365c82616b5f4453881690cbace6b5df",
+    );
+    assert.equal(admitCheckCode(VECTOR, "own"), "F6H8K-8865D");
   });
 
   // Fails if anything that goes into it can be another with the code the same: the one compared would

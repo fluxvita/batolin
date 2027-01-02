@@ -49,6 +49,7 @@ import { checkTimes, JwsError, verifyJws } from "../jws.ts";
 import type { UserAdmitParams } from "../lan/admitting.ts";
 import { namedDevice } from "../lan/device-param.ts";
 import type { InviteOpenParams, Opened, TheirDevice, UnknownDevice } from "../lan/openings.ts";
+import type { DeviceAdmitParams } from "../lan/own-computers.ts";
 import type { UserAddParams } from "../lan/pairing.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
 import type { RemovedUser, Removing, UserRemoveParams } from "../lan/removal.ts";
@@ -116,6 +117,8 @@ export const PROPOSAL_KINDS = [
   "invite.open",
   // Made as a join that came with an invitation is claimed (join.claim), never submitted (0063).
   "user.admit",
+  // As that, for another computer of the administrator's own (0069).
+  "device.admit",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -318,7 +321,8 @@ export type ProposalRequest =
   | { kind: "user.reset"; params: UserResetParams }
   | { kind: "user.remove"; params: { name: string } }
   | { kind: "invite.open"; params: { line: string; user: string } }
-  | { kind: "user.admit"; params: UserAdmitParams };
+  | { kind: "user.admit"; params: UserAdmitParams }
+  | { kind: "device.admit"; params: DeviceAdmitParams };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -370,7 +374,8 @@ export type ProposalParams =
   | { kind: "user.reset"; params: UserResetParams }
   | { kind: "user.remove"; params: UserRemoveParams }
   | { kind: "invite.open"; params: InviteOpenParams }
-  | { kind: "user.admit"; params: UserAdmitParams };
+  | { kind: "user.admit"; params: UserAdmitParams }
+  | { kind: "device.admit"; params: DeviceAdmitParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -482,6 +487,8 @@ export const ABOUT_ACCOUNT: Readonly<
   "user.reset": "name",
   "user.remove": "name",
   "user.admit": "name",
+  // Their own, and nobody else's: no account is named.
+  "device.admit": null,
   // Others' rules may let the account in, others' lines have it among those who take part.
   "line.create": null,
   "line.rules": null,
@@ -514,6 +521,7 @@ export const SAME_OBJECT: Readonly<Record<ProposalKind, readonly string[] | null
   "user.remove": ["name"],
   // One of those who asked with an invitation let in: it is used.
   "user.admit": ["invite"],
+  "device.admit": ["invite"],
   // By its identifier: two devices may have one name.
   "device.approve": ["device"],
   "device.revoke": ["device"],
@@ -574,6 +582,14 @@ export interface LanKinds {
     ops: ConfirmedOps,
     user: string,
     params: UserAdmitParams,
+    proposalId: string,
+    now: number,
+  ): void;
+  /** Carries out a confirmed device.admit (0069, own-computers.ts; throws). */
+  admitOwn(
+    ops: ConfirmedOps,
+    user: string,
+    params: DeviceAdmitParams,
     proposalId: string,
     now: number,
   ): void;
@@ -1462,6 +1478,9 @@ export class Proposals {
       case "user.admit":
         this.lanKinds().admit(ops, user, content.params, proposalId, now);
         return undefined;
+      case "device.admit":
+        this.lanKinds().admitOwn(ops, user, content.params, proposalId, now);
+        return undefined;
     }
   }
 
@@ -2172,6 +2191,7 @@ export class Proposals {
         this.owned(user, line);
         return lan.invites.checkOpen(user, { line, user: them }, this.now());
       }
+      case "device.admit":
       case "user.admit":
         // The hub's own, from the join claimed: a device may not submit one (DEVICE_KINDS).
         this.lanKinds();

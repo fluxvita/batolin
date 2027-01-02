@@ -41,7 +41,7 @@ export const LATEST = Object.keys(RELEASES).at(-1) as string;
  * it): only from such a one is a copy kept, and is there something to go back to. LATEST again as
  * soon as a step is added.
  */
-export const OLDER_DATA = "v0.6.1";
+export const OLDER_DATA = "v0.7.3";
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
 function commitOf(tag: string): string | null {

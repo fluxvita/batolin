@@ -544,6 +544,10 @@ function render(c: ProposalContent, userShown: UserShown): string {
       what = "<h2>Let somebody in</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Account</dt><dd><code>${shown(c.params.name)}</code></dd>`;
       break;
+    case "device.admit":
+      what = "<h2>Let a computer in</h2><p>A public deployment does not take this.</p>";
+      data = `<dt>Line</dt><dd><code>${shown(c.params.line)}</code></dd>`;
+      break;
   }
   return (
     `${what}<p>${by} ${when}</p>` +

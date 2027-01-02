@@ -104,7 +104,7 @@ function open(path: string, readOnly: boolean): DatabaseSync {
 }
 
 /** The last release whose data this version changes: where a copy does not say of which it is. */
-export const OLDER_DATA = "0.6.1";
+export const OLDER_DATA = "0.7.3";
 
 /** Whether `from` can restore a hub it is given: `hub restore` came with 0.5.0. */
 export function restores(from: string | null): boolean {

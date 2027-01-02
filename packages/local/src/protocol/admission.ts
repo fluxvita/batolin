@@ -23,6 +23,10 @@ export const INVITE_CHARS_MAX = 4096;
 // 5.11's initial values.
 /** An invitation is good for this long; and nobody waits longer, whatever it says. */
 export const ADMISSION_MS = 24 * 3600_000;
+/** One for another computer of one's own (0069): both are at hand. */
+export const OWN_ADMISSION_MS = 3600_000;
+/** That one is over once so many were turned away with it: one in three is guessed right. */
+export const OWN_REFUSED_MAX = 2;
 /** How often a computer asks whether it was let in. */
 export const ADMISSION_POLL_S = 30;
 /** A session may have the page opened once in this time, whichever invitation it has. */
@@ -187,7 +191,17 @@ export function readInvite(text: string): Invitation {
 export const waitsUntil = (i: Pick<Invitation, "expires">, asked: number): number =>
   Math.min(i.expires, asked + ADMISSION_MS);
 
-const ADMIT_DOMAIN = "batolin-lan-admit-v1";
+/**
+ * Whom an invitation is for: somebody else, who gets an account of their own, or another computer
+ * of the administrator's own (0069). The check code is of another domain for each: taken for the
+ * other kind, the two codes differ.
+ */
+export type AdmissionKind = "person" | "own";
+
+const ADMIT_DOMAIN: Readonly<Record<AdmissionKind, string>> = {
+  person: "batolin-lan-admit-v1",
+  own: "batolin-lan-own-v1",
+};
 
 /** What goes into the check code of a join with an invitation; all but `invite` 32 bytes. */
 export interface AdmitCheckInputs {
@@ -206,7 +220,7 @@ export interface AdmitCheckInputs {
  * The SHA-256 its check code is the start of. A domain of its own, and a byte 0x00 where a join has
  * its confirm key: there is none. The one can never be taken for the other. Throws CheckCodeError.
  */
-export function admitCheckDigest(i: AdmitCheckInputs): Buffer {
+export function admitCheckDigest(i: AdmitCheckInputs, kind: AdmissionKind = "person"): Buffer {
   const bytes = (name: string, value: string, length: number) => {
     if (!isId(value, length)) throw new CheckCodeError(`${name} is ${length} bytes in base64url`);
     return b64url(value);
@@ -214,7 +228,7 @@ export function admitCheckDigest(i: AdmitCheckInputs): Buffer {
   return createHash("sha256")
     .update(
       Buffer.concat([
-        ...[Buffer.from(ADMIT_DOMAIN, "utf8"), Buffer.from([0])],
+        ...[Buffer.from(ADMIT_DOMAIN[kind], "utf8"), Buffer.from([0])],
         ...[bytes("the device thumbprint", i.device, 32), Buffer.from([0])],
         bytes("the invitation's id", i.invite, 16),
         bytes("the certificate fingerprint", i.certificate, 32),
@@ -225,7 +239,8 @@ export function admitCheckDigest(i: AdmitCheckInputs): Buffer {
     .digest();
 }
 
-export const admitCheckCode = (i: AdmitCheckInputs): string => crockford50(admitCheckDigest(i));
+export const admitCheckCode = (i: AdmitCheckInputs, kind: AdmissionKind = "person"): string =>
+  crockford50(admitCheckDigest(i, kind));
 
 // The requests on the control channel, and what the endpoints say besides (5.11).
 
@@ -243,9 +258,39 @@ export interface AdmissionCreate {
 /** Its answer: all of an invitation but where the hub is, which the computer knows. */
 export type AdmissionCreated = Omit<Invitation, "origin">;
 
+/** Whose message a session had before it as it asked. */
+export interface Because {
+  kind: "seat" | "source" | "person";
+  name: string;
+}
+/** At most so many of them are kept and shown. */
+export const BECAUSE_MAX = 5;
+
+/** `admission.create` for a computer of one's own (0069). */
+export interface OwnAdmissionCreate {
+  kind: "own";
+  line: string;
+  by_session?: boolean;
+  seat?: string;
+  /** With `by_session` alone; left out: not known. The local process's to say. */
+  because?: Because[];
+}
+
+/** Its answer: what goes into the text for that computer but where the hub is. */
+export interface OwnAdmissionCreated {
+  kind: "own";
+  id: string;
+  expires: number;
+  line: string;
+  fingerprint: string;
+  from: string;
+}
+
 /** One of `admission.list`'s. */
 export interface AdmissionListed {
   id: string;
+  /** Only of one for a computer of one's own; `name` is the administrator's then. */
+  kind?: "own";
   name: string;
   line: string;
   created: number;
@@ -261,7 +306,7 @@ export interface AdmissionListed {
 
 /** What a join.list entry has besides when it came with an invitation: for the administrator. */
 export interface AdmissionAsking {
-  admission: { id: string; name: string; line: string };
+  admission: { id: string; kind?: "own"; name: string; line: string };
   check_code: string;
 }
 
@@ -276,6 +321,13 @@ export interface Admitted {
   open: AdmissionOpen;
   /** The account's devices that are not revoked. */
   devices: number;
+}
+
+/** As that, of a computer of the administrator's own: `name` is whose it is now. */
+export interface AdmittedOwn {
+  kind: "own";
+  name: string;
+  line: string;
 }
 
 /** Why a join with an invitation ended (`batolin_error` with `access_denied`): these words alone. */

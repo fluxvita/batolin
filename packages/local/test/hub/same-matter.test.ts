@@ -155,13 +155,15 @@ describe("a proposal that waits while the same is done by another", () => {
     });
 
   // Fails if a kind is looked at by what it is not done to; device.approve and user.admit are as the
-  // hub makes them, of a join, and only their rows are looked at (user.admit: admitting.test.ts).
+  // hub makes them, of a join, and only their rows are looked at (user.admit:
+  // admitting.test.ts; device.admit: own-computer.test.ts).
   it("each kind that has an object is tried above", () => {
-    const made = ["device.approve", "user.admit"];
+    const made = ["device.approve", "user.admit", "device.admit"];
     const tried = [...Object.keys(cases), "collaborator.remove", ...made].sort();
     assert.deepEqual(PROPOSAL_KINDS.filter((k) => SAME_OBJECT[k] !== null).sort(), tried);
     assert.deepEqual(SAME_OBJECT["device.approve"], ["device"]);
     assert.deepEqual(SAME_OBJECT["user.admit"], ["invite"]);
+    assert.deepEqual(SAME_OBJECT["device.admit"], ["invite"]);
   });
 });
 

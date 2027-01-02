@@ -62,7 +62,7 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
     assert.equal(readHub(copy)?.keyPem, readHub(h.dir)?.keyPem);
     for (const f of readdirSync(copy)) assert.equal(statSync(join(copy, f)).mode & 0o077, 0, f);
     assert.equal(statSync(copy).mode & 0o077, 0);
-    assert.equal(aboutCopies(h.home).hub?.from, "0.6.1");
+    assert.equal(aboutCopies(h.home).hub?.from, OLDER_DATA.slice(1));
   });
 
   // Fails if one is kept where nothing changes: it would take the place of the one worth having.
@@ -114,14 +114,17 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
     const h = older(t);
     assert.equal(copyKeptOnce(h.home, "en"), null);
     await h.keep({ now: () => Date.UTC(2026, 11, 30, 12) });
-    assert.match(String(copyKeptOnce(h.home, "en")), /kept until 2027-01-13 .*go back to 0\.6\.1:/);
+    assert.match(
+      String(copyKeptOnce(h.home, "en")),
+      new RegExp(`kept until 2027-01-13 .*go back to ${OLDER_DATA.slice(1)}:`),
+    );
     assert.equal(copyKeptOnce(h.home, "en"), null);
     assert.match(String(copyKept(h.home, "zh")), /^升级前的数据留了一份/);
     const db = new DatabaseSync(join(h.dir, "control.db"));
     t.after(() => db.close());
     const kept = new KeptCopy({ db, home: h.home, log: () => {} });
     const by = (user: string | null) => kept.handle({ user } as unknown as DeviceConnection);
-    assert.equal(by(lanUser(db, "joseph")).copy?.from, "0.6.1");
+    assert.equal(by(lanUser(db, "joseph")).copy?.from, OLDER_DATA.slice(1));
     assert.throws(() => by("somebody"), /only the administrator/);
     // Fails too if a member who removes their own line takes the way back from the administrator, or
     // the messages put aside stay.
@@ -131,7 +134,7 @@ describe("the hub kept as it was before an upgrade (4.13, 0066)", () => {
     recordCopy(h.home, "hub", { from: "0.7.0", to: "0.6.1", at }, "after-upgrade");
     kept.lineRemoved("somebody");
     assert.equal(existsSync(aside), false);
-    assert.equal(by(lanUser(db, "joseph")).copy?.from, "0.6.1");
+    assert.equal(by(lanUser(db, "joseph")).copy?.from, OLDER_DATA.slice(1));
     assert.ok(existsSync(join(h.copy, "control.db")));
     kept.lineRemoved(lanUser(db, "joseph") as string);
     assert.equal(by(lanUser(db, "joseph")).copy, null);

@@ -87,6 +87,7 @@ import { advertisable, discover, type Found, type MdnsTransport } from "./mdns/s
 import type { AddressCheck } from "./moved.ts";
 import { type ObservedHub, observeHub } from "./observe.ts";
 import { approvedBy, checkOpen, leftLine, rulesConfirmed, unknownIn } from "./openings.ts";
+import { admitOwn } from "./own-computers.ts";
 import { PAIR_CODE_GRANT } from "./pair-grant.ts";
 import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
@@ -499,6 +500,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           return forgetUser(db, r, by, at);
         },
         admit: (ops, user, params, id, at) => admit(db, ops, user, params, id, at),
+        admitOwn: (ops, user, params, id, at) => admitOwn(db, ops, user, params, id, at),
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),
