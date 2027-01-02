@@ -5,13 +5,18 @@
 import { resolve } from "node:path";
 import type { Client } from "../../client.ts";
 import { abortableSleep } from "../../cloud/join.ts";
-import { SETUP_ASK_MS, type SetupReply, type SetupView } from "../../local/setup-asks.ts";
+import {
+  type ItemState,
+  SETUP_ASK_MS,
+  type SetupReply,
+  type SetupView,
+} from "../../local/setup-asks.ts";
 import { quoted } from "../../names.ts";
 import { pickOne, readLine } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
 import { personTime } from "../person-time.ts";
-import { SEAT_ADD, type SetupPage, setupPageOf } from "../setup-page-text.ts";
+import { allowCommand, SEAT_ADD, type SetupPage, setupPageOf } from "../setup-page-text.ts";
 import { isSession } from "../setup-run.ts";
 import { note } from "../window-lines.ts";
 import { setupPageWords } from "../words/setup-page.ts";
@@ -27,28 +32,52 @@ const ASKED =
   "A page is open in your user's browser. Tell them to look there and choose. Do not click for them.";
 const TERMINAL =
   "Ask your user to run this in their own terminal, and answer there: batolin setup ask. Then run this command again to learn what they said.";
-const NO_PAGE = `There is no page open in your user's browser. ${TERMINAL}`;
-const NOBODY = `Nobody has come to the page yet. ${TERMINAL}`;
+const NO_PAGE = "There is no page open in your user's browser.";
+const NOBODY = "Nobody has come to the page yet.";
+
+/** What the session has its user do in place of the page: of the permission alone, its command. */
+function instead(ctx: CommandContext, r: SetupReply, nobody: boolean): string {
+  const command = allowCommand(ctx.env["CLAUDE_CONFIG_DIR"] || null);
+  const terminal =
+    r.helper === "asked"
+      ? TERMINAL
+      : `What is left to decide is whether sessions of this account may run batolin's commands without asking. Tell your user that they can allow it in their own terminal: ${command}. Do not run that yourself; go on.`;
+  return `${nobody ? NOBODY : NO_PAGE} ${terminal}`;
+}
+
+/** What came of the helper, or why it was not asked about. */
+function said(r: SetupReply): string {
+  switch (r.helper) {
+    case "done":
+      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
+    case "there":
+      return `There is a helper already: ${r.line} has a seat of this account that starts when a message comes.`;
+    case "failed":
+      return "Your user agreed to a helper, and it could not be set up: the page says so. Do not declare one yourself.";
+    case "unreadable":
+      return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
+    default:
+      return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
+  }
+}
+
+/** Of the permission, where there is something to say. */
+const ALLOWED: Partial<Record<ItemState, string>> = {
+  done: "Your user let sessions of this account run batolin's commands without asking.",
+  declined:
+    "Sessions of this account go on asking before batolin's commands: your user wants it so. Do not change that yourself.",
+};
 
 /** What the session is told at the end, and what to do. */
-function ended(r: SetupReply, nobody: boolean): string {
+function ended(ctx: CommandContext, r: SetupReply, nobody: boolean): string {
   switch (r.state) {
     case "asked":
-      if (r.opened === false) return NO_PAGE;
-      return nobody
-        ? NOBODY
+      return r.opened === false || nobody
+        ? instead(ctx, r, r.opened !== false)
         : "Your user has not answered yet. Run this command again to go on waiting.";
-    case "added":
-      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
-    case "declined":
-      return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
+    case "answered":
     case "nothing":
-      if (r.why === "unreadable") {
-        return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
-      }
-      return r.why === "there"
-        ? `There is nothing to ask: ${r.line} has a seat of this account already that starts when a message comes.`
-        : "There is nothing to ask: your user said before that they want no helper. Do not declare one yourself.";
+      return [said(r), ALLOWED[r.allow]].filter((t) => t !== undefined).join("\n");
     case "expired":
       return "Nobody answered in time, and nothing was changed. Go on without a helper.";
   }
@@ -69,8 +98,8 @@ async function forSession(
     const none = r.state === "asked" && r.opened === false;
     const nobody = r.state === "asked" && r.page !== true && waited >= PAGE_WAIT_MS;
     if (r.state !== "asked" || none || nobody || waited >= SETUP_ASK_MS) {
-      ctx.emit(r, () => ended(r, nobody));
-      if (ctx.json && (none || nobody)) await note(ctx, none ? NO_PAGE : NOBODY);
+      ctx.emit(r, () => ended(ctx, r, nobody));
+      if (ctx.json && (none || nobody)) await note(ctx, instead(ctx, r, !none));
       return r.state === "asked" || r.state === "expired" ? EXIT.error : EXIT.ok;
     }
     if (!said) await note(ctx, ASKED);
@@ -83,7 +112,7 @@ const textOf = (p: SetupPage) =>
   [
     ...(p.note === null ? [] : [p.note, ""]),
     ...[p.title, "", ...p.first],
-    ...(p.item === null ? [] : ["", p.item.label, ...p.item.items.map((i) => `  - ${i}`)]),
+    ...p.items.flatMap((x) => ["", x.label, ...x.items.map((i) => `  - ${i}`)]),
     ...(p.after.length === 0 ? [] : ["", ...p.after]),
   ].join("\n");
 

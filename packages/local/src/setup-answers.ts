@@ -7,22 +7,42 @@ import { readOwnFile, replaceOwnFile } from "./files.ts";
 
 export const SETUP_ANSWERS = "setup-answers.json";
 
-/** Whether they want no helper, or why that cannot be told. */
-export function helperDeclined(home: string): boolean | { why: string } {
-  let doc: { version?: unknown; helper?: unknown } | null;
+/** What they said no to: a helper, on this computer; the permission, by account (real paths). */
+export interface SaidNo {
+  helper: boolean;
+  allow: readonly string[];
+}
+
+/** What they said no to, or why that cannot be told. */
+export function saidNo(home: string): SaidNo | { why: string } {
+  let doc: { version?: unknown; helper?: unknown; allow?: unknown } | null;
   try {
     const text = readOwnFile(join(home, SETUP_ANSWERS));
-    if (text === null) return false;
+    if (text === null) return { helper: false, allow: [] };
     doc = JSON.parse(text);
   } catch (err) {
     return { why: (err as Error).message };
   }
-  const known = doc?.version === 1 && (doc.helper === undefined || doc.helper === "declined");
-  return known ? doc?.helper === "declined" : { why: "it is not a version 1 record" };
+  const { version, helper, allow = [] } = doc ?? {};
+  const known =
+    version === 1 &&
+    (helper === undefined || helper === "declined") &&
+    Array.isArray(allow) &&
+    allow.every((d) => typeof d === "string");
+  if (!known) return { why: "it is not a version 1 record" };
+  return { helper: helper === "declined", allow: allow as string[] };
 }
 
-/** Throws when it cannot be written. */
-export function declineHelper(home: string): void {
-  const text = `${JSON.stringify({ version: 1, helper: "declined" })}\n`;
-  replaceOwnFile(home, SETUP_ANSWERS, text);
+/** Keeps one more no beside those there are. Throws when it cannot be read or written. */
+export function keepNo(home: string, no: { helper?: true; allow?: string }): void {
+  const was = saidNo(home);
+  if ("why" in was) throw new Error(was.why);
+  const allow = [...new Set([...was.allow, ...(no.allow === undefined ? [] : [no.allow])])];
+  const helper = was.helper || no.helper === true;
+  const doc = {
+    version: 1,
+    ...(helper && { helper: "declined" }),
+    ...(allow.length > 0 && { allow }),
+  };
+  replaceOwnFile(home, SETUP_ANSWERS, `${JSON.stringify(doc)}\n`);
 }

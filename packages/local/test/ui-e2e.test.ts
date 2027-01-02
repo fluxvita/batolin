@@ -9017,6 +9017,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       now: () => clock,
       ...{ lineOf: () => "default", others: () => null, trusted: () => null },
       hasHelper: () => false,
+      accountDir: () => "/claude",
+      allows: () => true,
+      allow: async () => null,
       declare: (seat, sha256) => {
         if (sha256 !== undefined) given.push(seat.name);
         return { sha256: config };
@@ -9089,6 +9092,97 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         await closePage(next.cdp, next.targetId);
       }
     } finally {
+      await asks.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // Fails if the permission is ticked for them, a touch that was not given changes anything, or the
+  // browser's own passkey, made and then used again, is not what batolin takes.
+  it("after setup: the permission, with the browser's passkey (#1264)", async () => {
+    let url = "";
+    let clock = Date.now();
+    const allowed: string[] = [];
+    const home = mkdtempSync(join(tmpdir(), "bl-setup-allow-"));
+    const asks = new SetupAsks({
+      home,
+      now: () => clock,
+      ...{ lineOf: () => "default", others: () => false, trusted: () => true },
+      hasHelper: () => true,
+      accountDir: () => "/claude",
+      allows: () => false,
+      allow: async (dir) => {
+        allowed.push(dir);
+        return null;
+      },
+      declare: () => ({ sha256: "a" }),
+      append: () => {},
+      assets: setupAssets,
+      render: (view) => setupPageOf(view, "en"),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const yes = ".join-buttons button:nth-child(1)";
+    const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
+    const { cdp, targetId } = await openPage("about:blank");
+    // Scrolled to, as a person does: the click itself does not.
+    const press = async () => {
+      await cdp.eval(
+        `document.querySelector(${JSON.stringify(yes)}).scrollIntoView({ block: "center", behavior: "instant" })`,
+      );
+      await cdp.clickReal(yes);
+    };
+    try {
+      await cdp.send("WebAuthn.enable");
+      const { authenticatorId } = (await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: {
+          ...{ protocol: "ctap2", transport: "internal", hasResidentKey: true },
+          ...{
+            hasUserVerification: true,
+            isUserVerified: false,
+            automaticPresenceSimulation: true,
+          },
+        },
+      })) as { authenticatorId: string };
+      for (const n of [1, 2]) {
+        await asks.ask(
+          {
+            ...{ key: `s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code" },
+            ...{ account: null, name: "work", directory: home },
+          },
+          {},
+        );
+        await cdp.send("Page.navigate", { url });
+        await cdp.waitFor(ready);
+        clock += 60_000;
+        assert.equal(await cdp.eval('document.querySelector(".join-sure input").checked'), false);
+        await cdp.clickReal(".join-sure input");
+        if (n === 1) {
+          await cdp.screenshot("setup-3-allow");
+          // So low that the buttons are out of sight at first.
+          const low = { width: 1360, height: 420, deviceScaleFactor: 1, mobile: false };
+          await cdp.send("Emulation.setDeviceMetricsOverride", low);
+          await press();
+          await cdp.waitFor(
+            'document.querySelector(".setup-note")?.textContent.includes("nothing was changed") === true',
+          );
+          const top = 'document.querySelector(".setup-note").getBoundingClientRect().top';
+          assert.ok(Number(await cdp.eval(top)) >= 0, "in sight");
+          assert.deepEqual(allowed, []);
+          await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified: true });
+          await cdp.waitFor(ready);
+        }
+        await press();
+        await cdp.waitFor('document.title === "Done"');
+        assert.equal(allowed.length, n);
+        clock += SETUP_AGAIN_MS;
+      }
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
       await asks.close();
       rmSync(home, { recursive: true, force: true });
     }
@@ -11386,6 +11480,115 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.querySelectorAll("#territory-graph .t-pool").length === 2 && document.querySelector("#canvas-meta .pool-collapse-pill") === null',
       );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("displays numerator-only context tokens without a percentage bar alongside full window percentages across Claude, Codex, and Antigravity (#1227)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null && document.querySelector('#territory-graph [data-seat=\"lead\"]') !== null && document.querySelector('#territory-graph [data-seat=\"tests\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      const boardAudit = await cdp.eval<{
+        feText: string;
+        feBars: number;
+        feTokenAttr: string | null;
+        leadBars: number;
+        leadDetail: string | null;
+        codexBars: number;
+        codexDetail: string | null;
+      }>(`(() => {
+        const fe = document.querySelector('#territory-graph [data-seat="frontend"]');
+        const lead = document.querySelector('#territory-graph [data-seat="lead"]');
+        const codex = document.querySelector('#territory-graph [data-seat="tests"]');
+        const feTok = fe?.querySelector('.t-node-ctx.is-tokens');
+        const leadSub = lead?.querySelector('.t-node-ctx');
+        const codexSub = codex?.querySelector('.t-node-ctx');
+        return {
+          feText: feTok?.textContent ?? "",
+          feBars: fe ? fe.querySelectorAll('.t-ctx-fill, .t-ctx-track').length : -1,
+          feTokenAttr: feTok?.getAttribute('data-ctx-tokens') ?? null,
+          leadBars: lead ? lead.querySelectorAll('.t-ctx-fill').length : -1,
+          leadDetail: leadSub?.getAttribute('data-ctx-detail') ?? null,
+          codexBars: codex ? codex.querySelectorAll('.t-ctx-fill').length : -1,
+          codexDetail: codexSub?.getAttribute('data-ctx-detail') ?? null,
+        };
+      })()`);
+      assert.equal(
+        boardAudit.feBars,
+        0,
+        "Antigravity tokens-only card must not render a percentage bar",
+      );
+      assert.equal(boardAudit.feTokenAttr, "128400");
+      assert.ok(
+        boardAudit.feText.includes("128k tok"),
+        `expected 128k tok on card, got: ${boardAudit.feText}`,
+      );
+      assert.equal(boardAudit.leadBars, 1, "Claude window-known card renders its percentage bar");
+      assert.equal(boardAudit.leadDetail, "62% (124k / 200k tok)");
+      assert.equal(boardAudit.codexBars, 1, "Codex window-known card renders its percentage bar");
+      assert.equal(boardAudit.codexDetail, "38% (98k / 258k tok)");
+
+      // Hovering @frontend and @lead visibly surfaces full detailLabel in #canvas-tooltip
+      const { text: feTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="frontend"]',
+        { expectedText: "128k tok (window size not reported)" },
+      );
+      assert.match(feTip, /context: 128k tok \(window size not reported\)/);
+      const { text: leadTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="lead"]',
+        { expectedText: "62% (124k / 200k tok)" },
+      );
+      assert.match(leadTip, /context: 62% \(124k \/ 200k tok\)/);
+
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("frontend")',
+      );
+      const feDrawer = await cdp.eval<{ pillText: string; detailText: string }>(`({
+        pillText: document.querySelector('#drawer-health-sec [data-seat-context="tokens_only"]')?.textContent ?? "",
+        detailText: document.getElementById('drawer-detail')?.textContent ?? "",
+      })`);
+      assert.equal(feDrawer.pillText, "Context 128k tok");
+      assert.ok(
+        feDrawer.detailText.includes("128k tok (window size not reported)"),
+        feDrawer.detailText,
+      );
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="lead"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("lead")',
+      );
+      const leadDrawer = await cdp.eval<{ pillText: string; detailText: string }>(`({
+        pillText: document.querySelector('#drawer-health-sec [data-seat-context="known"]')?.textContent ?? "",
+        detailText: document.getElementById('drawer-detail')?.textContent ?? "",
+      })`);
+      assert.equal(leadDrawer.pillText, "Context 62% (124k / 200k tok) · healthy");
+      assert.ok(leadDrawer.detailText.includes("62% (124k / 200k tok)"), leadDrawer.detailText);
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

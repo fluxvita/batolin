@@ -111,19 +111,20 @@ E
 
 batolin then knows this session as that seat, also when it is closed and opened again, and the `batolin` commands you run in it need nothing more. Its state may show as `unknown` until its next turn.
 
-**6. Offer a helper.** Only if you are Claude Code and `btl --version` is 0.8.0 or later; otherwise go on to step 7. A helper is a second session that batolin starts when there is a message for it. It uses your user's quota, so your user decides, on a page that batolin opens in their browser. Tell them to look there, then run:
+**6. Ask your user what is theirs to decide.** Only if you are Claude Code and `btl --version` is 0.8.0 or later; otherwise go on to step 7. There are two things: a helper, which is a second session that batolin starts when there is a message for it, and uses their quota; and whether sessions of this account may run batolin's commands without asking them. They decide on a page that batolin opens in their browser. Tell them to look there, then run:
 
 ```sh
 btl setup ask --json
 ```
 
-It waits for their answer, for 10 minutes at most: give the command that long, or run it in the background. Interrupted, run it again: it goes on with the same page. Go by `state`:
+It waits for their answer, for 10 minutes at most: give the command that long, or run it in the background. Interrupted, run it again: it goes on with the same page. When `state` is `asked` or `expired`, they have not answered. Go on, and tell them at the end that they can have both later, in their own terminal: `btl seat add helper --host claude-code`, and `btl account allow-batolin`. Otherwise go by `helper` and `allow`:
 
-- `added`: the helper is `name` on `line`. Give it a first job that only reads, for example: "Read the README of this directory and name three places that are hard to follow." (`btl send <name> - --line <line>`, the text on standard input; `btl guide` says how to wait for the answer.) Show your user what comes back.
-- `declined` or `nothing`: go on. Do not ask again, and do not declare one yourself instead.
-- `asked` or `expired`: they have not answered. Go on, and tell them at the end that they can have one later: `btl seat add helper --host claude-code`, in their own terminal.
+- `helper` is `done`: the helper is `name` on `line`. Give it a first job that only reads, for example: "Read the README of this directory and name three places that are hard to follow." (`btl send <name> - --line <line>`, the text on standard input; `btl guide` says how to wait for the answer.) Show your user what comes back.
+- `allow` is `done`: sessions of this account run batolin's commands without asking from now on.
+- Either is `failed`: the page told them so, and what to do. Mention it at the end.
+- Anything else: go on. Do not ask again, and do not declare a helper or change that setting yourself instead.
 
-If the command says that no browser could be opened, ask your user to run `btl setup ask` in their own terminal and answer there. Do not click on that page for them.
+If the command says that there is no page, or that nobody came to it, tell your user what it says to do in their own terminal. Do not click on that page for them.
 
 **7. Tell your user** what you did, in their language: "batolin is set up. It took in <account directories>, and changed the settings file of each. I am <seat> on <line>; tell me if you want that changed. To take in another Claude account: `batolin account add <directory>`." Name every account that `btl start` printed with `selected: true` and a `hook` that is not `absent`, the default one and ones from before too. Do not say that nothing else was changed. Then that in any other session they only need to say "take part in batolin": it chooses its own name, and nobody has to rename a session. Add what `doctor` warned of, if anything.
 

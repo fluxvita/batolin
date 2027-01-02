@@ -1,12 +1,14 @@
 // The local process's side of what is left to a person after setup (4.13 "装好以后的一页", decision
 // record 0067), put together: who asks, by what batolin itself knows of them, and the page.
 
-import { realpathSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { allowsBatolin, applyAllow, planAllow } from "../adapters/claude-code/allow-batolin.ts";
 import { HOST } from "../adapters/claude-code/declaration.ts";
 import { trusted, trustIn } from "../adapters/claude-code/trust.ts";
+import { readAllowed } from "../allowed-record.ts";
 import { chosenLanguage } from "../cli/language.ts";
 import { setupPageOf } from "../cli/setup-page-text.ts";
 import type { Config } from "../protocol/config.ts";
@@ -17,6 +19,7 @@ import { operatorOnly } from "./cloud-proposals.ts";
 import type { RequestContext } from "./connections.ts";
 import { openInBrowser } from "./join-parts.ts";
 import { SetupAsks, type SetupAsksOptions, type SetupSession } from "./setup-asks.ts";
+import { readPasskey, SETUP_PASSKEY } from "./setup-passkey.ts";
 import type { RecordedSession } from "./store/identities.ts";
 
 export interface SetupPartsOptions {
@@ -45,6 +48,27 @@ function real(dir: string | null): string | null {
   }
 }
 
+/** As `account allow-batolin` does it, with the same code: why it was not done, or null. */
+async function allow(
+  home: string,
+  dir: string,
+  before: (files: string[]) => void,
+): Promise<string | null> {
+  const recorded = readAllowed(home);
+  if ("why" in recorded) return recorded.why;
+  const one = planAllow(dir, false, recorded.dirs.has(dir));
+  if (one.plan !== null) {
+    const recorder = {
+      before: async (f: string[]) => before(f),
+      changed: () => {},
+      failed: async () => {},
+    };
+    await applyAllow(home, [one], { undo: false, recorded: recorded.dirs }, recorder);
+  }
+  const { result, message } = one.row;
+  return result === "allowed" || result === "unchanged" ? null : message;
+}
+
 const SEAT_ADD = "in their own terminal: batolin seat add <name> --host <host>";
 
 export class SetupParts {
@@ -68,6 +92,9 @@ export class SetupParts {
             s.run === "on_message" &&
             real(accountDir(host, s.start?.env ?? {})) === (account ?? own()),
         ),
+      accountDir: (account) => account ?? own() ?? "",
+      allows: allowsBatolin,
+      allow: (dir, before) => allow(o.home, dir, before),
       assets: setupAssets,
       // Looked at each time: they may have chosen another since.
       render: (view) => setupPageOf(view, chosenLanguage(process.env, o.home).language),
@@ -83,6 +110,7 @@ export class SetupParts {
     return [
       ["setup.ask", (ctx) => this.ask(ctx)],
       ["setup.answer", (ctx) => this.answer(ctx)],
+      ["setup.passkey.remove", (ctx) => this.removePasskey(ctx)],
     ];
   }
 
@@ -98,7 +126,25 @@ export class SetupParts {
     const { request, answer, shown } = ctx.request.frame as Record<string, unknown>;
     if (request === undefined) return { requests: this.asks.waiting() };
     if (answer === undefined) return this.asks.look(request);
-    return this.asks.answer(request, answer, shown, "terminal");
+    return this.asks.answer(request, answer, shown);
+  }
+
+  /** Forgotten, for another to be registered; what it let stays. */
+  private removePasskey(ctx: RequestContext): { made: number | null } {
+    operatorOnly(ctx.caller, "setup.passkey.remove");
+    const { check = false } = ctx.request.frame as Record<string, unknown>;
+    if (typeof check !== "boolean")
+      throw new ProtocolError("bad_request", "check is true or false");
+    const path = join(this.o.home, SETUP_PASSKEY);
+    const there = readPasskey(path);
+    if (there === null) return { made: null };
+    if (!check) {
+      const event = { ts: new Date().toISOString(), type: "setup", caller: "operator" } as const;
+      this.o.append({ ...event, command: "setup passkey rm", files: [path], outcome: "intended" });
+      rmSync(path, { force: true });
+    }
+    // One that cannot be read goes as well: when it was made is not known then.
+    return { made: "why" in there ? 0 : there.made };
   }
 
   private async asking(ctx: RequestContext): Promise<SetupSession> {
