@@ -363,6 +363,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "triage-dock.js",
   "wakes.js",
   "words-chrome.js",
+  "words-ops.js",
   "work-hours.js",
 ];
 

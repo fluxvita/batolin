@@ -23,6 +23,7 @@ import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
 import { matchLocalAccountRecord, normalizeAccountQuota } from "./threads.js";
+import { t as say } from "./words-ops.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -280,7 +281,7 @@ export function createOpsViewController(deps) {
   /** @param {string} id */
   async function showMessage(id) {
     const target = el("message");
-    target.replaceChildren(t("p", "Loading message…", { className: "hint" }));
+    target.replaceChildren(t("p", say("ops.loadingMessage"), { className: "hint" }));
     const r = await deps.ask("msg.get", { message_id: id }, page.line);
     if (!r.ok) return deps.showError(target, r);
     const m = /** @type {Record<string, unknown>} */ (r.result);
@@ -289,7 +290,7 @@ export function createOpsViewController(deps) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "ic-btn sm";
-    close.title = "Close";
+    close.title = say("ops.close");
     close.append(iconEl(document, "close", { size: 12 }));
     close.addEventListener("click", closeMessageInspector);
     head.append(t("strong", `${String(m["subject"] ?? "")} (${id.slice(0, 10)})`), close);
@@ -438,30 +439,24 @@ export function createOpsViewController(deps) {
       const children = [t("div", page.rulesSourceHeading, { className: "hint" })];
       if (editingLine !== null && page.line !== null && page.line !== editingLine) {
         children.push(
-          t(
-            "div",
-            `Editing rules for ${editingLine} (current view: ${page.line}). Save will write ${editingLine}.`,
-            { className: "prop-widens-head" },
-          ),
+          t("div", say("ops.rulesEditingOtherLine", { editingLine, currentLine: page.line }), {
+            className: "prop-widens-head",
+          }),
         );
       }
       if (pendingWidening !== null && pendingWidening.widens.length > 0) {
         const wBox = document.createElement("div");
         wBox.className = "prop-widens";
         wBox.append(
-          t(
-            "div",
-            "These changes may widen access and take effect immediately. Review and click Save again to write:",
-            {
-              className: "prop-widens-head",
-            },
-          ),
+          t("div", say("ops.rulesWidensBanner"), {
+            className: "prop-widens-head",
+          }),
         );
         const ul = document.createElement("ul");
         for (const l of pendingWidening.widens) ul.append(t("li", l));
         wBox.append(ul);
         if (pendingWidening.lines.length > 0) {
-          wBox.append(t("div", "Other changes:", { className: "drawer-subhead" }));
+          wBox.append(t("div", say("ops.rulesOtherChanges"), { className: "drawer-subhead" }));
           const otherUl = document.createElement("ul");
           for (const l of pendingWidening.lines) otherUl.append(t("li", l));
           wBox.append(otherUl);
@@ -584,12 +579,17 @@ export function createOpsViewController(deps) {
       if (res?.ok === false || errs.length > 0) {
         setRulesVerdict(
           false,
-          `${errs.length} errors`,
+          say("ops.rulesErrorsCount", { count: errs.length }),
           errs.map((e) => e.message ?? "").join("; "),
         );
         return;
       }
-      setRulesVerdict(true, problems.length > 0 ? `OK (${problems.length} warnings)` : "OK");
+      setRulesVerdict(
+        true,
+        problems.length > 0
+          ? say("ops.rulesOkWarnings", { count: problems.length })
+          : say("ops.rulesOk"),
+      );
       return;
     }
 
@@ -603,7 +603,11 @@ export function createOpsViewController(deps) {
     try {
       JSON.parse(body);
     } catch (err) {
-      setRulesVerdict(false, "Invalid JSON", err instanceof Error ? err.message : String(err));
+      setRulesVerdict(
+        false,
+        say("ops.rulesInvalidJson"),
+        err instanceof Error ? err.message : String(err),
+      );
       syncDraftFromActive(line, body);
       return;
     }
@@ -612,7 +616,7 @@ export function createOpsViewController(deps) {
     if (!r.ok) {
       const msg =
         r.error.code === "file_changed"
-          ? "File changed on disk (file_changed); cancel and re-open edit mode."
+          ? say("ops.rulesFileChanged")
           : (r.error.message ?? r.error.code);
       setRulesVerdict(false, r.error.code, msg);
       syncDraftFromActive(line, body);
@@ -622,35 +626,47 @@ export function createOpsViewController(deps) {
     if (judged === null) {
       setRulesVerdict(
         false,
-        "Widening check unavailable",
-        "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441).",
+        say("ops.rulesWideningUnavailable"),
+        say("ops.rulesCheckMissingFields"),
       );
       syncDraftFromActive(line, body);
       return;
     }
     const errs = judged.problems.filter((p) => p.severity === "error");
     if (!judged.ok || errs.length > 0) {
-      setRulesVerdict(false, `${errs.length} errors`, errs.map((e) => e.message ?? "").join("; "));
+      setRulesVerdict(
+        false,
+        say("ops.rulesErrorsCount", { count: errs.length }),
+        errs.map((e) => e.message ?? "").join("; "),
+      );
       syncDraftFromActive(line, body);
       return;
     }
     const widens = judged.widens ?? [];
     if (judged.takes_effect && widens.length > 0) {
-      setRulesVerdict(false, `OK · widens ${widens.length} (live)`, widens.join("\n"));
+      setRulesVerdict(
+        false,
+        say("ops.rulesOkWidensLive", { count: widens.length }),
+        widens.join("\n"),
+      );
       syncDraftFromActive(line, body);
       return;
     }
     if (!judged.takes_effect) {
       setRulesVerdict(
         true,
-        widens.length > 0 ? `Draft (widens ${widens.length}; confirm to apply)` : "Draft OK",
+        widens.length > 0
+          ? say("ops.rulesDraftWidens", { count: widens.length })
+          : say("ops.rulesDraftOk"),
       );
       syncDraftFromActive(line, body);
       return;
     }
     setRulesVerdict(
       true,
-      judged.problems.length > 0 ? `OK (${judged.problems.length} warnings)` : "OK",
+      judged.problems.length > 0
+        ? say("ops.rulesOkWarnings", { count: judged.problems.length })
+        : say("ops.rulesOk"),
     );
     syncDraftFromActive(line, body);
   }
@@ -731,7 +747,7 @@ export function createOpsViewController(deps) {
         verdict,
       });
       deps.showReceipt(
-        opts.receipt ?? `Failed to save rules for ${line}: ${detail || verdictMsg}`,
+        opts.receipt ?? say("ops.rulesSaveFailed", { line, detail: detail || verdictMsg }),
         true,
       );
       if (isEditorMountedFor(line) && currentEditorText() === text && retained) {
@@ -748,7 +764,7 @@ export function createOpsViewController(deps) {
       JSON.parse(text);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      const verdict = { ok: false, msg: "Invalid JSON", detail };
+      const verdict = { ok: false, msg: say("ops.rulesInvalidJson"), detail };
       retainDraftOutcome({ pendingWidening: null, verdict });
       if (isEditorMountedFor(line)) {
         pendingWidening = null;
@@ -756,7 +772,7 @@ export function createOpsViewController(deps) {
         triggerShake(ed);
       }
       if (!isEditorVisibleToUser(line)) {
-        deps.showReceipt(`Failed to save rules for ${line}: Invalid JSON (${detail})`, true);
+        deps.showReceipt(say("ops.rulesSaveInvalidJson", { line, detail }), true);
       }
       return;
     }
@@ -774,14 +790,14 @@ export function createOpsViewController(deps) {
       }
 
       if (getLineCancelSeq(line) !== myCancelSeq) {
-        deps.showReceipt(`Rules save for ${line} was cancelled; re-open ${line} to save.`, true);
+        deps.showReceipt(say("ops.rulesSaveCancelled", { line }), true);
         return;
       }
 
       if (!chk.ok) {
         const msg =
           chk.error.code === "file_changed"
-            ? "File changed on disk (file_changed); cancel and re-open edit mode."
+            ? say("ops.rulesFileChanged")
             : (chk.error.message ?? chk.error.code);
         reportSaveFailure(chk.error.code, msg, {
           clearWidening: chk.error.code === "file_changed",
@@ -792,8 +808,8 @@ export function createOpsViewController(deps) {
       const judged = parseRulesCheckJudged(chk.result);
       if (judged === null) {
         reportSaveFailure(
-          "Widening check unavailable",
-          "This UI process did not return widens/lines/takes_effect/widens_sha256 from rules.check (requires #439/#441); nothing was written.",
+          say("ops.rulesWideningUnavailable"),
+          say("ops.rulesCheckMissingFieldsNotWritten"),
         );
         return;
       }
@@ -804,7 +820,10 @@ export function createOpsViewController(deps) {
           .map((e) => e.message ?? "")
           .filter(Boolean)
           .join("; ");
-        const errLabel = errs.length > 0 ? `${errs.length} errors` : "Rules check failed";
+        const errLabel =
+          errs.length > 0
+            ? say("ops.rulesErrorsCount", { count: errs.length })
+            : say("ops.rulesCheckFailed");
         reportSaveFailure(errLabel, errDetail);
         return;
       }
@@ -835,7 +854,7 @@ export function createOpsViewController(deps) {
               : null;
           const verdict = {
             ok: false,
-            msg: `Widens ${widens.length}; review and save again`,
+            msg: say("ops.rulesWidensReviewAgain", { count: widens.length }),
             detail: widens.join("\n"),
           };
           const retained = retainDraftOutcome({ pendingWidening: nextPending, verdict });
@@ -846,17 +865,14 @@ export function createOpsViewController(deps) {
             renderRulesPanel();
           }
           if (!isEditorVisibleToUser(line)) {
-            deps.showReceipt(
-              `Rules for ${line} widen access; switch back to ${line} to review and confirm.`,
-              true,
-            );
+            deps.showReceipt(say("ops.rulesWidensSwitchBack", { line }), true);
           }
           return;
         }
       }
 
       if (getLineCancelSeq(line) !== myCancelSeq) {
-        deps.showReceipt(`Rules save for ${line} was cancelled; re-open ${line} to save.`, true);
+        deps.showReceipt(say("ops.rulesSaveCancelled", { line }), true);
         return;
       }
 
@@ -883,7 +899,7 @@ export function createOpsViewController(deps) {
 
       if (!r.ok) {
         if (r.error.code === "widens_unseen") {
-          const msg = `Unreviewed widening changes for ${line} (widens_unseen); confirm and save again.`;
+          const msg = say("ops.rulesWidensUnseen", { line });
           const errWidens = Array.isArray(r.error.widens) ? r.error.widens : [];
           const errSha = typeof r.error.widens_sha256 === "string" ? r.error.widens_sha256 : null;
           const nextPending =
@@ -903,9 +919,7 @@ export function createOpsViewController(deps) {
             verdict,
           });
           deps.showReceipt(
-            isEditorVisibleToUser(line)
-              ? msg
-              : `Unreviewed widening changes for ${line} (widens_unseen); switch back to ${line} to review and confirm.`,
+            isEditorVisibleToUser(line) ? msg : say("ops.rulesWidensUnseenSwitchBack", { line }),
             true,
           );
           if (isEditorMountedFor(line) && currentEditorText() === text && retained) {
@@ -924,7 +938,7 @@ export function createOpsViewController(deps) {
         }
         const detail =
           r.error.code === "file_changed"
-            ? "File changed on disk (file_changed); cancel and re-open edit mode."
+            ? say("ops.rulesFileChanged")
             : (r.error.message ?? r.error.code);
         reportSaveFailure(r.error.code, detail, { clearWidening: r.error.code === "file_changed" });
         return;
@@ -933,8 +947,8 @@ export function createOpsViewController(deps) {
       const res = /** @type {{ hash?: unknown }} */ (r.result);
       const newHash = typeof res?.hash === "string" ? res.hash : null;
       const savedMsg = judged.takes_effect
-        ? `Saved rules for ${line} (live).`
-        : `Saved draft rules for ${line} (not yet in effect).`;
+        ? say("ops.rulesSavedLive", { line })
+        : say("ops.rulesSavedDraft", { line });
       deps.showReceipt(savedMsg);
 
       // If the user explicitly cancelled this line while rules.write was in flight
@@ -974,7 +988,9 @@ export function createOpsViewController(deps) {
         rulesOriginalText = "";
         pendingWidening = null;
         page.rulesEditing = false;
-        const verdictMsg = judged.takes_effect ? "Saved (live)" : "Saved draft";
+        const verdictMsg = judged.takes_effect
+          ? say("ops.rulesVerdictSavedLive")
+          : say("ops.rulesVerdictSavedDraft");
         await loadRules({ keepVerdict: { ok: true, msg: verdictMsg, detail: savedMsg } });
       } else if (editingLine === line) {
         detachActiveEditor();
@@ -1092,9 +1108,9 @@ export function createOpsViewController(deps) {
       dirInp.disabled = single;
       if (single) {
         dirInp.value = "";
-        dirInp.placeholder = "(single login — no directory)";
+        dirInp.placeholder = say("ops.acctSingleLoginNoDir");
       } else {
-        dirInp.placeholder = "/path/to/config-dir";
+        dirInp.placeholder = say("ops.acctConfigDirPlaceholder");
       }
     }
   }
@@ -1174,9 +1190,9 @@ export function createOpsViewController(deps) {
         const acctTitle =
           acctLabel !== null && dir !== "" && acctLabel !== dir
             ? `${acctLabel} (${dir})`
-            : (acctLabel ?? (dir || "single"));
+            : (acctLabel ?? (dir || say("ops.acctSingle")));
         row.title = visible(
-          `${host} · ${acctTitle} · ${hookStr || "unknown"} · ${sessRaw || "none"}${quotaInfo ? ` · ${quotaInfo.detail}` : " · Quota unreported"}`,
+          `${host} · ${acctTitle} · ${hookStr || say("ops.acctUnknown")} · ${sessRaw || say("ops.acctNone")}${quotaInfo ? ` · ${quotaInfo.detail}` : ` · ${say("ops.acctQuotaUnreported")}`}`,
         );
 
         const left = document.createElement("div");
@@ -1186,7 +1202,7 @@ export function createOpsViewController(deps) {
         left.append(
           led,
           iconEl(document, hostIconName(host), { size: 12 }),
-          t("span", acctLabel ?? (dir || "(single login)"), { className: "acct-dir" }),
+          t("span", acctLabel ?? (dir || say("ops.acctSingleLogin")), { className: "acct-dir" }),
         );
 
         const right = document.createElement("div");
@@ -1194,14 +1210,14 @@ export function createOpsViewController(deps) {
         if (acc.default === true) {
           const starTag = document.createElement("span");
           starTag.className = "acct-tag is-gold";
-          starTag.title = "Default account";
+          starTag.title = say("ops.acctDefault");
           starTag.append(iconEl(document, "star-solid", { size: 9 }));
           right.append(starTag);
         }
         if (!hookOk) {
           const warnTag = document.createElement("span");
           warnTag.className = "acct-tag is-warn";
-          warnTag.title = visible(hookStr || "Hook not installed");
+          warnTag.title = visible(hookStr || say("ops.acctHookNotInstalled"));
           warnTag.append(iconEl(document, "alert", { size: 9 }));
           right.append(warnTag);
         }
@@ -1218,18 +1234,18 @@ export function createOpsViewController(deps) {
             ? quotaInfo.observedLabel
               ? `${quotaInfo.summary} · ${quotaInfo.observedLabel}`
               : quotaInfo.summary
-            : "unreported";
+            : say("ops.acctQuotaUnreportedShort");
         const qTag = t("span", qText, { className: qCls });
         qTag.setAttribute("data-acct-quota", "1");
-        qTag.title = visible(quotaInfo?.detail ?? "Quota unreported");
+        qTag.title = visible(quotaInfo?.detail ?? say("ops.acctQuotaUnreported"));
         right.append(qTag);
         right.append(t("span", sessRaw || "—", { className: "acct-tag" }));
 
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.className = "ic-btn sm acct-rm-btn";
-        rmBtn.title = `Remove account (account.remove)`;
-        rmBtn.setAttribute("aria-label", `Remove ${host} ${dir}`);
+        rmBtn.title = say("ops.acctRemoveTitle");
+        rmBtn.setAttribute("aria-label", say("ops.acctRemoveAria", { host, dir }));
         rmBtn.append(iconEl(document, "trash", { size: 11 }));
         rmBtn.addEventListener("click", async () => {
           rmBtn.disabled = true;
@@ -1237,13 +1253,15 @@ export function createOpsViewController(deps) {
             const payload = accountEnvPayload(host, dir, adapters);
             const res = await deps.ask("account.remove", payload);
             if (res.ok) {
-              deps.showReceipt(`Removed account ${host}${dir ? ` (${dir})` : ""}`);
+              deps.showReceipt(
+                dir
+                  ? say("ops.acctRemovedWithDir", { host, dir })
+                  : say("ops.acctRemoved", { host }),
+              );
               await loadAccounts();
             } else {
-              deps.showReceipt(
-                `Remove account failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`,
-                true,
-              );
+              const detail = `${res.error.code}${res.error.message ? `: ${res.error.message}` : ""}`;
+              deps.showReceipt(say("ops.acctRemoveFailed", { detail }), true);
               triggerShake(row);
             }
           } finally {
@@ -1258,7 +1276,7 @@ export function createOpsViewController(deps) {
       nodes.push(g);
     }
     target.replaceChildren(
-      ...(nodes.length > 0 ? nodes : [t("p", "No accounts", { className: "hint" })]),
+      ...(nodes.length > 0 ? nodes : [t("p", say("ops.acctNoAccounts"), { className: "hint" })]),
     );
   }
 
@@ -1282,20 +1300,20 @@ export function createOpsViewController(deps) {
     const payload = accountEnvPayload(host, dir, adapters);
     const r = await deps.ask("account.add", payload);
     if (!r.ok) {
-      deps.showReceipt(
-        `Add account failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`,
-        true,
-      );
+      const detail = `${r.error.code}${r.error.message ? `: ${r.error.message}` : ""}`;
+      deps.showReceipt(say("ops.acctAddFailed", { detail }), true);
       return false;
     }
-    deps.showReceipt(`Added account ${host}${dir ? ` (${dir})` : ""}`);
+    deps.showReceipt(
+      dir ? say("ops.acctAddedWithDir", { host, dir }) : say("ops.acctAdded", { host }),
+    );
     await loadAccounts();
     return true;
   }
 
   async function loadDoctor() {
     const target = el("doctor");
-    target.replaceChildren(t("p", "Checking…", { className: "hint" }));
+    target.replaceChildren(t("p", say("ops.doctorChecking"), { className: "hint" }));
     const r = await deps.ask("doctor");
     if (!r.ok) return deps.showError(target, r);
     const groups = doctorGroups(/** @type {never} */ (r.result));
@@ -1305,7 +1323,13 @@ export function createOpsViewController(deps) {
       if (groups[level].length === 0) continue;
       const g = document.createElement("div");
       g.className = "doc-group";
-      g.append(t("h4", `${level} (${groups[level].length})`));
+      const heading =
+        level === "error"
+          ? say("ops.doctorGroupError", { count: groups[level].length })
+          : level === "warning"
+            ? say("ops.doctorGroupWarning", { count: groups[level].length })
+            : say("ops.doctorGroupInfo", { count: groups[level].length });
+      g.append(t("h4", heading));
       for (const c of groups[level]) {
         g.append(t("div", `${c.code}: ${c.message}`, { className: `doc-row ${level}` }));
       }

@@ -10,12 +10,14 @@
 //   - Zero synthetic IDs, hashes, or verification codes; zero demo bypasses.
 // Pure DOM nodes only; 100% CSP safe.
 
-import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { hostCapabilities, isForeignSeat } from "./graph.js";
+import { getLanguage } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoted, textElement, visible } from "./text.js";
 import { formatExpiryShort, parseTimestampMs } from "./threads.js";
+import { t as chromeSay } from "./words-chrome.js";
+import { t as say } from "./words-ops.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -38,6 +40,13 @@ export const DEVICE_APPROVE_OWNER_OPTIONS = Object.freeze([
 
 export const DEVICE_APPROVE_SOMEBODY_ELSE_NOTE =
   "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code";
+
+/** @param {"mine" | "theirs" | "no"} value */
+function deviceApproveOwnerLabel(value) {
+  if (value === "mine") return say("inbox.ownerMine");
+  if (value === "theirs") return say("inbox.ownerTheirs");
+  return say("inbox.ownerNo");
+}
 
 /**
  * @typedef {{
@@ -70,7 +79,10 @@ export async function fetchProposalDetail(askFn, proposalId) {
     r.result !== null && typeof r.result === "object" ? r.result : null
   );
   if (raw === null) {
-    return { ok: false, error: { code: "bad_response", message: "proposal.show returned empty" } };
+    return {
+      ok: false,
+      error: { code: "bad_response", message: say("inbox.errProposalShowEmpty") },
+    };
   }
   const pageRaw =
     raw["page"] !== null && typeof raw["page"] === "object"
@@ -87,7 +99,7 @@ export async function fetchProposalDetail(askFn, proposalId) {
   if (content_sha256 === "") {
     return {
       ok: false,
-      error: { code: "bad_response", message: "proposal.show did not return content_sha256" },
+      error: { code: "bad_response", message: say("inbox.errProposalShowNoSha") },
     };
   }
   const expiresAtMs = parseTimestampMs(raw["expires_at"], "s");
@@ -180,7 +192,7 @@ export async function claimPendingJoin(askFn, index) {
   if (pid === "") {
     return {
       ok: false,
-      error: { code: "bad_response", message: "join.claim did not return proposal_id" },
+      error: { code: "bad_response", message: say("inbox.errJoinClaimNoId") },
     };
   }
   return { ok: true, proposal_id: pid };
@@ -203,31 +215,31 @@ export function humanProposalKind(kind) {
   switch (kind) {
     case "device.approve":
     case "device.join":
-      return "Approve device";
+      return say("inbox.kindApproveDevice");
     case "device.revoke":
-      return "Revoke device";
+      return say("inbox.kindRevokeDevice");
     case "line.rules":
-      return "Line rules";
+      return say("inbox.kindLineRules");
     case "line.create":
-      return "Create line";
+      return say("inbox.kindCreateLine");
     case "line.remove":
-      return "Remove line";
+      return say("inbox.kindRemoveLine");
     case "hub.handover":
-      return "Hub handover";
+      return say("inbox.kindHubHandover");
     case "invite.create":
-      return "Send invite";
+      return say("inbox.kindSendInvite");
     case "invite.accept":
-      return "Accept invite";
+      return say("inbox.kindAcceptInvite");
     case "invite.revoke":
-      return "Revoke invite";
+      return say("inbox.kindRevokeInvite");
     case "collaborator.remove":
-      return "Remove collaborator";
+      return say("inbox.kindRemoveCollaborator");
     case "user.add":
     case "user.remove":
     case "user.reset":
-      return "Account access";
+      return say("inbox.kindAccountAccess");
     default:
-      return "Proposal";
+      return say("inbox.kindProposal");
   }
 }
 
@@ -241,8 +253,8 @@ function formatLocalWhen(raw) {
   const d = new Date(ms);
   const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const diffMin = Math.round((Date.now() - ms) / 60_000);
-  if (diffMin >= 0 && diffMin < 1) return `${clock} · just now`;
-  if (diffMin >= 1 && diffMin < 60) return `${clock} · ${diffMin}m ago`;
+  if (diffMin >= 0 && diffMin < 1) return say("inbox.whenJustNow", { clock });
+  if (diffMin >= 1 && diffMin < 60) return say("inbox.whenMinutesAgo", { clock, count: diffMin });
   return clock;
 }
 
@@ -254,9 +266,9 @@ function formatExpiryFriendly(expiresAtMs) {
   const clock = formatExpiryShort(expiresAtMs);
   if (!clock || expiresAtMs === null) return "";
   const remMin = Math.ceil((expiresAtMs - Date.now()) / 60_000);
-  if (remMin <= 0) return `Expired (${clock})`;
-  if (remMin <= 60) return `Expires ${clock} · ${remMin}m left`;
-  return `Expires ${clock}`;
+  if (remMin <= 0) return say("inbox.expiredAt", { clock });
+  if (remMin <= 60) return say("inbox.expiresIn", { clock, count: remMin });
+  return say("inbox.expiresAt", { clock });
 }
 
 /**
@@ -386,7 +398,7 @@ export function createInboxSheetController(deps) {
     const addrs = /** @type {HubAddressCandidate[]} */ (pState?.hubAddresses ?? []);
     if (addrs.length > 0) {
       host.className = "prop-summary";
-      host.append(t("span", "Hub listen address", { className: "drawer-subhead" }));
+      host.append(t("span", say("inbox.hubListenAddress"), { className: "drawer-subhead" }));
       const listenSelect = document.createElement("select");
       listenSelect.id = "prop-hub-listen";
       listenSelect.className = "prop-pass";
@@ -400,22 +412,16 @@ export function createInboxSheetController(deps) {
     } else if (pState?.hubAddressesError !== null && pState?.hubAddressesError !== undefined) {
       host.className = "";
       host.append(
-        t("p", `Unable to list local listen addresses (${pState.hubAddressesError.code}).`, {
+        t("p", say("inbox.hubAddressesError", { code: pState.hubAddressesError.code }), {
           className: "hint",
         }),
       );
     } else if (pState?.hubAddressesLoaded === true) {
       host.className = "";
-      host.append(
-        t(
-          "p",
-          "No usable local LAN listen addresses were found. Check your network interfaces, or accept the handover from a terminal with batolin hub accept.",
-          { className: "hint" },
-        ),
-      );
+      host.append(t("p", say("inbox.hubAddressesEmpty"), { className: "hint" }));
     } else {
       host.className = "";
-      host.append(t("p", "Loading local listen addresses…", { className: "hint" }));
+      host.append(t("p", say("inbox.hubAddressesLoading"), { className: "hint" }));
     }
   }
 
@@ -539,18 +545,18 @@ export function createInboxSheetController(deps) {
     const headInfo = document.createElement("div");
     headInfo.append(
       t("p", `${d.priority} · @${d.seat} (${d.line})`, { className: "eyebrow" }),
-      t("h2", d.title || "Seat question", { className: "prop-title" }),
+      t("h2", d.title || say("inbox.seatQuestion"), { className: "prop-title" }),
     );
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "Close (Esc)";
+    closeBtn.title = say("inbox.closeEsc");
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", closeProposalSheet);
     head.append(headInfo, closeBtn);
     sheet.append(head);
 
-    const titleNorm = visible(d.title || "Seat question").trim();
+    const titleNorm = visible(d.title || say("inbox.seatQuestion")).trim();
     const detailNorm = visible(d.detail || "").trim();
     if (detailNorm !== "" && detailNorm !== titleNorm) {
       const box = document.createElement("div");
@@ -562,12 +568,14 @@ export function createInboxSheetController(deps) {
     if (d.question.optionItems.length > 0) {
       const lBox = document.createElement("div");
       lBox.className = "prop-lines";
-      lBox.append(t("span", "Options (read-only)", { className: "drawer-subhead" }));
+      lBox.append(t("span", say("inbox.optionsReadOnly"), { className: "drawer-subhead" }));
       const ul = document.createElement("ul");
       for (const opt of d.question.optionItems) {
         const li = t("li", "");
         // The page's own mark stands before what the session wrote, apart from it.
-        if (opt.recommended) li.append(t("span", "Recommended", { className: "prop-rec" }));
+        if (opt.recommended) {
+          li.append(t("span", say("inbox.recommended"), { className: "prop-rec" }));
+        }
         li.append(t("span", opt.desc ? `${opt.label} — ${opt.desc}` : opt.label));
         ul.append(li);
       }
@@ -594,12 +602,12 @@ export function createInboxSheetController(deps) {
       (localDevice !== "" ? seatDevice !== localDevice : "remote_reason" in (seatObj ?? {}));
     const isHostPrompt = d.question.hostOnly === true || d.question.kind === "permission";
     const hintText = foreignSeat
-      ? "This seat belongs to another user. You can only answer prompts on your own seats."
+      ? say("inbox.foreignSeatHint")
       : isRemoteOwnDevice
-        ? `Answer this prompt in the host session window on your computer ${quoted(seatDevice)}.`
+        ? say("inbox.remoteOwnSeatHint", { device: quoted(seatDevice) })
         : isHostPrompt
-          ? "Answer this prompt directly in the host session window."
-          : WRITE_FROM_DETAILS_MESSAGE;
+          ? say("inbox.hostPromptHint")
+          : chromeSay("shell.phWriteFromDetails");
     sheet.append(t("p", hintText, { className: "hint" }));
 
     const foot = document.createElement("div");
@@ -607,7 +615,7 @@ export function createInboxSheetController(deps) {
     const snoozeBtn = document.createElement("button");
     snoozeBtn.type = "button";
     snoozeBtn.className = "btn-subtle sm";
-    snoozeBtn.textContent = "Snooze 15m";
+    snoozeBtn.textContent = say("inbox.snooze15m");
     snoozeBtn.addEventListener("click", () => {
       deps.snoozeBlocker(d.overlayKey ?? d.key, d.seat, d.line, d.title);
       closeProposalSheet();
@@ -615,7 +623,7 @@ export function createInboxSheetController(deps) {
     const inspBtn = document.createElement("button");
     inspBtn.type = "button";
     inspBtn.className = "btn-subtle sm";
-    inspBtn.textContent = "View seat details";
+    inspBtn.textContent = say("inbox.viewSeatDetails");
     inspBtn.addEventListener("click", () => {
       const seat = d.seat;
       const line = d.line;
@@ -630,7 +638,10 @@ export function createInboxSheetController(deps) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
+      enterBtn.append(
+        iconEl(document, "terminal", { size: 12 }),
+        t("span", say("inbox.openTerminal")),
+      );
       enterBtn.addEventListener("click", () => {
         void deps.enterSeatAction(d.seat, d.line, enterBtn);
       });
@@ -662,14 +673,14 @@ export function createInboxSheetController(deps) {
     const scopeRow = document.createElement("div");
     scopeRow.className = "prop-scope-row";
     scopeRow.append(
-      t("span", "Account & LAN", { className: "prop-scope-pill" }),
+      t("span", say("inbox.scopeAccountLan"), { className: "prop-scope-pill" }),
       t(
         "span",
         pState !== null
           ? humanProposalKind(detail?.kind ?? "")
           : j?.rejoin
-            ? "LAN broadcast · Rejoin"
-            : "LAN broadcast",
+            ? say("inbox.lanBroadcastRejoin")
+            : say("inbox.lanBroadcast"),
         { className: "prop-scope-kind" },
       ),
     );
@@ -679,17 +690,17 @@ export function createInboxSheetController(deps) {
         "h2",
         pState !== null
           ? (detail?.page.title ??
-              (pState.loading ? "Loading approval request…" : "Unable to load approval request"))
+              (pState.loading ? say("inbox.loadingRequest") : say("inbox.unableToLoadRequest")))
           : j?.rejoin
-            ? "A device asks to join again"
-            : "A new device asks to join",
+            ? say("inbox.joinRejoinTitle")
+            : say("inbox.joinNewTitle"),
         { className: "prop-title" },
       ),
     );
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "Close (Esc)";
+    closeBtn.title = say("inbox.closeEsc");
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", closeProposalSheet);
     head.append(headInfo, closeBtn);
@@ -701,7 +712,7 @@ export function createInboxSheetController(deps) {
         sheet.append(notice);
       }
       if (pState.loading) {
-        sheet.append(t("p", "Loading approval details from the hub…", { className: "hint" }));
+        sheet.append(t("p", say("inbox.loadingFromHub"), { className: "hint" }));
         if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
         return;
       }
@@ -709,14 +720,16 @@ export function createInboxSheetController(deps) {
         const errCode = pState.error?.code ?? "error";
         const errMsg = pState.error?.message ? `: ${pState.error.message}` : "";
         sheet.append(
-          t("p", `Failed to load proposal (${errCode}${errMsg}).`, { className: "prop-err" }),
+          t("p", say("inbox.failedToLoadProposal", { detail: `${errCode}${errMsg}` }), {
+            className: "prop-err",
+          }),
         );
         const foot = document.createElement("div");
         foot.className = "prop-foot";
         const retryBtn = document.createElement("button");
         retryBtn.type = "button";
         retryBtn.className = "btn-gold sm";
-        retryBtn.textContent = "Retry";
+        retryBtn.textContent = say("inbox.retry");
         retryBtn.addEventListener("click", () => {
           void openProposalSheet(pState.proposal_id, {
             fromJoin: pState.fromJoin,
@@ -740,35 +753,31 @@ export function createInboxSheetController(deps) {
         const verifyNotice = document.createElement("div");
         verifyNotice.className = "prop-verify";
         verifyNotice.append(
-          t(
-            "span",
-            isRejoin
-              ? "Compare the check code below on both screens before signing."
-              : "A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens, all of it.",
-            {
-              className: "hint",
-            },
-          ),
+          t("span", isRejoin ? say("inbox.verifyRejoin") : say("inbox.verifyNewDevice"), {
+            className: "hint",
+          }),
         );
         sheet.append(verifyNotice);
       }
 
       const parsedLines = parseProposalPageLines(detail.page.lines);
       if (detail.kind === "device.approve" && parsedLines.checkCode !== null) {
+        const rawNote = parsedLines.checkCode.note;
+        const noteText = rawNote
+          ? /\p{Script=Han}/u.test(rawNote)
+            ? /[。！？]$/.test(rawNote)
+              ? rawNote
+              : `${rawNote}。`
+            : `${rawNote.charAt(0).toUpperCase()}${rawNote.slice(1)}.`
+          : say("inbox.checkCodeFallbackNote");
         const codeCard = document.createElement("div");
         codeCard.className = "prop-code-card";
         codeCard.append(
-          t("span", "Check code · compare with the new device screen", {
+          t("span", say("inbox.checkCodeEyebrow"), {
             className: "prop-code-eyebrow",
           }),
           t("div", parsedLines.checkCode.code, { className: "prop-verify-code" }),
-          t(
-            "p",
-            parsedLines.checkCode.note
-              ? `${parsedLines.checkCode.note.charAt(0).toUpperCase()}${parsedLines.checkCode.note.slice(1)}.`
-              : "Only continue if this code matches the device right in front of you.",
-            { className: "prop-code-note" },
-          ),
+          t("p", noteText, { className: "prop-code-note" }),
         );
         sheet.append(codeCard);
       }
@@ -780,10 +789,7 @@ export function createInboxSheetController(deps) {
         wHead.className = "prop-widens-head";
         wHead.append(
           iconEl(document, "alert", { size: 13 }),
-          t(
-            "span",
-            `Changes that may widen access (${detail.page.widens.length}) — review carefully`,
-          ),
+          t("span", say("inbox.widensHeading", { count: detail.page.widens.length })),
         );
         const ul = document.createElement("ul");
         for (const line of detail.page.widens) ul.append(t("li", line));
@@ -794,7 +800,7 @@ export function createInboxSheetController(deps) {
       if (detail.page.lines.length > 0) {
         const lBox = document.createElement("div");
         lBox.className = "prop-lines";
-        lBox.append(t("span", "Signed proposal statement", { className: "drawer-subhead" }));
+        lBox.append(t("span", say("inbox.signedStatement"), { className: "drawer-subhead" }));
         const ul = document.createElement("ul");
         for (const line of detail.page.lines) ul.append(t("li", line));
         lBox.append(ul);
@@ -807,7 +813,7 @@ export function createInboxSheetController(deps) {
       techSum.className = "prop-tech-sum";
       const sumLeft = document.createElement("span");
       sumLeft.className = "prop-tech-left";
-      sumLeft.append(iconEl(document, "lock", { size: 11 }), t("span", "Technical details"));
+      sumLeft.append(iconEl(document, "lock", { size: 11 }), t("span", say("inbox.techDetails")));
       const expFriendly = formatExpiryFriendly(detail.expires_at_ms);
       techSum.append(sumLeft);
       if (expFriendly !== "") {
@@ -820,11 +826,11 @@ export function createInboxSheetController(deps) {
       const techKv = document.createElement("dl");
       techKv.className = "prop-kv is-tech";
       techKv.append(
-        t("dt", "Kind"),
+        t("dt", say("inbox.techKind")),
         t("dd", detail.kind, { className: "mono" }),
-        t("dt", "Proposal ID"),
+        t("dt", say("inbox.techProposalId")),
         t("dd", detail.proposal_id, { className: "mono" }),
-        t("dt", "Signed SHA-256"),
+        t("dt", say("inbox.techSignedSha256")),
         t("dd", detail.content_sha256, { className: "mono" }),
       );
       techBody.append(techKv);
@@ -843,13 +849,7 @@ export function createInboxSheetController(deps) {
       const supportsPassphrase = page.capabilities.supportsPassphrase === true;
 
       if (!supportsPassphrase) {
-        form.append(
-          t(
-            "p",
-            "This UI process does not advertise passphrase presence in ui.info.presence, so signed confirm/reject is unavailable here.",
-            { className: "hint" },
-          ),
-        );
+        form.append(t("p", say("inbox.noPassphrasePresence"), { className: "hint" }));
         sheet.append(form);
         if (deps.isOverlaySurface) requestAnimationFrame(() => deps.renderOverlay(true));
         return;
@@ -869,34 +869,16 @@ export function createInboxSheetController(deps) {
         sameUserCheck = document.createElement("input");
         sameUserCheck.type = "checkbox";
         sameUserCheck.id = "prop-same-user";
-        suLabel.append(
-          sameUserCheck,
-          t(
-            "span",
-            "I acknowledge the same-user data directory boundary (§8.1): hub data lives in the current OS user's directory, and sessions running as that user can modify it directly. Check same_user to accept if host accounts are present on this machine.",
-          ),
-        );
+        suLabel.append(sameUserCheck, t("span", say("inbox.handoverSameUserAck")));
         form.append(suLabel);
       }
 
       if (isHandoverUnknown && detail.may_confirm) {
-        form.append(
-          t(
-            "p",
-            "This UI process did not return target_here in proposal.show (requires #439/#441), so this page cannot tell admin confirmation from target-device acceptance. You can still reject/withdraw, or run batolin confirm / batolin hub accept in a terminal.",
-            { className: "prop-err" },
-          ),
-        );
+        form.append(t("p", say("inbox.handoverMissingTargetHere"), { className: "prop-err" }));
       }
 
       if (!detail.may_confirm) {
-        form.append(
-          t(
-            "p",
-            "This device cannot confirm this proposal right now (may_confirm: false). You can only reject or withdraw it.",
-            { className: "hint" },
-          ),
-        );
+        form.append(t("p", say("inbox.mayConfirmFalse"), { className: "hint" }));
       }
 
       const needsDeviceOwnerConfirm = isDeviceApproval && !isRejoin && detail.may_confirm;
@@ -915,7 +897,7 @@ export function createInboxSheetController(deps) {
         gate.className = "prop-owner-gate";
         gate.setAttribute("role", "radiogroup");
         gate.setAttribute("aria-labelledby", "prop-owner-legend");
-        const legend = t("p", "Does that computer show the same check code, and whose is it?", {
+        const legend = t("p", say("inbox.ownerQuestion"), {
           className: "prop-owner-legend",
         });
         legend.id = "prop-owner-legend";
@@ -931,7 +913,7 @@ export function createInboxSheetController(deps) {
           radio.value = opt.value;
           radio.dataset["ownerChoice"] = opt.value;
           radio.checked = opt.value === ownerChoice;
-          lbl.append(radio, t("span", opt.label));
+          lbl.append(radio, t("span", deviceApproveOwnerLabel(opt.value)));
           optsWrap.append(lbl);
           ownerRadios.push({ value: opt.value, input: radio, label: lbl });
         }
@@ -948,7 +930,7 @@ export function createInboxSheetController(deps) {
       pass.type = "password";
       pass.autocomplete = "off";
       pass.className = "prop-pass";
-      pass.placeholder = "Enter local passphrase (used once, cleared immediately)";
+      pass.placeholder = say("inbox.passphrasePlaceholder");
       form.append(pass);
 
       const foot = document.createElement("div");
@@ -956,7 +938,9 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.textContent = detail.may_confirm ? "Reject proposal" : "Withdraw proposal";
+      rejectBtn.textContent = detail.may_confirm
+        ? say("inbox.rejectProposal")
+        : say("inbox.withdrawProposal");
       /** @type {HTMLButtonElement | null} */
       let confirmBtn = null;
       if (detail.may_confirm && !isHandoverUnknown) {
@@ -969,10 +953,10 @@ export function createInboxSheetController(deps) {
           t(
             "span",
             isHandoverAccept
-              ? "Confirm & accept hub (hub.accept)"
+              ? say("inbox.confirmAcceptHub")
               : isHandoverFirstConfirm
-                ? "Confirm handover (proposal.confirm)"
-                : "Confirm & sign",
+                ? say("inbox.confirmHandover")
+                : say("inbox.confirmSign"),
           ),
         );
       }
@@ -991,8 +975,8 @@ export function createInboxSheetController(deps) {
             ownerNote.hidden = false;
             ownerNote.className = "prop-owner-note is-theirs";
             ownerNote.append(
-              t("p", DEVICE_APPROVE_SOMEBODY_ELSE_NOTE, { className: "prop-owner-note-main" }),
-              t("p", "The request can be rejected below, or left until its time is over.", {
+              t("p", say("inbox.ownerNotTheirsNote"), { className: "prop-owner-note-main" }),
+              t("p", say("inbox.ownerCanRejectOrLeave"), {
                 className: "prop-owner-note-sub",
               }),
             );
@@ -1000,11 +984,7 @@ export function createInboxSheetController(deps) {
             ownerNote.hidden = false;
             ownerNote.className = "prop-owner-note is-no";
             ownerNote.append(
-              t(
-                "p",
-                "Not approved. Only the first answer goes on to the passphrase and to approving. The request can be rejected below, or left until its time is over.",
-                { className: "prop-owner-note-sub" },
-              ),
+              t("p", say("inbox.ownerNotApprovedGate"), { className: "prop-owner-note-sub" }),
             );
           } else {
             ownerNote.hidden = true;
@@ -1016,17 +996,17 @@ export function createInboxSheetController(deps) {
         pass.disabled = !showPass;
         if (!showPass) pass.value = "";
         pass.placeholder = allowApprove
-          ? "Enter local passphrase (used once, cleared immediately)"
-          : "Enter local passphrase to reject this request (not approved)";
+          ? say("inbox.passphrasePlaceholder")
+          : say("inbox.passphraseRejectPlaceholder");
         if (confirmBtn !== null) {
           confirmBtn.hidden = !allowApprove;
           confirmBtn.disabled = !allowApprove;
         }
         rejectBtn.textContent = allowApprove
-          ? "Reject proposal"
+          ? say("inbox.rejectProposal")
           : rejectPassOpen
-            ? "Confirm rejection"
-            : "Reject request";
+            ? say("inbox.confirmRejection")
+            : say("inbox.rejectRequest");
       };
 
       for (const r of ownerRadios) {
@@ -1050,22 +1030,21 @@ export function createInboxSheetController(deps) {
         if (action === "confirm" && !canApproveNow()) {
           errP.textContent =
             ownerChoice === "theirs"
-              ? DEVICE_APPROVE_SOMEBODY_ELSE_NOTE
-              : "Choose the first answer to confirm that the check code matches and the computer is yours before approving.";
+              ? say("inbox.ownerNotTheirsNote")
+              : say("inbox.ownerMustChooseFirst");
           errP.hidden = false;
           pass.value = "";
           return;
         }
         if (action === "confirm" && isHandoverUnknown) {
-          errP.textContent =
-            "Missing target_here; cannot choose proposal.confirm vs hub.accept (upgrade or use the CLI).";
+          errP.textContent = say("inbox.missingTargetHereSubmit");
           errP.hidden = false;
           pass.value = "";
           return;
         }
         const secret = pass.value;
         if (!secret) {
-          errP.textContent = "Enter your local passphrase to prove presence.";
+          errP.textContent = say("inbox.passphraseRequired");
           errP.hidden = false;
           pass.focus();
           return;
@@ -1097,13 +1076,12 @@ export function createInboxSheetController(deps) {
               await openProposalSheet(detail.proposal_id, {
                 fromJoin: pState.fromJoin,
                 joinRejoin: pState.joinRejoin,
-                banner:
-                  "Proposal content changed (content_changed). Nothing was signed; the latest version was reloaded for review.",
+                banner: say("inbox.contentChangedBanner"),
               });
               return;
             }
             const msg = r.error.message ? `: ${r.error.message}` : "";
-            errP.textContent = `Action failed (${r.error.code}${msg})`;
+            errP.textContent = say("inbox.actionFailed", { detail: `${r.error.code}${msg}` });
             errP.hidden = false;
             return;
           }
@@ -1124,7 +1102,9 @@ export function createInboxSheetController(deps) {
                 .filter((x) => typeof x === "string" && x !== "")
                 .map(quoted)
                 .join(" / ");
-              errP.textContent = `Proposal still pending next confirmer (confirm_by${who ? `: ${who}` : ""}).`;
+              errP.textContent = who
+                ? say("inbox.pendingNextConfirmerWho", { who })
+                : say("inbox.pendingNextConfirmer");
               errP.hidden = false;
               await deps.refreshInbox();
               deps.draw();
@@ -1136,7 +1116,10 @@ export function createInboxSheetController(deps) {
                 typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
                   ? `: ${rawRes["reason"]}`
                   : "";
-              errP.textContent = `Action did not take effect (state: ${st || "unknown"}${reason}).`;
+              errP.textContent = say("inbox.actionDidNotTakeEffect", {
+                state: st || say("inbox.stateUnknown"),
+                reason,
+              });
               errP.hidden = false;
               return;
             }
@@ -1145,7 +1128,10 @@ export function createInboxSheetController(deps) {
               typeof rawRes?.["reason"] === "string" && rawRes["reason"] !== ""
                 ? `: ${rawRes["reason"]}`
                 : "";
-            errP.textContent = `Hub accept did not take effect (state: ${rawRes["state"]}${reason}).`;
+            errP.textContent = say("inbox.hubAcceptDidNotTakeEffect", {
+              state: rawRes["state"],
+              reason,
+            });
             errP.hidden = false;
             return;
           }
@@ -1156,16 +1142,16 @@ export function createInboxSheetController(deps) {
             summary:
               action === "confirm"
                 ? usingHubAccept
-                  ? "Confirmed and accepted hub"
-                  : "Confirmed proposal"
-                : "Rejected/withdrew proposal",
+                  ? say("inbox.confirmedAcceptedHub")
+                  : say("inbox.historyConfirmedProposal")
+                : say("inbox.historyRejectedProposal"),
           });
           deps.showReceipt(
             action === "confirm"
               ? usingHubAccept
-                ? "Confirmed and accepted hub"
-                : "Proposal confirmed"
-              : "Proposal rejected",
+                ? say("inbox.confirmedAcceptedHub")
+                : say("inbox.receiptProposalConfirmed")
+              : say("inbox.receiptProposalRejected"),
           );
           closeProposalSheet();
           await deps.refreshInbox();
@@ -1211,11 +1197,8 @@ export function createInboxSheetController(deps) {
       const noteCopy = document.createElement("div");
       noteCopy.className = "prop-lan-note-copy";
       noteCopy.append(
-        t("strong", "Sent to everyone on this LAN."),
-        t(
-          "span",
-          " Only claim if you just started joining your own computer. If it belongs to a teammate, close this window — claiming locks it to your account, and rejecting cancels their request.",
-        ),
+        t("strong", say("inbox.lanBroadcastLead")),
+        t("span", `${getLanguage() === "zh" ? "" : " "}${say("inbox.lanBroadcastWarn")}`),
       );
       infoNote.append(iconEl(document, "info", { size: 14 }), noteCopy);
 
@@ -1224,17 +1207,17 @@ export function createInboxSheetController(deps) {
       const kv = document.createElement("dl");
       kv.className = "prop-kv";
       kv.append(
-        t("dt", "Device name"),
+        t("dt", say("inbox.joinDeviceName")),
         t("dd", quoted(j.device_name), { className: "mono" }),
-        t("dt", "LAN address"),
-        t("dd", j.address || "LAN", { className: "mono" }),
-        t("dt", "Request"),
-        t("dd", j.rejoin ? "Rejoin existing device" : "New device"),
+        t("dt", say("inbox.joinLanAddress")),
+        t("dd", j.address || say("inbox.joinLanFallback"), { className: "mono" }),
+        t("dt", say("inbox.joinRequestLabel")),
+        t("dd", j.rejoin ? say("inbox.joinTypeRejoin") : say("inbox.joinTypeNew")),
       );
       if (j.created) {
         const whenDd = t("dd", formatLocalWhen(j.created) || j.created);
         whenDd.title = visible(j.created);
-        kv.append(t("dt", "Requested"), whenDd);
+        kv.append(t("dt", say("inbox.joinRequested")), whenDd);
       }
       kvBox.append(kv);
 
@@ -1246,22 +1229,25 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.title = "Cancels this request for everyone on the LAN";
-      rejectBtn.textContent = "Reject join";
+      rejectBtn.title = say("inbox.joinRejectTitle");
+      rejectBtn.textContent = say("inbox.joinRejectBtn");
 
       const rightActs = document.createElement("div");
       rightActs.className = "prop-foot-right";
       const ignoreBtn = document.createElement("button");
       ignoreBtn.type = "button";
       ignoreBtn.className = "btn-subtle sm";
-      ignoreBtn.textContent = "Not mine";
+      ignoreBtn.textContent = say("inbox.joinNotMine");
       ignoreBtn.addEventListener("click", closeProposalSheet);
 
       const claimBtn = document.createElement("button");
       claimBtn.type = "button";
       claimBtn.className = "btn-gold sm";
       claimBtn.dataset["joinClaim"] = "1";
-      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim as my device"));
+      claimBtn.append(
+        iconEl(document, "shield", { size: 12 }),
+        t("span", say("inbox.joinClaimBtn")),
+      );
       rightActs.append(ignoreBtn, claimBtn);
 
       rejectBtn.addEventListener("click", async () => {
@@ -1271,7 +1257,8 @@ export function createInboxSheetController(deps) {
         try {
           const r = await rejectPendingJoin(deps.ask, j.index);
           if (!r.ok) {
-            errP.textContent = `Reject failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`;
+            const detail = `${r.error.code}${r.error.message ? `: ${r.error.message}` : ""}`;
+            errP.textContent = say("inbox.joinRejectFailed", { detail });
             errP.hidden = false;
             return;
           }
@@ -1279,9 +1266,11 @@ export function createInboxSheetController(deps) {
             kind: "gov",
             line: "join",
             seat: `join #${j.index}`,
-            summary: `Rejected join request #${j.index}`,
+            summary: say("inbox.joinHistoryRejected", { index: j.index }),
           });
-          deps.showReceipt(`Rejected join request #${j.index}, device ${quoted(j.device_name)}`);
+          deps.showReceipt(
+            say("inbox.joinReceiptRejected", { index: j.index, device: quoted(j.device_name) }),
+          );
           closeProposalSheet();
           await deps.refreshInbox();
           deps.draw();
@@ -1299,7 +1288,8 @@ export function createInboxSheetController(deps) {
         try {
           const res = await claimPendingJoin(deps.ask, j.index);
           if (!res.ok) {
-            errP.textContent = `Claim failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`;
+            const detail = `${res.error.code}${res.error.message ? `: ${res.error.message}` : ""}`;
+            errP.textContent = say("inbox.joinClaimFailed", { detail });
             errP.hidden = false;
             return;
           }

@@ -50,6 +50,7 @@ const SCRIPTS = [
   "triage-dock.js",
   "wakes.js",
   "words-chrome.js",
+  "words-ops.js",
   "work-hours.js",
 ] as const;
 
