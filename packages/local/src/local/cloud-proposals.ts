@@ -23,6 +23,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { lookForIt, type Upstream, upstreamIn } from "../cloud/deployment.ts";
+import type { HubOp, LineNames } from "../cloud/line-names.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
@@ -60,7 +61,7 @@ const PROPOSAL_STATES: readonly string[] = [
 ];
 
 /** The operations cloud.control forwards (4.14): a LAN hub's, nothing else. */
-export const CONTROL_OPS: readonly string[] = [
+export const CONTROL_OPS: readonly HubOp[] = [
   "join.list",
   "join.reject",
   "join.claim",
@@ -103,9 +104,11 @@ export interface ProposalChannel {
    * result}` or `{ok: false, error}`). Without an answer, rejects with ProtocolError offline
    * whose `sent` says whether the request went out.
    */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The control connection's number now (CloudLink.connectionId); null: not connected. */
   connectionId?(): number | null;
+  /** What it calls the lines that have another name here (CloudLink.names). */
+  readonly names: LineNames;
   /** What it reaches, as a person is told (CloudLink.upstream); absent: "the cloud". */
   upstream?(): Upstream;
 }
@@ -116,7 +119,7 @@ export interface ProposalChannel {
  */
 export async function ask(
   channel: ProposalChannel,
-  op: string,
+  op: HubOp,
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   let reply: Record<string, unknown>;
@@ -271,7 +274,9 @@ export async function submitProposal(
   // confirm_url is null, confirmed with batolin confirm on a device.
   const lan = file.mode === "lan";
   const aud = lan ? `lan:${file.network_id}` : file.origin;
-  const proposal = proposalSubmission(key, { kind, params, origin: aud, now });
+  // What is signed names the line as the hub does.
+  const there = channel.names.proposal(kind, params);
+  const proposal = proposalSubmission(key, { kind, params: there, origin: aud, now });
   const r = await ask(channel, "proposal.submit", { proposal });
   const id = r["proposal_id"];
   const url = r["confirm_url"];
@@ -379,8 +384,9 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
       "cloud.control",
       async ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "cloud.control");
-        const op = request.frame["operation"];
-        if (typeof op !== "string" || !CONTROL_OPS.includes(op)) {
+        const operation = request.frame["operation"];
+        const op = CONTROL_OPS.find((known) => known === operation);
+        if (op === undefined) {
           throw new ProtocolError(
             "not_allowed",
             `cloud.control forwards only ${CONTROL_OPS.join(", ")}`,

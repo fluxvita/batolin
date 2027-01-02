@@ -611,16 +611,16 @@ describe("liveness and requests", () => {
     await flush();
     await within(
       assert.rejects(
-        r.conn.request("sync.pull"),
+        r.conn.request("sync.pull", {} as never),
         (e) => (e as ConnectionLost).why === "not_connected",
       ),
     );
     const s = await r.up();
-    const pull = r.conn.request("sync.pull", { lines: ["ops"] });
+    const pull = r.conn.request("sync.pull", { lines: ["ops"] } as never);
     assert.deepEqual(s.last("sync.pull"), { lines: ["ops"], op: "sync.pull", id: "1" });
     s.reply("sync.pull", { snapshots: [] });
     assert.deepEqual(await pull, { id: "1", ok: true, result: { snapshots: [] } });
-    const stuck = r.conn.request("sync.ready");
+    const stuck = r.conn.request("sync.ready", {} as never);
     const rejected = assert.rejects(stuck, (e) => (e as ConnectionLost).why === "no_reply");
     r.c.advance(REQUEST_TIMEOUT_MS);
     await rejected;
@@ -661,7 +661,7 @@ describe("liveness and requests", () => {
     const r = rig();
     r.conn.start();
     const s = await r.up();
-    const pending = r.conn.request("sync.pull");
+    const pending = r.conn.request("sync.pull", {} as never);
     s.drop();
     await within(assert.rejects(pending, (e) => (e as ConnectionLost).why === "gone"));
   });

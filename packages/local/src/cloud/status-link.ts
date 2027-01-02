@@ -17,6 +17,7 @@ import { closedIn, type SeatClosed } from "../protocol/closed.ts";
 import { type Description, describedIn, NOT_DESCRIBED } from "../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 import type { Upstream } from "./deployment.ts";
+import type { HubOp } from "./line-names.ts";
 
 /** The longest waiting_for the cloud takes (5.10 status.report). */
 export const REPORT_WAITING_FOR_BYTES = 256;
@@ -608,7 +609,7 @@ const byName = (a: { seat: string }, b: { seat: string }) =>
 
 /** The control channel, as far as seats on other devices need it (CloudLink.request). */
 export interface RemoteChannel {
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** What it reaches, as a person is told (CloudLink.upstream); absent: the cloud. */
   upstream?(): Upstream;
 }

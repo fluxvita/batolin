@@ -57,6 +57,15 @@ import {
   REAL_TIMERS,
 } from "./connection.ts";
 import { type Upstream, upstreamOf } from "./deployment.ts";
+import {
+  byNamesHere,
+  type HubOp,
+  type Incoming,
+  LineNames,
+  NotThatLine,
+  type Outgoing,
+  type TwoNames,
+} from "./line-names.ts";
 import type { LastFailure } from "./local-network.ts";
 import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
@@ -160,11 +169,7 @@ export interface Link {
    * A request on the connection (CloudConnection.request): ConnectionLost when not connected.
    * `named` is told the request's id just before it is sent.
    */
-  request(
-    op: string,
-    params?: Record<string, unknown>,
-    named?: (id: string) => void,
-  ): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Outgoing, named?: (id: string) => void): Promise<Incoming>;
   /** The cloud's clock minus the device's (ms), from the last token reply; null before one. */
   skew(): number | null;
   /** The current connection's number, null while not connected (CloudConnection). */
@@ -186,9 +191,16 @@ export interface CloudHandler {
   state?(state: ConnectionState): void;
 }
 
+/** A handler as a connection has it: what comes in is as the hub says it (line-names.ts). */
+export interface LinkHandler {
+  hello?(reply: Incoming, port: Pick<Link, "request">): void | Promise<void>;
+  event?(frame: Incoming): boolean;
+  state?(state: ConnectionState): void;
+}
+
 /** Requests on the connection a hello came on (CloudConnection.request). */
 export interface CloudPort {
-  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 export interface LinkParams {
@@ -197,7 +209,7 @@ export interface LinkParams {
   version: string;
   log(line: string): void;
   /** Given each connection's hello, events and states, in order (CloudHandler). */
-  handlers?: readonly CloudHandler[];
+  handlers?: readonly LinkHandler[];
   /** The relay queue position made durable, for hello's `queue` (5.10); null: from the start. */
   queue?: () => { id: string; seq: number } | null;
 }
@@ -215,6 +227,10 @@ export interface CloudLinkOptions {
   /** The machine's addresses as one string; a change is a network change. */
   addresses?: () => string;
   makeLink?: (p: LinkParams) => Link;
+  /** The lines that have one name here and another on this hub (0043). */
+  lineNames?: () => readonly TwoNames[];
+  /** An event was refused, as its line has no name here. */
+  refused?: (event: string) => void;
   /** Given each connection's hello, events and states, in order (CloudHandler). */
   handlers?: readonly CloudHandler[];
   /**
@@ -338,9 +354,9 @@ function sameLink(a: CloudFile, b: CloudFile): boolean {
 
 /** hello to every handler; what one throws or rejects is logged, the others still get it. */
 export function dispatchHello(
-  handlers: readonly CloudHandler[],
-  reply: Record<string, unknown>,
-  port: CloudPort,
+  handlers: readonly LinkHandler[],
+  reply: Incoming,
+  port: Pick<Link, "request">,
   log: (line: string) => void,
 ): void {
   for (const h of handlers) {
@@ -356,8 +372,8 @@ export function dispatchHello(
 
 /** An event to the handlers in order until one takes it; false when none did. */
 export function dispatchEvent(
-  handlers: readonly CloudHandler[],
-  frame: Record<string, unknown>,
+  handlers: readonly LinkHandler[],
+  frame: Incoming,
   log: (line: string) => void,
 ): boolean {
   for (const h of handlers) {
@@ -372,7 +388,7 @@ export function dispatchEvent(
 
 /** A state to every handler; what one throws is logged. */
 export function dispatchState(
-  handlers: readonly CloudHandler[],
+  handlers: readonly LinkHandler[],
   state: ConnectionState,
   log: (line: string) => void,
 ): void {
@@ -441,8 +457,15 @@ interface Try {
 /** Test-only: `discover` finds the hubs of the network, by mDNS; how long before another is followed. */
 export const seekHooks = { discover: () => discover(), followAfterMs: FOLLOW_AFTER_MS };
 
+/** An event refused for its line's name is said at most this often. */
+const REFUSED_SAID_MS = 10 * 60_000;
+
 export class CloudLink {
   private readonly o: CloudLinkOptions;
+  /** When an event was last said to be refused: the hub may send one after the other. */
+  private refusedAt = -Infinity;
+  /** What its hub calls the lines that have another name here. */
+  readonly names: LineNames;
   private readonly now: () => number;
   private readonly timers: ConnectionTimers;
   private readonly checkMs: number;
@@ -532,6 +555,7 @@ export class CloudLink {
 
   constructor(o: CloudLinkOptions) {
     this.o = o;
+    this.names = new LineNames(() => this.o.lineNames?.() ?? []);
     this.now = o.now ?? Date.now;
     this.timers = o.timers ?? REAL_TIMERS;
     this.checkMs = o.checkMs ?? CHECK_MS;
@@ -562,16 +586,22 @@ export class CloudLink {
    * there is no connection (no cloud.json, or not past hello), true when the reply did not
    * come in time or the connection went after it was sent (the cloud may have carried it out).
    */
-  async request(
-    op: string,
-    params: Record<string, unknown> = {},
-  ): Promise<Record<string, unknown>> {
+  async request(op: HubOp, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     if (this.current === null) {
       throw new ProtocolError("offline", "this device has not joined a cloud or a LAN hub", {
         sent: false,
       });
     }
     return this.ask(this.current.link, op, params);
+  }
+
+  /** Something of a line the hub has under a name that is another line's here: not taken (0043). */
+  private refused(frame: Incoming): void {
+    const at = this.now();
+    if (at - this.refusedAt < REFUSED_SAID_MS) return;
+    this.refusedAt = at;
+    this.o.log(`cloud: ${String(frame["event"])} of a line whose name is another's here: refused`);
+    this.o.refused?.(String(frame["event"]));
   }
 
   /** What this device is joined to, as a person is told: "the hub" (a LAN hub) or "the cloud". */
@@ -582,13 +612,15 @@ export class CloudLink {
   /** A request on `link`; ConnectionLost becomes ProtocolError offline (with `sent`). */
   private async ask(
     link: Link,
-    op: string,
+    op: HubOp,
     params: Record<string, unknown>,
     named?: (id: string) => void,
   ): Promise<Record<string, unknown>> {
     try {
-      return await link.request(op, params, named);
+      const there = this.names.out(op, params);
+      return this.names.reply(op, await link.request(op, there, named));
     } catch (err) {
+      if (err instanceof NotThatLine) throw new ProtocolError("not_joined", err.message);
       if (!(err instanceof ConnectionLost)) throw err;
       const sent = err.why !== "not_connected";
       const message =
@@ -610,7 +642,7 @@ export class CloudLink {
    * refusal (a code 4.14 does not have is internal, with cloud_code).
    */
   async openStream(
-    op: string,
+    op: HubOp,
     params: Record<string, unknown>,
     handlers: StreamHandlers,
   ): Promise<{ close(): void }> {
@@ -648,7 +680,7 @@ export class CloudLink {
     return {
       close: () => {
         if (!this.streams.closed(stream)) return;
-        link.request("stream.close", { stream }).catch(() => {
+        link.request("stream.close", this.names.out("stream.close", { stream })).catch(() => {
           // Gone with the connection: the stream went with it.
         });
       },
@@ -1276,7 +1308,10 @@ export class CloudLink {
       log: this.o.log,
       // The streams first: an event with a stream is never another handler's.
       // hub.moved first (5.11): a LAN hub handed over, followed before anything else sees it.
-      handlers: [this.moved, this.streams, this.lost, ...(this.o.handlers ?? [])],
+      // By the names lines have here, whatever the hub calls them (line-names.ts).
+      handlers: [this.moved, this.streams, this.lost, ...(this.o.handlers ?? [])].map((h) =>
+        byNamesHere(this.names, h, (frame) => this.refused(frame)),
+      ),
       ...(this.o.queue === undefined
         ? {}
         : {

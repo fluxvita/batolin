@@ -4,7 +4,10 @@
 // the place of another's. A place may be another network's later, so each says which it is of.
 
 import type { DatabaseSync } from "node:sqlite";
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { TwoNames } from "../../cloud/line-names.ts";
 import type { CloudNotices } from "./cloud-notices.ts";
 import { HubFollows } from "./hub-follows.ts";
 
@@ -48,16 +51,54 @@ export class HubRows {
 
 const LAST_CONNECTED = "last_connected_at";
 const WENT_BACK = "went_back_at";
+const LINE_NAMES = "line_names";
 
 export class HubSettings {
   readonly follows: HubFollows;
   private readonly rows: HubRows;
+  /** As read last: asked for with every frame. */
+  private named: { link: string; names: readonly TwoNames[] } | null = null;
 
   constructor(db: DatabaseSync, now: () => number, notices: CloudNotices, hub: string) {
     this.rows = new HubRows(db, hub);
     this.follows = new HubFollows(this.rows, now, notices, (link) =>
       this.rows.drop(WENT_BACK, link),
     );
+  }
+
+  /** The lines that have one name here and another on `link` (0043); what is not two names is not. */
+  lineNames(link: string | null): readonly TwoNames[] {
+    if (link === null) return [];
+    if (this.named?.link !== link) {
+      const all = this.rows.read(LINE_NAMES, link)?.["names"];
+      const names = (Array.isArray(all) ? all : []).flatMap((n: Partial<TwoNames> | null) =>
+        isName(n?.here) && isName(n?.there) ? [{ here: n.here, there: n.there }] : [],
+      );
+      this.named = { link, names };
+    }
+    return this.named.names;
+  }
+
+  /**
+   * `here` is `there` on `link` from now on. Refused where `there` is another line's: `taken` says
+   * which names there are here, so that what comes for one never goes to the other. And for a line
+   * that is on the hub already (`joined`): what is on its way has its name of now.
+   */
+  nameLine(
+    link: string,
+    { here, there }: TwoNames,
+    is: { taken: (line: string) => boolean; joined: (line: string) => boolean },
+  ): void {
+    if (is.joined(here)) {
+      throw new ProtocolError("not_allowed", `line ${here} is on the hub already: leave it first`);
+    }
+    const others = this.lineNames(link).filter((n) => n.here !== here);
+    if (here !== there && (is.taken(there) || others.some((n) => n.there === there))) {
+      throw new ProtocolError("name_taken", `there is another line ${there} here`);
+    }
+    const names = here === there ? others : [...others, { here, there }];
+    this.rows.write(LINE_NAMES, { link, names });
+    this.named = { link, names };
   }
 
   /**

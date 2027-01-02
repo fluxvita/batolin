@@ -12,6 +12,7 @@ import type { Language } from "../src/cli/words/catalogue.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
+import { LineNames } from "../src/cloud/line-names.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
@@ -82,6 +83,7 @@ function rig(t: TestContext, { joinCloud = true } = {}) {
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   const replies: unknown[] = [];
   const channel: ProposalChannel = {
+    names: new LineNames(() => []),
     request: async (op, params) => {
       sent.push({ op, params });
       const r = replies.shift();

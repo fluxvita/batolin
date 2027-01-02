@@ -41,6 +41,7 @@ import { hubSchema } from "../hub/lan/hub-schema.ts";
 export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 import type { CloudAddress } from "./address.ts";
+import type { HubOp, Incoming, Outgoing } from "./line-names.ts";
 import type { LastFailure } from "./local-network.ts";
 import { dpopProof } from "./proofs.ts";
 import type { AccessToken, RenewResult } from "./token-client.ts";
@@ -106,9 +107,9 @@ export interface ConnectionOptions {
   /** The relay queue position last acknowledged (hello's `queue`), or null. */
   queue(): { id: string; seq: number } | null;
   /** hello's reply (its top-level fields), once per connection. */
-  onHello(reply: Record<string, unknown>): void;
+  onHello(reply: Incoming): void;
   /** A frame that is neither a reply nor auth_expiring: events, stream events. */
-  onEvent(frame: Record<string, unknown>): void;
+  onEvent(frame: Incoming): void;
   onState(state: ConnectionState): void;
   log(line: string): void;
   now?: () => number;
@@ -311,16 +312,12 @@ export class CloudConnection {
    * A request; `named` is told its id just before it is sent (a stream's events carry it, and
    * may come before the reply).
    */
-  request(
-    op: string,
-    params: Record<string, unknown> = {},
-    named?: (id: string) => void,
-  ): Promise<Record<string, unknown>> {
+  request(op: HubOp, params: Outgoing, named?: (id: string) => void): Promise<Incoming> {
     const link = this.link;
     if (link === null || !link.helloDone || link.socket === null) {
       return Promise.reject(new ConnectionLost("not connected", "not_connected"));
     }
-    return this.send(link, op, params, named);
+    return this.send(link, op, params, named) as Promise<Incoming>;
   }
 
   private send(
@@ -509,7 +506,7 @@ export class CloudConnection {
     this.backoff = BACKOFF_FIRST_MS;
     this.noSuchDevice = false;
     this.setState("connected");
-    this.call("onHello", () => this.o.onHello(reply));
+    this.call("onHello", () => this.o.onHello(reply as Incoming));
   }
 
   private refusedRenewal(link: Link, reply: Exclude<RenewResult, { ok: true }>["reply"]): void {
@@ -581,7 +578,7 @@ export class CloudConnection {
       this.renewOnLink(link, 0);
       return;
     }
-    this.call("onEvent", () => this.o.onEvent(f));
+    this.call("onEvent", () => this.o.onEvent(f as Incoming));
   }
 
   /**

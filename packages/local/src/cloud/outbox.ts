@@ -22,6 +22,7 @@ import type { CloudLines, OutboxDropped, OutboxItem } from "../local/store/cloud
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";
 import { ConnectionLost } from "./connection.ts";
+import type { HubOp } from "./line-names.ts";
 
 /** An error reply is tried again after this at the soonest, doubling, up to the most. */
 export const RETRY_FIRST_MS = 1_000;
@@ -66,7 +67,7 @@ export interface CloudOutboxOptions {
   /** The stored message (Store.getMessage). */
   message(id: string): StoredMessage | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Whether the connection is up now. */
   connected(): boolean;
   /** Whether the hub of this connection takes envelope version 3 (0059). */

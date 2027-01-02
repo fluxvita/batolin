@@ -269,8 +269,7 @@ export function hubParts(o: HubPartsOptions) {
   // A line shared from here: its name and description, once it is on the hub (0058).
   const lineSender = new LineSender({
     store,
-    proposalState: (id) =>
-      proposalState(home, { request: (op, params) => cloud.request(op, params) }, id),
+    proposalState: (id) => proposalState(home, cloud, id),
     request: (op, params) => cloud.request(op, params),
     log,
   });
@@ -279,11 +278,7 @@ export function hubParts(o: HubPartsOptions) {
   // has them may be on its way: they are let go only by a hello after this without them.
   sync.onReady(async () => {
     for (const id of store.cloudLines.asked.open(lines.link() ?? "")) {
-      const { state } = await proposalState(
-        home,
-        { request: (op, params) => cloud.request(op, params) },
-        id,
-      );
+      const { state } = await proposalState(home, cloud, id);
       if (state === "confirmed") store.cloudLines.asked.confirmed(id);
       else if (state !== "pending") store.cloudLines.asked.ended(id);
     }
@@ -364,6 +359,13 @@ export function hubParts(o: HubPartsOptions) {
     queue: (deviceId) => lines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
     follows: settings.follows,
+    lineNames: () => settings.lineNames(lines.link()),
+    // Never let in under a name that is another line's here: not sent is better than sent wrong.
+    refused: (event) =>
+      store.appendEvent({
+        ts: new Date().toISOString(),
+        ...{ type: "rejected", reason: "line_name_taken", message: event },
+      }),
     // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
     lastConnected: {
       get: (link) => settings.lastConnectedAt(link),

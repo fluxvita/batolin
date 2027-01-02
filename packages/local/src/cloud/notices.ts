@@ -28,6 +28,7 @@ import type {
 import type { RunEvent, Store } from "../local/store/store.ts";
 import type { CloudLink, HubFollowed } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
+import type { HubOp } from "./line-names.ts";
 import type { AcceptedInvite, OpeningNow } from "./waiting-invites.ts";
 
 /** The latest `at` a Date can show (seconds). */
@@ -704,7 +705,7 @@ export function withHubFollowed(
 /** The control channel as notices need it (the cloud link's). */
 export interface NoticeLink {
   deviceId(): string | null;
-  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 /**

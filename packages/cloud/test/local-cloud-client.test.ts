@@ -199,7 +199,7 @@ test("a local proposal submission is taken", async (t) => {
     r.key.thumbprint,
     proposalSubmission(r.key, {
       kind: "device.revoke",
-      params: { device: r.key.thumbprint },
+      params: { device: r.key.thumbprint } as never,
       origin: ORIGIN,
       now: Date.now(),
     }),
@@ -729,7 +729,7 @@ async function twoDevices(t: T, graceMs: number) {
       instance: `${holder}.1`,
       waiting_for: null,
       capabilities: null,
-    });
+    } as never);
   assert.equal((await report("working"))["ok"], true);
   // This device: its cloud link, and the follows of seats on other devices on it.
   const home = mkdtempSync(join(tmpdir(), "bl-localhome-"));
@@ -838,7 +838,7 @@ test("$sys.seat of a remote seat: the current value, then its change, to a seat 
       instance: `${holder}.1`,
       waiting_for: null,
       capabilities: null,
-    });
+    } as never);
   assert.equal((await report("working"))["ok"], true);
   // This device: a local process as localParts makes it, on the real cloud.
   const dir = mkdtempSync(join(tmpdir(), "bl-rn-"));

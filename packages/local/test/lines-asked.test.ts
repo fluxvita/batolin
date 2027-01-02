@@ -72,7 +72,7 @@ async function serve(t: TestContext, prepare: (home: string) => void = () => {},
         return {
           state: "connected" as const,
           ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
-          request: (op: string, params: Reply = {}) => link(op, params),
+          request: (op: string, params: Reply = {}) => link(op, params) as never,
         };
       },
     ),
@@ -95,9 +95,9 @@ async function serve(t: TestContext, prepare: (home: string) => void = () => {},
     },
     /** And as they change. */
     changed: (lines: string[]) =>
-      void dispatchEvent(last.handlers ?? [], { event: "lines.changed", lines }, () => {}),
+      void dispatchEvent(last.handlers ?? [], { event: "lines.changed", lines } as never, () => {}),
     /** Anything else it sends down. */
-    tell: (frame: Reply) => void dispatchEvent(last.handlers ?? [], frame, () => {}),
+    tell: (frame: Reply) => void dispatchEvent(last.handlers ?? [], frame as never, () => {}),
     /** Something of the line here: its directory. */
     here: (line: string) =>
       mkdirSync(join(sb.home, "lines", line), { mode: 0o700, recursive: true }),

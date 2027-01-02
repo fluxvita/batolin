@@ -83,7 +83,9 @@ export function inviteNewHandlers(
           const invitation = readInvite(
             writeInvite({ ...is, name: n, line: l, prefix: p, open: op }),
           );
-          if (n === name && l === asked.line && fingerprint === file.fingerprint) return invitation;
+          // The line by the hub's name, as it will be on the other computer.
+          const line = linked(o.channel).names.there(asked.line);
+          if (n === name && l === line && fingerprint === file.fingerprint) return invitation;
         } catch (err) {
           if (!(err instanceof InviteError)) throw err;
         }

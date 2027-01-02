@@ -10,12 +10,13 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
+import type { HubOp } from "./line-names.ts";
 
 export const LEAVING_FILE = "leaving.json";
 
 /** What sending a leave needs of the connection (SyncPort.request). */
 export interface LeavePort {
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 type Read =

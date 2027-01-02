@@ -21,6 +21,7 @@ import { upstreamIn } from "../cloud/deployment.ts";
 import type { CloudInbox } from "../cloud/inbox.ts";
 import type { LanInbox } from "../cloud/lan-inbox.ts";
 import type { LeavingLines } from "../cloud/leaving.ts";
+import type { HubOp } from "../cloud/line-names.ts";
 import { CloudNames, NameLocks } from "../cloud/names.ts";
 import { helloNotices, type OpeningOf, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
@@ -1935,6 +1936,7 @@ export class LocalProcess {
               cloud === null
                 ? null
                 : {
+                    names: cloud.names,
                     request: (op, params) => cloud.request(op, params),
                     connectionId: () => cloud.connectionId(),
                     upstream: () => cloud.upstream(),
@@ -2046,7 +2048,9 @@ export class LocalProcess {
             : rulesDraftHandlers({
                 home: this.paths.home,
                 channel:
-                  cloud === null ? null : { request: (op, params) => cloud.request(op, params) },
+                  cloud === null
+                    ? null
+                    : { names: cloud.names, request: (op, params) => cloud.request(op, params) },
                 lines: store.cloudLines,
                 pull:
                   extra.cloudSync === undefined
@@ -2600,7 +2604,8 @@ export class LocalProcess {
           cloud === null
             ? null
             : {
-                request: (op: string, params: Record<string, unknown>) => cloud.request(op, params),
+                names: cloud.names,
+                request: (op: HubOp, params: Record<string, unknown>) => cloud.request(op, params),
                 connectionId: () => cloud.connectionId(),
                 upstream: () => cloud.upstream(),
               };

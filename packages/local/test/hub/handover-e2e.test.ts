@@ -22,6 +22,7 @@ import {
   writeCloudFile,
 } from "../../src/cloud/cloud-file.ts";
 import { CloudLink } from "../../src/cloud/cloud-link.ts";
+import type { HubOp } from "../../src/cloud/line-names.ts";
 import { signConfirmation } from "../../src/confirm-key.ts";
 import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
 import { HUB_LOG, type HubStatus, hubDir, hubStatus, stopHub } from "../../src/hub/lan/control.ts";
@@ -130,7 +131,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
       });
       link.start();
       t.after(() => link.stop());
-      const ask: Ask = async (op, params) => ok(await link.request(op, params));
+      const ask: Ask = async (op, params) => ok(await link.request(op as HubOp, params));
       const file = () => {
         const f = readCloudFile(sb.home);
         return f.kind === "present" ? f.file : null;

@@ -146,7 +146,7 @@ async function serve(
     cloud,
     store,
     hello,
-    event: (f: Record<string, unknown>) => dispatchEvent(all(), f, () => {}),
+    event: (f: Record<string, unknown>) => dispatchEvent(all(), f as never, () => {}),
     subs: (parts as unknown as ReturnType<typeof localParts>).cloudSubs,
     device: key.thumbprint,
     reconnects: () => reconnects,

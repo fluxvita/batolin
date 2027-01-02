@@ -7,6 +7,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Upstream } from "./deployment.ts";
+import type { HubOp } from "./line-names.ts";
 import { type RemoteSeatStatus, remoteObject } from "./status-link.ts";
 import type { StreamHandlers } from "./streams.ts";
 
@@ -15,7 +16,7 @@ export interface StreamOpener {
   /** What it reaches, as a person is told (CloudLink.upstream); absent: the cloud. */
   upstream?(): Upstream;
   openStream(
-    op: string,
+    op: HubOp,
     params: Record<string, unknown>,
     handlers: StreamHandlers,
   ): Promise<{ close(): void }>;

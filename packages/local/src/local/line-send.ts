@@ -4,6 +4,7 @@
 // made, taken part in some other way, never gets what this computer had for its own.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { HubOp } from "../cloud/line-names.ts";
 import { hubWords } from "../cloud/line-words.ts";
 import type { HubDescription } from "./store/cloud-lines.ts";
 import type { Store } from "./store/store.ts";
@@ -13,7 +14,7 @@ export interface LineSenderOptions {
   /** What became of a proposal of this computer's (5.10 proposal.get); throws offline. */
   proposalState(id: string): Promise<{ state: string }>;
   /** Asks the hub (CloudLink.request: throws offline). */
-  request(op: string, p: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, p: Record<string, unknown>): Promise<Record<string, unknown>>;
   log(line: string): void;
 }
 
