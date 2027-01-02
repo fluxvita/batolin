@@ -49,9 +49,14 @@ describe("the launcher file", () => {
   });
 
   // Fails if something that is not a batolin ui address could be written into the page (a
-  // quote or a tag would break out of the script or the attribute).
+  // quote or a tag would break out of the script or the attribute), or a page on localhost, which a
+  // passkey needs, is not opened.
   it("only a batolin ui address", () => {
+    const named = URL_.replace("127.0.0.1", "localhost");
+    assert.ok(launcherHtml(named).includes(`location.replace(${JSON.stringify(named)})`));
     for (const bad of [
+      named.replace("localhost", "localhost.evil.example"),
+      named.replace("localhost", "user@localhost"),
       `${URL_}"`,
       `${URL_}</script>`,
       "javascript:alert(1)",

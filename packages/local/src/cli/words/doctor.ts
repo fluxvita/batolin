@@ -33,6 +33,14 @@ export const en = {
   cloud_unknown: "unknown (local process too old)",
   rules_ok: "rules and config.json: ok",
   rules_problems: "rules and config.json: problems",
+  rules_drafts: "rules and config.json: a draft is not as the rules in effect",
+  draft_differs:
+    "differs from {upstream}'s rules of line {line} in {keys}. Those of {upstream} are in effect; this file is only a draft",
+  draft_behind:
+    "differs from {upstream}'s rules of line {line} in {keys}. Those of {upstream} are in effect; this file is only a draft. It was not made from the rules there now, so it cannot be pushed: pull first, then make your changes again",
+  draft_push: "To put a draft there: batolin rules push <line>",
+  draft_pull:
+    "To have {upstream}'s here instead: batolin rules pull <line>. The draft is kept as rules.json.bak, in place of an earlier one",
   builtin_is: "built-in adapter: {host} {state}",
   builtin_pid: "built-in adapter: {host} {state} (pid {pid})",
   adapters_none: "adapters: none online",
@@ -434,7 +442,21 @@ export const zh: Chinese<typeof en> = {
   not_joined: ["d2f2c284", "没有加入"],
   cloud_unknown: ["c491aed0", "不清楚（后台进程太旧）"],
   rules_ok: ["ea621c28", "规则和 config.json：没有问题"],
-  rules_problems: ["04badcc5", "规则和 config.json：有问题（下面几条是英文）"],
+  rules_problems: ["04badcc5", "规则和 config.json：有问题（英文的几条是检查程序的原话）"],
+  rules_drafts: ["3e4045b3", "规则和 config.json：有草稿和生效的规则不一样"],
+  draft_differs: [
+    "ee94ee3b",
+    "这份规则草稿和{upstream}上 line {line} 的不一样：{keys}。现在生效的是{upstream}上的，这份只是草稿",
+  ],
+  draft_behind: [
+    "8816e041",
+    "这份规则草稿和{upstream}上 line {line} 的不一样：{keys}。现在生效的是{upstream}上的，这份只是草稿。它不是照{upstream}现在的规则改的，提交不了：先 pull，再把你的改动加回去",
+  ],
+  draft_push: ["c328842e", "想用草稿：batolin rules push <line>"],
+  draft_pull: [
+    "64109f67",
+    "想换成{upstream}的：batolin rules pull <line>。草稿会留成 rules.json.bak，以前留的那份会盖掉",
+  ],
   builtin_is: ["03743049", "内置适配器：{host} {state}"],
   builtin_pid: ["25b5dc8b", "内置适配器：{host} {state}（pid {pid}）"],
   adapters_none: ["4d50c19b", "适配器：没有在线的"],

@@ -1,0 +1,166 @@
+// `batolin setup ask` (4.13 "装好以后的一页", decision record 0067). For a session it has the local
+// process open a page for its person, and waits for what they answer; what it writes is for the
+// agent, in English. The person, in a terminal of their own, answers here what a session asked.
+
+import { resolve } from "node:path";
+import type { Client } from "../../client.ts";
+import { abortableSleep } from "../../cloud/join.ts";
+import { SETUP_ASK_MS, type SetupReply, type SetupView } from "../../local/setup-asks.ts";
+import { quoted } from "../../names.ts";
+import { pickOne, readLine } from "../asking.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { inTerminal } from "../confirming.ts";
+import { personTime } from "../person-time.ts";
+import { SEAT_ADD, type SetupPage, setupPageOf } from "../setup-page-text.ts";
+import { isSession } from "../setup-run.ts";
+import { note } from "../window-lines.ts";
+import { setupPageWords } from "../words/setup-page.ts";
+
+/** How long a person has to come to the page before the session is told to use a terminal. */
+const PAGE_WAIT_MS = 60_000;
+const LOOK_MS = 2000;
+
+/** Replaced by tests. */
+export const setupAskHooks = { now: Date.now, sleep: abortableSleep };
+
+const ASKED =
+  "A page is open in your user's browser. Tell them to look there and choose. Do not click for them.";
+const TERMINAL =
+  "Ask your user to run this in their own terminal, and answer there: batolin setup ask. Then run this command again to learn what they said.";
+const NO_PAGE = `There is no page open in your user's browser. ${TERMINAL}`;
+const NOBODY = `Nobody has come to the page yet. ${TERMINAL}`;
+
+/** What the session is told at the end, and what to do. */
+function ended(r: SetupReply, nobody: boolean): string {
+  switch (r.state) {
+    case "asked":
+      if (r.opened === false) return NO_PAGE;
+      return nobody
+        ? NOBODY
+        : "Your user has not answered yet. Run this command again to go on waiting.";
+    case "added":
+      return `Your user agreed: ${r.name} is a helper on ${r.line}, and starts when a message comes. Send it work with batolin send ${r.name} - --line ${r.line}`;
+    case "declined":
+      return "Your user does not want a helper. Do not ask again, and do not declare one yourself.";
+    case "nothing":
+      if (r.why === "unreadable") {
+        return "Your user is not asked: what they answered before cannot be read. Tell them to run batolin doctor, which says what to do. Do not declare a helper yourself.";
+      }
+      return r.why === "there"
+        ? `There is nothing to ask: ${r.line} has a seat of this account already that starts when a message comes.`
+        : "There is nothing to ask: your user said before that they want no helper. Do not declare one yourself.";
+    case "expired":
+      return "Nobody answered in time, and nothing was changed. Go on without a helper.";
+  }
+}
+
+async function forSession(
+  ctx: CommandContext,
+  client: Client,
+  params: Record<string, string>,
+): Promise<number> {
+  const began = setupAskHooks.now();
+  let said = false;
+  for (;;) {
+    const r = (await client.request("setup.ask", params, {
+      signal: ctx.signal,
+    })) as unknown as SetupReply;
+    const waited = setupAskHooks.now() - began;
+    const none = r.state === "asked" && r.opened === false;
+    const nobody = r.state === "asked" && r.page !== true && waited >= PAGE_WAIT_MS;
+    if (r.state !== "asked" || none || nobody || waited >= SETUP_ASK_MS) {
+      ctx.emit(r, () => ended(r, nobody));
+      if (ctx.json && (none || nobody)) await note(ctx, none ? NO_PAGE : NOBODY);
+      return r.state === "asked" || r.state === "expired" ? EXIT.error : EXIT.ok;
+    }
+    if (!said) await note(ctx, ASKED);
+    said = true;
+    await setupAskHooks.sleep(LOOK_MS, ctx.signal);
+  }
+}
+
+const textOf = (p: SetupPage) =>
+  [
+    ...(p.note === null ? [] : [p.note, ""]),
+    ...[p.title, "", ...p.first],
+    ...(p.item === null ? [] : ["", p.item.label, ...p.item.items.map((i) => `  - ${i}`)]),
+    ...(p.after.length === 0 ? [] : ["", ...p.after]),
+  ].join("\n");
+
+async function forPerson(ctx: CommandContext, client: Client): Promise<number> {
+  const language = await ctx.language("stdout");
+  const say = setupPageWords(language);
+  const request = async <T>(more: Record<string, unknown>) =>
+    (await client.request("setup.answer", more, { signal: ctx.signal })) as unknown as T;
+  const { requests } = await request<{
+    requests: { request: string; session: string | null; directory: string | null }[];
+  }>({});
+  if (requests.length === 0) {
+    ctx.stdout.write(`${say("none", { n: SETUP_ASK_MS / 60_000, command: SEAT_ADD })}\n`);
+    return EXIT.error;
+  }
+  const at =
+    requests.length === 1
+      ? 0
+      : await pickOne(
+          ctx,
+          { title: say("which") },
+          requests.map((r) => ({
+            label: quoted(r.session ?? "?"),
+            hint: quoted(r.directory ?? "?"),
+          })),
+          language,
+        );
+  const chosen = at === null ? undefined : requests[at];
+  if (chosen === undefined) return EXIT.error;
+  const { request: id } = chosen;
+  let view = await request<SetupView>({ request: id });
+  // Again when something changed, or it could not be done.
+  while (view.state === "asked") {
+    ctx.stdout.write(`${textOf(setupPageOf(view, language, true))}\n\n`);
+    let yes: boolean | null = null;
+    while (yes === null) {
+      // A no is kept, so nothing but the letter is one: not Enter alone, not the input's end.
+      const typed = await readLine(ctx, say("question"), true);
+      if (typed === null || typed === "") {
+        const time = personTime(view.until / 1000);
+        ctx.stdout.write(`\n${say("unanswered", { time })}\n`);
+        return EXIT.error;
+      }
+      yes = /^y(es)?$/i.test(typed) ? true : /^no?$/i.test(typed) ? false : null;
+    }
+    const answered = await request<SetupView>({ request: id, answer: yes, shown: view.shown });
+    if (answered.state !== "asked") {
+      ctx.stdout.write(`\n${textOf(setupPageOf(answered, language, true))}\n`);
+      return EXIT.ok;
+    }
+    view = answered;
+  }
+  ctx.stdout.write(`${say("answered")}\n${textOf(setupPageOf(view, language, true))}\n`);
+  return EXIT.ok;
+}
+
+export const setupAsk: Command = {
+  name: "setup ask",
+  summary: "after setup, have your user decide on one page what is theirs to decide",
+  usage: "batolin setup ask [--name <name>] [--cwd <directory>]",
+  options: { name: { type: "string" }, cwd: { type: "string" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length > 0) throw new UsageError("setup ask takes no arguments");
+    const client = await ctx.connect();
+    const name = values["name"] as string | undefined;
+    const cwd = values["cwd"] as string | undefined;
+    if (await isSession(ctx, client)) {
+      const given = {
+        ...(name === undefined ? {} : { name }),
+        ...(cwd === undefined ? {} : { cwd: resolve(cwd) }),
+      };
+      return forSession(ctx, client, given);
+    }
+    if (name !== undefined || cwd !== undefined) {
+      throw new UsageError("--name and --cwd are for the session that asks");
+    }
+    if (ctx.json || !inTerminal(ctx)) throw new UsageError("setup ask asks you in a terminal");
+    return forPerson(ctx, client);
+  },
+};

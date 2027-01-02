@@ -54,7 +54,13 @@ import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/c
 import { perBatch } from "../protocol/hello.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
+import {
+  type AccountsOptions,
+  accountRequests,
+  configEditor,
+  type HelperSeat,
+  type SeatNow,
+} from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters, type OpenSession } from "./adapters.ts";
 import {
@@ -164,6 +170,7 @@ import { SeatEndpoints } from "./seat-endpoints.ts";
 import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { SessionModes } from "./session-modes.ts";
 import { setupHandlers } from "./setup.ts";
+import { SetupParts, type SetupPartsOptions } from "./setup-parts.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { statsHandlers } from "./stats.ts";
@@ -227,6 +234,9 @@ export class LocalProcess {
   private readonly personNotices: PersonNotices | null;
   /** An invitation a session hands over, and its person's answer (0063); null without a store. */
   private readonly joining: JoinParts | null;
+  private readonly setup: SetupParts | null;
+  /** accounts.ts's, for the page after setup; null while the configuration cannot be changed. */
+  private helper: ReturnType<typeof accountRequests>["helper"] | null = null;
   /** How it is now with what an invitation that waited for the owner opens (4.14 `opening`). */
   private readonly openingOf: OpeningOf;
   private readonly seatDescribe: SeatDescribe | null;
@@ -654,11 +664,8 @@ export class LocalProcess {
             chosenLine: () => store.currentLine(),
             namesSeats: (host) => this.adapters?.namesSeats(host) ?? true,
             seatBefore: (session) => this.adapters?.seatBefore(session) ?? null,
-            othersOn: (line) => {
-              const its = store.cloudLines.get(line);
-              if (its === null) return store.cloudLines.isJoined(line);
-              return its.view === "collaborator" || (its.collaborators ?? []).length > 0;
-            },
+            // Not known yet counts as others.
+            othersOn: (line) => othersKnown(store, line) ?? true,
             toDescribe: (line, seat) => {
               // Not to a hub that may be somebody else's: it keeps what is written there.
               const { cloudLines: on } = store;
@@ -993,6 +1000,28 @@ export class LocalProcess {
             },
             log: (line) => log.write(line),
             ...(extra.joining ?? {}),
+          });
+    this.setup =
+      store === null
+        ? null
+        : new SetupParts({
+            home: paths.home,
+            config: () => extra.config?.view().config ?? null,
+            currentLine: () => store.currentLine() ?? "default",
+            others: (line) => othersKnown(store, line),
+            declare: (seat: HelperSeat, sha256?: string) => {
+              if (this.helper === null) {
+                throw new ProtocolError("internal", "the configuration cannot be changed here");
+              }
+              return this.helper(seat, sha256);
+            },
+            append: (e) => store.appendEvent(e),
+            sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
+            openSessions: async () =>
+              ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
+            envOf: (host, id) => this.adapters?.accountEnvOf(host, id) ?? null,
+            log: (line) => log.write(line),
+            ...(extra.setup ?? {}),
           });
     this.delivery =
       store === null || messages === null
@@ -1796,6 +1825,7 @@ export class LocalProcess {
           ...(this.personInbox?.handlers() ?? []),
           ...(this.personNotices?.handlers() ?? []),
           ...(this.joining?.handlers() ?? []),
+          ...(this.setup?.handlers() ?? []),
           ...(store === null
             ? []
             : inviteNewHandlers({
@@ -1942,7 +1972,7 @@ export class LocalProcess {
           // login's enabled), nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
-            : accountHandlers({
+            : this.withHelper({
                 home: this.paths.home,
                 config: extra.config,
                 adoption: this.rules.adoption,
@@ -2470,6 +2500,13 @@ export class LocalProcess {
     return [...new Set([...(this.status?.listedLines() ?? []), ...more])];
   }
 
+  /** accounts.ts's requests; what it lets this process do itself is kept for the page after setup. */
+  private withHelper(o: AccountsOptions): [string, RequestHandler][] {
+    const { handlers, helper } = accountRequests(o);
+    this.helper = helper;
+    return handlers;
+  }
+
   /** The way this process changes config.json for a line removed: as seat.add does. */
   private editsOf(config: ConfigStore, rules: RulesStore) {
     return configEditor({ home: this.paths.home, config, adoption: rules.adoption }).editDoc;
@@ -2689,6 +2726,7 @@ export class LocalProcess {
     void this.builtin?.stop();
     this.cloud?.stop();
     this.joining?.stop();
+    this.setup?.stop();
     this.launcher?.stop();
     this.presence?.stop();
     this.unasked?.stop();
@@ -2719,6 +2757,13 @@ export class LocalProcess {
     releaseLock(this.paths);
     this.log.write("local process stopped");
   }
+}
+
+/** Whether others are on `line`, or it is somebody else's; null: its people are not known yet. */
+function othersKnown(store: Store, line: string): boolean | null {
+  const its = store.cloudLines.get(line);
+  if (its === null) return store.cloudLines.isJoined(line) ? null : false;
+  return its.view === "collaborator" || (its.collaborators ?? []).length > 0;
 }
 
 /** What a local process is built from beyond its data directory (defaults when absent). */
@@ -2825,6 +2870,7 @@ export interface Registry {
   waitingInvites: WaitingInvites;
   /** The hub and the browser an invitation is answered with, in place of real ones (tests). */
   joining: Pick<JoinPartsOptions, "hub" | "open">;
+  setup: Pick<SetupPartsOptions, "open">;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */

@@ -109,6 +109,7 @@ import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { sessionLs } from "./commands/session-ls.ts";
+import { setupAsk } from "./commands/setup-ask.ts";
 import { start } from "./commands/start.ts";
 import { stats } from "./commands/stats.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
@@ -137,6 +138,7 @@ export const COMMANDS: readonly Command[] = [
   accountRm,
   capSet,
   deviceJoin,
+  setupAsk,
   deviceResetKey,
   deviceLines,
   deviceLinesAdd,

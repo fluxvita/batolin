@@ -136,7 +136,7 @@ describe("a hub handed over, every part a process of its own", { skip: NOT_AMONG
         assert.match(no.all, /handed over to "laptop": the network goes on there\./);
         assert.match(
           no.all,
-          /The network goes on with the hub on "laptop"\. A device that has not/,
+          /The network goes on with the hub on "laptop"\. A computer that has not/,
         );
         assert.doesNotMatch(no.all, /the network ends|hub handover <device>/);
         assert.ok(existsSync(join(box.home, "hub", "hub.json")));

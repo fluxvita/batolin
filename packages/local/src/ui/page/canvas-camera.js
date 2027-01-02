@@ -549,10 +549,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
     const skipCanvasDragSel = e.shiftKey
-      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+      ? ".t-node, .t-rescue-flame, .t-operator, .t-port, .t-pool, .t-encl-fold-btn, .t-encl-add, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
       : opts.getToolMode() === "select"
-        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
-        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
+        ? ".t-node, .t-rescue-flame, .t-operator, .t-port, .t-pool, .t-encl-fold-btn, .t-encl-add, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+        : ".t-node, .t-rescue-flame, .t-operator, .t-port, .t-encl-group, .t-encl-fold-btn, .t-encl-add, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
     if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }
