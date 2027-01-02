@@ -718,11 +718,32 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.ok(s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
   });
 
+  /** Stops follow-up launcher backoff/recheck timers while a test asserts post-exit state. */
+  function holdLauncher(local: { launcher: unknown }): void {
+    const launcher = local.launcher as {
+      o: { now: () => number };
+      timer: unknown;
+      launchTimers: Map<unknown, unknown>;
+      timers: { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void };
+    } | null;
+    if (launcher === null) return;
+    const heldAt = launcher.o.now();
+    launcher.o.now = () => heldAt;
+    if (launcher.timer !== null) launcher.timers.clear(launcher.timer);
+    launcher.timer = null;
+    for (const h of launcher.launchTimers.values()) launcher.timers.clear(h);
+    launcher.launchTimers.clear();
+    launcher.timers = { set: () => 0, clear: () => {} };
+  }
+
   // Fails if adapter.exited does not end the instance (unconfirmed first, the launcher told), is
   // not idempotent, or an adapter may report another host's instance.
   it("adapter.exited", async (t) => {
     const s = await startedDev(t);
     const id = await s.handed();
+    // Hold the launcher's clock and restart timer so a pause after adapter.exited cannot issue a
+    // new pending launch before the claim below.
+    holdLauncher(s.local);
     const exited = { line: "default", seat: "dev", instance: s.instance };
     ok(await s.a.conn.request("adapter.exited", exited));
     assert.notEqual(s.store.identities.seat("default", "dev")?.instance?.ended, null);
@@ -915,6 +936,9 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     const a = await s.adapter();
     await a.event("instances");
     const launch = await a.event("launch");
+    // Hold the launcher's clock and restart timer so a pause while b reconnects cannot replace the
+    // orphaned launch with a new pending one before claim("dev", ...) binds it.
+    holdLauncher(s.local);
     a.conn.close();
     await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
     const b = await s.adapter();
@@ -948,6 +972,9 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     const a = await s.adapter();
     await a.event("instances");
     const launch = await a.event("launch");
+    // Hold the launcher's clock and restart timer so a pause while b reconnects cannot replace the
+    // orphaned launch with a new pending one before claim("dev", ...) binds it.
+    holdLauncher(s.local);
     a.conn.close();
     await until(() => s.store.identities.launch(launch["launch"] as string)?.state === "orphaned");
     const b = await s.adapter();
@@ -2767,11 +2794,13 @@ describe("the push path (4.14 deliver)", () => {
     const s = await pushable(t);
     ok(await s.report("busy"));
     const ids: string[] = [];
+    let eighth = 0;
     for (let i = 0; i < MAX_PENDING_BATCHES; i++) {
+      if (i === MAX_PENDING_BATCHES - 1) eighth = Date.now();
       ids.push(await s.send(`n${i}`, "now"));
       assert.equal((await s.delivers(1)).length, 1, `batch ${i}`);
     }
-    const filled = Date.now();
+    const afterEighth = Date.now();
     const held = await s.send("held", "now");
     assert.deepEqual(await s.delivers(), [], "eight not finished: no ninth");
     assert.equal(delivery(s, held)?.stage, "queued");
@@ -2782,7 +2811,7 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(full?.batches_full?.batches, MAX_PENDING_BATCHES);
     assert.equal(full?.batches_full?.launched, true);
     const since = Date.parse(full?.batches_full?.since ?? "");
-    assert.ok(since >= filled - 1000 && since <= Date.now(), "since the eighth");
+    assert.ok(since >= eighth && since <= afterEighth, "since the eighth");
     const said = seatChecks("en", [full as NonNullable<typeof full>]).find(
       (f) => f.code === "batches_full",
     );

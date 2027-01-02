@@ -283,17 +283,32 @@ test("local stop: SIGTERM while the adapter's connection is up, endpoint closed 
 // Fails if a backoff that falls due while the local process is stopping (a request still in
 // flight holds the stop up past it) starts an adapter: nothing builtin starts once stopping.
 test("local stop: a backoff due meanwhile starts nothing", async (t) => {
-  // Answered after 1.5 s: past the 1 s backoff below.
+  // Held until after the backoff falls due while shutdown() is waiting on this request.
+  let entered = false;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
   const s = await serve(t, { version: 1 }, [
-    ["test.slow", () => new Promise((r) => setTimeout(() => r({}), 1_500))],
+    [
+      "test.slow",
+      async () => {
+        entered = true;
+        await gate;
+        return {};
+      },
+    ],
   ]);
   const op = await s.endpoint();
   await op.hello();
   (s.children[0] as FakeChild).exit(1);
   assert.deepEqual(await s.builtinStates(), [["claude-code", "backoff"]]);
   const slow = op.request("test.slow", {});
-  await new Promise((r) => setTimeout(r, 50));
-  await s.local.shutdown();
+  await until(() => entered);
+  const stopping = s.local.shutdown();
+  await new Promise((r) => setTimeout(r, 1_100));
+  release();
+  await stopping;
   await slow.catch(() => {});
   assert.equal(s.children.length, 1, "not started again while stopping");
 });

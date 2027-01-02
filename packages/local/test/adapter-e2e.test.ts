@@ -219,10 +219,12 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
   // three went within 20 ms), or gets it twice.
   it("the session's socket away for two seconds: the message gets there, once", async (t) => {
     const r = await rig(t);
-    const away = Date.now() + 2_000;
+    // Start the two-second outage on the first write attempt so setup time cannot expire it.
+    let away: number | null = null;
     const tries: string[] = [];
     const write = r.host.writeInbox.bind(r.host);
     r.host.writeInbox = async (o) => {
+      away ??= Date.now() + 2_000;
       const gone = Date.now() < away;
       tries.push(gone ? "gone" : "there");
       return gone ? { status: "failed", reason: "no_socket", detail: "gone" } : write(o);
@@ -237,7 +239,7 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     const id = ok(await orch.request("msg.publish", { subject: "seat.dev", body: "once" }))[
       "id"
     ] as string;
-    await until(() => r.host.writes.length > 0, 10_000);
+    await until(() => r.host.writes.length > 0, 15_000);
     await until(() => r.store.messaging.delivery(id, "dev")?.stage === "handed");
     assert.deepEqual(tries, ["gone", "there"]);
     assert.equal(r.host.writes.length, 1);

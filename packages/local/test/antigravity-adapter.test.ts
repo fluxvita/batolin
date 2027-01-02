@@ -34,6 +34,7 @@ import {
 } from "../src/adapters/claude-code/link.ts";
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { until } from "./helpers.ts";
 
 const C1 = "0f8e2c1a-5b7d-4e3f-9a6c-2d1b0e9f8a7c";
 const C2 = "7c6b5a49-3e2d-4f10-8a9b-c8d7e6f5a4b3";
@@ -95,10 +96,9 @@ async function rig(
     ...over,
   });
   const running = adapter.run();
-  // The first scan runs as soon as it attached; wait for it, then start from a clean record.
-  for (let i = 0; i < 50 && !sent.some((s) => s.op === "adapter.sessions"); i++) {
-    await new Promise((r) => setTimeout(r, 5));
-  }
+  // The first scan runs as soon as it attached; wait for it to finish before clearing the record.
+  await until(() => sent.some((s) => s.op === "adapter.sessions"));
+  await adapter.scanOnce();
   sent.length = 0;
   return {
     adapter,
@@ -355,9 +355,14 @@ test("seat.report: on change, and when a full report is due", async () => {
 // exited (4.8): nothing of a per_batch instance runs between batches, so a stopped one is gone.
 test("stop: the running batch ended, the instance reported exited", async () => {
   let aborted = false;
+  let markStarted: () => void = () => {};
+  const started = new Promise<void>((r) => {
+    markStarted = r;
+  });
   const runBatch = (o: BatchOptions) =>
     new Promise<BatchResult>((resolve) => {
       o.onInit?.(C1, null);
+      markStarted();
       o.signal?.addEventListener("abort", () => {
         aborted = true;
         resolve({
@@ -377,9 +382,9 @@ test("stop: the running batch ended, the instance reported exited", async () => 
   await r.adapter.scanOnce();
   const ref = { line: "default", seat: "fe", instance: "1.1", session_id: C1, pid: 0 };
   void r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "x" });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await started;
   await r.adapter.onEvent({ event: "stop", ...ref });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => aborted);
   assert.equal(aborted, true, "the batch was ended");
   assert.deepEqual(
     r.sent.filter((s) => s.op === "adapter.exited").map((s) => s.params),
@@ -456,7 +461,7 @@ test("instances with a launch: batches run as launched", async () => {
     ],
   });
   await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "hello" });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => seen.length === 1);
   const b = seen[0] as BatchOptions;
   assert.deepEqual(
     [b.exe, b.extraArgs, b.cwd, b.conversation],
@@ -472,11 +477,12 @@ test("instances with a launch: batches run as launched", async () => {
 });
 
 /** A played batch: inits at once, ends when `release` is called or it is aborted. */
-function played() {
+function played(opts: { holdAbort?: boolean } = {}) {
   const calls: BatchOptions[] = [];
   let running = 0;
   let most = 0;
   const ends: (() => void)[] = [];
+  const aborted: (() => void)[] = [];
   const runBatch = (o: BatchOptions) =>
     new Promise<BatchResult>((resolve) => {
       calls.push(o);
@@ -499,13 +505,20 @@ function played() {
       };
       ends.push(() => end(null));
       // A stop's grace: still running a while after it is asked to end.
-      o.signal?.addEventListener("abort", () => setTimeout(() => end("SIGTERM"), 40));
+      o.signal?.addEventListener("abort", () => {
+        if (opts.holdAbort) aborted.push(() => end("SIGTERM"));
+        else setTimeout(() => end("SIGTERM"), 40);
+      });
     });
   return {
     runBatch,
     calls,
     most: () => most,
     running: () => running,
+    aborted: () => aborted.length,
+    finishAborted: () => {
+      for (const e of aborted.splice(0)) e();
+    },
     release: () => {
       for (const e of ends.splice(0)) e();
     },
@@ -537,10 +550,10 @@ test("a launch with no prompt: batolin's own", async () => {
   const p = played();
   const r = await rig(() => null, Date.now, { runBatch: p.runBatch });
   void r.adapter.onEvent({ ...relaunch, resume: null, first_launch: "L2" });
-  await tick();
+  await until(() => p.calls.length === 1);
   const [first] = p.calls;
   p.release();
-  await tick();
+  await until(() => p.running() === 0);
   await r.done();
   assert.equal(first?.prompt, DEFAULT_START_PROMPT);
 });
@@ -549,7 +562,7 @@ test("a launch with no prompt: batolin's own", async () => {
 // with it while a turn batch runs, or a launch while a stopped batch is still ending. A batch
 // that ends after another took the conversation must not free it, and a stop must end the new one.
 test("one batch at a time in a conversation: turns, a resume, a stop's grace", async () => {
-  const p = played();
+  const p = played({ holdAbort: true });
   const r = await rig((op) => (op === "adapter.claim" ? { instance: "1.1" } : null), Date.now, {
     runBatch: p.runBatch,
   });
@@ -558,22 +571,25 @@ test("one batch at a time in a conversation: turns, a resume, a stop's grace", a
   await r.adapter.onEvent(turn("m1"));
   await r.adapter.onEvent(turn("m2"));
   void r.adapter.onEvent(relaunch);
+  await until(() => p.calls.length === 1);
   await tick();
   assert.equal(p.calls.length, 1, "the rest wait");
   p.release();
-  await tick();
-  assert.equal(p.calls.length, 2);
+  await until(() => p.calls.length === 2);
   assert.equal(p.calls[1]?.prompt, DEFAULT_START_PROMPT, "the resume goes before turn batches");
   // Stopped while it runs; launched again at once, while the stopped one is still ending.
   await r.adapter.onEvent({ event: "stop", ...REF });
   void r.adapter.onEvent(relaunch);
-  await tick(10);
+  await until(() => p.aborted() === 1);
+  await tick();
   assert.equal(p.calls.length, 2, "not while the stopped batch ends");
-  await tick(80);
-  assert.equal(p.calls.length, 3, "once it ended");
+  p.finishAborted();
+  await until(() => p.calls.length === 3);
   assert.equal(p.most(), 1);
   await r.adapter.onEvent({ event: "stop", ...REF });
-  await tick(80);
+  await until(() => p.aborted() === 1);
+  p.finishAborted();
+  await until(() => p.running() === 0);
   assert.equal(p.running(), 0, "the stop ended the new batch");
   await r.done();
 });
@@ -641,7 +657,7 @@ test("a batch before the first scan waits for it; working reported at its start"
   assert.ok(!r.logs.some((l) => l.includes("failed")), r.logs.join("\n"));
   r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
   await r.adapter.scanOnce();
-  await tick();
+  await until(() => p.calls.length === 1);
   assert.equal(p.calls.length, 1, "sent once the conversation was read, and idle");
   assert.deepEqual(lastReport, { atStart: { host_status: "busy", host_state: "working" } });
   p.release();
@@ -671,7 +687,7 @@ test("a batch sent on a scan's report is judged by that scan's listing", async (
   await r.adapter.onEvent({ event: "assigned", ...REF });
   r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
   await r.adapter.scanOnce();
-  await tick();
+  await until(() => p.calls.length === 1);
   assert.equal(holder.sent, true);
   assert.deepEqual(
     r.sent.filter((s) => s.op === "inbox.ack"),
@@ -679,7 +695,7 @@ test("a batch sent on a scan's report is judged by that scan's listing", async (
   );
   assert.equal(p.calls.length, 1);
   await r.done();
-  await tick(80);
+  await until(() => p.running() === 0);
   assert.equal(p.running(), 0, "the adapter's stop ended the batch");
 });
 
@@ -687,8 +703,13 @@ test("a batch sent on a scan's report is judged by that scan's listing", async (
 // leaves it running.
 test("the adapter's stop ends a first batch before init", async () => {
   let aborted = false;
+  let markEntered: () => void = () => {};
+  const entered = new Promise<void>((r) => {
+    markEntered = r;
+  });
   const runBatch = (o: BatchOptions) =>
     new Promise<BatchResult>((resolve) => {
+      markEntered();
       o.signal?.addEventListener("abort", () => {
         aborted = true;
         resolve({
@@ -703,9 +724,9 @@ test("the adapter's stop ends a first batch before init", async () => {
     });
   const r = await rig(() => null, Date.now, { runBatch });
   void r.adapter.onEvent({ ...relaunch, resume: null });
-  await tick();
+  await entered;
   await r.done();
-  await tick();
+  await until(() => aborted);
   assert.equal(aborted, true);
 });
 
@@ -721,7 +742,7 @@ test("while our batch runs, working, whatever the index says", async () => {
   r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
   await r.adapter.scanOnce();
   await r.adapter.onEvent(turn("m1"));
-  await tick();
+  await until(() => p.calls.length === 1);
   await r.adapter.scanOnce();
   const reports = () =>
     r.sent
@@ -730,7 +751,7 @@ test("while our batch runs, working, whatever the index says", async () => {
   assert.equal(reports().at(-1), "working", "the index's idle is not taken while the batch runs");
   assert.ok(!reports().slice(reports().indexOf("working")).includes("idle"));
   p.release();
-  await tick();
+  await until(() => p.running() === 0);
   await r.adapter.scanOnce();
   assert.equal(reports().at(-1), "idle");
   await r.done();
@@ -858,13 +879,13 @@ test("quota: read after a batch, reported; not twice in a row; the adapter's bas
   r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
   await r.adapter.scanOnce();
   await r.adapter.onEvent(turn("m1"));
-  await tick();
+  await until(() => p.calls.length === 1);
   p.release();
-  await tick();
+  await until(() => u.calls.length === 1);
   await r.adapter.onEvent(turn("m2"));
-  await tick();
+  await until(() => p.calls.length === 2);
   p.release();
-  await tick();
+  await until(() => p.running() === 0);
   assert.equal(u.calls.length, 1, "once within the gap");
   assert.equal(u.calls[0]?.exe, "agy");
   assert.deepEqual(u.calls[0]?.env, { HOME: "/home/a", PATH: "/usr/bin" });
@@ -892,9 +913,9 @@ test("the agy found: run for usage and for batches", async () => {
   r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
   await r.adapter.scanOnce();
   await r.adapter.onEvent(turn("m1"));
-  await tick();
+  await until(() => p.calls.length === 1);
   p.release();
-  await tick();
+  await until(() => u.calls.length === 1);
   assert.equal(u.calls[0]?.exe, "/x/node/bin/agy");
   assert.equal(u.calls[0]?.env["PATH"], "/x/node/bin:/usr/bin");
   assert.equal(p.calls[0]?.exe, "/x/node/bin/agy");
@@ -919,7 +940,7 @@ test("quota: the timer reads only while the account is in use", async () => {
     conversations: [conv(C1, "default:fe", { status: "CASCADE_RUN_STATUS_RUNNING" })],
   });
   await r.adapter.scanOnce();
-  await tick(120);
+  await until(() => u.calls.length >= 1);
   assert.ok(u.calls.length >= 1, "a turn running: read");
   await r.done();
 });
@@ -1062,7 +1083,7 @@ test("look_for: listed only when that process runs it", async () => {
         ? { event: "look_for", session_id: id, by: e.by }
         : { event: "look_for", session_id: id, started_at, ...e },
     );
-    await new Promise((x) => setTimeout(x, 10));
+    await r.adapter.scanOnce();
     const last = r.sent.slice(before).findLast((s) => s.op === "adapter.sessions");
     await r.done();
     const rows = (last?.params["sessions"] ?? []) as { session_id: string; name: unknown }[];
@@ -1111,7 +1132,7 @@ test("a resume that throws, at once or after its wait, can be tried again", asyn
     },
   });
   const first = r.adapter.onEvent(relaunch);
-  await tick();
+  await until(() => calls === 1);
   const waited = r.adapter.onEvent({ ...relaunch, launch: "L3" });
   await tick();
   assert.equal(calls, 1, "the second waits");
@@ -1359,9 +1380,7 @@ test("context signals: instance switch backfills unchanged transcript, not_allow
     ids: ["m1"],
     text: "hello",
   });
-  for (let i = 0; i < 50 && ctxSent().length < 3; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await until(() => ctxSent().length === 3);
   const afterReports = r.sent.filter((s) => s.op === "seat.report").slice(beforeReports);
   const workingReport = afterReports.find(
     (s) => (s.params["observed"] as Record<string, unknown>)["host_state"] === "working",

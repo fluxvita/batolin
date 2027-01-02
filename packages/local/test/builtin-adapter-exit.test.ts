@@ -61,7 +61,15 @@ function exitWithin(child: ChildProcess, ms: number): Promise<number | string> {
     new Promise<number | string>((r) =>
       child.once("exit", (code, signal) => r(code ?? `signal ${signal ?? "?"}`)),
     ),
-    new Promise<string>((r) => setTimeout(() => r("still running"), ms).unref()),
+    new Promise<number | string>((r) =>
+      setTimeout(() => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          r(child.exitCode ?? `signal ${child.signalCode ?? "?"}`);
+        } else {
+          r("still running");
+        }
+      }, ms).unref(),
+    ),
   ]);
 }
 

@@ -287,12 +287,19 @@ test("back after a gap: what waited for an instance that ended is not sent", asy
     const gate = new Promise<void>((res) => {
       release = res;
     });
+    let markFirstDone: () => void = () => {};
+    const firstDone = new Promise<void>((res) => {
+      markFirstDone = res;
+    });
     const prompts: string[] = [];
     const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
       runBatch: async (o) => {
         prompts.push(o.prompt);
         o.onRead?.();
-        if (o.prompt === "running") await gate;
+        if (o.prompt === "running") {
+          await gate;
+          markFirstDone();
+        }
         return ok();
       },
     });
@@ -303,9 +310,10 @@ test("back after a gap: what waited for an instance that ended is not sent", asy
     const instances = ended ? [] : [{ ...ref, launch: launch() }];
     await r.adapter.onEvent({ event: "instances", instances });
     release();
-    await new Promise((x) => setTimeout(x, 30));
+    await firstDone;
     await r.adapter.scanOnce();
-    await new Promise((x) => setTimeout(x, 30));
+    if (ended) await new Promise((x) => setTimeout(x, 30));
+    else await until(() => prompts.length === 3);
     assert.deepEqual(prompts, ["begin", "running", ...(ended ? [] : ["waiting"])]);
   }
 });
@@ -326,7 +334,12 @@ test("an account taken out while an instance ends: read and listed no more", asy
 // Fails if a full list is sent as soon as the instances came, before a dsh that was open all along
 // has connected again: its sessions would count as closed, and those waiting lose their place.
 test("after the first instances: no list until its time, or a plugin's", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   let lists = 0;
+  let markAttached: () => void = () => {};
+  const attached = new Promise<void>((r) => {
+    markAttached = r;
+  });
   const closed = Promise.withResolvers<void>();
   const adapter = new DshAdapter({
     connect: async () => ({
@@ -336,6 +349,7 @@ test("after the first instances: no list until its time, or a plugin's", async (
       },
       attach: async (onEvent) => {
         await onEvent({ event: "instances", instances: [], scan: [{}] });
+        markAttached();
       },
       closed: closed.promise,
       close: () => closed.resolve(),
@@ -351,9 +365,14 @@ test("after the first instances: no list until its time, or a plugin's", async (
     adapter.stop();
     await running;
   });
-  await new Promise((r) => setTimeout(r, 100));
+  await attached;
+  for (let i = 0; i < 20; i++) await Promise.resolve();
   assert.equal(lists, 0);
-  for (let i = 0; i < 200 && lists === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  t.mock.timers.tick(199);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(lists, 0, "not before its time");
+  t.mock.timers.tick(1);
+  await until(() => lists > 0);
   assert.equal(lists > 0, true);
 });
 
@@ -501,12 +520,17 @@ test("an approval that waits makes the seat waiting, with what it waits for", as
   for (let i = 0; i < 100 && r.ops("adapter.started").length === 0; i++) {
     await new Promise((x) => setTimeout(x, 2));
   }
-  await new Promise((x) => setTimeout(x, 10));
+  await until(() => r.ops("seat.report").some((s) => s.params["waiting_for"] !== undefined));
   const waiting = r.ops("seat.report").find((s) => s.params["waiting_for"] !== undefined);
   assert.deepEqual(waiting?.params["observed"], { host_status: "waiting" });
   assert.equal(waiting?.params["waiting_for"], "approval of write");
+  const beforeAnswer = r.ops("seat.report").length;
   answer();
-  await new Promise((x) => setTimeout(x, 10));
+  await until(
+    () =>
+      r.ops("seat.report").length > beforeAnswer &&
+      r.ops("seat.report").at(-1)?.params["waiting_for"] === undefined,
+  );
   const last = r.ops("seat.report").at(-1)?.params;
   assert.equal(last?.["waiting_for"], undefined);
 });
@@ -738,9 +762,13 @@ async function again(
   t: TestContext,
   p: { sock: string; dshHome: string },
   sessions: { session_id: string; title: string }[],
-): Promise<{ texts: string[]; drop: () => void }> {
+): Promise<{ texts: string[]; sent: Promise<void>; drop: () => void }> {
   const { connect } = await import("node:net");
   const texts: string[] = [];
+  let markSent: () => void = () => {};
+  const sent = new Promise<void>((res) => {
+    markSent = res;
+  });
   const socket = connect(p.sock);
   t.after(() => socket.destroy());
   socket.setEncoding("utf8");
@@ -751,7 +779,7 @@ async function again(
       const m = JSON.parse(buf.slice(0, nl)) as Record<string, unknown>;
       buf = buf.slice(nl + 1);
       if (m["type"] === "hello") {
-        socket.write(`${JSON.stringify({ type: "sessions", sessions })}\n`);
+        socket.write(`${JSON.stringify({ type: "sessions", sessions })}\n`, () => markSent());
       } else if (m["type"] === "deliver") {
         texts.push(m["text"] as string);
         const id = m["delivery_id"];
@@ -762,7 +790,7 @@ async function again(
   await new Promise<void>((res) => socket.once("connect", () => res()));
   const hello = { type: "hello", version: "0.0.0", dsh_home: p.dshHome, profile: "web", pid: 8 };
   socket.write(`${JSON.stringify(hello)}\n`);
-  return { texts, drop: () => socket.destroy() };
+  return { texts, sent, drop: () => socket.destroy() };
 }
 
 const eventually = async (pred: () => boolean) => {
@@ -866,8 +894,10 @@ test("the plugin away: no push; back: now and turn again", async (t) => {
   p.send({ type: "sessions", sessions: [S] });
   await eventually(() => pushes(p).length === 1);
   p.drop();
-  await new Promise((x) => setTimeout(x, 20));
-  await p.adapter.scanOnce();
+  await until(async () => {
+    await p.adapter.scanOnce();
+    return pushes(p).length === 2;
+  });
   assert.deepEqual(pushes(p), ["now,turn,passive", ""]);
   await again(t, p, [S]);
   await eventually(() => pushes(p).length === 3);
@@ -999,13 +1029,17 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
   const before = p.ops("adapter.sessions").length;
   const scan = p.adapter.scanOnce();
   await eventually(() => p.ops("adapter.sessions").length > before);
-  await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  const reconnected = await again(t, p, [{ session_id: S2, title: "default:review" }]);
+  await reconnected.sent;
   await new Promise((x) => setTimeout(x, 50));
   gate = null;
   open();
   await scan;
   assert.deepEqual(pushes(p), [""], "not judged yet");
-  await p.adapter.scanOnce();
+  await until(async () => {
+    await p.adapter.scanOnce();
+    return pushes(p).length === 2;
+  });
   assert.deepEqual(pushes(p), ["", "now,turn,passive"]);
 });
 
@@ -1869,9 +1903,9 @@ test("a batch right after another, the idle between not answered yet: both state
     await new Promise((x) => setTimeout(x, 2));
   const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
   await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: ["m1"], text: "a" });
-  await new Promise((x) => setTimeout(x, 20));
+  await until(() => r.batches.length === 2);
   answer();
-  await new Promise((x) => setTimeout(x, 20));
+  await until(() => said.slice(said.indexOf("idle")).length >= 3);
   assert.equal(r.batches.length, 2);
   assert.deepEqual(said.slice(said.indexOf("idle")), ["idle", "working", "idle"]);
 });
@@ -2184,18 +2218,25 @@ test("a credential issued again: used by the batches, and said once they went in
   });
   await r.adapter.onEvent(instances("bt1.b.secret", "b"));
   await r.adapter.onEvent(deliver("one"));
-  await settled();
+  await until(() => envs.length === 1);
   assert.deepEqual(refs(r), [], "it did not go in");
   await r.adapter.scanOnce();
-  await settled();
+  await until(
+    () =>
+      refs(r).length === 1 &&
+      r
+        .ops("seat.report")
+        .some((s) => (s.params["observed"] as { error?: string }).error === "transient"),
+  );
   assert.deepEqual(refs(r)[0], ["b", null], "it went in");
   const errors = r.ops("seat.report").map((s) => s.params["observed"]) as { error?: string }[];
   assert.ok(errors.some((o) => o.error === "transient"));
   await r.adapter.onEvent(deliver("two"));
+  await until(() => envs.length === 3);
   await settled();
   assert.ok(!refs(r).some(([, turn]) => turn === "end"), "in an error, or aborted: not over");
   await r.adapter.onEvent(deliver("three"));
-  await settled();
+  await until(() => refs(r).some(([, turn]) => turn === "end"));
   assert.deepEqual(refs(r).at(-1), ["b", "end"]);
   assert.deepEqual(new Set(envs), new Set(["bt1.b.secret"]));
 });
@@ -2207,19 +2248,20 @@ test("instances told again with no credential: the one it has stays, for the sam
   const own = launch();
   own.start.env["BATOLIN_CREDENTIAL"] = "bt1.a.secret";
   await r.adapter.onEvent({ event: "launch", ...own });
-  const now = async (text: string) => {
+  const now = async (text: string, expectedBatches: number) => {
     await r.adapter.onEvent(deliver(text));
-    await settled();
+    await until(() => r.batches.length === expectedBatches);
     return r.batches.at(-1)?.env["BATOLIN_CREDENTIAL"];
   };
   await r.adapter.onEvent(instances(null, null));
-  assert.equal(await now("one"), "bt1.a.secret", "as it was launched");
+  assert.equal(await now("one", 2), "bt1.a.secret", "as it was launched");
   await r.adapter.onEvent(instances("bt1.b.secret", "b"));
   await r.adapter.onEvent(instances(null, null));
-  assert.equal(await now("two"), "bt1.b.secret", "as issued again");
+  assert.equal(await now("two", 3), "bt1.b.secret", "as issued again");
+  await until(() => refs(r).at(-1)?.[1] === "end");
   assert.deepEqual(refs(r).at(-1), ["b", "end"]);
   await r.adapter.onEvent(instances(null, null, "1.2"));
   await r.adapter.onEvent({ ...deliver("three"), instance: "1.2" });
-  await settled();
+  await until(() => r.batches.length === 4);
   assert.equal(r.batches.at(-1)?.env["BATOLIN_CREDENTIAL"], undefined, "another instance");
 });

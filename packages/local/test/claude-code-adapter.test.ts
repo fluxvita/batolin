@@ -338,37 +338,45 @@ test("reconnects after the connection closes, and after a failed connect", async
   await running;
 });
 
-test("reconnect attempts back off, doubling up to the maximum", async () => {
-  const times: number[] = [];
+test("reconnect attempts back off, doubling up to the maximum", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 0;
+  let attempts = 0;
   const adapter = new ClaudeCodeAdapter(
     options(
       {
         backoffMinMs: 20,
         backoffMaxMs: 80,
+        now: () => clock,
         connect: async () => {
-          times.push(Date.now());
-          // Yield to the timers, so that a loop without backoff fails this test instead of
-          // starving the event loop.
-          await sleep(0);
+          attempts++;
           throw new Error("refused");
         },
       },
       new FakeHost(),
     ),
   );
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
   const running = adapter.run();
   try {
-    await until(() => times.length >= 5, 2000);
+    await flush();
+    assert.equal(attempts, 1);
+    for (const [i, gap] of [20, 40, 80, 80].entries()) {
+      t.mock.timers.tick(gap - 1);
+      clock += gap - 1;
+      await flush();
+      assert.equal(attempts, i + 1, `not before ${gap} ms`);
+      t.mock.timers.tick(1);
+      clock += 1;
+      await flush();
+      assert.equal(attempts, i + 2, `retried at ${gap} ms (capped at 80)`);
+    }
   } finally {
     adapter.stop();
     await running;
   }
-  const gaps = times.slice(1).map((t, i) => t - (times[i] ?? t));
-  // 20, 40, 80, 80 (timers may fire a little late, never early)
-  assert.ok((gaps[0] ?? 0) >= 18, `gaps ${gaps}`);
-  assert.ok((gaps[1] ?? 0) >= 38, `gaps ${gaps}`);
-  assert.ok((gaps[2] ?? 0) >= 78, `gaps ${gaps}`);
-  assert.ok((gaps[3] ?? 0) < 200, `capped: gaps ${gaps}`);
 });
 
 test("an end event closes the link and the adapter reconnects", async () => {
@@ -404,16 +412,22 @@ test("stop() during connect returns, and the late link is closed", async () => {
   assert.ok(late.closeCount > 0);
 });
 
-test("stop() cuts the backoff wait short", async () => {
+test("stop() cuts the backoff wait short", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let attempts = 0;
+  let firstAttempt: () => void = () => {};
+  const attempted = new Promise<void>((r) => {
+    firstAttempt = r;
+  });
   const adapter = new ClaudeCodeAdapter(
     options(
       {
         backoffMinMs: 60_000,
         backoffMaxMs: 60_000,
+        now: () => 0,
         connect: async () => {
           attempts++;
-          await sleep(0);
+          firstAttempt();
           throw new Error("refused");
         },
       },
@@ -421,11 +435,13 @@ test("stop() cuts the backoff wait short", async () => {
     ),
   );
   const running = adapter.run();
-  await until(() => attempts === 1);
-  const t0 = Date.now();
+  await attempted;
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 1);
+  // The 60 s timer is held and never ticked: stop() must wake the wait itself.
   adapter.stop();
   await running;
-  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(attempts, 1);
 });
 
 test("a failed attach closes the link before reconnecting", async () => {
@@ -923,7 +939,7 @@ test("a claim answered after a launch took the session on does not replace it", 
   const host = new FakeHost();
   host.sessions = [bg(S1, 88327, "default:dev")];
   host.nextStart = bg(S1, 88327, "default:dev");
-  const r = await rig({ launchBudgetMs: 500 }, host);
+  const r = await rig({ launchBudgetMs: 10_000 }, host);
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     r.link.responders.set("adapter.claim", async () => {
@@ -1093,10 +1109,15 @@ test("deliver: batches to one instance never overlap; other instances are not he
   const r = await rig();
   try {
     const log: string[] = [];
+    let releaseA: () => void = () => {};
+    const cDone = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
     r.host.inbox = async (o) => {
       log.push(`start ${o.pid} ${o.text}`);
-      await sleep(o.text === "a" ? 30 : 1);
+      if (o.text === "a") await cDone;
       log.push(`end ${o.pid} ${o.text}`);
+      if (o.text === "c") releaseA();
       return { status: "written" };
     };
     const a = r.link.emit(deliver({ text: "a" }));
@@ -1156,7 +1177,7 @@ test("launch: first start writes the settings, runs the command, reports started
   const host = new FakeHost();
   host.nextStart = bg(S1, 88327, "default:dev");
   host.appearAfter = 2;
-  const r = await rig({}, host);
+  const r = await rig({ launchBudgetMs: 10_000 }, host);
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     await r.link.emit({ event: "launch", ...LAUNCH });
@@ -1208,7 +1229,7 @@ test("launch: the started session is found by its short id, not by its name", as
   host.dirs.set(WORK, [bg(S2, 70000, "default:dev")]);
   host.nextStart = bg(S1, 88327, "default:dev");
   host.appearAfter = 2;
-  const r = await rig({}, host);
+  const r = await rig({ launchBudgetMs: 10_000 }, host);
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     await r.link.emit({ event: "launch", ...LAUNCH });
@@ -1488,7 +1509,7 @@ test("launch and delivery leave a trace in the adapter's log", async () => {
   const host = new FakeHost();
   host.nextStart = bg(S1, 88327, "default:dev");
   host.appearAfter = 2;
-  const r = await rig({}, host);
+  const r = await rig({ launchBudgetMs: 10_000 }, host);
   try {
     r.link.responders.set("adapter.started", () => ({ instance: "1.1" }));
     await r.link.emit({ event: "launch", ...LAUNCH });
@@ -1564,13 +1585,28 @@ test("launch: the budget covers the command and the polling together", async () 
   const host = new FakeHost();
   host.nextStart = bg(S1, 1, "default:dev");
   host.appearAfter = 1_000_000;
-  host.runDelayMs = 60;
-  const r = await rig({ launchBudgetMs: 100 }, host);
+  let clock = 0;
+  let polling = false;
+  const run = host.run.bind(host);
+  host.run = async (cmd) => {
+    if (cmd.args.includes("--bg")) {
+      clock += 60;
+      polling = true;
+    } else if (cmd.args[0] === "stop" || cmd.args[0] === "rm") {
+      polling = false;
+    }
+    return run(cmd);
+  };
+  const list = host.list.bind(host);
+  host.list = async (env) => {
+    if (polling) clock += 10;
+    return list(env);
+  };
+  const r = await rig({ launchBudgetMs: 100, pollIntervalMs: 0, now: () => clock }, host);
   try {
-    const t0 = Date.now();
     await r.link.emit({ event: "launch", ...LAUNCH });
-    const took = Date.now() - t0;
-    assert.ok(took < 400, `took ${took} ms`);
+    // If the budget reset after the 60 ms command, polling would run until 160 ms.
+    assert.equal(clock, 100, `budget clock ${clock} ms`);
     assert.equal(r.link.ops("adapter.failed").length, 1);
   } finally {
     await r.done();
