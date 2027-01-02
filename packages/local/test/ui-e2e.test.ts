@@ -11487,4 +11487,113 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("displays numerator-only context tokens without a percentage bar alongside full window percentages across Claude, Codex, and Antigravity (#1227)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null && document.querySelector('#territory-graph [data-seat=\"lead\"]') !== null && document.querySelector('#territory-graph [data-seat=\"tests\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+
+      const boardAudit = await cdp.eval<{
+        feText: string;
+        feBars: number;
+        feTokenAttr: string | null;
+        leadBars: number;
+        leadDetail: string | null;
+        codexBars: number;
+        codexDetail: string | null;
+      }>(`(() => {
+        const fe = document.querySelector('#territory-graph [data-seat="frontend"]');
+        const lead = document.querySelector('#territory-graph [data-seat="lead"]');
+        const codex = document.querySelector('#territory-graph [data-seat="tests"]');
+        const feTok = fe?.querySelector('.t-node-ctx.is-tokens');
+        const leadSub = lead?.querySelector('.t-node-ctx');
+        const codexSub = codex?.querySelector('.t-node-ctx');
+        return {
+          feText: feTok?.textContent ?? "",
+          feBars: fe ? fe.querySelectorAll('.t-ctx-fill, .t-ctx-track').length : -1,
+          feTokenAttr: feTok?.getAttribute('data-ctx-tokens') ?? null,
+          leadBars: lead ? lead.querySelectorAll('.t-ctx-fill').length : -1,
+          leadDetail: leadSub?.getAttribute('data-ctx-detail') ?? null,
+          codexBars: codex ? codex.querySelectorAll('.t-ctx-fill').length : -1,
+          codexDetail: codexSub?.getAttribute('data-ctx-detail') ?? null,
+        };
+      })()`);
+      assert.equal(
+        boardAudit.feBars,
+        0,
+        "Antigravity tokens-only card must not render a percentage bar",
+      );
+      assert.equal(boardAudit.feTokenAttr, "128400");
+      assert.ok(
+        boardAudit.feText.includes("128k tok"),
+        `expected 128k tok on card, got: ${boardAudit.feText}`,
+      );
+      assert.equal(boardAudit.leadBars, 1, "Claude window-known card renders its percentage bar");
+      assert.equal(boardAudit.leadDetail, "62% (124k / 200k tok)");
+      assert.equal(boardAudit.codexBars, 1, "Codex window-known card renders its percentage bar");
+      assert.equal(boardAudit.codexDetail, "38% (98k / 258k tok)");
+
+      // Hovering @frontend and @lead visibly surfaces full detailLabel in #canvas-tooltip
+      const { text: feTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="frontend"]',
+        { expectedText: "128k tok (window size not reported)" },
+      );
+      assert.match(feTip, /context: 128k tok \(window size not reported\)/);
+      const { text: leadTip } = await cdp.hoverForCanvasTooltip(
+        '#territory-graph [data-seat="lead"]',
+        { expectedText: "62% (124k / 200k tok)" },
+      );
+      assert.match(leadTip, /context: 62% \(124k \/ 200k tok\)/);
+
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("frontend")',
+      );
+      const feDrawer = await cdp.eval<{ pillText: string; detailText: string }>(`({
+        pillText: document.querySelector('#drawer-health-sec [data-seat-context="tokens_only"]')?.textContent ?? "",
+        detailText: document.getElementById('drawer-detail')?.textContent ?? "",
+      })`);
+      assert.equal(feDrawer.pillText, "Context 128k tok");
+      assert.ok(
+        feDrawer.detailText.includes("128k tok (window size not reported)"),
+        feDrawer.detailText,
+      );
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="lead"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("lead")',
+      );
+      const leadDrawer = await cdp.eval<{ pillText: string; detailText: string }>(`({
+        pillText: document.querySelector('#drawer-health-sec [data-seat-context="known"]')?.textContent ?? "",
+        detailText: document.getElementById('drawer-detail')?.textContent ?? "",
+      })`);
+      assert.equal(leadDrawer.pillText, "Context 62% (124k / 200k tok) · healthy");
+      assert.ok(leadDrawer.detailText.includes("62% (124k / 200k tok)"), leadDrawer.detailText);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

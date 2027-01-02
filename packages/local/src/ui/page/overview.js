@@ -44,7 +44,7 @@ import {
 import { describeReplyBlocked, describeSeatOpenExposure } from "./capabilities.js";
 import {
   clip,
-  contextHealth,
+  contextReading,
   formatSeatHeading,
   seatBackground,
   seatDisplayInfo,
@@ -3504,7 +3504,8 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(sg);
       }
 
-      const health = n.isBlackbox ? null : contextHealth(n.obj);
+      const ctxRead = n.isBlackbox ? null : contextReading(n.obj);
+      const health = ctxRead?.kind === "known" ? ctxRead : null;
       const hasReplyPill = rb !== null && st !== "blocked" && st !== "failed";
       const hasUnaskedPill =
         !hasReplyPill && unaskedOpen !== null && st !== "blocked" && st !== "failed";
@@ -3564,6 +3565,9 @@ export function renderTerritoryCanvas(ctx) {
           x: barX,
           y: barY - (hasPairRow ? 3.5 : 4),
           class: `t-node-sub t-node-ctx is-${health.tier}`,
+          ...(ctxRead?.kind === "known" && ctxRead.detailLabel !== ctxRead.shortLabel
+            ? { "data-ctx-detail": ctxRead.detailLabel }
+            : {}),
         });
         const tool = signals?.activity?.last_tool;
         const pctOnly = `${health.pct}%`;
@@ -3583,6 +3587,9 @@ export function renderTerritoryCanvas(ctx) {
         sub.textContent = visible(fitCardTextPx(fullHealthSub, 10, barW, { mono: true }));
         ng.append(sub);
       } else {
+        const isBlockedReplyText = !n.isBlackbox && rb !== null && !hasReplyPill;
+        const showTokensOnly =
+          !n.isBlackbox && !isBlockedReplyText && ctxRead?.kind === "tokens_only";
         const subRightReserve = hasWideBottomPill
           ? 64
           : st === "blocked" || st === "failed" || hasStepsPill
@@ -3595,14 +3602,68 @@ export function renderTerritoryCanvas(ctx) {
               ? "Pending"
               : "No reply"
             : seatStateLabel(n.obj, st);
-        const rawSub = !lay.team || ownerInMiddleRow ? baseSub : `${baseSub} · ${ownerCardName}`;
-        const sub = svgEl(doc, "text", {
-          x: barX,
-          y: barY,
-          class: rb !== null && !hasReplyPill ? "t-node-sub is-reply-blocked" : "t-node-sub",
-        });
-        sub.textContent = visible(fitCardTextPx(rawSub, 10, maxSubPx, { mono: true }));
-        ng.append(sub);
+        if (showTokensOnly) {
+          const tokW = measureCardTextPx(ctxRead.shortLabel, 10, true);
+          const leftAvailPx = maxSubPx - tokW - 5;
+          const needOwnerHere = lay.team && !ownerInMiddleRow;
+          const leftRaw = needOwnerHere
+            ? measureCardTextPx(`${ownerCardName} · ${baseSub}`, 10, true) <= leftAvailPx
+              ? `${ownerCardName} · ${baseSub}`
+              : ownerCardName
+            : baseSub;
+          if (leftAvailPx >= (needOwnerHere ? 18 : 26)) {
+            const sub = svgEl(doc, "text", {
+              x: barX,
+              y: barY,
+              class: "t-node-sub",
+            });
+            sub.textContent = visible(fitCardTextPx(leftRaw, 10, leftAvailPx, { mono: true }));
+            ng.append(sub);
+            const tokEl = svgEl(doc, "text", {
+              x: n.x + n.w - subRightReserve,
+              y: barY,
+              "text-anchor": "end",
+              class: "t-node-sub t-node-ctx is-tokens",
+              "data-ctx-tokens": String(ctxRead.usedTokens),
+            });
+            tokEl.textContent = visible(ctxRead.shortLabel);
+            ng.append(tokEl);
+          } else {
+            if (needOwnerHere) {
+              const sub = svgEl(doc, "text", {
+                x: barX,
+                y: barY,
+                class: "t-node-sub",
+              });
+              sub.textContent = visible(
+                fitCardTextPx(ownerCardName, 10, Math.max(16, maxSubPx - Math.min(tokW, 36)), {
+                  mono: true,
+                }),
+              );
+              ng.append(sub);
+            }
+            const tokEl = svgEl(doc, "text", {
+              x: needOwnerHere ? n.x + n.w - subRightReserve : barX,
+              y: barY,
+              ...(needOwnerHere ? { "text-anchor": "end" } : {}),
+              class: "t-node-sub t-node-ctx is-tokens",
+              "data-ctx-tokens": String(ctxRead.usedTokens),
+            });
+            tokEl.textContent = visible(
+              fitCardTextPx(ctxRead.shortLabel, 10, maxSubPx, { mono: true }),
+            );
+            ng.append(tokEl);
+          }
+        } else {
+          const rawSub = !lay.team || ownerInMiddleRow ? baseSub : `${baseSub} · ${ownerCardName}`;
+          const sub = svgEl(doc, "text", {
+            x: barX,
+            y: barY,
+            class: rb !== null && !hasReplyPill ? "t-node-sub is-reply-blocked" : "t-node-sub",
+          });
+          sub.textContent = visible(fitCardTextPx(rawSub, 10, maxSubPx, { mono: true }));
+          ng.append(sub);
+        }
       }
 
       // Messages that could not be put into its session (4.14 failed_deliveries): on the avatar.
@@ -3834,6 +3895,8 @@ export function renderTerritoryCanvas(ctx) {
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         const ownerPrefix = lay.team ? `${ownerTooltipTag} · ` : "";
+        const ctxTail =
+          !n.isBlackbox && ctxRead !== null ? ` · context: ${ctxRead.detailLabel}` : "";
         if (rb !== null) {
           nodeTipHead =
             unaskedOpen !== null
@@ -3842,12 +3905,14 @@ export function renderTerritoryCanvas(ctx) {
           const baseRb = waitTxt
             ? `${ownerPrefix}${waitTxt} — ${rb.fullText}`
             : `${ownerPrefix}${rb.fullText}`;
-          nodeTipSub = unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb;
+          nodeTipSub =
+            (unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb) + ctxTail;
         } else if (unaskedOpen !== null) {
           nodeTipHead = `${headLabel} · Open, runs unasked`;
-          nodeTipSub = waitTxt
-            ? `${ownerPrefix}${waitTxt} — ${unaskedOpen.fullText}`
-            : `${ownerPrefix}${unaskedOpen.fullText}`;
+          nodeTipSub =
+            (waitTxt
+              ? `${ownerPrefix}${waitTxt} — ${unaskedOpen.fullText}`
+              : `${ownerPrefix}${unaskedOpen.fullText}`) + ctxTail;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
           const openTail =
@@ -3865,7 +3930,9 @@ export function renderTerritoryCanvas(ctx) {
           nodeTipSub =
             (waitTxt
               ? `${ownerPrefix}${waitTxt}`
-              : `${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) + openTail;
+              : `${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) +
+            ctxTail +
+            openTail;
         }
       }
 

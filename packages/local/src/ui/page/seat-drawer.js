@@ -75,8 +75,7 @@ import {
   validatePartsAndBody,
 } from "./drawer-compose.js";
 import {
-  context,
-  contextHealth,
+  contextReading,
   formatSeatHeading,
   formatTranscriptTime,
   groupTranscriptTurns,
@@ -5070,14 +5069,13 @@ export function createSeatDrawerController(deps) {
     const openExp = !isForeign
       ? describeSeatOpenExposure(o, { localDevice: page.localDevice })
       : null;
-    const ctxVal = !isForeign && o !== undefined ? context(o) : null;
-    const health = ctxVal !== null ? contextHealth(ctxVal) : null;
+    const ctxRead = !isForeign && o !== undefined ? contextReading(o) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
     if (
       ownerPillText !== null ||
       openExp !== null ||
-      health !== null ||
+      ctxRead !== null ||
       sandboxInfo !== null ||
       rb !== null ||
       refLinks.length > 0
@@ -5134,10 +5132,19 @@ export function createSeatDrawerController(deps) {
         );
         healthSec.append(sbChip);
       }
-      if (health !== null) {
+      if (ctxRead?.kind === "known") {
         const bar = document.createElement("div");
-        bar.className = `ctx-health-pill is-${health.tier}`;
-        bar.append(t("span", `Context ${health.pct}% · ${health.label}`));
+        bar.className = `ctx-health-pill is-${ctxRead.tier}`;
+        bar.setAttribute("data-seat-context", "known");
+        bar.append(t("span", `Context ${ctxRead.detailLabel} · ${ctxRead.label}`));
+        healthSec.append(bar);
+      } else if (ctxRead?.kind === "tokens_only") {
+        const bar = document.createElement("div");
+        bar.className = "ctx-health-pill is-neutral";
+        bar.setAttribute("data-seat-context", "tokens_only");
+        bar.setAttribute("data-seat-context-tokens", String(ctxRead.usedTokens));
+        bar.title = "Context window size is not reported by this host";
+        bar.append(t("span", `Context ${ctxRead.shortLabel}`));
         healthSec.append(bar);
       }
       for (const lk of refLinks.slice(0, 4)) {

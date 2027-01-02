@@ -7,6 +7,7 @@ import {
   describeSeatOpenExposure,
   resolveSeatSandbox,
 } from "./capabilities.js";
+import { contextReading } from "./graph.js";
 import { quoted } from "./text.js";
 
 /**
@@ -394,6 +395,12 @@ export function seatRow(o, opts = {}) {
     ["account", text(o["account"])],
     ["running", o["instance"] === null ? "no" : "yes"],
     ["waiting for", text(o["waiting_for"])],
+    ...(() => {
+      const ctxRead = contextReading(o);
+      return ctxRead !== null
+        ? [/** @type {[string, string]} */ (["context", ctxRead.detailLabel])]
+        : [];
+    })(),
     ...(openExp?.opensUnasked === true
       ? [
           /** @type {[string, string]} */ ([
