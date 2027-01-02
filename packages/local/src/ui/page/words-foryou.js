@@ -83,6 +83,7 @@ export const en = {
   "threads.quotaNearLimit": "near limit",
   "threads.quotaOk": "ok",
   "threads.quotaUnreported": "unreported",
+  "threads.quotaLimited": "limited",
   "threads.quotaRateLimitedSince": "Rate-limited since {time}",
   "threads.quotaRateLimited": "Rate-limited",
   "threads.quotaWindowDefault": "quota",
@@ -204,7 +205,7 @@ export const en = {
   "forYou.foldShow": "+{count} more from @{seat}",
   "forYou.foldShowUnread": "+{count} more from @{seat} ({unread} unread)",
   "forYou.olderWaitingNote": {
-    one: "{count} older question waiting for your answer are not shown yet — answer or dismiss some above to load them.",
+    one: "{count} older question waiting for your answer is not shown yet — answer or dismiss some above to load them.",
     other:
       "{count} older questions waiting for your answer are not shown yet — answer or dismiss some above to load them.",
   },
@@ -374,6 +375,7 @@ export const zh = {
   "threads.quotaNearLimit": ["2a69d38e", "接近上限"],
   "threads.quotaOk": ["2689367b", "正常"],
   "threads.quotaUnreported": ["e9e405df", "未上报"],
+  "threads.quotaLimited": ["7b508dac", "已限流"],
   "threads.quotaRateLimitedSince": ["cf56ed81", "自 {time} 起触发限流"],
   "threads.quotaRateLimited": ["85d16418", "已触发限流"],
   "threads.quotaWindowDefault": ["b878a680", "额度"],
@@ -510,7 +512,7 @@ export const zh = {
   "forYou.foldShow": ["e812a4fc", "展开来自 @{seat} 的另外 {count} 条"],
   "forYou.foldShowUnread": ["5ca3a94e", "展开来自 @{seat} 的另外 {count} 条（{unread} 条未读）"],
   "forYou.olderWaitingNote": [
-    "75973717",
+    "7bf1b03f",
     "还有 {count} 条更早的提问没展开：先把上面的答完或标为「无需回答」，就会接着加载。",
   ],
   "forYou.loading": ["ba3bbbe1", "加载中…"],

@@ -17,6 +17,7 @@ export {
   prefersReducedMotion,
   SEAT_STATE_TEXT,
   seatStateLabel,
+  visualCols,
 } from "./canvas-shared.js";
 export { renderConstellationCosmos } from "./constellation.js";
 export { renderPermissionInspector } from "./perm-inspector.js";
@@ -40,6 +41,7 @@ import {
   seatStateLabel,
   svgEl,
   te,
+  visualCols,
 } from "./canvas-shared.js";
 import { describeReplyBlocked, describeSeatOpenExposure } from "./capabilities.js";
 import {
@@ -1823,12 +1825,6 @@ export function renderTerritoryCanvas(ctx) {
       // Bounded against `.t-encl-name` so multiple pools or narrow single-column enclosures never overlap.
       const expList = (enc.expandedPools ?? []).filter((p) => p !== undefined);
       if (expList.length > 0) {
-        /** Visual column width counting CJK/full-width glyphs as ~1.85 ASCII columns. @param {string} text */
-        const visualCols = (text) => {
-          let cols = 0;
-          for (const ch of text) cols += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 1.85 : 1;
-          return cols;
-        };
         const foldRightX =
           enc.x +
           enc.w -
@@ -2464,7 +2460,7 @@ export function renderTerritoryCanvas(ctx) {
         /** @type {SVGElement | null} */
         let pipEl = null;
         if (asymPip !== null) {
-          const pw = Math.max(38, asymPip.text.length * 5.6 + 10);
+          const pw = Math.max(38, Math.ceil(visualCols(asymPip.text) * 5.8 + 12));
           const ph = 15;
           pipEl = svgEl(doc, "g", {
             class: `t-asym-pip is-${asymPip.tone}`,
@@ -3577,10 +3573,7 @@ export function renderTerritoryCanvas(ctx) {
           "text-anchor": "middle",
           class: "t-unasked-pill-txt",
         });
-        uTxt.textContent =
-          unaskedOpen.badge !== null && unaskedOpen.badge !== "No ask"
-            ? unaskedOpen.badge
-            : say("ov.noAsk");
+        uTxt.textContent = unaskedOpen.badge ?? say("ov.noAsk");
         ug.append(uTxt);
         ng.append(ug);
       } else if (

@@ -3373,6 +3373,12 @@ export function createSeatDrawerController(deps) {
             : undefined;
       const hasMeta = fromObj !== undefined || tsStr !== "" || rawBody !== undefined;
       const senderLabel = formatQueueSender(fromObj, page.me ?? "");
+      const queueFromSender =
+        senderLabel === say("cap.queueSenderYou") ||
+        senderLabel === say("cap.queueSenderSystem") ||
+        senderLabel === say("cap.queueSenderUnknown")
+          ? ours(senderLabel)
+          : senderLabel;
       const ageLabel = formatQueueAge(tsStr, nowMs);
       const clockLabel = tsStr !== "" ? formatTranscriptTime(tsStr) : "";
       const whenLabel =
@@ -3437,10 +3443,6 @@ export function createSeatDrawerController(deps) {
         main.append(t("span", row.text, { className: "mono" }));
       }
       if (hasMeta) {
-        const queueFromSender =
-          senderLabel === say("cap.queueSenderYou") || senderLabel === say("cap.queueSenderSystem")
-            ? ours(senderLabel)
-            : senderLabel;
         const previewBits = [
           ...(fromObj !== undefined ? [say("drawer.queueFrom", { sender: queueFromSender })] : []),
           ...(whenLabel !== "" ? [whenLabel] : []),
@@ -3485,8 +3487,8 @@ export function createSeatDrawerController(deps) {
         summary.className = "q-drop-summary";
         const whoWhen =
           whenLabel !== ""
-            ? say("drawer.queueDropFromWhen", { sender: senderLabel, when: whenLabel })
-            : say("drawer.queueDropFrom", { sender: senderLabel });
+            ? say("drawer.queueDropFromWhen", { sender: queueFromSender, when: whenLabel })
+            : say("drawer.queueDropFrom", { sender: queueFromSender });
         summary.append(
           t("div", whoWhen, { className: "q-drop-meta" }),
           t(
@@ -5055,7 +5057,10 @@ export function createSeatDrawerController(deps) {
                 code === "unknown_op" || code === "not_listed"
                   ? say("drawer.describeRestart")
                   : code === "not_local"
-                    ? say("drawer.describeNotLocal", { device: quoted(dev) })
+                    ? say("drawer.describeNotLocal", {
+                        device:
+                          namedDevice === null ? ours(anotherComputerLabel()) : quoted(namedDevice),
+                      })
                     : String(r?.error?.message || code || say("drawer.describeSaveFailed"));
               titleInp.disabled = false;
               aboutInp.disabled = false;

@@ -89,7 +89,7 @@ const CONVERTED_UI_FILES: Record<string, readonly RegExp[]> = {
     /^Only the line's owner can change these\.$/,
   ],
   // Slice 2 — Board / Canvas / Overview
-  "overview.js": [/^No ask$/],
+  "overview.js": [],
   "triage-dock.js": [],
   "graph.js": [],
   "board-edges.js": [],

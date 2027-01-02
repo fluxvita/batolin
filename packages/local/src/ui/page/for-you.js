@@ -11,7 +11,7 @@
 //   - Reuses the single shared #707 composer (`drawerCtrl.publishToSeat`), keeping inline reply
 //     drafts isolated by `message.id` while `"New message"` shares per-seat drafts with the drawer.
 
-import { te } from "./canvas-shared.js";
+import { seatStateLabel, te } from "./canvas-shared.js";
 import { describeReplyBlocked } from "./capabilities.js";
 import {
   normalizeAlsoTo,
@@ -26,6 +26,7 @@ import {
   isForeignSeat,
   isSeat,
   seatDisplayInfo,
+  stateClass,
 } from "./graph.js";
 import { getLanguage, ours } from "./i18n.js";
 import { iconEl } from "./icons.js";
@@ -2142,9 +2143,14 @@ export function createForYouController(deps) {
         for (const s of owned) {
           const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
           const seatRecipient = formatSeatAddressFirst(ownObj, s.seat, page.localDevice);
+          const rawSt =
+            ownObj !== undefined && typeof ownObj["state"] === "string" ? ownObj["state"] : s.state;
+          const normSt =
+            rawSt === "start_failed" || rawSt === "offline" ? rawSt : stateClass(rawSt);
+          const stLabel = seatStateLabel(ownObj, normSt);
           const opt = doc.createElement("option");
           opt.value = s.key;
-          opt.textContent = visible(`${s.line} · ${seatRecipient} (${s.state})`);
+          opt.textContent = visible(`${s.line} · ${seatRecipient} (${stLabel})`);
           opt.selected = s.key === newMsgTarget;
           sel.append(opt);
         }

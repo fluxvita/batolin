@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { rebuildAllLineThreads } from "../src/ui/page/app.js";
 import { getSeatAvatar } from "../src/ui/page/avatars.js";
 import {
   buildBoardPairEdges,
   describeDirectionPermission,
   describePairTraffic,
 } from "../src/ui/page/board-edges.js";
-import { seatStateLabel } from "../src/ui/page/canvas-shared.js";
+import { seatStateLabel, visualCols } from "../src/ui/page/canvas-shared.js";
 import {
   describeQueueDropReply,
   describeReplyBlocked,
@@ -17,6 +18,7 @@ import {
   formatQueueSender,
 } from "../src/ui/page/capabilities.js";
 import {
+  buildDrawerReferenceItems,
   formatQuoteAttribution,
   formatSendButtonLabel,
   summarizeMessageContent,
@@ -39,6 +41,7 @@ import {
   describeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
 import {
+  accountQuotaPools,
   agoText,
   dispatchGuard,
   dryRunDispatch,
@@ -518,6 +521,176 @@ describe("batolin ui: Slice 2 bilingual localization (Board, Seat Drawer, For Yo
       );
       assert.match(dry.headline, /\p{Script=Han}/u);
       assert.match(dry.detail, /\p{Script=Han}/u);
+
+      // P1-2: ov.noAsk and cap.openUnaskedBadge stay unified in Chinese.
+      assert.equal(sayBoard("ov.noAsk"), "不询问");
+      assert.equal(saySeat("cap.openUnaskedBadge"), "不询问");
+
+      // P1-3: rate-limited quota summary localizes cleanly and ranks in accountQuotaPools.
+      const limZh = normalizeAccountQuota({ state: "limited", since: "2027-01-02T11:58:00Z" }, now);
+      assert.equal(limZh?.summary, "已限流");
+      const poolsZh = accountQuotaPools(
+        [
+          {
+            seat: "qa",
+            instance: "1",
+            host: "claude-code",
+            account_ref: "ref-a1",
+            user: "alice",
+          },
+          {
+            seat: "dev",
+            instance: "2",
+            host: "claude-code",
+            account_ref: "ref-a1",
+            user: "alice",
+          },
+        ],
+        "alice",
+        [
+          {
+            host: "claude-code",
+            account_ref: "ref-a1",
+            account_label: "work",
+            quota: { state: "limited", since: "2027-01-02T11:58:00Z" },
+          },
+        ],
+        now,
+      );
+      assert.equal(poolsZh[0]?.sub, "已限流");
+
+      // P2-1 / P2-3: visualCols widens CJK capsules and seatStateLabel localizes unknown/offline/start_failed.
+      assert.ok(visualCols("1 侧叫醒") > "1 侧叫醒".length);
+      assert.equal(seatStateLabel(null, "offline"), "离线");
+      const refItemsZh = buildDrawerReferenceItems({
+        kind: "at",
+        query: "",
+        pickerOnly: false,
+        currentSeat: "pm",
+        seatLine: "line-a",
+        me: "alice",
+        localDevice: "mac",
+        objects: new Map([
+          ["pm", { seat: "pm", instance: "1", state: "idle", user: "alice" }],
+          ["qa", { seat: "qa", instance: "2", state: "start_failed", user: "alice" }],
+          [
+            "ops",
+            {
+              seat: "ops",
+              instance: null,
+              state: "unknown",
+              remote_reason: "holder_offline",
+              user: "alice",
+            },
+          ],
+        ]),
+        cannotAnswer: null,
+        messages: new Map(),
+        extraTargets: new Set(),
+      });
+      assert.ok(refItemsZh.some((it) => it.seat === "qa" && it.sub.includes("启动失败")));
+      assert.ok(refItemsZh.some((it) => it.seat === "ops" && it.sub.includes("离线")));
+
+      const fanoutItemsZh = buildDrawerReferenceItems({
+        kind: "at",
+        query: "",
+        pickerOnly: true,
+        currentSeat: "pm",
+        seatLine: "line-a",
+        me: "alice",
+        localDevice: "mac",
+        objects: new Map([
+          ["pm", { seat: "pm", instance: "1", state: "idle", user: "alice" }],
+          ["qa", { seat: "qa", instance: "2", state: "start_failed", user: "alice" }],
+          [
+            "ops",
+            {
+              seat: "ops",
+              instance: null,
+              state: "unknown",
+              remote_reason: "holder_offline",
+              user: "alice",
+            },
+          ],
+        ]),
+        cannotAnswer: null,
+        extraTargets: new Set(),
+      });
+      assert.ok(fanoutItemsZh.some((it) => it.seat === "qa" && it.sub === "启动失败"));
+      assert.ok(fanoutItemsZh.some((it) => it.seat === "ops" && it.sub === "离线"));
+    } finally {
+      setLanguage(prev);
+    }
+  });
+
+  it("invalidates rebuildAllLineThreads cache keys when the UI language changes (P1-1)", () => {
+    const prev = getLanguage();
+    try {
+      const activeObj = new Map<string, Record<string, unknown>>([
+        ["pm", { seat: "pm", instance: "1", state: "idle", user: "alice" }],
+      ]);
+      const otherObj = new Map<string, Record<string, unknown>>([
+        ["qa", { seat: "qa", instance: "2", state: "idle", user: "alice" }],
+      ]);
+      const targetPage = {
+        line: "line-a",
+        me: "alice",
+        localDevice: "mac",
+        messages: new Map(),
+        status: { objects: activeObj },
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        allLines: new Map([
+          [
+            "line-a",
+            {
+              line: "line-a",
+              messages: new Map(),
+              objects: activeObj,
+              threads: new Map(),
+              msgRev: 1,
+              objRev: 1,
+              threadCacheKey: "",
+            },
+          ],
+          [
+            "line-b",
+            {
+              line: "line-b",
+              messages: new Map(),
+              objects: otherObj,
+              threads: new Map(),
+              msgRev: 1,
+              objRev: 1,
+              threadCacheKey: "",
+            },
+          ],
+        ]),
+        activeThreadCacheKey: "",
+      };
+
+      let calls = 0;
+      const stubBuild = () => {
+        calls += 1;
+        return new Map();
+      };
+
+      setLanguage("en");
+      rebuildAllLineThreads(targetPage as never, null, stubBuild as never);
+      assert.equal(calls, 2);
+      assert.ok(targetPage.activeThreadCacheKey.startsWith("en§"));
+      assert.ok(targetPage.allLines.get("line-b")?.threadCacheKey.startsWith("en§"));
+
+      // Same language + unchanged state hits cache.
+      rebuildAllLineThreads(targetPage as never, null, stubBuild as never);
+      assert.equal(calls, 2);
+
+      // Switching to Chinese invalidates both active and inactive line caches.
+      setLanguage("zh");
+      rebuildAllLineThreads(targetPage as never, null, stubBuild as never);
+      assert.equal(calls, 4);
+      assert.ok(targetPage.activeThreadCacheKey.startsWith("zh§"));
+      assert.ok(targetPage.allLines.get("line-b")?.threadCacheKey.startsWith("zh§"));
     } finally {
       setLanguage(prev);
     }

@@ -10,6 +10,7 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
+import { seatStateLabel } from "./canvas-shared.js";
 import {
   canShowSeatConversation,
   formatRejectedReason,
@@ -433,20 +434,19 @@ function fillThreadListItem(li, x, depth, v) {
 function stateWord(o) {
   switch (o["state"]) {
     case "idle":
-      return "idle";
     case "working":
     case "running":
-      return "working";
     case "starting":
-      return "starting";
     case "stopped":
-      return "stopped";
     case "failed":
-      return "failed";
+    case "blocked":
+      return seatStateLabel(o, stateClass(o["state"]));
     case "start_failed":
       return say("collab.stateStartFailed");
+    case "offline":
+      return seatStateLabel(o, "offline");
     case "unknown":
-      return String(o["remote_reason"] ?? "unknown");
+      return seatStateLabel(o, "unknown");
     default:
       return String(o["state"] ?? "");
   }

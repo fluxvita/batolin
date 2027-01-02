@@ -12,6 +12,7 @@
 //     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
 // Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
+import { seatStateLabel } from "./canvas-shared.js";
 import {
   formatSeatAddressFirst,
   isForeignSeat,
@@ -833,7 +834,8 @@ export function buildDrawerReferenceItems(opts) {
         continue;
       }
       const addrLabel = formatSeatAddressFirst(s, name, localDev);
-      const st = stateClass(s["state"]);
+      const st = s["state"] === "start_failed" ? "start_failed" : stateClass(s["state"]);
+      const stLabel = seatStateLabel(s, st);
       const cannotReply = Boolean(opts.cannotAnswer?.has(name));
       const selected = opts.extraTargets.has(name);
       const capReached = !selected && totalSelected >= MAX_RECIPIENTS;
@@ -852,7 +854,7 @@ export function buildDrawerReferenceItems(opts) {
             ? say("compose.cannotAnswerSub")
             : capReached
               ? say("compose.maxRecipientsSub", { max: MAX_RECIPIENTS })
-              : st,
+              : stLabel,
       });
     }
     return items;
@@ -878,7 +880,8 @@ export function buildDrawerReferenceItems(opts) {
       continue;
     }
     const addrLabel = !isForeign ? formatSeatAddressFirst(s, name, localDev) : `@${name}`;
-    const st = stateClass(s["state"]);
+    const st = s["state"] === "start_failed" ? "start_failed" : stateClass(s["state"]);
+    const stLabel = seatStateLabel(s, st);
     const foreignOwnerTag = owner !== "" ? `@${owner}` : say("compose.ownerUnknown");
     items.push({
       key: `mention:${name}`,
@@ -888,7 +891,7 @@ export function buildDrawerReferenceItems(opts) {
       label: addrLabel,
       sub: isForeign
         ? say("compose.mentionForeignSub", { seat: name, owner: foreignOwnerTag })
-        : say("compose.mentionOwnSub", { state: st }),
+        : say("compose.mentionOwnSub", { state: stLabel }),
     });
     if (items.length >= 10) break;
   }

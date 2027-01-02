@@ -1051,7 +1051,7 @@ export function renderConstellationCosmos(ctx) {
     const tipTitle =
       res.kind === "quota" &&
       res.level === "at" &&
-      res.sub !== "limited" &&
+      res.sub !== sayForyou("threads.quotaLimited") &&
       !res.sub.includes("reached") &&
       res.sub !== sayForyou("threads.quotaReached")
         ? say("constel.quotaReachedHead", { label: res.label, sub: res.sub })

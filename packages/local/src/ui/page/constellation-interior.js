@@ -2,7 +2,7 @@
 // Zero solid circle seat dots, zero black octagons, zero dashed inner circles.
 // Pure SVG DOM construction — zero string-to-HTML, zero blur filters, 100% CSP safe.
 
-import { isSeatOffline, svgEl } from "./canvas-shared.js";
+import { isSeatOffline, svgEl, visualCols } from "./canvas-shared.js";
 import { arcPathD, fitPebbleLabel, splitIslandMetaBits, stateClass } from "./graph.js";
 import { appendSvgIcon } from "./icons.js";
 import { quoted, visible } from "./text.js";
@@ -630,7 +630,7 @@ export function renderStarIslandInterior(opts) {
     const badgeText = badgeParts.join(" · ");
     const badgeW = Math.min(
       Math.round(R * 1.66),
-      Math.max(46, Math.ceil(badgeText.length * 5.2 + 12)),
+      Math.max(46, Math.ceil(visualCols(badgeText) * 5.4 + 14)),
     );
     const bg = svgEl(doc, "g", {
       class: `c-isl-badge${hasFail ? " is-bad" : ""}`,

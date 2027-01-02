@@ -1808,7 +1808,7 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
       windows: [],
       observedAt: since,
       observedLabel,
-      summary: "limited",
+      summary: say("threads.quotaLimited"),
       detail: observedLabel
         ? say("threads.quotaRateLimitedSince", { time: observedLabel })
         : say("threads.quotaRateLimited"),
@@ -2104,13 +2104,17 @@ export function accountQuotaPools(
       pool.sub = sub;
       pool.observedLabel = observedLabel;
       pool.detail = detail;
-    } else if (pool.usedPct === null && sub === "limited" && pool.sub !== "limited") {
+    } else if (
+      pool.usedPct === null &&
+      sub === say("threads.quotaLimited") &&
+      pool.sub !== say("threads.quotaLimited")
+    ) {
       pool.sub = sub;
       pool.observedLabel = observedLabel;
       pool.detail = detail;
     } else if (
       pool.usedPct === null &&
-      pool.sub !== "limited" &&
+      pool.sub !== say("threads.quotaLimited") &&
       quotaWordRank(sub) > quotaWordRank(pool.sub)
     ) {
       pool.sub = sub;
@@ -3409,13 +3413,17 @@ export function sharedResourceGraph(
             qEntry.sub = sub;
             qEntry.observedLabel = observedLabel;
             qEntry.quotaDetail = quotaDetail;
-          } else if (qEntry.usedPct === null && sub === "limited" && qEntry.sub !== "limited") {
+          } else if (
+            qEntry.usedPct === null &&
+            sub === say("threads.quotaLimited") &&
+            qEntry.sub !== say("threads.quotaLimited")
+          ) {
             qEntry.sub = sub;
             qEntry.observedLabel = observedLabel;
             qEntry.quotaDetail = quotaDetail;
           } else if (
             qEntry.usedPct === null &&
-            qEntry.sub !== "limited" &&
+            qEntry.sub !== say("threads.quotaLimited") &&
             quotaWordRank(sub) > quotaWordRank(qEntry.sub)
           ) {
             qEntry.sub = sub;

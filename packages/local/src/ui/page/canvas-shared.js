@@ -55,6 +55,8 @@ function knownStateLabel(st) {
       return say("canvas.stateStarting");
     case "stopped":
       return say("canvas.stateStopped");
+    case "offline":
+      return say("canvas.stateOffline");
     default:
       return SEAT_STATE_TEXT[st] ?? st;
   }
@@ -69,6 +71,9 @@ function knownStateLabel(st) {
  */
 export function seatStateLabel(obj, st) {
   if (st !== "unknown") return knownStateLabel(st);
+  if (obj !== null && obj !== undefined && obj["state"] === "offline") {
+    return say("canvas.stateOffline");
+  }
   const reason =
     obj !== null &&
     obj !== undefined &&
@@ -84,6 +89,18 @@ export function seatStateLabel(obj, st) {
     typeof obj["instance"] === "string" &&
     obj["instance"] !== "";
   return hasInstance ? say("canvas.stateJoined") : say("canvas.stateUnknown");
+}
+
+/**
+ * Visual column width counting CJK/full-width glyphs (`U+2E80+`) as ~1.85 ASCII columns so SVG
+ * pill and capsule `<rect>` widths never clip or crowd icons in Chinese.
+ * @param {string} text
+ * @returns {number}
+ */
+export function visualCols(text) {
+  let cols = 0;
+  for (const ch of text) cols += (ch.codePointAt(0) ?? 0) > 0x2e7f ? 1.85 : 1;
+  return cols;
 }
 
 /** @param {Document} doc @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
