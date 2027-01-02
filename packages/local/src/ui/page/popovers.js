@@ -29,6 +29,72 @@ const TRIAGE_KEEP_OPEN_SELECTOR =
   "#triage-dock, #for-you-pill, #needs-pill, #link-confirm-sheet, #link-confirm-backdrop, #proposal-sheet, #proposal-backdrop";
 
 /**
+ * Top-bar popovers and menus whose open surface sits directly below `header.top`.
+ * Used to prevent adjacent header buttons from painting `#ui-tooltip` over an open popover (#1094).
+ */
+export const TOP_POPOVER_IDS = Object.freeze([
+  "hours-popover",
+  "notify-popover",
+  "history-popover",
+  "bg-popover",
+  "ui-menu",
+  "avatar-popover",
+]);
+
+/**
+ * Returns `true` when any top-bar popover or menu is currently open.
+ * @param {Document} [doc]
+ */
+export function hasOpenTopPopover(doc = document) {
+  for (const id of TOP_POPOVER_IDS) {
+    const el = doc.getElementById(id);
+    if (el !== null && !el.hidden) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when `#ui-tooltip` for `target` should be suppressed because a top-bar popover
+ * or menu is open (suppresses sibling `header.top` triggers and any tooltip whose computed box
+ * intersects an open popover that does not contain `target`).
+ * @param {Element | null} target
+ * @param {{ left: number, top: number, right: number, bottom: number } | null} [tipRect]
+ * @param {Document} [doc]
+ */
+export function shouldSuppressTooltipForOpenPopovers(target, tipRect = null, doc = document) {
+  if (target === null) return false;
+  if (
+    hasOpenTopPopover(doc) &&
+    typeof target.closest === "function" &&
+    target.closest("header.top") !== null
+  ) {
+    return true;
+  }
+  if (tipRect === null) return false;
+  /** @type {Element[]} */
+  const openSurfaces = [];
+  for (const id of TOP_POPOVER_IDS) {
+    const el = doc.getElementById(id);
+    if (el !== null && !el.hidden) openSurfaces.push(el);
+  }
+  const triageStack =
+    typeof doc.querySelector === "function"
+      ? doc.querySelector("#triage-dock .triage-stack")
+      : null;
+  if (triageStack !== null) openSurfaces.push(triageStack);
+  for (const surf of openSurfaces) {
+    if (typeof surf.contains === "function" && surf.contains(target)) continue;
+    if (typeof surf.getBoundingClientRect !== "function") continue;
+    const sr = surf.getBoundingClientRect();
+    if (sr.width <= 0 || sr.height <= 0) continue;
+    const ox = Math.min(tipRect.right, sr.right) - Math.max(tipRect.left, sr.left);
+    const oy = Math.min(tipRect.bottom, sr.bottom) - Math.max(tipRect.top, sr.top);
+    if (ox > 0 && oy > 0) return true;
+  }
+  return false;
+}
+
+/**
  * Returns `true` when `target` (or an enclosing control) currently has its own menu or panel
  * open (`aria-expanded="true"`), so its tooltip must stay hidden and never cover that surface.
  * @param {Element | null} target
@@ -118,6 +184,8 @@ export function computeUiTooltipPosition(anchorRect, tipRect, viewport) {
  *   renderSeatDrawer: () => void,
  *   setQuietMode: (enabled: boolean) => void,
  *   closeHoursPopover?: () => void,
+ *   collectBackgroundSummary?: () => ReturnType<typeof import("./graph.js").collectBackgroundTasks>,
+ *   openSeatDrawer?: (seat: string, opts?: { line?: string }) => void,
  * }} deps
  */
 export function createPopoversController(deps) {
@@ -555,7 +623,7 @@ export function createPopoversController(deps) {
   function showUiTooltip(target) {
     const tip = document.getElementById("ui-tooltip");
     if (tip === null) return;
-    if (isExpandedControl(target)) {
+    if (isExpandedControl(target) || shouldSuppressTooltipForOpenPopovers(target, null, document)) {
       suppressTipOnExpanded(target);
       return;
     }
@@ -583,6 +651,18 @@ export function createPopoversController(deps) {
       width: window.innerWidth,
       height: window.innerHeight,
     });
+    const tipW = tr.width > 0 ? tr.width : 180;
+    const tipH = tr.height > 0 ? tr.height : 28;
+    if (
+      shouldSuppressTooltipForOpenPopovers(
+        target,
+        { left: pos.left, top: pos.top, right: pos.left + tipW, bottom: pos.top + tipH },
+        document,
+      )
+    ) {
+      suppressTipOnExpanded(target);
+      return;
+    }
     tip.style.left = `${pos.left}px`;
     tip.style.top = `${pos.top}px`;
     tip.classList.toggle("is-above", pos.above);
@@ -599,7 +679,10 @@ export function createPopoversController(deps) {
         if (activeTipTarget !== null) hideUiTooltip();
         return;
       }
-      if (isExpandedControl(target)) {
+      if (
+        isExpandedControl(target) ||
+        shouldSuppressTooltipForOpenPopovers(target, null, document)
+      ) {
         suppressTipOnExpanded(target);
         return;
       }
@@ -647,14 +730,108 @@ export function createPopoversController(deps) {
     if (activeTipTarget === btn) hideUiTooltip();
   }
 
-  function closeBackgroundPopover() {
+  function isBackgroundPopoverOpen() {
+    return page.bgPopoverOpen === true && !el("bg-popover").hidden;
+  }
+
+  /** @param {{ restoreFocus?: boolean }} [opts] */
+  function closeBackgroundPopover(opts = {}) {
+    const wasOpen = page.bgPopoverOpen === true || !el("bg-popover").hidden;
     page.bgPopoverOpen = false;
     el("bg-popover").hidden = true;
     const btn = document.getElementById("bg-pill");
     if (btn !== null) {
       btn.setAttribute("aria-expanded", "false");
       if (activeTipTarget === btn) hideUiTooltip();
+      if (wasOpen && opts.restoreFocus === true && !btn.hidden) {
+        btn.focus();
+      }
     }
+  }
+
+  function renderBackgroundPopover() {
+    const pop = el("bg-popover");
+    if (!page.bgPopoverOpen) {
+      pop.hidden = true;
+      return;
+    }
+    const data = deps.collectBackgroundSummary?.() ?? {
+      activeCount: 0,
+      pausedCount: 0,
+      totalCount: 0,
+      seats: [],
+    };
+    if (data.totalCount === 0 || data.seats.length === 0) {
+      closeBackgroundPopover();
+      return;
+    }
+    hideUiTooltip();
+    pop.hidden = false;
+
+    const head = document.createElement("div");
+    head.className = "bg-pop-head";
+    const titleEl = document.createElement("div");
+    titleEl.className = "bg-pop-title";
+    titleEl.append(iconEl(document, "cloud", { size: 13 }), t("span", "Background tasks"));
+    const countParts = [];
+    if (data.activeCount > 0) countParts.push(`${data.activeCount} running`);
+    if (data.pausedCount > 0) countParts.push(`${data.pausedCount} paused`);
+    head.append(titleEl, t("span", countParts.join(" · "), { className: "bg-pop-sub" }));
+
+    const cards = data.seats.map((s) => {
+      const card = document.createElement("div");
+      card.className = "bg-seat-card";
+      card.dataset["bgSeat"] = `${s.line}:${s.seat}`;
+
+      const sHead = document.createElement("div");
+      sHead.className = "bg-seat-head";
+      const label = s.title ? `${s.title} (@${s.seat})` : `@${s.seat}`;
+      sHead.append(
+        t("span", label, { className: "bg-seat-name" }),
+        t("span", s.line, { className: "bg-seat-meta" }),
+      );
+      if (deps.openSeatDrawer !== undefined) {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "btn-subtle sm bg-seat-open";
+        openBtn.textContent = "Open seat";
+        openBtn.addEventListener("click", () => {
+          closeBackgroundPopover();
+          deps.openSeatDrawer?.(s.seat, { line: s.line });
+        });
+        sHead.append(openBtn);
+      }
+      card.append(sHead);
+
+      if (s.bg.items.length > 0) {
+        const list = document.createElement("div");
+        list.className = "bg-item-list";
+        for (const it of s.bg.items) {
+          const row = document.createElement("div");
+          row.className = `bg-item-row${it.paused ? " is-paused" : ""}`;
+          const main = document.createElement("div");
+          main.className = "bg-item-main";
+          const top = document.createElement("div");
+          top.className = "bg-item-top";
+          const kindTag = t("span", it.paused ? "paused" : it.kind, {
+            className: `bg-kind-tag${it.paused ? " is-paused" : it.kind === "subagent" ? " is-subagent" : it.kind === "cron" ? " is-cron" : ""}`,
+          });
+          top.append(kindTag, t("span", it.label, { className: "bg-item-lbl" }));
+          main.append(top);
+          if (it.detail !== null && it.detail !== "") {
+            main.append(t("span", it.detail, { className: "bg-item-detail" }));
+          }
+          row.append(main);
+          list.append(row);
+        }
+        card.append(list);
+      } else if (s.bg.summary) {
+        card.append(t("span", s.bg.summary, { className: "bg-item-detail" }));
+      }
+      return card;
+    });
+
+    pop.replaceChildren(head, ...cards);
   }
 
   /** @param {"history" | "notify" | "bg" | "hours" | null} [keep] */
@@ -904,6 +1081,7 @@ export function createPopoversController(deps) {
   return {
     isPorcelainMenuOpen,
     isAvatarPopoverOpen,
+    isBackgroundPopoverOpen,
     closePorcelainMenu,
     openPorcelainMenu,
     updatePorcelainMenu,
@@ -918,6 +1096,7 @@ export function createPopoversController(deps) {
     closeBackgroundPopover,
     renderHistoryPopover,
     renderNotifyPopover,
+    renderBackgroundPopover,
     syncHistoryDot,
     snoozeBlocker,
     unsnoozeAllBlockers,

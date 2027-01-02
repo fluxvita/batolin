@@ -226,6 +226,10 @@ const SHAPES = {
     ["circle", { cx: 8, cy: 8, r: 5.6 }],
     ["path", { d: "M8 4.8V8l2.3 1.4" }],
   ],
+  history: [
+    ["path", { d: "M3.2 7.5a5 5 0 1 1 1.4 3.6M3.2 4v3.5h3.5" }],
+    ["path", { d: "M8.2 5.4V8l2 1.2" }],
+  ],
   pool: [
     ["rect", { x: 2.2, y: 2.8, width: 8.2, height: 6.2, rx: 0.75 }],
     ["path", { d: "M5 11.4h7.2a1 1 0 0 0 1-1V5.2" }],

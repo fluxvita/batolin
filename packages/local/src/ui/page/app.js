@@ -41,6 +41,7 @@ import {
   parseForYouCounts,
 } from "./for-you.js";
 import {
+  collectBackgroundTasks,
   deriveRescueSeats,
   formatSeatHeading,
   hostCapabilities,
@@ -48,7 +49,6 @@ import {
   isSeat,
   isSeatOnThisComputer,
   MORANDI_HUE_KEYS,
-  seatBackground,
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
@@ -1712,6 +1712,13 @@ function startBrowserApp() {
     renderSeatDrawer: () => drawerCtrl.renderSeatDrawer(),
     setQuietMode,
     closeHoursPopover: () => hoursCtrl.closePopover(),
+    collectBackgroundSummary: () => collectBackgroundTasks(collectAllLineSnapshots()),
+    openSeatDrawer: (seat, opts) => {
+      showView("now");
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      drawerCtrl.openSeatDrawer(seat, opts);
+    },
   });
 
   const hoursCtrl = createHoursController({
@@ -2904,6 +2911,7 @@ function startBrowserApp() {
     const expandBtn = document.getElementById("board-threads-expand");
     const visibleDrawer =
       page.view === "now" && page.boardThreadsOpen && !page.entryMode && !page.constellationMode;
+    document.body.classList.toggle("has-board-threads", visibleDrawer);
     if (drawerEl !== null) drawerEl.hidden = !visibleDrawer;
     syncBoardThreadsDrawerLayout(
       drawerEl,
@@ -3342,17 +3350,15 @@ function startBrowserApp() {
 
   function renderBackgroundPill() {
     const pill = el("bg-pill");
-    let totalBg = 0;
-    for (const snap of collectAllLineSnapshots()) {
-      for (const o of snap.objects.values()) {
-        if (!isSeat(o)) continue;
-        const bg = seatBackground(o);
-        if (bg !== null) totalBg += bg.count;
-      }
-    }
-    pill.hidden = totalBg === 0;
-    if (totalBg > 0) {
-      pill.replaceChildren(iconEl(document, "cloud", { size: 12 }), t("span", String(totalBg)));
+    const data = collectBackgroundTasks(collectAllLineSnapshots());
+    pill.hidden = data.totalCount === 0;
+    pill.classList.toggle("is-paused", data.activeCount === 0 && data.pausedCount > 0);
+    if (data.totalCount > 0) {
+      const label = data.activeCount > 0 ? String(data.activeCount) : `${data.pausedCount} paused`;
+      pill.replaceChildren(iconEl(document, "cloud", { size: 12 }), t("span", label));
+      if (page.bgPopoverOpen) popoversCtrl.renderBackgroundPopover();
+    } else if (page.bgPopoverOpen) {
+      popoversCtrl.closeBackgroundPopover();
     }
   }
 
@@ -4469,6 +4475,13 @@ function startBrowserApp() {
       el("triage-dock").removeAttribute("data-sig");
       draw();
     });
+    el("bg-pill").addEventListener("click", () => {
+      const next = !page.bgPopoverOpen;
+      popoversCtrl.closeAllTopPopovers(next ? "bg" : null);
+      page.bgPopoverOpen = next;
+      el("bg-pill").setAttribute("aria-expanded", String(next));
+      popoversCtrl.renderBackgroundPopover();
+    });
     el("hours-btn").addEventListener("click", () => {
       hoursCtrl.togglePopover();
     });
@@ -4939,6 +4952,9 @@ function startBrowserApp() {
         } else if (hoursCtrl.isPopoverOpen()) {
           e.preventDefault();
           hoursCtrl.closePopover({ restoreFocus: true });
+        } else if (popoversCtrl.isBackgroundPopoverOpen()) {
+          e.preventDefault();
+          popoversCtrl.closeBackgroundPopover({ restoreFocus: true });
         } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
