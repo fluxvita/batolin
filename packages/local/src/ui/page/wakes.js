@@ -5,7 +5,9 @@
 //
 // The limits are counted on each computer by itself: this is about the sessions on this one.
 
+import { getLanguage } from "./i18n.js";
 import { textElement, visible } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 export const WAKES_POLL_MS = 60_000;
 /** Several messages held back at once are one question. */
@@ -30,7 +32,7 @@ function clock(at, now) {
   if (!Number.isFinite(ms)) return null;
   const d = new Date(ms);
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === new Date(now).toDateString() ? time : `tomorrow ${time}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : say("wakes.tomorrow", { time });
 }
 
 /**
@@ -57,10 +59,12 @@ export function wakesUsedUp(objects, now) {
       seats.push({ seat: String(o["seat"]), use: h });
     }
   }
-  /** @param {string | null | undefined} at */
-  const back = (at) => {
+  const sep = getLanguage() === "zh" ? "" : " ";
+  /** @param {string} main @param {string | null | undefined} at @param {string} limit */
+  const combine = (main, at, limit) => {
     const when = clock(at, now);
-    return when === null ? "" : ` Wake-ups return from ${when} on.`;
+    const tail = when === null ? "" : `${sep}${say("wakes.returnFrom", { when })}`;
+    return `${main}${tail}${sep}${say("wakes.limitRule", { limit })}`;
   };
   /** @type {string[]} */
   const texts = [];
@@ -68,30 +72,35 @@ export function wakesUsedUp(objects, now) {
   const said = [];
   if (day !== null) {
     said.push(day);
-    texts.push(
-      `No wake-ups left on this line for this computer: all ${day.max} of the last 24 hours are used. Messages wait for a session's next turn.${back(day.resets_at)} Limit: line_day in the line's rules.`,
-    );
+    texts.push(combine(say("wakes.lineDay", { max: day.max ?? 0 }), day.resets_at, "line_day"));
   } else {
     // The line's day used up, nothing wakes at all: the finer limits would only add words.
     if (external !== null) {
       said.push(external);
       texts.push(
-        `No wake-ups left for outside sources on this line for this computer: all ${external.max} of the last 24 hours are used. Their messages wait for a session's next turn.${back(external.resets_at)} Limit: line_external_day in the line's rules.`,
+        combine(
+          say("wakes.lineExternalDay", { max: external.max ?? 0 }),
+          external.resets_at,
+          "line_external_day",
+        ),
       );
     }
     if (seats.length > 0) {
       seats.sort((a, b) => a.seat.localeCompare(b.seat));
       const uses = seats.map((s) => s.use);
       said.push(...uses);
+      const listSep = getLanguage() === "zh" ? "、" : ", ";
       const names = seats.slice(0, SEATS_NAMED).map((s) => `@${visible(s.seat)}`);
       const more = seats.length - names.length;
       const first = uses
         .map((u) => u.resets_at)
         .filter((at) => typeof at === "string")
         .sort()[0];
-      texts.push(
-        `No wake-ups left this hour for ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}. Messages wait there for the next turn.${back(first)} Limit: seat_hour in the line's rules.`,
-      );
+      const main =
+        more > 0
+          ? say("wakes.seatHourMore", { seats: names.join(listSep), count: more })
+          : say("wakes.seatHour", { seats: names.join(listSep) });
+      texts.push(combine(main, first, "seat_hour"));
     }
   }
   const times = said.map((u) => Date.parse(u.resets_at ?? "")).filter((ms) => Number.isFinite(ms));

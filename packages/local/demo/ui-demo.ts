@@ -90,6 +90,8 @@ const ME = "alice";
 const LOCAL = "alice-laptop";
 const PORT = Number(process.env["PORT"] ?? 4700);
 const DEMO_AUTOPLAY = process.env["UI_DEMO_NO_AUTOPLAY"] !== "1";
+const DEMO_LANG: "en" | "zh" =
+  process.env["BATOLIN_LANG"] === "zh" || process.argv.includes("--lang=zh") ? "zh" : "en";
 let rebindSeq = 0;
 
 function sha256Base64Url(input: unknown): string {
@@ -2309,6 +2311,7 @@ const backend: UiBackend = {
           api: 1,
           version: "0.2.1-demo",
           presence: ["passphrase"],
+          language: DEMO_LANG,
         };
       case "primary.list":
         return [
@@ -2750,7 +2753,7 @@ const backend: UiBackend = {
         const slice = list.slice(0, limit);
         const next = list.length > limit ? (slice[slice.length - 1]?.id ?? null) : null;
         return {
-          notices: slice.map((x) => enrichNotice({ ...x }, "the hub")),
+          notices: slice.map((x) => enrichNotice({ ...x }, "the hub", DEMO_LANG)),
           next,
         };
       }

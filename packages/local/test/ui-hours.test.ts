@@ -1195,7 +1195,12 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
       signal: new AbortController().signal,
       json: true,
     } as unknown as CommandContext;
-    const backend = new CliBackend({ ctx, home: sb.home, connect: connectorFor(ctx) });
+    const backend = new CliBackend({
+      ctx,
+      home: sb.home,
+      language: "en",
+      connect: connectorFor(ctx),
+    });
     backend.begin(null);
     t.after(() => backend.stop());
 

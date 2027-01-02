@@ -17,6 +17,8 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { rulesChangeLines } from "../cli/confirm-page.ts";
+import type { Language } from "../cli/language.ts";
+import { rulesWords } from "../cli/words/rules.ts";
 import { RequestError } from "../client.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
 
@@ -35,21 +37,22 @@ export interface RulesGuardOptions {
   ask: (op: string, params: Record<string, unknown>) => Promise<unknown>;
   /** Whether config.json declares the seat (a source may not take its name, 4.15). */
   isDeclared: (line: string, name: string) => boolean;
+  /** Language for widening diff lines (locked for the UI process so widens_sha256 stays stable). */
+  language?: Language;
 }
 
 /** The rules nobody wrote (4.15 "不写时"): every key left out. */
 const DEFAULTS = JSON.stringify({ version: 1 });
 
-const NOTHING_IN_EFFECT =
-  "This line has no valid rules now: nothing can be sent on it. Once saved, these rules take effect.";
-
 const bad = (message: string) => new RequestError({ code: "bad_request", message });
 
 export class RulesGuard {
   private readonly o: RulesGuardOptions;
+  private readonly language: Language;
 
   constructor(o: RulesGuardOptions) {
     this.o = o;
+    this.language = o.language ?? "en";
   }
 
   /** Whether rules.check's params ask about a text: all three of them, or none (4.13). */
@@ -79,8 +82,8 @@ export class RulesGuard {
     const previous = await this.previous(line, base, here !== undefined, joined);
     const { widens, lines } =
       previous === null
-        ? { widens: [NOTHING_IN_EFFECT], lines: [] }
-        : rulesChangeLines(previous, text, "en");
+        ? { widens: [rulesWords(this.language)("nothing_in_effect")], lines: [] }
+        : rulesChangeLines(previous, text, this.language);
     return {
       ok: true,
       problems,

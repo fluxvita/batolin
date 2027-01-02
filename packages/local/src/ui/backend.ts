@@ -16,13 +16,14 @@ import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
 import type { Control } from "../cli/confirming.ts";
+import { chosenLanguage, type Language } from "../cli/language.ts";
 import { visible } from "../cli/picker.ts";
 import { takesPartIn } from "../cli/proposal-wait.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { readOwnFile } from "../files.ts";
-import { isDisabled } from "../home.ts";
+import { isDisabled, resolveHome } from "../home.ts";
 import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { type Config, validateConfig } from "../protocol/config.ts";
@@ -76,6 +77,8 @@ export interface CliBackendOptions {
   terminals?: Pick<Terminals, "open">;
   /** A line for the terminal batolin ui runs in (ctx.stderr by default). */
   say?: (line: string) => void;
+  /** Explicit language override (resolved once via chosenLanguage when omitted; 0054). */
+  language?: Language;
 }
 
 /** ui.info's `api` (4.13 "页面的接口"): raised only when a request's meaning changes. */
@@ -118,11 +121,16 @@ export class CliBackend implements UiBackend {
   private stopped = false;
 
   private readonly presence: Presence;
+  /** Locked once for the UI process so ui.info, inbox, notices, doctor, and widens_sha256 stay consistent (0054). */
+  private readonly language: Language;
   /** What the proposals listed do (UiInbox `titles`). */
   private readonly titles = new Map<string, string>();
 
   constructor(options: CliBackendOptions) {
     this.o = options;
+    this.language =
+      options.language ??
+      chosenLanguage(options.ctx.env, options.home ?? resolveHome(options.ctx.env)).language;
     this.timers = options.timers ?? {
       setTimeout: (fn, ms) => setTimeout(fn, ms),
       clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout),
@@ -162,8 +170,10 @@ export class CliBackend implements UiBackend {
     line: string | null,
     session = "",
   ): Promise<unknown> {
-    // ui.info: what this process takes, the proofs of presence among it (the decision inbox).
-    if (op === "ui.info") return { api: UI_API, version: VERSION, presence: [...PRESENCE] };
+    // ui.info: what this process takes, the proofs of presence and locked language among it (4.13).
+    if (op === "ui.info") {
+      return { api: UI_API, version: VERSION, presence: [...PRESENCE], language: this.language };
+    }
     if (INBOX_OPS.has(op)) return this.decisions(session).request(op, params);
     if (op === "doctor") return this.doctor();
     if (op === "seat.enter") return this.enter(params);
@@ -192,7 +202,11 @@ export class CliBackend implements UiBackend {
       return this.rulesGuard(client).check(params);
     }
     if (op === "notice.list") {
-      return listNoticesForPage(client, params, { home: this.o.home, signal: this.o.ctx.signal });
+      return listNoticesForPage(client, params, {
+        home: this.o.home,
+        signal: this.o.ctx.signal,
+        language: this.language,
+      });
     }
     if (op === "notice.dismiss") {
       return client.request(op, noticeDismissParams(params), { signal: this.o.ctx.signal });
@@ -599,6 +613,7 @@ export class CliBackend implements UiBackend {
     return new RulesGuard({
       ask: (op, params) => client.request(op, params, { signal: this.o.ctx.signal }),
       isDeclared: (line, name) => declared.some((s) => s.line === line && s.name === name),
+      language: this.language,
     });
   }
 
@@ -685,6 +700,7 @@ export class CliBackend implements UiBackend {
         return client.request(op, params, { signal: this.o.ctx.signal });
       },
       probe: listenProblemNow,
+      language: this.language,
     });
   }
 
@@ -708,7 +724,7 @@ export class CliBackend implements UiBackend {
       },
     };
     try {
-      return (await doctorReport("en", ctx, false)).json.checks;
+      return (await doctorReport(this.language, ctx, false)).json.checks;
     } finally {
       for (const c of opened) c.close();
     }

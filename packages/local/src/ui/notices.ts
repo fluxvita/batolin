@@ -1,9 +1,10 @@
 // Hub and cloud notices for batolin ui (4.13 "中枢或云端的通知", #1004):
 //   - Validates `notice.list` and `notice.dismiss` requests from the page.
 //   - Reuses `cli/notices.ts` (`worthTelling`, `noticeText`, `ofOwnAccount`, `notYou`) so the page
-//     shows the exact same English wording as the command line and excludes this device's own first
-//     confirm key from both the list and the `waiting` count.
+//     shows the exact same localized wording as the command line and excludes this device's own
+//     first confirm key from both the list and the `waiting` count.
 
+import type { Language } from "../cli/language.ts";
 import { noticeText, notYou, ofOwnAccount, worthTelling } from "../cli/notices.ts";
 import { type Client, RequestError } from "../client.ts";
 import { type Upstream, upstreamIn, upstreamOf } from "../cloud/deployment.ts";
@@ -93,17 +94,21 @@ export function parseNoticesSummary(raw: unknown): NoticesSummary | null {
 }
 
 /**
- * Adds the CLI's English sentence, whether the notice is about the person's own account, and the
+ * Adds the CLI's localized sentence, whether the notice is about the person's own account, and the
  * `notYou` advice (omitted for `hub.*` notices whose own sentence already says what to do).
  */
-export function enrichNotice(n: Record<string, unknown>, upstream: Upstream): UiNotice {
+export function enrichNotice(
+  n: Record<string, unknown>,
+  upstream: Upstream,
+  language: Language = "en",
+): UiNotice {
   const own = ofOwnAccount(n);
   const action = typeof n["action"] === "string" ? n["action"] : "";
   return {
     ...n,
-    text: noticeText(n, upstream, "en"),
+    text: noticeText(n, upstream, language),
     of_own_account: own,
-    not_you: own && !action.startsWith("hub.") ? notYou(upstream, "en") : null,
+    not_you: own && !action.startsWith("hub.") ? notYou(upstream, language) : null,
   };
 }
 
@@ -116,6 +121,7 @@ interface NoticeEnv {
   home: string | null;
   signal: AbortSignal;
   cloud?: CloudHint | null;
+  language?: Language;
 }
 
 async function resolveCloud(
@@ -207,8 +213,9 @@ export async function listNoticesForPage(
     }
     if (kept.length === 0) return { notices: [], next };
     const { upstream } = await cloud();
+    const language = env.language ?? "en";
     return {
-      notices: kept.map((n) => enrichNotice(n, upstream)),
+      notices: kept.map((n) => enrichNotice(n, upstream, language)),
       next,
     };
   }

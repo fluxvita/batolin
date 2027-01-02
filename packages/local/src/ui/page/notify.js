@@ -1,9 +1,11 @@
 // Pure workflow state helpers for snooze, decision history, and live notification nudges.
 // Pure DOM nodes only; 100% CSP safe.
 
+import { getLanguage } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { makeLiquidMorphSvg } from "./motion.js";
 import { textElement, visible } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -302,7 +304,7 @@ export function renderDesktopNotifyHintBar(opts) {
     onDismiss: opts.onDismiss,
   });
   const requesting = Boolean(opts.requesting);
-  const nextState = requesting ? "requesting" : "ready";
+  const nextState = `${getLanguage()}:${requesting ? "requesting" : "ready"}`;
   if (!box.hidden && box.dataset["dnhState"] === nextState && box.children.length > 0) {
     return;
   }
@@ -312,7 +314,7 @@ export function renderDesktopNotifyHintBar(opts) {
   main.className = "dnh-main";
   main.append(
     iconEl(document, "bell", { size: 14, className: "dnh-ic" }),
-    t("span", "Desktop notifications are off. Turn them on so you hear when a seat needs you.", {
+    t("span", say("notify.offHint"), {
       className: "dnh-text",
     }),
   );
@@ -324,7 +326,7 @@ export function renderDesktopNotifyHintBar(opts) {
   enableBtn.type = "button";
   enableBtn.className = "btn-ink sm dnh-enable-btn";
   enableBtn.disabled = requesting;
-  enableBtn.textContent = requesting ? "Waiting for browser…" : "Turn on notifications";
+  enableBtn.textContent = requesting ? say("notify.waitingBrowser") : say("notify.turnOn");
   enableBtn.addEventListener("click", () => {
     desktopNotifyHintHandlers.get(box)?.onEnable();
   });
@@ -333,7 +335,7 @@ export function renderDesktopNotifyHintBar(opts) {
   dismissBtn.type = "button";
   dismissBtn.className = "btn-subtle sm dnh-dismiss-btn";
   dismissBtn.disabled = requesting;
-  dismissBtn.textContent = "Dismiss";
+  dismissBtn.textContent = say("notify.dismiss");
   dismissBtn.addEventListener("click", () => {
     desktopNotifyHintHandlers.get(box)?.onDismiss();
   });
@@ -464,7 +466,7 @@ export function showLiveNudgeBar({ isOverlay, state, cfg }) {
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
-  closeBtn.title = "Later";
+  closeBtn.title = say("notify.later");
   closeBtn.append(iconEl(document, "close", { size: 11 }));
   closeBtn.addEventListener("click", hideNow);
   acts.append(closeBtn);
