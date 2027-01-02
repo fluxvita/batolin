@@ -298,6 +298,10 @@ export const en = {
   the_cloud: "the cloud",
   key_unusable: "cloud.json or the device key cannot be used: {why}",
   unknown: "unknown",
+  setup_passkey:
+    "A fingerprint was registered on {time} on the page after setup: with it, accounts can be let run batolin's commands unasked. If that was not you: batolin setup passkey rm, and batolin account allow-batolin --undo",
+  setup_passkey_unread:
+    "{file} cannot be read ({why}), so no account can be allowed on the page after setup. To register a new fingerprint: batolin setup passkey rm",
   setup_answers:
     "{file} cannot be read ({why}), so no session can have you asked whether you want a helper. Delete it, and they can again",
   leaving:
@@ -868,6 +872,14 @@ export const zh: Chinese<typeof en> = {
   the_cloud: ["51c1d66e", "云端"],
   key_unusable: ["68a5de19", "cloud.json 或这台电脑的密钥用不了：{why}"],
   unknown: ["b23a6a84", "不清楚"],
+  setup_passkey: [
+    "7a07bc5c",
+    "{time} 在装好以后的一页上登记过一把指纹：用它能放行账号，让会话执行 batolin 的命令不再问你。不是你登记的：执行 batolin setup passkey rm，再执行 batolin account allow-batolin --undo",
+  ],
+  setup_passkey_unread: [
+    "d315c745",
+    "{file} 读不出来（{why}），所以在装好以后的一页上放行不了账号。要重新登记指纹：batolin setup passkey rm",
+  ],
   setup_answers: [
     "0f437d01",
     "{file} 读不出来（{why}），所以会话没法请你决定要不要帮手。删掉它，就又可以了",

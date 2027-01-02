@@ -42,6 +42,8 @@ describe("a passkey just made", () => {
     for (const [what, wrong] of Object.entries(WRONG))
       refused(() => checkPasskey(a.make(challenge, ORIGIN, wrong), { ...ask, known: null }), what);
     refused(() => checkPasskey(a.sign(challenge, ORIGIN), { ...ask, known: null }), "a signature");
+    const used = a.make(challenge, ORIGIN, { type: "webauthn.get" });
+    refused(() => checkPasskey(used, { ...ask, known: null }), "made for another purpose");
     const none = a.make(challenge, ORIGIN, { flags: 0x05 });
     refused(() => checkPasskey(none, { ...ask, known: null }), "no key in it");
     const other = { ...a.make(challenge, ORIGIN), id: authenticator().id };
@@ -65,6 +67,8 @@ describe("a signature of the one registered", () => {
       refused(() => checkPasskey(signed, { ...ask, known }), what);
     }
     refused(() => checkPasskey(a.make(challenge, ORIGIN), { ...ask, known }), "made anew");
+    const other_ = a.sign(challenge, ORIGIN, { type: "webauthn.create" });
+    refused(() => checkPasskey(other_, { ...ask, known }), "signed for another purpose");
     const other = authenticator();
     refused(() => checkPasskey(other.sign(challenge, ORIGIN), { ...ask, known }), "another");
     const posing = { ...other.sign(challenge, ORIGIN), id: a.id };
