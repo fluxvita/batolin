@@ -938,7 +938,7 @@ describe("seat.handoff: mode fresh_start", () => {
            UNION ALL
            SELECT id FROM (
              SELECT d.message_id AS id FROM deliveries d
-             WHERE d.line = ? AND d.seat = ? AND d.sender != 'system'
+             WHERE d.line = ? AND d.seat = ? AND d.sender != 'system' AND d.sender NOT GLOB 'system:*'
              ORDER BY d.message_id DESC LIMIT ?
            )
            UNION ALL
@@ -998,15 +998,17 @@ describe("seat.handoff: mode fresh_start", () => {
       );
     }
 
-    // Flood with system deliveries newer than the thread message: covering index skips them cleanly.
+    // Flood with both `system` and cross-user `system:<seat>` deliveries newer than the thread
+    // message: covering index skips both cleanly without starving real messages out of LIMIT.
     for (let i = 0; i < 15; i++) {
       const sid = `01JF00000000000000000001${String(i).padStart(2, "0")}`;
+      const sender = i % 2 === 0 ? "system" : "system:bob-dev";
       store.accept(
         {
           id: sid,
           line: "default",
           ts: `2026-12-31T06:00:${String(i).padStart(2, "0")}.000Z`,
-          subject: "$sys.notice.dev",
+          subject: i % 2 === 0 ? "$sys.notice.dev" : "$sys.seat.bob-dev",
           from: { kind: "system" },
           origin: "system",
           deliver: "passive",
@@ -1015,7 +1017,7 @@ describe("seat.handoff: mode fresh_start", () => {
           body: "system notice",
           sig: null,
         },
-        [{ seat: "dev", sender: "system", bytes: 13, ceiling: "passive", urgent: false }],
+        [{ seat: "dev", sender, bytes: 13, ceiling: "passive", urgent: false }],
       );
     }
     const recentAfterFlood = store.recentSeatMessages("default", "dev", 3);
@@ -1465,7 +1467,8 @@ describe("seat.handoff: mode fresh_start", () => {
     assert.ok(afterRemove.brief.includes("ALICE_OWN_REMOTE_NOTE"));
     assert.ok(afterRemove.brief.includes("LOCAL_ORCH_SAFE_NOTE"));
 
-    // Even if Alice later creates a local seat reusing `bob-dev`, Bob's `relayed_other` row stays omitted.
+    // Even if Alice later creates a local seat reusing `bob-dev`, BOTH Bob's `relayed_other` row
+    // AND Bob's legacy `provenance = null` row stay omitted (unconditional fail-closed).
     localSeats.add("bob-dev");
     const afterReuse = await briefOf("team", "dev");
     assert.equal(
@@ -1473,7 +1476,13 @@ describe("seat.handoff: mode fresh_start", () => {
       true,
       "relayed_other provenance stays permanently omitted even if name is reused locally",
     );
+    assert.equal(
+      afterReuse.recent.find((r) => r.id === bobLegacyId)?.body_omitted,
+      true,
+      "legacy provenance=null row also stays omitted even if collaborator seat name is reused locally",
+    );
     assert.ok(!afterReuse.brief.includes("BOB_INJECTION_RELAYED_SECRET"));
+    assert.ok(!afterReuse.brief.includes("BOB_INJECTION_LEGACY_SECRET"));
     localSeats.delete("bob-dev");
 
     // Scenario 2: Device leaves the cloud line (`former_lines` + quiet `left_lines`).
@@ -1541,17 +1550,37 @@ describe("seat.handoff: mode fresh_start", () => {
       [{ seat: "dev", sender: "seat:bob-dev", bytes: 19, ceiling: "turn", urgent: false }],
     );
     const unpulledSelfId = "01JF0000000000000000002002";
+    store.accept(
+      {
+        id: unpulledSelfId,
+        line: "unpulled-line",
+        ts: "2026-12-31T11:00:02.000Z",
+        subject: "seat.orch",
+        from: { kind: "seat", name: "dev", instance: "1.1" },
+        origin: "session",
+        deliver: "turn",
+        reply_to: null,
+        refs: [],
+        body: "UNPULLED_SELF_SAFE",
+        sig: null,
+      },
+      [],
+      [],
+      undefined,
+      "local",
+    );
+    const unpulledLegacySelfId = "01JF0000000000000000002003";
     store.accept({
-      id: unpulledSelfId,
+      id: unpulledLegacySelfId,
       line: "unpulled-line",
-      ts: "2026-12-31T11:00:02.000Z",
+      ts: "2026-12-31T11:00:03.000Z",
       subject: "seat.orch",
       from: { kind: "seat", name: "dev", instance: "1.1" },
       origin: "session",
       deliver: "turn",
       reply_to: null,
       refs: [],
-      body: "UNPULLED_SELF_SAFE",
+      body: "UNPULLED_LEGACY_OMITTED",
       sig: null,
     });
 
@@ -1562,11 +1591,17 @@ describe("seat.handoff: mode fresh_start", () => {
       "non-local sender fails closed before first sync.pull (owner === null)",
     );
     assert.equal(
+      beforePull.recent.find((r) => r.id === unpulledLegacySelfId)?.body_omitted,
+      true,
+      "legacy provenance=null row fails closed on unpulled cloud line",
+    );
+    assert.equal(
       beforePull.recent.find((r) => r.id === unpulledSelfId)?.body_omitted,
       false,
-      "local seat's own message stays visible before first sync.pull",
+      "provenance=local seat message stays visible before first sync.pull",
     );
     assert.ok(!beforePull.brief.includes("UNPULLED_BOB_SECRET"));
+    assert.ok(!beforePull.brief.includes("UNPULLED_LEGACY_OMITTED"));
     assert.ok(beforePull.brief.includes("UNPULLED_SELF_SAFE"));
   });
 

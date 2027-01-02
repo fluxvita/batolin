@@ -213,17 +213,6 @@ export interface SeatHandoffOptions extends SeatNameCheckOptions {
 export interface LineBriefTrust {
   /** True when `line` is currently on a cloud/hub or has prior cloud/relay history here. */
   cloudHistory: boolean;
-  /** True when `line` is joined/unheard but its cloud ownership has not been pulled yet. */
-  unpulled: boolean;
-  /** True when `line` is no longer joined but retains former/ending/left/delivered history. */
-  leftOrFormer: boolean;
-  /** Whether `name` is locally held/declared on this device (or the briefed seat itself). */
-  isLocalSender?: (name: string) => boolean;
-  /**
-   * Whether `name` is verified in the pulled cloud snapshot as belonging to `selfUser`
-   * (never true when `unpulled` or `leftOrFormer`).
-   */
-  isVerifiedOwnRemoteSeat?: (name: string) => boolean;
 }
 
 /**
@@ -232,9 +221,9 @@ export interface LineBriefTrust {
  * notices; false for `external` sources and any collaborator or unknown party (envelope-only).
  *
  * Uses accept-time `provenance` when recorded (`relayed_other` is permanently omitted even if the
- * collaborator is later removed or the device leaves the line), and fails closed on legacy rows
- * (`provenance === null`) whenever `parties` collapsed to `NO_PARTIES` on a cloud/former/unpulled
- * line.
+ * collaborator is later removed or the device leaves the line), and fails closed unconditionally
+ * on legacy rows (`provenance === null`) whenever `parties` collapsed to `NO_PARTIES` on a
+ * cloud/former/unpulled line.
  */
 export function isTrustedForBriefBody(
   msg: Pick<StoredMessage, "from">,
@@ -261,14 +250,6 @@ export function isTrustedForBriefBody(
   if (isUnknownUser(seatParty) || isUnknownUser(fromParty)) return false;
   if (fromParty !== seatParty) return false;
   if (parties.ownerOf === undefined && lineTrust?.cloudHistory === true) {
-    if (fromName === seat || lineTrust.isLocalSender?.(fromName) === true) return true;
-    if (
-      !lineTrust.unpulled &&
-      !lineTrust.leftOrFormer &&
-      lineTrust.isVerifiedOwnRemoteSeat?.(fromName) === true
-    ) {
-      return true;
-    }
     return false;
   }
   return true;
@@ -737,28 +718,12 @@ export class SeatHandoff {
     const hostTags = store.messaging.hostTags();
     const parties = this.o.parties?.(line) ?? NO_PARTIES;
     const selfUser = this.o.selfUser?.(line) ?? null;
-    const cachedLine = store.cloudLines.get(line);
     const joined = store.cloudLines.isJoined(line);
     const unheard = store.cloudLines.isUnheard(line);
     const priorCloud =
       store.lineRemovals.hasCloudHistory(line) || store.cloudLines.hasDeliveredOn(line);
-    const unpulled =
-      (joined &&
-        (cachedLine === null || cachedLine.owner === null || cachedLine.pulledAt === null)) ||
-      unheard;
-    const leftOrFormer = !joined && priorCloud;
     const lineTrust: LineBriefTrust = {
       cloudHistory: joined || unheard || priorCloud,
-      unpulled,
-      leftOrFormer,
-      isLocalSender: (name) => name === seat || this.o.isHere(line, name),
-      isVerifiedOwnRemoteSeat: (name) =>
-        !unpulled &&
-        !leftOrFormer &&
-        cachedLine !== null &&
-        cachedLine.owner !== null &&
-        selfUser !== null &&
-        cachedLine.names.some((n) => n.kind === "seat" && n.name === name && n.user === selfUser),
     };
     const record = store.identities.seat(line, seat);
     const lastInstance = record?.instance ?? null;

@@ -806,7 +806,7 @@ export class Store {
            UNION ALL
            SELECT id FROM (
              SELECT d.message_id AS id FROM deliveries d
-             WHERE d.line = ? AND d.seat = ? AND d.sender != 'system'
+             WHERE d.line = ? AND d.seat = ? AND d.sender != 'system' AND d.sender NOT GLOB 'system:*'
              ORDER BY d.message_id DESC LIMIT ?
            )
            UNION ALL
