@@ -25,6 +25,7 @@ const account = (level: "ok" | "near"): AccountStatus => ({
 function link(reply: (op: string) => Record<string, unknown>) {
   const sent: [string, Record<string, unknown>][] = [];
   let accounts = [account("ok")];
+  const now = 1_800_000_000_000;
   const l = new AccountLink({
     accounts: () => accounts,
     request: async (op, params) => {
@@ -32,6 +33,8 @@ function link(reply: (op: string) => Record<string, unknown>) {
       return reply(op);
     },
     log: () => {},
+    // Hold the clock so a pause between two remote() calls cannot expire ACCOUNT_LIST_REUSE_MS.
+    now: () => now,
   });
   return { l, sent, set: (a: AccountStatus[]) => (accounts = a) };
 }
