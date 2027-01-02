@@ -24,7 +24,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Actor, Verdict } from "@fluxvita/batolin-protocol/subjects.ts";
-import { upstreamIn } from "../cloud/deployment.ts";
+import { type Upstream, upstreamIn } from "../cloud/deployment.ts";
 import { checkOwnDir, readOwnFile, replaceOwnFile } from "../files.ts";
 import { LINES_DIR, rulesFileOf } from "./line-files.ts";
 import type { CloudLineRules } from "./store/cloud-lines.ts";
@@ -181,6 +181,15 @@ interface Entry extends RulesView {
   lastGood: { rules: Rules; since: string; key: string; mtime: bigint | null } | null;
   /** Judged as a draft (its line is on the cloud): never recorded as adopted, no events. */
   draft: boolean;
+}
+
+/** A problem with what a person's own language can be found by, where there is such a text. */
+export interface RulesProblem extends Problem {
+  /**
+   * The draft of `line` differs from the rules in effect in `keys`. `behind`: it was not made from
+   * the rules there are now, and rules.push is refused until it is pulled.
+   */
+  drift?: { line: string; keys: string[]; behind: boolean; at: Upstream };
 }
 
 /** What the rules store needs of the cache of the cloud's lines (CloudLines). */
@@ -783,8 +792,8 @@ export class RulesStore {
     ];
   }
 
-  check(): { ok: boolean; problems: Problem[] } {
-    const problems: Problem[] = [];
+  check(): { ok: boolean; problems: RulesProblem[] } {
+    const problems: RulesProblem[] = [];
     if (this.adoption.problem !== null) {
       problems.push({ file: RECORD, severity: "error", path: "", message: this.adoption.problem });
     }
@@ -889,7 +898,7 @@ export class RulesStore {
    * differ. Null when the line is not on the cloud, there is no rules file, either cannot be
    * read (or the draft does not check out), or they are the same.
    */
-  private cloudDrift(line: string, draft: RulesView): Problem | null {
+  private cloudDrift(line: string, draft: RulesView): RulesProblem | null {
     // A draft that does not check out reports its own errors; the last good one it keeps is no
     // longer what is on disk.
     if (!this.cloud?.isJoined(line) || draft.rules === null || draft.state !== "ok") return null;
@@ -906,11 +915,20 @@ export class RulesStore {
       .filter((k) => canonical(a[k]) !== canonical(b[k]))
       .sort();
     if (keys.length === 0) return null;
+    const { draftBase, rulesVersion } = this.cloud.rulesOf(line) ?? {};
+    const behind = draftBase == null || draftBase !== rulesVersion;
+    const theirs = `${upstreamIn(this.home)}'s`;
     return {
       file: draft.file,
       severity: "warning",
       path: "",
-      message: `differs from ${upstreamIn(this.home)}'s rules of line ${line} in ${keys.join(", ")}: ${upstreamIn(this.home)}'s are in effect; this file is only a draft`,
+      message:
+        `differs from ${theirs} rules of line ${line} in ${keys.join(", ")}. ` +
+        `${theirs.replace(/^t/, "T")} are in effect; this file is only a draft` +
+        (behind
+          ? ". It was not made from the rules there now, so it cannot be pushed: pull first, then make your changes again"
+          : ""),
+      drift: { line, keys, behind, at: upstreamIn(this.home) },
     };
   }
 

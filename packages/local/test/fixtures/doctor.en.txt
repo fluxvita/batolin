@@ -67,6 +67,16 @@ waiting_external
 rules and config.json: ok
 # rules_problems
 rules and config.json: problems
+# rules_drafts
+rules and config.json: a draft is not as the rules in effect
+# draft_differs
+differs from the hub's rules of line team in limits, open. Those of the hub are in effect; this file is only a draft
+# draft_behind
+differs from the hub's rules of line team in limits, open. Those of the hub are in effect; this file is only a draft. It was not made from the rules there now, so it cannot be pushed: pull first, then make your changes again
+# draft_push
+To put a draft there: batolin rules push <line>
+# draft_pull
+To have the hub's here instead: batolin rules pull <line>. The draft is kept as rules.json.bak, in place of an earlier one
 # builtin_is
 built-in adapter: claude-code running
 # builtin_pid

@@ -10,6 +10,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import {
   claimedLeft,
+  hooksText,
   notStopped,
   type UninstallResult,
   uninstallCommand,
@@ -97,6 +98,7 @@ describe("batolin uninstall", () => {
     const r = await cli(["uninstall", "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.ok(!readFileSync(settings, "utf8").includes("hook claude-code"), "the hook taken out");
+    assert.match(r.stdout, /settings\.json: batolin's hooks taken out \(the file as it was: \//);
     assert.ok(existsSync(join(s.sb.home, "disabled")), "the mark");
     await s.local.stopped;
     assert.ok(existsSync(join(s.sb.home, "config.json")), "the data directory kept");
@@ -163,13 +165,13 @@ describe("batolin uninstall", () => {
     assert.equal(r.code, EXIT.error, r.stdout + r.stderr);
     assert.match(
       r.stderr,
-      /this device is not revoked\. It stays registered on https:\/\/cloud\.example\.test.*batolin device revoke box/s,
+      /this computer is not revoked\. It stays registered on https:\/\/cloud\.example\.test.*batolin device revoke box/s,
     );
     assert.match(r.stderr, /the cloud cannot be reached now \(offline\)/);
     assert.doesNotMatch(r.stderr, /within 10 s/);
     assert.equal(
       r.stdout.trimEnd().split("\n").at(-1),
-      "the data directory is deleted; this device is not revoked yet: run on another device of yours: batolin device revoke box",
+      "the data directory is deleted; this computer is not revoked yet: run on another computer of yours: batolin device revoke box",
     );
     assert.equal(existsSync(joined.sb.home), false);
   });
@@ -237,6 +239,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
       stderr: err,
       json: true,
       signal: new AbortController().signal,
+      language: async () => "en",
       emit: (r: unknown) => {
         result = r;
       },
@@ -420,6 +423,91 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
     return f;
   };
 
+  /** What a person reads of an uninstall of `f`, line by line. */
+  const page = async (
+    f: ReturnType<typeof fake>,
+    language: "en" | "zh",
+    values: Record<string, boolean>,
+  ) => {
+    const said: string[] = [];
+    const stdout = new PassThrough();
+    stdout.on("data", (d: Buffer) => said.push(d.toString()));
+    const ctx = { ...f.ctx, stdout, json: false, language: async () => language };
+    await uninstallCommand({ reachMs: 50, stopWaitMs: 200 }).run(ctx as unknown as CommandContext, {
+      values: { yes: true, ...values },
+      positionals: [],
+    });
+    await new Promise((r) => setImmediate(r));
+    return said.join("").trimEnd().split("\n");
+  };
+
+  // Fails if what the revocation drops is not said where the data directory stays (a hub/ in it,
+  // no --purge-hub); if that directory is said to be deleted then; if --force, which does not wait
+  // for the confirmation, has it released at once; or if any of it is said without --purge.
+  it("what is lost: each said when it is, and only then", async (t) => {
+    const deleted = /is deleted, for good/;
+    const released = /^Lines that are on a hub go on there.* are released, and what waits/;
+    const hubStays = joinedFake(t, { cloud: "offline" });
+    mkdirSync(join(hubStays.sb.home, "hub"), { mode: 0o700 });
+    const kept = await page(hubStays, "en", { purge: true });
+    assert.match(kept[0] ?? "", released);
+    assert.doesNotMatch(kept.join("\n"), deleted);
+    assert.ok(existsSync(hubStays.sb.home), "kept indeed");
+    const forced = await page(joinedFake(t, { cloud: "offline" }), "en", {
+      ...{ purge: true, force: true },
+    });
+    assert.match(forced[0] ?? "", deleted);
+    assert.match(forced[1] ?? "", /Once the revocation of this computer is confirmed, the names/);
+    const alone = await page(fake(t, { cloud: "offline" }), "en", { purge: true });
+    assert.match(alone[0] ?? "", deleted);
+    assert.doesNotMatch(alone.join("\n"), released);
+    const plain = await page(joinedFake(t, { cloud: "offline" }), "en", {});
+    assert.equal(plain[0], "batolin uninstall will:");
+  });
+
+  // Fails if a person whose system is Chinese reads an English sentence on the way, or is not told
+  // first what --purge deletes, and that what is on a hub goes on without this computer's seats.
+  it("in Chinese, whole: what is lost first", async (t) => {
+    const f = joinedFake(t, { cloud: "offline" });
+    const lines = await page(f, "zh", { purge: true });
+    assert.match(lines[0] ?? "", /^加了 --purge，.*找不回来：.*line、席位、消息、规则/);
+    assert.match(lines[1] ?? "", /^放在中枢上的 line 还在.*名字会放掉.*消息会丢。$/);
+    assert.equal(lines[2], "batolin uninstall 会依次做：");
+    for (const line of lines.filter((l) => !/^ {5}\//.test(l))) {
+      assert.match(line, /\p{Script=Han}/u, line);
+    }
+    assert.match(f.stderr.join(""), /这台电脑没有吊销.*batolin device revoke box/);
+    assert.doesNotMatch(f.stderr.join(""), /this computer|revoked/);
+  });
+
+  // Fails if what became of the hooks, batolin's skill or its permission is left out or said of
+  // another file; or if a step that failed does not say why.
+  it("the hooks' step: what was done, in each directory", () => {
+    const r = { config_dir: "/h/.claude", settings: "/h/.claude/settings.json", message: "" };
+    const results = [
+      ...[{ ...r, result: "removed", backup: "/h/b", skill: "removed", allowed: "removed" }],
+      ...[{ ...r, result: "unchanged", backup: null, skill: "unchanged", allowed: null }],
+      ...[
+        { ...r, result: "failed", backup: null, skill: "kept", allowed: "kept", message: "busy" },
+      ],
+      // Only the permission was there (account allow-batolin): the file changed all the same.
+      ...[{ ...r, result: "unchanged", backup: "/h/c", skill: "unchanged", allowed: "removed" }],
+    ] as const;
+    assert.deepEqual(hooksText(results, "en"), [
+      "/h/.claude/settings.json: batolin's hooks taken out (the file as it was: /h/b)",
+      "  batolin's skill taken out",
+      "  batolin's commands are no longer allowed without asking",
+      "/h/.claude/settings.json: no hooks of this data directory",
+      "/h/.claude/settings.json: failed: busy",
+      "  batolin's skill: kept",
+      "  batolin's commands stay allowed: not known to be put there by batolin",
+      "/h/.claude/settings.json: no hooks of this data directory",
+      "  the file as it was: /h/c",
+      "  batolin's commands are no longer allowed without asking",
+    ]);
+    assert.equal(hooksText(results, "zh").length, 10);
+  });
+
   // Fails if, the cloud reached, the revocation is not submitted first, or its refusal (no
   // --force) does not keep the data directory and end with 1 (4.13 as before 0035).
   it("the cloud reached: revoked first; refused: the data directory kept", async (t) => {
@@ -483,7 +571,7 @@ describe("batolin uninstall: the stop step, with a fake local process", () => {
       positionals: [],
     });
     assert.equal(f.result().revoke, "forced");
-    assert.match(f.stderr.join(""), /WARNING: this device is not revoked/);
+    assert.match(f.stderr.join(""), /WARNING: this computer is not revoked/);
     assert.equal(existsSync(f.sb.home), false);
   });
 
@@ -526,7 +614,7 @@ describe("batolin uninstall: what it says", () => {
     // reached: "--force, the cloud reached" above).
     const forced = await cli(["uninstall", "--yes", "--purge", "--force"], joined.env);
     assert.equal(forced.code, EXIT.error, forced.stdout);
-    assert.match(forced.stderr, /this device is not revoked/);
+    assert.match(forced.stderr, /this computer is not revoked/);
     assert.equal(existsSync(joined.sb.home), false);
 
     const asked = await serve(t);

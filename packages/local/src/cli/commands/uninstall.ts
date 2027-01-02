@@ -27,8 +27,9 @@ import { readAllowed } from "../../allowed-record.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { forgetJoinAsk } from "../../cloud/admission-wait.ts";
 import type { CloudFile } from "../../cloud/cloud-file.ts";
-import { lookForIt, upstreamForEnv } from "../../cloud/deployment.ts";
+import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { abortableSleep } from "../../cloud/join.ts";
+import { ownHub } from "../../cloud/own-hub.ts";
 import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -49,7 +50,7 @@ import {
   type PluginRemove,
   planPluginRemove,
 } from "../antigravity-plugin.ts";
-import { yesNo } from "../asking.ts";
+import { yesNoIn } from "../asking.ts";
 import {
   type Command,
   type CommandContext,
@@ -63,14 +64,17 @@ import {
   confirmWhere,
   type Submitted,
   showable,
+  shownUpstream,
   type WaitDeps,
   waitForProposal,
 } from "../proposal-wait.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
+import { type Language, ours } from "../words/catalogue.ts";
+import { type UninstallWords, uninstallWords } from "../words/uninstall.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { revoked } from "./device-reset-key.ts";
 import { findDsh, removeCommand, removePlugin } from "./dsh-account.ts";
-import { hookUninstall, uninstallDirs } from "./hook-setup.ts";
+import { type DirResult, hookUninstall, uninstallDirs } from "./hook-setup.ts";
 import { askAgain, stopBy } from "./local.ts";
 import { homeAccounts } from "./start.ts";
 
@@ -86,10 +90,6 @@ export interface UninstallDeps extends WaitDeps {
 
 /** How long --purge waits for the cloud before deleting without the revocation (4.13). */
 export const REACH_MS = 10_000;
-
-/** The warning --force gives (as device reset-key's): the device stays known to the cloud. */
-const unrevokedWarning = (upstream: string) =>
-  `batolin: WARNING: this device is not revoked. ${upstream === "the hub" ? "The hub" : "The cloud"} keeps it, its names stay taken, and whoever has its private key can still connect as it, until the revocation is confirmed.`;
 
 /** The local process if it is running (never started: the disabled mark may be there). */
 async function running(ctx: CommandContext): Promise<Client | null> {
@@ -111,6 +111,7 @@ async function notGone(
   home: string,
   refused: string | null,
   deps: UninstallDeps,
+  silent: string,
 ): Promise<{ why: string; holder: number | null } | null> {
   let holder: number | null;
   try {
@@ -121,7 +122,7 @@ async function notGone(
   if (holder === null) return refused === null ? null : { why: refused, holder };
   if (await exited(holder, deps.stopWaitMs ?? 40_000, ctx.signal)) return null;
   if (ctx.signal.aborted) throw new AbortedError("batolin uninstall", ctx.signal.reason);
-  return { why: refused ?? "it does not answer", holder };
+  return { why: refused ?? silent, holder };
 }
 
 /** A seat of this device with a live instance in a host session (from status.get). */
@@ -238,7 +239,11 @@ interface HandedOn {
 }
 
 /** Null when it was not handed over, that is under way, or it cannot be told. */
-export function handedOn(dir: string, s: HubStatus | null): HandedOn | null {
+export function handedOn(
+  dir: string,
+  s: HubStatus | null,
+  language: Language = "en",
+): HandedOn | null {
   if (s?.moved_away?.state === "moved") {
     const { device, device_name: name } = s.moved_away;
     return { to: name === null ? visible(device) : quoted(name), points: true };
@@ -247,7 +252,7 @@ export function handedOn(dir: string, s: HubStatus | null): HandedOn | null {
   if (left === undefined) return null;
   const { device_name: name, address } = left;
   return {
-    to: name !== null ? quoted(name) : visible(address ?? "another computer"),
+    to: name !== null ? quoted(name) : visible(address ?? uninstallWords(language)("another")),
     points: false,
   };
 }
@@ -256,33 +261,47 @@ export function handedOn(dir: string, s: HubStatus | null): HandedOn | null {
  * The last step of --purge --purge-hub, as a person reads it before the question: whether the
  * network can be brought back afterwards (5.11), and by what. Each line but the first is indented.
  */
-export function hubGoes(home: string, s: HubStatus | null): string {
+export function hubGoes(home: string, s: HubStatus | null, language: Language = "en"): string {
+  const say = uninstallWords(language);
   const dir = hubDir(home);
-  const goes = `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends`;
-  const on = handedOn(dir, s);
+  const on = handedOn(dir, s, language);
   if (on !== null) {
-    const rest = on.points
-      ? ". A device that has not gone over yet no longer learns here where it went, and has to join again"
-      : "";
-    return `delete the data directory ${home}, what is left of the hub handed over (hub/) with it. The network goes on with the hub on ${on.to}${rest}`;
+    return say(on.points ? "delete_hub_points" : "delete_hub_left", { dir: home, to: on.to });
   }
-  const lost =
-    "Every device would have to join a new one. To back it up first: batolin hub backup <file>";
   const last = readLastBackup(dir);
-  if (last === null) return `${goes} for good, as there is no backup of it. ${lost}`;
+  if (last === null) return say("delete_hub_no_backup", { dir: home });
   // Its files do not agree when nothing is known of it: the last backup may be all there is.
   if (s !== null && s.fingerprint !== last.fingerprint) {
-    return `${goes} for good, as the backups of it were made before its certificate changed. ${lost}`;
+    return say("delete_hub_old_backup", { dir: home });
   }
-  const time = localTime(last.at);
+  const its = { dir: home, time: localTime(last.at) };
   const { path } = last;
   const there = path !== undefined && existsSync(path);
-  const inside = there && isWithin(home, path);
-  const file = there && !inside ? `that file (${visible(path)})` : "that file";
-  const back = `${goes} here. It can be brought back from the backup made at ${time}, as it was then, if you still have ${file} and its passphrase: batolin hub restore <file>`;
-  return inside
-    ? `${back}\n     the backup at ${visible(path)} is in it, and goes too: copy it elsewhere first`
-    : back;
+  if (!there) return say("delete_hub_backup", its);
+  if (!isWithin(home, path)) return say("delete_hub_backup_at", { ...its, path: visible(path) });
+  return `${say("delete_hub_backup", its)}\n     ${say("backup_inside", { path: visible(path) })}`;
+}
+
+/** What the hooks' step did in each account's directory, as a person reads it. */
+export function hooksText(results: readonly DirResult[], language: Language): string[] {
+  const say = uninstallWords(language);
+  return results.flatMap((r) => [
+    r.result === "removed"
+      ? say("hook_removed", { file: r.settings, backup: r.backup ?? "-" })
+      : r.result === "unchanged"
+        ? say("hook_none", { file: r.settings })
+        : say("hook_failed", { file: r.settings, result: r.result, why: r.message }),
+    // Changed though no hook was in it: batolin's permission alone was taken out.
+    ...(r.result !== "removed" && r.backup !== null
+      ? [say("backup_at", { backup: r.backup })]
+      : []),
+    ...(r.skill === "unchanged" || (r.skill === "skipped" && r.result === "skipped")
+      ? []
+      : [r.skill === "removed" ? say("skill_removed") : say("skill_other", { result: r.skill })]),
+    ...(r.allowed === "removed" || r.allowed === "kept" || r.allowed === "failed"
+      ? [say(`allowed_${r.allowed}`)]
+      : []),
+  ]);
 }
 
 /** Whether the file `path` is there, in the directory `dir`. */
@@ -306,8 +325,13 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       "purge-hub": { type: "boolean" },
       force: { type: "boolean" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length > 0) throw new UsageError("takes no arguments");
+      const language = await ctx.language("stderr");
+      const out = await ctx.language("stdout");
+      const its = uninstallWords(language);
+      const words = uninstallWords(out);
+      if (positionals.length > 0) throw new UsageError(its("no_arguments"));
       const vars = sessionVarsInEnv(ctx.env);
       if (vars.length > 0) {
         throw new RequestError({
@@ -317,23 +341,21 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       }
       const purge = values["purge"] === true;
       const purgeHub = values["purge-hub"] === true;
-      if (purgeHub && !purge) throw new UsageError("--purge-hub goes with --purge");
+      if (purgeHub && !purge) throw new UsageError(its("hub_with_purge"));
       const force = values["force"] === true;
       const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
       if (!interactive && values["yes"] !== true) {
-        throw new UsageError("batolin uninstall needs --yes when not run in a terminal");
+        throw new UsageError(its("needs_yes"));
       }
       const home = prepareHome(resolveHome(ctx.env)).path;
       const say = (text: string) => {
         if (!ctx.json) ctx.stdout.write(`${seen(text)}\n`);
       };
-      const warn = (text: string) => ctx.stderr.write(`batolin: warning: ${seen(text)}\n`);
+      const warn = (what: string) =>
+        ctx.stderr.write(`${seen(its("warning", { what: ours(what) }))}\n`);
       let client = await running(ctx);
       if (client !== null && client.caller.kind !== "operator") {
-        throw new RequestError({
-          code: "not_allowed",
-          message: "batolin uninstall is for operators",
-        });
+        throw new RequestError({ code: "not_allowed", message: its("for_operators") });
       }
 
       // The directories whose hooks go: config.json's accounts (read directly; when it cannot
@@ -353,7 +375,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           }
         } catch (err) {
           if (err instanceof AbortedError) throw err;
-          warn(`the resident processes' accounts are not known: ${(err as Error).message}`);
+          warn(its("accounts_unknown", { why: (err as Error).message }));
         }
       }
       const homeDir = ctx.env["HOME"] ?? "";
@@ -370,10 +392,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       try {
         plugin = planPluginRemove(gemini, existingDataDirId(home));
       } catch (err) {
-        warn(`batolin's Antigravity plugin is not looked at: ${(err as Error).message}`);
+        warn(its("agy_not_looked", { why: (err as Error).message }));
       }
       // batolin's dsh plugin, in the profiles accounts.json records (read directly, 4.11 "dsh").
-      const dshPlugins = recordedDshProfiles(home, warn);
+      const dshPlugins = recordedDshProfiles(home, warn, its);
       const cloud = theRegistration(home).cloud;
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
@@ -381,56 +403,49 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       // network, but for a backup of it.
       const hub = existsSync(hubDir(home));
       const standing = hub ? await hubStatus(hubDir(home)).catch(() => null) : null;
-      const over = hub ? handedOn(hubDir(home), standing) : null;
+      const over = hub ? handedOn(hubDir(home), standing, out) : null;
       const keepHub = hub && !purgeHub;
 
+      const onHub = upstreamForEnv(ctx.env) === "the hub";
+      const own = cloud.kind === "present" && ownHub(home, cloud.file) !== null;
       // Numbered as they will be done.
       const steps = [
-        "take this data directory's hooks out of the settings files of these accounts:",
-        ...(revoke
-          ? [
-              upstreamForEnv(ctx.env) === "the hub"
-                ? "revoke this device on its hub (you confirm it with batolin confirm)"
-                : "revoke this device on its cloud (you confirm it in the browser)",
-            ]
-          : []),
-        "stop the local process and the instances batolin started",
-        ...(hub ? ["stop the LAN hub's process (its data in hub/ stays as it is)"] : []),
+        words("hooks"),
+        ...(revoke ? [words(onHub ? "revoke_hub" : "revoke_cloud")] : []),
+        words("stop"),
+        ...(hub ? [words(keepHub ? "stop_hub" : "stop_hub_goes")] : []),
         !purge
-          ? `keep the data directory ${home} (batolin start carries on from it)`
+          ? words("keep", { dir: home })
           : keepHub
-            ? over === null
-              ? `keep the data directory ${home}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network`
-              : `keep the data directory ${home}: it holds what is left of the hub handed over (hub/); --purge-hub deletes it too`
+            ? words(over === null ? "keep_hub" : "keep_hub_left", { dir: home })
             : hub
-              ? hubGoes(home, standing)
-              : `delete the data directory ${home}`,
+              ? hubGoes(home, standing, out)
+              : words("delete", { dir: home }),
       ];
-      if (over !== null) {
-        say(
-          `the LAN hub of this computer was handed over to ${over.to}: the network goes on there.`,
-        );
-      } else if (hub) {
-        say(
-          "this computer is the LAN hub: uninstalling it leaves every other device without its hub.",
-        );
-        say("hand it over first: batolin hub handover <device> (then batolin hub accept there)");
+      // What cannot be brought back, before anything else.
+      if (purge && !keepHub) say(words("purge"));
+      // Revoked also where the data directory stays, for the hub/ that is in it.
+      if (revoke && !own) say(words(force ? "purge_joined_forced" : "purge_joined"));
+      if (over !== null) say(words("over_to", { to: over.to }));
+      else if (hub) {
+        say(words("is_hub"));
+        say(words("hand_over"));
       }
-      say("batolin uninstall will:");
+      say(words("will"));
       steps.forEach((step, i) => {
         say(`  ${i + 1}. ${step}`);
         if (i === 0) {
           for (const d of dirs) say(`     ${d}`);
-          if (plugin?.changes != null)
-            say(`     and take batolin's Antigravity plugin out: ${plugin.dir}`);
+          if (plugin?.changes != null) say(`     ${words("and_agy", { dir: plugin.dir })}`);
           for (const d of dshPlugins) {
-            say(`     and take batolin's dsh plugin out of profile ${d.profile} of ${d.dshHome}`);
+            say(`     ${words("and_dsh", { profile: d.profile, dir: d.dshHome })}`);
           }
         }
       });
       // Deleting the data directory is not undone: asked with no as the default.
-      if (interactive && values["yes"] !== true && !(await yesNo(ctx, "Go on?", !purge))) {
-        say("nothing done");
+      const ask = yesNoIn(language);
+      if (interactive && values["yes"] !== true && !(await ask(ctx, its("go_on"), !purge))) {
+        say(words("nothing_done"));
         return EXIT.ok;
       }
       const result: UninstallResult = {
@@ -442,16 +457,23 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       };
 
       // 1. The hooks.
+      // Its own text is of installing and taking out alike: what it did is said here instead.
+      let done: readonly DirResult[] = [];
       const hooks = await hookUninstall.run(
-        { ...ctx, json: false, ...(ctx.json ? { stdout: quiet(), emit: () => {} } : {}) },
+        {
+          ...{ ...ctx, json: false, stdout: quiet() },
+          emit: (r: unknown) => {
+            done = r as readonly DirResult[];
+          },
+        },
         { values: { "config-dir": dirs, yes: true } as OptionValues, positionals: [] },
       );
       result.hooks.ok = hooks === EXIT.ok;
+      for (const line of hooksText(done, out)) say(line);
       if (plugin !== null) {
         applyPlugin(plugin, gemini);
         result.hooks.plugin = { dir: plugin.dir, result: plugin.result, message: plugin.message };
-        if (plugin.result === "removed")
-          say(`${plugin.dir}: batolin's Antigravity plugin taken out`);
+        if (plugin.result === "removed") say(words("agy_removed", { dir: plugin.dir }));
         if (plugin.result === "failed") {
           warn(`${plugin.dir}: ${plugin.message}`);
           result.hooks.ok = false;
@@ -465,17 +487,19 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           const message =
             "exe" in found
               ? await removePlugin(ctx, found.exe, d.dshHome, d.profile)
-              : `${found.problem}: run ${removeCommand(d.dshHome, d.profile)}, or uninstall again with --dsh <path>`;
+              : its("dsh_by_hand", {
+                  ...{ why: found.problem, command: removeCommand(d.dshHome, d.profile) },
+                });
           result.hooks.dsh.push({
             dsh_home: d.dshHome,
             profile: d.profile,
             removed: message === null,
             message,
           });
-          if (message === null)
-            say(`batolin's dsh plugin taken out of ${d.profile} (${d.dshHome})`);
+          const at = { profile: d.profile, dir: d.dshHome };
+          if (message === null) say(words("dsh_removed", at));
           else {
-            warn(`batolin's dsh plugin is still in ${d.profile} (${d.dshHome}): ${message}`);
+            warn(its("dsh_still", { ...at, why: message }));
             result.hooks.ok = false;
           }
         }
@@ -486,7 +510,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       let keep = !purge;
       let exit: number = EXIT.ok;
       if (revoke && cloud.kind === "present") {
-        const outcome = await revokeDevice(ctx, client, cloud.file, force, deps, say);
+        const outcome = await revokeDevice(ctx, client, cloud.file, force, deps, say, {
+          language,
+          out,
+        });
         result.revoke =
           outcome === "confirmed" || outcome === "forced" || outcome === "unreachable"
             ? outcome
@@ -496,7 +523,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         if (outcome !== "confirmed" && outcome !== "forced" && outcome !== "unreachable") {
           keep = true;
           exit = outcome;
-          say("the data directory is kept: the device is not revoked");
+          say(words("kept_not_revoked"));
         }
         // Not revoked, the data deleted all the same (0035): what is left for the person to do
         // makes it 1, and is said again last.
@@ -523,9 +550,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           if (err instanceof AbortedError) throw err;
           refused = (err as Error).message;
         }
-        const left = client === null ? await notGone(ctx, home, refused, deps) : null;
+        const left =
+          client === null ? await notGone(ctx, home, refused, deps, words("no_answer")) : null;
         if (left !== null) {
-          say(`the local process could not be asked to stop: ${left.why}`);
+          say(words("not_asked", { why: left.why }));
           holder = left.holder;
           result.stop.ok = false;
         }
@@ -533,12 +561,11 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       if (client !== null) {
         let live: LiveSeat[] = [];
         try {
-          if (client.reserved)
-            warn("the sessions you opened are not known: your connections are full");
+          if (client.reserved) warn(its("sessions_full"));
           else live = await liveSeats(ctx, client);
         } catch (err) {
           if (err instanceof AbortedError) throw err;
-          warn(`the sessions you opened are not known: ${(err as Error).message}`);
+          warn(its("sessions_unknown", { why: (err as Error).message }));
         }
         const since = new Date().toISOString();
         let asked = false;
@@ -561,29 +588,29 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           result.stop.stopping = r.stopping ?? [];
         } catch (err) {
           if (err instanceof AbortedError) throw err;
-          say(`the local process could not be asked to stop: ${(err as Error).message}`);
+          say(words("not_asked", { why: (err as Error).message }));
           result.stop.ok = false;
         }
-        for (const s of result.stop.stopping) say(`stopping ${s.line}:${s.seat} (${s.instance})`);
+        for (const s of result.stop.stopping) {
+          say(words("stopping", { seat: `${s.line}:${s.seat}`, instance: s.instance }));
+        }
         // Sessions a person opened are not touched: those still claimed are named.
         result.stop.still_claimed = asked ? claimedLeft(live, result.stop.stopping) : [];
         for (const c of result.stop.still_claimed) {
-          say(
-            `still claimed: ${c.line}:${c.seat} (a session you opened, ${c.session_id}): close it or rename it`,
-          );
+          say(words("still_seat", { seat: `${c.line}:${c.seat}`, id: c.session_id }));
         }
         client.close();
         const deadline = Date.now() + (deps.stopWaitMs ?? 40_000);
         while (await stillRunning(ctx, pid)) {
           if (!asked || Date.now() > deadline) {
-            say("the local process has not stopped");
+            say(words("local_not_stopped"));
             result.stop.ok = false;
             break;
           }
           await new Promise((t) => setTimeout(t, 200));
         }
         if (result.stop.ok) result.stop.not_stopped = notStopped(home, since);
-        for (const l of result.stop.not_stopped) say(`not stopped: ${l}: close it yourself`);
+        for (const seat of result.stop.not_stopped) say(words("not_stopped", { seat }));
       }
       // The LAN hub's process, its enabled mark kept (5.11).
       if (hub && result.hub !== null) {
@@ -591,20 +618,20 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         const there = stopped.state === "timeout" || stopped.state === "unsure";
         result.hub.stopped = !there;
         if (there) {
-          say(`the LAN hub's process (${stopped.pid}) has not stopped: batolin hub stop`);
+          say(words("hub_not_stopped", { pid: String(stopped.pid) }));
           failed = true;
         } else if (stopped.state === "stopped") {
-          say("the LAN hub is stopped (its data kept)");
+          say(words(keepHub ? "hub_stopped" : "hub_stopped_goes"));
         }
       }
       if (!result.stop.ok) failed = true;
       say(
         result.stop.ok
-          ? "batolin is stopped and disabled: batolin start enables it again"
+          ? words("disabled")
           : holder === null
-            ? "batolin is disabled, but its local process is still running: batolin local stop, then this again"
+            ? words("still_running")
             : // local stop would say that none runs: it does not answer.
-              `batolin is disabled, but process ${holder} still holds the data directory (its lock, ${pathsFor(home).pid}, names it) and does not answer. Once it has exited, run this again. If it is not this data directory's batolin (ps -p ${holder} -o command= shows what it is), delete that lock file, then run this again`,
+              words("holder", { pid: String(holder), lock: pathsFor(home).pid }),
       );
 
       // 4. The data directory: not deleted under a local process still running.
@@ -613,25 +640,27 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       forgetJoinAsk(home);
       if (!keep && !result.stop.ok) {
         keep = true;
-        say("the data directory is kept: the local process has not stopped");
+        say(words("kept_not_stopped"));
       }
       if (!keep && keepHub) {
         keep = true;
-        say("the data directory is kept: it holds the LAN hub's data (--purge-hub deletes it too)");
+        say(words("kept_hub"));
       }
       if (!keep && hub && result.hub?.stopped !== true) {
         keep = true;
-        say("the data directory is kept: the LAN hub's process has not stopped");
+        say(words("kept_hub_runs"));
       }
       if (!keep) {
         rmSync(home, { recursive: true, force: true });
         result.data_dir.deleted = true;
-        say(`deleted ${home}`);
+        say(words("deleted", { dir: home }));
       }
-      say("to remove the command itself: npm uninstall --global @fluxvita/batolin");
+      say(words("npm"));
       if (result.revoke === "unreachable" && cloud.kind === "present") {
         say(
-          `${result.data_dir.deleted ? "the data directory is deleted; " : ""}this device is not revoked yet: run on another device of yours: batolin device revoke ${cloud.file.device_name}`,
+          words(result.data_dir.deleted ? "deleted_not_revoked" : "not_revoked_yet", {
+            name: cloud.file.device_name,
+          }),
         );
       }
       if (ctx.json) ctx.emit(result, () => "");
@@ -662,20 +691,24 @@ async function revokeDevice(
   force: boolean,
   deps: UninstallDeps,
   say: (text: string) => void,
+  { language, out }: { language: Language; out: Language },
 ): Promise<"confirmed" | "forced" | "unreachable" | number> {
   const upstream = upstreamForEnv(ctx.env);
+  const its = uninstallWords(language);
+  const words = uninstallWords(out);
+  const at = ours(shownUpstream(upstream, language));
+  const warn = () =>
+    ctx.stderr.write(`${its(upstream === "the hub" ? "unrevoked_hub" : "unrevoked_cloud")}\n`);
   // Not reached: the owner's own device is not held back by a cloud that is not there (0035).
   const unreachable = (why: string): "unreachable" => {
-    ctx.stderr.write(
-      `batolin: ${why}: this device is not revoked. It stays registered on ${file.origin}, its ` +
-        `names still taken, until it is revoked from another device: batolin device revoke ` +
-        `${file.device_name}\n`,
-    );
+    const where = { origin: file.origin, name: file.device_name };
+    ctx.stderr.write(`${its("stays_registered", { why: ours(why), ...where })}\n`);
     return "unreachable";
   };
   const unrevoked = (why: string): "forced" | number => {
     if (force) {
-      ctx.stderr.write(`batolin: ${why}\n${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
+      ctx.stderr.write(`batolin: ${why}\n`);
+      warn();
       return "forced";
     }
     say(why);
@@ -686,17 +719,15 @@ async function revokeDevice(
     c = client ?? (await ctx.connect({ ignoreDisabled: true }));
   } catch (err) {
     if (err instanceof AbortedError) throw err;
-    return unrevoked(
-      `the revocation of ${file.device_id} could not be submitted: ${(err as Error).message}`,
-    );
+    return unrevoked(its("not_submitted", { id: file.device_id, why: (err as Error).message }));
   }
   const reached = await connected(c, ctx.signal, deps);
   if (reached !== "connected") {
     // Said as it is: refused or gone now (offline), or not connected in the time waited.
     return unreachable(
       reached === "offline"
-        ? `${upstream} cannot be reached now (offline)`
-        : `${upstream} did not connect within ${(deps.reachMs ?? REACH_MS) / 1000} s`,
+        ? its("offline", { at })
+        : its("slow", { at, seconds: String((deps.reachMs ?? REACH_MS) / 1000) }),
     );
   }
   let submitted: Submitted;
@@ -713,21 +744,21 @@ async function revokeDevice(
     const maybe = err instanceof RequestError && err.details["sent"] === true;
     // Gone offline before it went out: as not reached.
     if (!maybe && err instanceof RequestError && err.code === "offline") {
-      return unreachable(`${upstream} could not be reached: ${why}`);
+      return unreachable(its("unreached", { at, why }));
     }
     return unrevoked(
-      maybe
-        ? `the revocation of ${file.device_id} may have been submitted already, but no answer came: ${why}; ${lookForIt(upstreamForEnv(ctx.env))}`
-        : `the revocation of ${file.device_id} could not be submitted: ${why}`,
+      its(maybe ? (upstream === "the hub" ? "maybe_hub" : "maybe_cloud") : "not_submitted", {
+        ...{ id: file.device_id, why },
+      }),
     );
   }
   if (!showable(submitted)) {
-    return unrevoked("the local process's answer to cloud.propose cannot be shown");
+    return unrevoked(its("not_shown"));
   }
-  say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
-  say(`  ${confirmWhere(submitted, "en")}`);
+  say(words("confirm_at", { id: file.device_id, origin: file.origin }));
+  say(`  ${confirmWhere(submitted, out)}`);
   if (force) {
-    ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
+    warn();
     return "forced";
   }
   try {
@@ -736,9 +767,7 @@ async function revokeDevice(
       c,
       submitted.proposal_id,
       {
-        language: "en",
-        what: "the revocation",
-        unchanged: "the data directory is kept",
+        ...{ language: out, what: words("revocation"), unchanged: words("kept") },
         ms: 0,
         confirmedWhenOffline: () => revoked(ctx, c, file),
       },
@@ -812,13 +841,13 @@ export function notStopped(home: string, since: string): string[] {
 }
 
 /** The dsh accounts' plugin profiles accounts.json records; what cannot be read is said. */
-function recordedDshProfiles(home: string, warn: (text: string) => void) {
+function recordedDshProfiles(home: string, warn: (text: string) => void, say: UninstallWords) {
   const out: { dshHome: string; profile: string; dsh: string | null }[] = [];
   let text: string | null;
   try {
     text = readOwnFile(join(home, ACCOUNTS_FILE));
   } catch (err) {
-    warn(`batolin's dsh plugin is not looked for: ${(err as Error).message}`);
+    warn(say("dsh_not_looked", { why: (err as Error).message }));
     return out;
   }
   if (text === null) return out;
@@ -835,7 +864,7 @@ function recordedDshProfiles(home: string, warn: (text: string) => void) {
       }
     }
   } catch {
-    warn(`${ACCOUNTS_FILE} is not JSON: batolin's dsh plugin is not looked for`);
+    warn(say("dsh_not_json", { file: ACCOUNTS_FILE }));
   }
   return out;
 }
