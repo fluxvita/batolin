@@ -346,6 +346,7 @@ describe("batolin ui: #1304 unknown proposal kind & terminal-only confirm guard"
     assert.equal(classifyProposalConfirmability(null).mode, "unknown_kind");
     assert.equal(humanProposalKind("line.paint"), "Unknown proposal");
     assert.equal(humanProposalKind("user.admit"), "Admit collaborator");
+    assert.equal(humanProposalKind("invite.open"), "Open seats");
     assert.equal(humanProposalKind(""), "Proposal");
   });
 

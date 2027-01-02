@@ -310,7 +310,7 @@ export function humanProposalKind(kind) {
     case "invite.create":
       return "Send invite";
     case "invite.open":
-      return "Open invite";
+      return "Open seats";
     case "invite.accept":
       return "Accept invite";
     case "invite.revoke":
@@ -528,6 +528,7 @@ export function createInboxSheetController(deps) {
   async function openProposalSheet(proposalOrId, opts = {}) {
     const proposalId = typeof proposalOrId === "string" ? proposalOrId : proposalOrId.proposal_id;
     const mySeq = ++loadSeq;
+    clearPassphraseInput();
     lastFocusBeforeSheet = deps.captureFocusTarget();
     deps.closeMenus();
     page.activeProposal = {
