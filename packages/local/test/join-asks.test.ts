@@ -422,7 +422,7 @@ describe("the page", () => {
     await r.asks.ask(text(), { ...SESSION, key: "claude s2" });
     // Even one that looks the same: it is another session.
     const got = await r.asks.answer(text(), "session", { sure: false, shown: read.shown });
-    assert.deepEqual([got.changed, got.ask, r.agreed], [true, null, []]);
+    assert.deepEqual([got.changed, got.change, got.ask, r.agreed], [true, "session", null, []]);
     await assert.rejects(r.asks.answer(text(), "only", { sure: false, shown: undefined }), {
       code: "bad_request",
     });
@@ -433,8 +433,71 @@ describe("the page", () => {
     r.set({ state: "differs", differs: ["line"], now: { ...now, open } });
     const first = r.asks.look(text());
     r.set({ now: { ...now, line: "third", open } });
-    assert.equal((await r.asks.again(text(), true, first.shown)).changed, true);
+    const moved = await r.asks.again(text(), true, first.shown);
+    assert.deepEqual([moved.changed, moved.change], [true, "other"]);
     assert.deepEqual(r.again, []);
+  });
+
+  // Fails if the page keeps the permission mode from when it opened, or reports a mode change as
+  // another session asking (#1211).
+  it("the asking session changes its permission mode: shown live, stale answer refused as mode", async (t) => {
+    let currentAsks: boolean | null = null;
+    const r = rig(t, { asks: () => currentAsks });
+    await r.asks.ask(text(), { ...SESSION, asks: null });
+    const page = await r.browser();
+    const initial = await page({ op: "look" });
+    assert.equal(initial.page.session.asks, null);
+
+    // Switches from unknown to skipping without asking: look() shows it at once.
+    currentAsks = false;
+    assert.equal((await page({ op: "look" })).page.session.asks, false);
+
+    // Answering from the stale unknown view is refused with change: "mode" and does not agree.
+    const stale = await r.asks.answer(text(), "session", {
+      sure: false,
+      shown: initial.page.shown,
+    });
+    assert.deepEqual(
+      [stale.changed, stale.change, stale.session?.asks, stale.ask, r.agreed],
+      [true, "mode", false, null, []],
+    );
+
+    // Even with the fresh shown token, skipping requires explicit confirmation.
+    await assert.rejects(r.asks.answer(text(), "session", { sure: false, shown: stale.shown }), {
+      code: "not_allowed",
+    });
+
+    // Toggling to true and back to false is reflected live as well.
+    currentAsks = true;
+    const asksNow = r.asks.look(text());
+    assert.equal(asksNow.session?.asks, true);
+    const staleTrue = await r.asks.answer(text(), "session", {
+      sure: true,
+      shown: stale.shown,
+    });
+    assert.deepEqual([staleTrue.changed, staleTrue.change], [true, "mode"]);
+
+    currentAsks = false;
+    const backToSkip = r.asks.look(text());
+    assert.equal(backToSkip.session?.asks, false);
+    const done = await r.asks.answer(text(), "session", {
+      sure: true,
+      shown: backToSkip.shown,
+    });
+    assert.equal(done.ask?.state, "waiting");
+    assert.equal(r.agreed.length, 1);
+
+    // Once agreed to and in `differs`, the page no longer shows the mode, so a mode change must
+    // not invalidate `again()`.
+    const now = { name: "mick", line: "infra", prefix: "mick-", devices: 1 };
+    r.set({ state: "differs", differs: ["line"], now: { ...now, open: invitation().open } });
+    const differs = r.asks.look(text());
+    currentAsks = true;
+    const confirmed = await r.asks.again(text(), true, differs.shown);
+    assert.deepEqual(
+      [confirmed.changed, confirmed.ask?.state, r.again],
+      [undefined, "admitted", [true]],
+    );
   });
 
   // Fails if a text with the same id and other words takes the place of what was agreed to: a change

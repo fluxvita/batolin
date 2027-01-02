@@ -82,6 +82,8 @@ export const en = {
   unclear:
     "You have not joined: {from}'s hub did not say clearly what you were let in to. Have them upgrade batolin and send a new text",
   session_changed: "Another session is asking now. Please look again",
+  mode_changed: "Whether this session asks before running commands has changed. Please look again",
+  view_changed: "What is shown here has changed. Please look again",
 
   no_hub:
     "Not asked yet: {from}'s hub cannot be reached. You have to be on the same network, and their computer has to be on. Then click again",
@@ -204,6 +206,8 @@ export const zh: Chinese<typeof en> = {
     "没有加入：{from} 的中枢没有说清楚放行了什么。请 TA 升级 batolin，再重新发一段",
   ],
   session_changed: ["1416561d", "来申请的换了一个会话，请再看一遍"],
+  mode_changed: ["0301c522", "这个会话执行命令之前问不问你已经变了，请再看一遍"],
+  view_changed: ["7178f3a7", "这里显示的内容已经变了，请再看一遍"],
 
   no_hub: [
     "03a80e50",

@@ -234,6 +234,28 @@ describe("device join --invite in the person's terminal", () => {
     assert.equal(r.asked.at(-1)?.params["shown"], "s2");
   });
 
+  // Fails if a session switching permission mode reports another session asking (#1211).
+  it("permission mode changed meanwhile: says so and asks for confirmation again", async () => {
+    let tries = 0;
+    const skipping: JoinView = {
+      ...VIEW,
+      session: { name: "work", directory: "/w", asks: false },
+      shown: "s2",
+    };
+    const r = await run(
+      "operator",
+      (_op, p) => {
+        if (!("answer" in p)) return VIEW;
+        return ++tries > 1 ? waits() : { ...skipping, changed: true, change: "mode" };
+      },
+      { picks: [0, 0], sure: true },
+    );
+    assert.match(r.out, /Whether this session asks before running commands has changed/);
+    assert.doesNotMatch(r.out, /Another session is asking now/);
+    assert.equal(r.asked.at(-1)?.params["shown"], "s2");
+    assert.equal(r.asked.at(-1)?.params["sure"], true);
+  });
+
   // Fails if a hub that cannot be reached ends it, or looks like a request that was made.
   it("not reached: said, and asked again", async () => {
     let tries = 0;

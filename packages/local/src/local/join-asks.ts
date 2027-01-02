@@ -59,6 +59,9 @@ export type Hindrance =
   /** The invitation's time is over. */
   | "expired";
 
+/** Why an answer was refused because what is shown changed since it was read. */
+export type JoinChange = "session" | "mode" | "other";
+
 /** What the page, or the person's terminal, shows. */
 export interface JoinView {
   /** The invitation as it was given. */
@@ -85,6 +88,8 @@ export interface JoinView {
   shown: string;
   /** The answer was to something else than there is now: nothing was done, and it is asked again. */
   changed?: true;
+  /** Why it changed, when `changed` is true (omitted means another session asked). */
+  change?: JoinChange;
 }
 
 /** join.ask's reply (4.14). */
@@ -119,6 +124,8 @@ export interface JoinAsksOptions {
   /** This computer's name, as the hub's owner sees it. */
   deviceName: () => string;
   assets: () => ReadonlyMap<string, Asset>;
+  /** Whether the session named by `key` asks before running commands; null: not known. */
+  asks?: (key: string) => boolean | null;
   /** What the page shows of it, in its person's language (cli/join-page-text.ts). */
   render: (view: JoinView, failure?: JoinFailure) => unknown;
   /** Opens `url` in the person's browser: what takes the launcher away; null: it could not be. */
@@ -274,7 +281,8 @@ export class JoinAsks {
     if (this.answering !== null) await this.answering.catch(() => {});
     const session = this.askers.get(invitation.id) ?? null;
     const before = this.view(text, invitation);
-    if (!sameAs(before, shown)) return { ...before, changed: true };
+    const change = changeOf(before, shown);
+    if (change !== null) return { ...before, changed: true, change };
     if (before.ask !== null) return before;
     if (answer === "no") {
       this.declined.set(invitation.id, this.now());
@@ -286,8 +294,10 @@ export class JoinAsks {
       });
     }
     if (answer === "session") {
-      if (session === null) throw new ProtocolError("bad_request", "no session asked");
-      if (session.asks === false && !sure) {
+      if (session === null || before.session === null) {
+        throw new ProtocolError("bad_request", "no session asked");
+      }
+      if (before.session.asks === false && !sure) {
         throw new ProtocolError("not_allowed", "the session runs commands without asking");
       }
     }
@@ -296,7 +306,7 @@ export class JoinAsks {
     const asked = {
       ...{ seat, session: session?.key ?? null, deviceName: this.o.deviceName() },
       ...(session?.process == null ? {} : { process: session.process }),
-      ...(seat && session?.asks === false ? { sure: true as const } : {}),
+      ...(seat && before.session?.asks === false ? { sure: true as const } : {}),
     };
     await this.one(this.o.wait.agree(text, asked));
     return this.view(text, invitation);
@@ -308,7 +318,8 @@ export class JoinAsks {
     if (typeof yes !== "boolean") throw new ProtocolError("bad_request", "yes is true or false");
     if (this.answering !== null) await this.answering.catch(() => {});
     const before = this.view(text, invitation);
-    if (!sameAs(before, shown)) return { ...before, changed: true };
+    const change = changeOf(before, shown);
+    if (change !== null) return { ...before, changed: true, change };
     if (before.ask?.state === "differs") await this.one(this.o.wait.answer(yes));
     return this.view(text, invitation);
   }
@@ -413,7 +424,7 @@ export class JoinAsks {
       session:
         session === null
           ? null
-          : { name: session.name, directory: session.directory, asks: session.asks },
+          : { name: session.name, directory: session.directory, asks: this.liveAsks(session) },
       ...(ask !== null || said ? { hindrance: null } : this.hindrance(invitation)),
       replaces: replaces === null ? null : { from: replaces.from, line: replaces.line },
       declined: ask === null && said,
@@ -421,6 +432,10 @@ export class JoinAsks {
       carries: ask?.seat === true && (goes || (kept.desk?.how === "seated" && kept.desk.wakes)),
     };
     return { ...view, shown: digest(view, session?.key ?? null) };
+  }
+
+  private liveAsks(session: AskingSession): boolean | null {
+    return this.o.asks === undefined ? session.asks : this.o.asks(session.key);
   }
 
   private hindrance(i: Invitation): Pick<JoinView, "hindrance" | "joined"> {
@@ -554,6 +569,11 @@ export class JoinAsks {
   }
 }
 
+/** Short tag folded into `shown` so a stale answer tells why it changed without keeping state. */
+function tagOf(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 12);
+}
+
 /**
  * Of what a person answers to: which session, what stands in the way, what is given up, and what
  * the owner changed. Not whether the hub can be reached just now, which nobody answers to.
@@ -561,13 +581,25 @@ export class JoinAsks {
 function digest(v: Omit<JoinView, "shown">, key: string | null): string {
   const { invite, session, hindrance, joined, replaces, declined, ask } = v;
   const now = ask === null ? null : [ask.state, ask.checkCode, ask.now ?? null];
-  const all = [invite, key, session, hindrance, joined ?? null, replaces, declined, now];
-  return createHash("sha256").update(JSON.stringify(all)).digest("base64url");
+  // Once agreed to, the page no longer shows the session's permission mode (join-desk checks it
+  // before seating), so a mode change must not invalidate an answer to `differs`.
+  const offeredSession = ask === null ? session : null;
+  const all = [invite, key, offeredSession, hindrance, joined ?? null, replaces, declined, now];
+  const sessionTag = tagOf(key);
+  const modeTag = tagOf(offeredSession?.asks ?? null);
+  const full = createHash("sha256").update(JSON.stringify(all)).digest("base64url");
+  return `${sessionTag}.${modeTag}.${full}`;
 }
 
-function sameAs(now: JoinView, shown: unknown): boolean {
+function changeOf(now: JoinView, shown: unknown): JoinChange | null {
   if (typeof shown !== "string") throw new ProtocolError("bad_request", "shown is missing");
-  return shown === now.shown;
+  if (shown === now.shown) return null;
+  const oldParts = shown.split(".");
+  const nowParts = now.shown.split(".");
+  if (oldParts.length !== 3 || nowParts.length !== 3) return "other";
+  if (oldParts[0] !== nowParts[0]) return "session";
+  if (oldParts[1] !== nowParts[1]) return "mode";
+  return "other";
 }
 
 /** Why a request could not be made, for the page to say in its own words. */

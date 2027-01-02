@@ -51,6 +51,30 @@ describe("the page of an invitation", () => {
     assert.equal(of(null).buttons[0]?.needsSure, undefined);
   });
 
+  // Fails if a permission-mode or view change is reported as another session asking (#1211).
+  it("why a stale answer must be looked at again", () => {
+    const enOf = (change?: JoinView["change"]) =>
+      joinPageOf({ ...VIEW, changed: true, ...(change === undefined ? {} : { change }) }, "en")
+        .first[0] as string;
+    assert.match(enOf(), /Another session is asking now/);
+    assert.match(enOf("session"), /Another session is asking now/);
+    assert.match(enOf("mode"), /Whether this session asks before running commands has changed/);
+    assert.doesNotMatch(enOf("mode"), /Another session is asking now/);
+    assert.match(enOf("other"), /What is shown here has changed/);
+    const zhMode = joinPageOf({ ...VIEW, changed: true, change: "mode" }, "zh").first[0] as string;
+    assert.match(zhMode, /执行命令之前问不问你已经变了/);
+    const now = {
+      ...{ name: "mick", line: "infra", prefix: "mick-", devices: 1 },
+      open: { match: ["lin-desk"], to: "mick-desk", wake: true },
+    };
+    const differsChanged = joinPageOf(
+      { ...ask({ state: "differs", differs: ["line"], now }), changed: true, change: "other" },
+      "en",
+    );
+    assert.match(differsChanged.first[0] as string, /What is shown here has changed/);
+    assert.match(differsChanged.first[1] as string, /line is now "infra"/);
+  });
+
   // Fails if a session is offered where none asked.
   it("no session asked: none is offered", () => {
     const p = joinPageOf({ ...VIEW, session: null }, "en");
