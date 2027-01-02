@@ -2641,6 +2641,9 @@ function startBrowserApp() {
       setLanguage(nextLang);
       document.documentElement.lang = nextLang === "zh" ? "zh-CN" : "en";
       hydrateStaticDom(document, uiText);
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("nav-slider", `nav.views button[data-view="${page.view}"]`, ""),
+      );
       updateDefaultViewButton();
       syncRulesEditChrome();
       syncLinePickerButton();

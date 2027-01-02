@@ -640,7 +640,7 @@ export const zh = {
   "app.done": ["11a6767d", "完成"],
   "app.enter": ["dc8659db", "进入"],
   "app.enterSession": ["24f8b439", "进入会话"],
-  "app.current": ["97b05602", "默认"],
+  "app.current": ["97b05602", "当前"],
   "app.viewing": ["094cc176", "查看中"],
   "app.files": ["abc7e989", "文件"],
   "app.lines": ["3b26a542", "line 列表"],

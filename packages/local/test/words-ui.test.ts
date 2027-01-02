@@ -406,5 +406,24 @@ describe("what a person reads in batolin ui, in both languages (0054)", () => {
     const idParsed = parseProposalPageLines(["编号 AAAAAAAAAAAAAAAAAAAAAA（device.approve）"]);
     assert.equal(idParsed.techLines.length, 1);
     assert.equal(idParsed.summaryLines.length, 0);
+
+    // Preserves boundary spaces across 32-column box-drawing wraps of long device names.
+    const longSpacedName = "alice macbook pro 16 inch work desk build machine";
+    const longProposal = {
+      ...proposal,
+      params: {
+        ...(proposal["params"] as Record<string, unknown>),
+        device_name: longSpacedName,
+      },
+    };
+    for (const lang of ["en", "zh"] as const) {
+      const wrapped = confirmPage(longProposal, lang).slice(1);
+      const parsed = parseProposalPageLines(wrapped);
+      assert.equal(
+        parsed.claimedName,
+        `"${longSpacedName}"`,
+        `boundary spaces preserved in ${lang} wrapped name`,
+      );
+    }
   });
 });

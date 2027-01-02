@@ -297,13 +297,13 @@ export function parseProposalPageLines(lines) {
       const parts = [];
       let j = i + 1;
       while (j < lines.length) {
-        const next = String(lines[j] ?? "").trim();
-        if (!next.startsWith("|") && !next.startsWith("\u2502")) break;
-        parts.push(next.replace(/^[|\u2502]\s*/, "").trim());
+        const m = /^[ \t]*[|\u2502] ?(.*)$/.exec(String(lines[j] ?? ""));
+        if (m === null) break;
+        parts.push(m[1] ?? "");
         j += 1;
       }
       if (parts.length > 0) {
-        claimedName = parts.join("");
+        claimedName = parts.join("").trim();
         i = j - 1;
         continue;
       }
