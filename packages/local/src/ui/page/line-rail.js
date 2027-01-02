@@ -2298,19 +2298,22 @@ export function playPoolFlipAnimation(opts) {
     for (const s of graphHost.querySelectorAll(".t-node[data-seat]")) {
       const name = s.getAttribute("data-seat");
       if (!name || typeof s.animate !== "function") continue;
+      const flame = graphHost.querySelector(
+        `.t-rescue-flame[data-ephemeral-seat="${escAttr(name)}"]`,
+      );
       const nr = s.getBoundingClientRect();
       const oldS = before.seats.get(name);
       if (oldS !== undefined) {
         const dx = (oldS.x - nr.left) / sc;
         const dy = (oldS.y - nr.top) / sc;
         if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) {
-          s.animate(
-            [
-              { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)` },
-              { transform: "translate(0px, 0px)" },
-            ],
-            { duration: 310, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-          );
+          const kf = [
+            { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)` },
+            { transform: "translate(0px, 0px)" },
+          ];
+          const opts = { duration: 310, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+          s.animate(kf, opts);
+          if (flame !== null && typeof flame.animate === "function") flame.animate(kf, opts);
         }
         continue;
       }
@@ -2319,6 +2322,13 @@ export function playPoolFlipAnimation(opts) {
       const dy = deckOrigin !== undefined ? (deckOrigin.y - nr.top) / sc : -18;
       const delay = Math.min(180, dealIdx * 26);
       dealIdx += 1;
+      /** @type {KeyframeAnimationOptions} */
+      const dealOpts = {
+        duration: 330,
+        delay,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "backwards",
+      };
       s.animate(
         [
           {
@@ -2332,19 +2342,28 @@ export function playPoolFlipAnimation(opts) {
           },
           { transform: "translate(0px, 0px) scale(1)", opacity: 1 },
         ],
-        {
-          duration: 330,
-          delay,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-          fill: "backwards",
-        },
+        dealOpts,
       );
+      if (flame !== null && typeof flame.animate === "function") {
+        flame.animate(
+          [
+            { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`, opacity: 0.12 },
+            {
+              transform: `translate(${(dx * 0.18).toFixed(1)}px, ${(dy * 0.18).toFixed(1)}px)`,
+              opacity: 0.96,
+              offset: 0.72,
+            },
+            { transform: "translate(0px, 0px)", opacity: 1 },
+          ],
+          dealOpts,
+        );
+      }
     }
 
     if (poolKey !== null) {
-      const foldBtn = graphHost.querySelector(
-        `.t-encl-fold-btn[data-fold-pool="${escAttr(poolKey)}"]`,
-      );
+      const foldBtn =
+        graphHost.querySelector(`.t-encl-fold-btn[data-fold-pool="${escAttr(poolKey)}"]`) ??
+        graphHost.querySelector('.t-encl-fold-btn[data-fold-pool="all-encl"]');
       if (foldBtn !== null && typeof foldBtn.animate === "function") {
         foldBtn.animate(
           [
@@ -2377,13 +2396,16 @@ export function playPoolFlipAnimation(opts) {
     const dx = (oldS.x - nr.left) / sc;
     const dy = (oldS.y - nr.top) / sc;
     if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) {
-      s.animate(
-        [
-          { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)` },
-          { transform: "translate(0px, 0px)" },
-        ],
-        { duration: 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      const kf = [
+        { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)` },
+        { transform: "translate(0px, 0px)" },
+      ];
+      const opts = { duration: 300, easing: "cubic-bezier(0.22, 1, 0.36, 1)" };
+      s.animate(kf, opts);
+      const flame = graphHost.querySelector(
+        `.t-rescue-flame[data-ephemeral-seat="${escAttr(name)}"]`,
       );
+      if (flame !== null && typeof flame.animate === "function") flame.animate(kf, opts);
     }
   }
 
