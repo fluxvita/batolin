@@ -7,10 +7,11 @@
 // hello runs it again.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { HubOp } from "./line-names.ts";
 
 export interface DeclaredHoldsOptions {
   /** A request on the control channel (CloudLink.request): the reply frame. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The lines on the cloud this device takes part in. */
   joined(): readonly string[];
   /** The wildcard seats of config.json, or null when it has no valid version. */
@@ -121,7 +122,7 @@ export class DeclaredHolds {
   }
 
   /** The request: null when done, the refusal's code otherwise; Offline when unreachable. */
-  private async ask(op: string, params: Record<string, unknown>): Promise<string | null> {
+  private async ask(op: HubOp, params: Record<string, unknown>): Promise<string | null> {
     let reply: Record<string, unknown>;
     try {
       reply = await this.o.request(op, params);

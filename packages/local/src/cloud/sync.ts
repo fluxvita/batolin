@@ -38,11 +38,12 @@ import type {
   LineView,
 } from "../local/store/cloud-lines.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
+import type { HubOp } from "./line-names.ts";
 import { hubWords } from "./line-words.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
-  request(op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
 /** A sync.changed naming versions that never match the snapshot stops pulling after this. */

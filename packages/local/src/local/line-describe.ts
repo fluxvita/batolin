@@ -5,6 +5,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { HubOp } from "../cloud/line-names.ts";
 import { hubWords } from "../cloud/line-words.ts";
 import { describeProblem } from "../protocol/description.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
@@ -25,7 +26,7 @@ export interface LineDescribeOptions {
   /** Whether the line is one of this computer's (line.list). */
   listed(line: string): boolean;
   /** Asks the hub (CloudLink.request: throws offline); null without one. */
-  request: ((op: string, p: Record<string, unknown>) => Promise<Record<string, unknown>>) | null;
+  request: ((op: HubOp, p: Record<string, unknown>) => Promise<Record<string, unknown>>) | null;
   now?: () => number;
 }
 

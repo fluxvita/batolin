@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { LineNames } from "../src/cloud/line-names.ts";
 import { deviceKey } from "../src/device-key.ts";
 import type { RequestContext } from "../src/local/connections.ts";
 import { inviteNewHandlers } from "../src/local/invite-new.ts";
@@ -28,6 +29,7 @@ function rig(t: TestContext, o: { origin?: string; answer?: object } = {}) {
   const [[, handler]] = inviteNewHandlers({
     home,
     channel: {
+      names: new LineNames(() => []),
       request: async (op, params) => {
         sent.push({ op, params });
         const prefix = (params["prefix"] ?? "mick-") as string;

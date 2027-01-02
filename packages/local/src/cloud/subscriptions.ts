@@ -30,6 +30,7 @@ import type {
 import type { Store } from "../local/store/store.ts";
 import { ConnectionLost } from "./connection.ts";
 import type { Upstream } from "./deployment.ts";
+import type { HubOp } from "./line-names.ts";
 
 export interface CloudSubsOptions {
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
@@ -38,7 +39,7 @@ export interface CloudSubsOptions {
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /**
    * Whether `seat` is a seat here whose name is not registered there yet (5.0): its changes stay
    * queued until it is (sent before, the control plane refuses them, not_owner, and they are

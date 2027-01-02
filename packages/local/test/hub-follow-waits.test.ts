@@ -82,7 +82,7 @@ function rig(t: TestContext) {
       return {
         state: "offline",
         ...{ start() {}, stop() {}, wake() {}, connectNow() {}, skew: () => null },
-        request: async () => ({}),
+        request: async () => ({}) as never,
       };
     },
     findHub: {
@@ -109,7 +109,8 @@ function rig(t: TestContext) {
   };
   return {
     ...{ link, store, on, offline, logs, content, old, neu, device },
-    event: (f: Record<string, unknown>) => dispatchEvent(last?.handlers ?? [], f, () => {}),
+    event: (f: Record<string, unknown>) =>
+      dispatchEvent(last?.handlers ?? [], f as never, () => {}),
     /** Time goes by, the connection tried and failing each minute, as a real one does at most. */
     pass: async (ms: number) => {
       const until = now + ms;

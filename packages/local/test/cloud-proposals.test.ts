@@ -7,6 +7,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { requestFrame } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { LineNames } from "../src/cloud/line-names.ts";
 import { DEVICE_KEY_FILE, type DeviceKey, deviceKey } from "../src/device-key.ts";
 import { prepareHome } from "../src/home.ts";
 import {
@@ -69,6 +70,7 @@ function rig(
   const sent: Rig["sent"] = [];
   const replies: unknown[] = [];
   const channel: ProposalChannel = {
+    names: new LineNames(() => []),
     // A reply is the result of a frame that succeeds, unless it is a frame ({frame}) or thrown.
     request: async (op, params) => {
       sent.push({ op, params });

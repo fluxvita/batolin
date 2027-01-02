@@ -10,10 +10,11 @@
 
 import type { CloudHandler } from "./cloud-link.ts";
 import type { ConnectionState } from "./connection.ts";
+import type { HubOp } from "./line-names.ts";
 
 export interface ConfirmableOptions {
   /** A request on the control channel (CloudLink.request): the reply frame. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** Whether this device is joined to a LAN hub (cloud.json's mode is lan). */
   lan(): boolean;
   log(line: string): void;

@@ -38,6 +38,7 @@ import {
 } from "../src/cloud/cloud-link.ts";
 import type { ConnectionState } from "../src/cloud/connection.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
+import type { Incoming } from "../src/cloud/line-names.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { signMoved } from "../src/hub/lan/moved.ts";
@@ -194,15 +195,15 @@ class FakeLink implements Link {
     op = "",
     params: Record<string, unknown> = {},
     named?: (id: string) => void,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<Incoming> {
     const id = String(this.nextId++);
     this.sent.push({ op, params, id });
     named?.(id);
-    return this.answer();
+    return this.answer() as Promise<Incoming>;
   }
   /** An event from the cloud, as the connection hands it to the handlers. */
   push(frame: Record<string, unknown>): boolean {
-    return dispatchEvent(this.p.handlers ?? [], frame, () => {});
+    return dispatchEvent(this.p.handlers ?? [], frame as Incoming, () => {});
   }
   skewNow: number | null = null;
   skew(): number | null {
@@ -914,16 +915,16 @@ it("request(): the reply; offline with whether it was sent", async (t) => {
   writeCloudFile(sb.home, { ...FILE, device_id: deviceKey(sb.home).thumbprint });
   c.advance(CHECK_MS);
   const l = links[0] as FakeLink;
-  assert.deepEqual(await link.request("x"), { id: "1", ok: true });
+  assert.deepEqual(await link.request("sync.ready"), { id: "1", ok: true });
   for (const [why, sent, message] of [
     ["not_connected", false, /cannot be reached/],
-    ["no_reply", true, /did not answer x in time/],
+    ["no_reply", true, /did not answer sync.ready in time/],
     ["gone", true, /connection went before/],
   ] as const) {
     l.answer = async () => {
       throw new ConnectionLost("lost", why);
     };
-    await assert.rejects(link.request("x"), (err: ProtocolError) => {
+    await assert.rejects(link.request("sync.ready"), (err: ProtocolError) => {
       assert.equal(err.code, "offline", why);
       assert.equal(err.extra["sent"], sent, why);
       assert.match(err.message, message);
@@ -933,7 +934,7 @@ it("request(): the reply; offline with whether it was sent", async (t) => {
   l.answer = async () => {
     throw new TypeError("something else");
   };
-  await assert.rejects(link.request("x"), TypeError);
+  await assert.rejects(link.request("sync.ready"), TypeError);
 });
 
 // Fails if the looks while connected do not call onConnectedLook (declared seats reconciled
@@ -975,7 +976,7 @@ describe("handlers: hello, events and states for the parts of the local process"
   it("hello and states to all; an event until one takes it", async () => {
     const seen: string[] = [];
     const logs: string[] = [];
-    const port = { request: async () => ({}) };
+    const port = { request: async () => ({}) as never };
     const handlers = [
       {
         hello: () => {
@@ -1004,17 +1005,17 @@ describe("handlers: hello, events and states for the parts of the local process"
       },
       { event: () => true },
     ];
-    dispatchHello(handlers, { ok: true }, port, (l) => logs.push(l));
+    dispatchHello(handlers, { ok: true } as never, port, (l) => logs.push(l));
     assert.equal(
-      dispatchEvent(handlers, { event: "mine" }, (l) => logs.push(l)),
+      dispatchEvent(handlers, { event: "mine" } as never, (l) => logs.push(l)),
       true,
     );
     assert.equal(
-      dispatchEvent(handlers, { event: "other" }, (l) => logs.push(l)),
+      dispatchEvent(handlers, { event: "other" } as never, (l) => logs.push(l)),
       true,
     );
     assert.equal(
-      dispatchEvent([], { event: "x" }, () => {}),
+      dispatchEvent([], { event: "x" } as never, () => {}),
       false,
     );
     dispatchState(handlers, "offline", (l) => logs.push(l));
@@ -1057,7 +1058,7 @@ describe("handlers: hello, events and states for the parts of the local process"
     // After hub.moved's, the streams' own (which take the events that carry a stream) and the
     // count of failed connections (5.11 "地址变了").
     assert.equal(links[0]?.p.handlers?.length, 4);
-    assert.equal(links[0]?.p.handlers?.[3], handlers[0]);
+    assert.equal(links[0]?.p.handlers?.[3]?.event?.({ event: "mine" } as never), true);
   });
 });
 

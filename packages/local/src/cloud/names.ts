@@ -19,6 +19,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { CloudLines } from "../local/store/cloud-lines.ts";
 import { ConnectionLost } from "./connection.ts";
 import type { Upstream } from "./deployment.ts";
+import type { HubOp } from "./line-names.ts";
 
 export type NameKind = "seat" | "source";
 
@@ -29,7 +30,7 @@ export interface CloudNamesOptions {
   /** This device's id on the cloud (cloud.json's device_id), or null when not joined. */
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The process's, when it has more than one of these; absent: its own. */
   locks?: NameLocks;
 }

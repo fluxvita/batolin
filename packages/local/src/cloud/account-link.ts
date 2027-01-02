@@ -8,6 +8,7 @@
 // reported on that connection, and remote_accounts is empty.
 
 import type { AccountQuota, AccountStatus } from "../local/admin.ts";
+import type { HubOp } from "./line-names.ts";
 
 /** What account.report carries of one account (5.10): local.status's accounts, no config_dir. */
 export interface AccountReport {
@@ -33,7 +34,7 @@ export interface AccountLinkOptions {
   /** This device's accounts and their quotas, as local.status gives them to anyone but operators. */
   accounts(): AccountStatus[];
   /** A request on the control channel: the reply frame; rejects (offline) when unanswered. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   log(line: string): void;
   now?: () => number;
 }

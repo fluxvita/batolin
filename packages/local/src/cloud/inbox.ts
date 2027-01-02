@@ -26,6 +26,7 @@ import type { CloudLines } from "../local/store/cloud-lines.ts";
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";
 import { ConnectionLost } from "./connection.ts";
+import type { HubOp } from "./line-names.ts";
 
 /** The most items waiting in memory; the relay has at most 256 in flight (5.10). */
 export const MAX_WAITING = 1024;
@@ -60,7 +61,7 @@ export interface CloudInboxOptions {
   /** This device's id on the cloud, or null when not joined. */
   deviceId(): string | null;
   /** A request on the connection (CloudLink.request): rejects with offline when unanswered. */
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /**
    * Pulls `line` unless cached at `version` (CloudSync.ensureVersion); false when the cache
    * could not be brought there (the item waits).

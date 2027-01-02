@@ -16,6 +16,7 @@
 import { accessTokenHash, canonicalUrl } from "@fluxvita/batolin-protocol/dpop.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { newJti, publicJwk, signEs256 } from "./jws.ts";
+import type { Outgoing } from "./line-names.ts";
 
 /** How long a renewal assertion is valid, in seconds (5.10: at most 60; see above). */
 export const ASSERTION_LIFETIME_S = 60;
@@ -73,7 +74,8 @@ export function renewalAssertion(key: DeviceKey, audience: string, now: number):
 
 export interface Submission {
   kind: string;
-  params: unknown;
+  /** Naming lines as the hub does (line-names.ts): this is what is signed. */
+  params: Outgoing;
   /** The cloud's origin (the proposal's aud). */
   origin: string;
   /** The device's clock, Unix milliseconds. */

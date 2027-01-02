@@ -148,7 +148,12 @@ describe("the proposal submission", () => {
   it("typ batolin-proposal+jwt, aud the origin, exp at most 15 minutes on", () => {
     const params = { device: "d-1" };
     const a = open(
-      proposalSubmission(KEY, { kind: "device.revoke", params, origin: ORIGIN, now: NOW }),
+      proposalSubmission(KEY, {
+        kind: "device.revoke",
+        params: params as never,
+        origin: ORIGIN,
+        now: NOW,
+      }),
     );
     assert.equal(a.valid, true);
     assert.deepEqual(a.header, {
@@ -166,12 +171,24 @@ describe("the proposal submission", () => {
     });
     assert.match(jti as string, /^[A-Za-z0-9_-]{22}$/);
     const short = open(
-      proposalSubmission(KEY, { kind: "k", params: {}, origin: ORIGIN, now: NOW, lifetimeS: 60 }),
+      proposalSubmission(KEY, {
+        kind: "k",
+        params: {} as never,
+        origin: ORIGIN,
+        now: NOW,
+        lifetimeS: 60,
+      }),
     );
     assert.equal(short.payload["exp"], NOW / 1000 + 60);
     for (const lifetimeS of [0, SUBMISSION_MAX_S + 1, 1.5]) {
       assert.throws(() =>
-        proposalSubmission(KEY, { kind: "k", params: {}, origin: ORIGIN, now: NOW, lifetimeS }),
+        proposalSubmission(KEY, {
+          kind: "k",
+          params: {} as never,
+          origin: ORIGIN,
+          now: NOW,
+          lifetimeS,
+        }),
       );
     }
   });

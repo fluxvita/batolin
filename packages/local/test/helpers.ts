@@ -23,6 +23,7 @@ import { languageForTests } from "../src/cli/language.ts";
 import { processTreeForTests } from "../src/cli/session-env.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
+import { unlistedForTests } from "../src/cloud/line-names.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
@@ -33,6 +34,18 @@ import { Setting } from "../src/local/store/setting.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
 import { startsOf, traceOf } from "./start-trace.ts";
+
+// A line named in a frame to or from a hub where line-names.ts does not say so: with another name
+// there than here, it would go to the wrong one. The file fails, whichever of its tests it was in.
+const unlisted = new Set<string>();
+unlistedForTests.found = (where) => void unlisted.add(where);
+process.on("exit", () => {
+  if (unlisted.size === 0) return;
+  process.exitCode = 1;
+  process.stderr.write(
+    `a line is named where src/cloud/line-names.ts does not list it: ${[...unlisted].join("; ")}\n`,
+  );
+});
 
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).

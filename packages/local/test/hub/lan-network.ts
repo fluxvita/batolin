@@ -64,6 +64,7 @@ import type { AddressCheck } from "../../src/hub/lan/moved.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { localParts } from "../../src/local/process.ts";
 import { ProcessSnapshots } from "../../src/local/proctree.ts";
+import type { Store } from "../../src/local/store/store.ts";
 import { connect, identity, inProcessWithStore, Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
 import { bindable, freePort } from "./ports.ts";
@@ -128,6 +129,8 @@ export interface Computer {
   hubPids(): number[];
   /** An operator's connection to this computer's local process (closed after the test). */
   operator(): Promise<Client>;
+  /** Its local process's store, for what no command does yet. */
+  store(): Store;
   /** A local protocol request as an operator: its result. */
   request(op: string, params?: Record<string, unknown>): Promise<unknown>;
   /** The local process's cloud state (local.status's cloud.state). */
@@ -296,6 +299,7 @@ export async function computer(
     sb,
     home: sb.home,
     passFile,
+    store: () => local.store as Store,
     async cli(argv, opts = {}) {
       const out: string[] = [];
       const err: string[] = [];

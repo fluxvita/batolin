@@ -37,6 +37,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { type CloudFile, writeCloudFile } from "../cloud/cloud-file.ts";
+import type { HubOp } from "../cloud/line-names.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import type { StreamHandlers } from "../cloud/streams.ts";
 import { prepareHome } from "../home.ts";
@@ -74,11 +75,11 @@ import type { RequestContext, RequestHandler } from "./connections.ts";
 
 /** The control channel to the old hub (CloudLink): requests, and streams opened on it. */
 export interface HubPort {
-  request(op: string, params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  request(op: HubOp, params: Record<string, unknown>): Promise<Record<string, unknown>>;
   /** The hub's `hub` in its last hello reply (0040): null before one, undefined if it had none. */
   hubOfHello?(): unknown;
   openStream(
-    op: string,
+    op: HubOp,
     params: Record<string, unknown>,
     handlers: StreamHandlers,
   ): Promise<{ close(): void }>;

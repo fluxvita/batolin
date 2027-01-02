@@ -85,7 +85,7 @@ export function hubsOver(
       localChanges: new ChangeSignal(),
       lineRemovedSink: { take: () => ({ own: false }), left: () => {} },
       makeLink: (p: LinkParams) => {
-        its.tell = (frame) => void dispatchEvent(p.handlers ?? [], frame, () => {});
+        its.tell = (frame) => void dispatchEvent(p.handlers ?? [], frame as never, () => {});
         return {
           get state() {
             return its.up ? ("connected" as const) : ("offline" as const);
@@ -97,7 +97,7 @@ export function hubsOver(
             named?.(id);
             its.sent.push({ op, params, id });
             its.asked.push(`${op} ${String(params["line"])}/${String(params["name"])}`);
-            return its.answer(op, params);
+            return its.answer(op, params) as never;
           },
         };
       },
