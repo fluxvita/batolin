@@ -3100,7 +3100,7 @@ sequenceDiagram
 - **要一份**：`admission.create` 带 `kind: "own"`。只给管理员自己的、参加了这条 line 的设备，而且他是这条 line 的所有者。会话也能要，照实记下是哪个席位要的，和那一刻它手上是谁的消息（`because`）：批准的页上要写出来，被别的会话带着要的，人才看得出。不知道的记成不知道。
 - **1 小时有效（初值），同时只有一份**：再要一份，以前的作废；已经有电脑拿着它在等的，会话不能顶掉，回 `not_allowed`（`why` 是 `invited`）。
 - **批准了一台才算用掉**，申请不算：不然同一个网络里的人申请一下，就把它作废了。管理员回过两次（初值）`join.reject` 的，这份就作废：核对码是从几个里挑的，不能让人一直试。计数和作废那份申请在同一个事务里。在提案上拒绝（`proposal.reject`）不算，申请还等着：所以给人看的页上，「挑错了」「都不是」要走 `join.reject`。
-- 提案 `device.admit`：`{join, invite, line, device_name, device, check_code, source, asked, others}`，`asked` 是 `{device_name, at, by_session, seat, because}`（`at` 是 Unix 秒）。全由中枢填，设备不能交。**单独一个种类，不给 `device.approve` 加参数**：旧版本的电脑会照老样子显示，少了是谁要的。新种类它不认识，会写明不要确认、先升级，并把内容逐项列出来；人坚持输口令的，照样签得了（护栏）。
+- 提案 `device.admit`：`{join, invite, line, device_name, device, check_code, source, asked, others}`，`asked` 是 `{device_name, at, by_session, seat, because}`（`at` 是 Unix 秒）。全由中枢填，设备不能交。**单独一个种类，不给 `device.approve` 加参数**：旧版本的电脑会照老样子显示，少了是谁要的。新种类它不认识，会写明不要确认、先升级，并把内容逐项列出来；人坚持输口令的，照样签得了（护栏）。所以两台都先升到有这一种的版本再用。
 - 执行时在同一个事务里：登记成管理员的设备、参加这条 line、这份邀请用掉，照「设备加入」通知他的所有设备。不建账号，不改规则。
 - **它没有确认密钥**：不能确认、拒绝任何提案，也不能交第一把（`confirm_key.first` 只给从来没有过确认密钥的账号）。这挡的是再放别的电脑进来、改规则、移交中枢；**挡不住它上面的会话给这条 line 上别的席位发消息、派活**，批准一台，给的就是这些。收回靠吊销。
 - 令牌的答复里 `admitted` 是 `{kind: "own", name, line}`，`name` 是它归的账号。
