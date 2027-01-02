@@ -67,7 +67,14 @@ describe("what a session that sent is told", () => {
 
 describe("batolin hours", () => {
   const view = (more: Partial<HoursView> = {}): HoursView => ({
-    ...{ closed: false, until: null, why: null, own_seats: false, tell_others: false },
+    ...{
+      closed: false,
+      until: null,
+      why: null,
+      own_seats: false,
+      sources: false,
+      tell_others: false,
+    },
     ...{ spans: [{ days: DAYS, from: "22:00", to: "08:00" }], seats: [], waiting: 0 },
     waiting_long: [],
     ignored: [],
@@ -83,17 +90,36 @@ describe("batolin hours", () => {
   });
 
   // Fails if what is held back is not told as it is, in either language: only others', one's own
-  // too, or that what comes from services goes through where there are any.
+  // too, one's own sources or not; or if it is not said how to have them the other way.
   it("says whose messages wait", () => {
     assert.equal(
       hoursPage(view(), false, "zh"),
       "每天 22:00 到 08:00 不接活。只挡别人的席位发来的；你自己写的照送",
     );
     assert.equal(
-      hoursPage(view({ own_seats: true }), true, "zh"),
+      hoursPage(view({ own_seats: true, sources: true }), false, "zh"),
       "每天 22:00 到 08:00 不接活，你自己的席位之间也停；你自己写的照送",
     );
-    assert.match(hoursPage(view(), true, "en"), /What comes from services you connected goes thr/);
+    const sourcesSaid = (more: Partial<HoursView>, any: boolean) =>
+      hoursPage(view(more), any, "en")
+        .split("\n")
+        .filter((l) => l.includes("scheduled tasks"));
+    assert.match(sourcesSaid({}, true).join("\n"), /^What .* goes through; .* add --sources$/);
+    assert.match(
+      sourcesSaid({ own_seats: true, sources: true }, true).join("\n"),
+      /^What .* waits too; .* add --no-sources$/,
+    );
+    assert.match(
+      sourcesSaid({ own_seats: true }, false).join("\n"),
+      /^What .* goes through/,
+      "chosen, whether there are any or not",
+    );
+    for (const any of [true, false]) {
+      const alone = sourcesSaid({ sources: true }, any);
+      assert.equal(alone.length, 1, "once");
+      assert.match(alone[0] ?? "", /holds back .*, and what your sch.*; your own seats .* go thr/);
+    }
+    assert.doesNotMatch(hoursPage(view({ sources: true }), true, "zh"), /只挡/);
     assert.match(
       hoursPage(view(), false, "en", true),
       /^Your other computers see .* not until when/m,

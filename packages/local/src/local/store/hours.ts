@@ -40,10 +40,11 @@ export class KeptHours {
     return { ...rest, seats: all };
   }
 
-  /** Nothing is kept of what is as with none. */
+  /** Nothing is kept of what is as with none. That sources go through is: seats may not. */
   write(all: Record<string, unknown>): void {
     const some = Object.entries(all).filter(
-      ([, v]) => v !== false && !(Array.isArray(v) && v.length === 0),
+      ([k, v]) =>
+        v !== null && (v !== false || k === "sources") && !(Array.isArray(v) && v.length === 0),
     );
     this.put(USUAL, some.length === 0 ? null : JSON.stringify(Object.fromEntries(some)));
   }

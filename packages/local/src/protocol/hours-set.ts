@@ -9,8 +9,10 @@ import { DAYS, type Day, type Span } from "./hours.ts";
 export interface Hours {
   /** The whole computer's. */
   closed: Span[];
-  /** Holds back what comes from the owner's own seats and sources as well. */
+  /** Holds back what comes from the owner's own seats as well. */
   own_seats: boolean;
+  /** The same for the owner's own sources (#1195); null: not said apart, as `own_seats` is. */
+  sources: boolean | null;
   /** Other users are told until when. */
   tell_others: boolean;
   /** Seats with spans of their own, besides the computer's. */
@@ -22,7 +24,7 @@ export const MAX_SPANS = 32;
 
 /** None set: work is taken at any time. */
 export function noHours(): Hours {
-  return { closed: [], own_seats: false, tell_others: false, seats: [] };
+  return { closed: [], own_seats: false, sources: null, tell_others: false, seats: [] };
 }
 
 const HHMM = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -88,7 +90,10 @@ export function readHours(v: unknown): { hours: Hours; ignored: string[] } {
   }
   for (const [k, part] of Object.entries(v)) {
     if (k === "closed") hours.closed = spans(k, part);
-    else if ((k === "own_seats" || k === "tell_others") && typeof part === "boolean") {
+    else if (
+      (k === "own_seats" || k === "sources" || k === "tell_others") &&
+      typeof part === "boolean"
+    ) {
       hours[k] = part;
     } else if (k === "seats" && Array.isArray(part)) {
       for (const s of part) {

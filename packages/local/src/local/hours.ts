@@ -249,9 +249,9 @@ function change(
   return { closed: first.closed, until: then.closed === first.closed ? then.until : set.until };
 }
 
-/** Whether the owner's own sources are held back too (4.6 item 6): apart from their seats. */
-function holdsSources(hours: Hours): boolean {
-  return hours.own_seats;
+/** Whether the owner's own sources are held back too (4.6 item 6): as their seats, or said apart. */
+export function holdsSources(hours: Hours): boolean {
+  return hours.sources ?? hours.own_seats;
 }
 
 /** Whether `sender` is another user's than `seat` is (4.6 item 6, 4.10), or is of what one did. */

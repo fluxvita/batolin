@@ -8,6 +8,8 @@ export const en = {
   one: "Takes no work {when}",
   others:
     "{spans}. This holds back messages of other people's seats; what you write yourself goes through",
+  others_sources:
+    "{spans}. This holds back messages of other people's seats, and what your scheduled tasks and the services you connected send; your own seats and what you write yourself go through",
   own: "{spans}, from your own seats either; what you write yourself goes through",
   no_usual: "No usual hours without work",
   told: "Other people are told until when",
@@ -35,7 +37,9 @@ export const en = {
   ignored:
     "Part of the hours as set is not in effect, as this version does not understand it: {what}. To set them again: batolin hours closed <from>-<to>; to have none: batolin hours clear",
   sources:
-    "What comes from services you connected goes through; to hold that back too, add --own-seats",
+    "What your scheduled tasks and the services you connected send goes through; to hold that back too, add --sources",
+  sources_wait:
+    "What your scheduled tasks and the services you connected send waits too; to let it through, add --no-sources",
 
   set: "Done. A turn that runs then is finished; what comes meanwhile waits, and goes together after {time}. When too many wait, those that come after are refused",
   set_always:
@@ -55,6 +59,7 @@ export const en = {
   bad_days: "--days takes daily, weekdays, weekend, or days such as mon,wed",
   bad_seat: "--seat takes <line>:<seat>",
   whole_only: "{option} is for the whole computer: leave out --seat",
+  sources_both: "--sources or --no-sources, not both",
   bad_until: "--until takes a time such as 08:00, or how long, such as 30m or 2h",
   operators:
     "when this computer takes work is its user's to say: run batolin hours in your own terminal",
@@ -83,6 +88,10 @@ export const zh: Chinese<typeof en> = {
   none: ["1e97a2b7", "这台电脑一直接活。要设晚上不接：batolin hours closed 22:00-08:00"],
   one: ["47266c56", "{when} 不接活"],
   others: ["9697bf8c", "{spans}。只挡别人的席位发来的；你自己写的照送"],
+  others_sources: [
+    "fb6827c9",
+    "{spans}。别人的席位发来的、你的定时任务和你接的外部服务发来的都先等着；你自己的席位之间、你自己写的照送",
+  ],
   own: ["d278b380", "{spans}，你自己的席位之间也停；你自己写的照送"],
   no_usual: ["c8426f4e", "没有设平常的时段"],
   told: ["7254a5b4", "别人看得到几点"],
@@ -108,7 +117,8 @@ export const zh: Chinese<typeof en> = {
     "4d11dcc2",
     "设的时段里有一处没有生效，这个版本看不懂：{what}。重新设一次：batolin hours closed <从>-<到>；不要了：batolin hours clear",
   ],
-  sources: ["7eaafffa", "你自己接的外部服务发来的照送；也想停：加 --own-seats"],
+  sources: ["5722a14c", "你的定时任务、你接的外部服务发来的照送；也想停：加 --sources"],
+  sources_wait: ["ff1d04d8", "你的定时任务、你接的外部服务发来的也先等着；想照送：加 --no-sources"],
 
   set: [
     "a4ac4787",
@@ -137,6 +147,7 @@ export const zh: Chinese<typeof en> = {
   bad_days: ["4934c600", "--days 写 daily、weekdays、weekend，或者 mon,wed 这样的几天"],
   bad_seat: ["20cb2d85", "--seat 写成 <line>:<席位>"],
   whole_only: ["418630a9", "{option} 是整台电脑的：不要和 --seat 一起写"],
+  sources_both: ["98310b16", "--sources 和 --no-sources 只能写一个"],
   bad_until: ["92263880", "--until 写时刻（08:00 这样的），或者多久（30m、2h 这样的）"],
   operators: ["e3356cc3", "这台电脑什么时候接活由用户自己定：在你自己的终端里执行 batolin hours"],
 

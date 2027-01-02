@@ -14,6 +14,12 @@ import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE, seat } from "./steps
 
 const MINE = [{ when: PASSPHRASE, type: PASS }];
 
+interface Kept {
+  spans: object[];
+  own_seats: boolean;
+  sources: boolean;
+}
+
 interface Entry {
   stage: string;
   message: { body: string; subject: string; from: { kind: string } };
@@ -102,13 +108,13 @@ it(`set here, back to ${LATEST} with messages waiting, and here again`, {
   const set = await all.step("hours set, and what comes waits", async () => {
     await laptop.ok(["sub", "add", STATE, "--line", "team"], desk);
     // The whole day: whenever this runs.
-    await laptop.ok(["hours", "closed", "00:00-12:00"]);
+    await laptop.ok(["hours", "closed", "00:00-12:00", "--own-seats", "--no-sources"]);
     await laptop.ok(["hours", "closed", "12:00-00:00", "--add"]);
     await send("before");
     await waits("before");
     assert.deepEqual(new Set((await waits(STATE)).map(([stage]) => stage)), new Set(["closed"]));
     assert.equal(await turn(), "", "none of it in these hours");
-    return laptop.json<{ spans: object[] }>(["hours"]);
+    return laptop.json<Kept>(["hours"]);
   });
   assert.equal(set.spans.length, 2);
   const waited = await queue();
@@ -131,7 +137,9 @@ it(`set here, back to ${LATEST} with messages waiting, and here again`, {
 
   await all.step("this version again: the hours are there", async () => {
     await now(null);
-    assert.deepEqual((await laptop.json<{ spans: object[] }>(["hours"])).spans, set.spans);
+    const again = await laptop.json<Kept>(["hours"]);
+    assert.deepEqual(again.spans, set.spans);
+    assert.deepEqual([again.own_seats, again.sources], [true, false]);
     await send("after");
     // Notices of dev's seat come too, whenever its state changes.
     assert.deepEqual(new Set((await waits("after")).map(([stage]) => stage)), new Set(["closed"]));
