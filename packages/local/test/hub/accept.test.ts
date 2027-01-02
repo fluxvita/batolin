@@ -1493,6 +1493,31 @@ describe("hub accept on the command line (review of #191)", () => {
       c.run(),
       /192\.0\.2\.7 的端口 \d+ 监听不了（EADDRINUSE）。用 --listen 换一个/,
     );
+    // What is read before the passphrase: the page, in the language the rest is in.
+    const id = "h".repeat(22);
+    let me = "";
+    const asked = cli(
+      t,
+      (op) =>
+        op === "hub.accept(check)"
+          ? { under_way: null }
+          : op === "cloud.control:proposal.show"
+            ? {
+                state: "pending",
+                content: {
+                  ...{ proposal_id: id, kind: "hub.handover" },
+                  initiator: { user: "lan:joseph", device: "d", device_name: "box" },
+                  params: { device: me, device_name: "other", user: "lan:joseph" },
+                },
+              }
+            : new Error(`not expected: ${op}`),
+      undefined,
+      "zh",
+    );
+    me = deviceKey(asked.home).thumbprint;
+    await asked.run(id).catch(() => {});
+    assert.match(asked.err.join(""), /把这个局域网中枢移交给 lan:joseph 的一台电脑/);
+    assert.doesNotMatch(asked.err.join(""), /hand this LAN hub over/);
     const none = cli(
       t,
       (op) => (op === "hub.accept(check)" ? { under_way: null } : []),
@@ -1796,6 +1821,7 @@ describe("batolin hub accept --abandon", () => {
     hub: HubPort,
     interactive = false,
     language: "en" | "zh" = "en",
+    typed = "",
   ) {
     const [, handler] = hubAcceptHandlers({ home, hub })[0] as [
       string,
@@ -1823,9 +1849,9 @@ describe("batolin hub accept --abandon", () => {
     const texts: string[] = [];
     const ctx = {
       env: { [HOME_ENV]: home, PATH: "/usr/bin:/bin" },
-      stdin: Readable.from([]),
+      stdin: Object.assign(Readable.from(typed === "" ? [] : [typed]), { isTTY: interactive }),
       stdout: Object.assign(new PassThrough(), { isTTY: interactive }),
-      stderr,
+      stderr: Object.assign(stderr, { isTTY: interactive }),
       signal: new AbortController().signal,
       json: true,
       inHostSession: async () => false,
@@ -1942,6 +1968,26 @@ describe("batolin hub accept --abandon", () => {
     const [first, second] = (a.texts[0] ?? "").split("\n");
     assert.match(first ?? "", /^已放弃移交 P{22}（initialized）：/);
     assert.match(second ?? "", /^现在的中枢可能还.*最多 10 分钟.*消息先等着/);
+  });
+
+  // Fails if Enter alone gives the hand-over up (wrong, every computer joins again), or if a yes
+  // does not.
+  it("asked at a terminal: no, unless yes is said", async (t) => {
+    for (const [typed, goes] of [
+      ["\n", false],
+      ["n\n", false],
+      ["y\n", true],
+    ] as const) {
+      const s = committingHere(t);
+      const a = contextFor(s.home, gone, true, "zh", typed);
+      const all = { values: { abandon: true } as never, positionals: [] };
+      assert.equal(await hubAccept.run(a.ctx, all), EXIT.ok);
+      const said = a.err.join("");
+      assert.match(said, /^放弃错了，每台电脑都要重新加入。.*\n.*要放弃吗？/);
+      assert.equal(a.sent.length, goes ? 2 : 1, JSON.stringify(typed));
+      assert.equal(existsSync(join(s.dir, "handover.json")), !goes, "what there is stays");
+      if (!goes) assert.match(said, /batolin: 什么都没有变\n$/);
+    }
   });
 
   // Fails if --abandon is taken with what only taking over uses, or --old-hub-gone without it.
