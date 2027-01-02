@@ -116,6 +116,7 @@ export function joinPageOf(
         ...page,
         steps: steps(2, 2, view, say),
         first: [
+          ...changedNotice(view, say),
           say("differs", { from, changes: ours(changes.join(language === "zh" ? "；" : "; ")) }),
         ],
         buttons: [{ yes: true, label: say(ask.seat ? "answer_session" : "answer_only") }, no],
@@ -226,7 +227,7 @@ function offered(
         : []),
       // Too long for the page.
       ...(failure === "kept_off" && terminal ? [say("kept_off_unlisted")] : []),
-      ...(view.changed === true ? [say("session_changed")] : []),
+      ...changedNotice(view, say),
       say("unchecked", { from }),
       ...(replaces === null ? [] : [say("replaces", { from: replaces.from, line: replaces.line })]),
     ],
@@ -265,6 +266,17 @@ function offered(
     ],
     live: false,
   };
+}
+
+function changedNotice(view: JoinView, say: JoinPageWords): string[] {
+  if (view.changed !== true) return [];
+  const key =
+    view.change === "mode"
+      ? "mode_changed"
+      : view.change === "other"
+        ? "view_changed"
+        : "session_changed";
+  return [say(key)];
 }
 
 function stands({ hindrance, from, line, prefix, joined }: JoinView, say: JoinPageWords): string {

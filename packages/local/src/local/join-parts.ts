@@ -69,6 +69,12 @@ export class JoinParts {
         const name = hostname().trim();
         return deviceNameProblem(name, "en") === null ? name : "computer";
       },
+      asks: (key) => {
+        const at = key.indexOf(" ");
+        if (at < 0) return null;
+        // Not known to skip is not known to ask.
+        return o.skips(key.slice(0, at), key.slice(at + 1)) ? false : null;
+      },
       assets: joinAssets,
       // Looked at each time: they may have chosen another since.
       render: (view, failure) =>

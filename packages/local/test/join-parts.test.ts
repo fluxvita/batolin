@@ -95,6 +95,51 @@ describe("an invitation in the local process", () => {
     assert.equal(await answered(true), true);
   });
 
+  // Fails if JoinParts stops forwarding live skips() updates into JoinAsks (#1211).
+  it("the asking session's permission mode is read live through JoinParts", async (t) => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bat-parts-mode-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    let skips = false;
+    const text = invite("apps");
+    const parts = new JoinParts({
+      ...{ home, lines: () => ["default"], takesPart: () => false, skips: () => skips },
+      sessionOf: () => ({ host: "claude-code", sessionId: "s1", hostPid: null, hostStart: null }),
+      openSessions: async () => [],
+      knownNotBy: () => null,
+      open: async () => null,
+      desk: {
+        place: () => "here",
+        seat: () => assert.fail("not seated here"),
+        tellSession: () => false,
+        tellPerson: () => {},
+      },
+      log: () => {},
+    });
+    t.after(() => parts.stop());
+    const handlers = new Map(parts.handlers());
+    const ask = handlers.get("join.ask") as (ctx: unknown) => Promise<Written>;
+    const answer = handlers.get("join.answer") as (ctx: unknown) => Promise<unknown>;
+    await ask({ request: { frame: { invite: text } }, caller: { kind: "session" } });
+    const first = (await answer({
+      request: { frame: { invite: text } },
+      caller: { kind: "operator" },
+    })) as { session: { asks: boolean | null }; shown: string };
+    assert.equal(first.session.asks, null);
+
+    skips = true;
+    const refreshed = (await answer({
+      request: { frame: { invite: text } },
+      caller: { kind: "operator" },
+    })) as { session: { asks: boolean | null } };
+    assert.equal(refreshed.session.asks, false);
+
+    const stale = (await answer({
+      request: { frame: { invite: text, answer: "session", shown: first.shown } },
+      caller: { kind: "operator" },
+    })) as { changed?: true; change?: string; session: { asks: boolean | null } };
+    assert.deepEqual([stale.changed, stale.change, stale.session.asks], [true, "mode", false]);
+  });
+
   // Fails if a session can answer, or look at what the person is shown (the check code is there);
   // or a page opens for the person, who is in a terminal.
   it("a session and a seat ask; the person alone answers", async (t) => {
