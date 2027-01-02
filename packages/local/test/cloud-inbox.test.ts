@@ -152,6 +152,16 @@ async function rig(
   };
 }
 
+/** Advances the manual retry timer until `expected` reconnects have fired. */
+async function exhaustRetries(r: Awaited<ReturnType<typeof rig>>, expected: number) {
+  for (let i = 0; i < MAX_FAILURES; i++) {
+    await until(() => r.timers.pending() > 0 || r.reconnects() === expected);
+    if (r.reconnects() === expected) break;
+    r.timers.advance(60_000);
+  }
+  await until(() => r.reconnects() === expected);
+}
+
 describe("msg.deliver of a line being left (0035)", () => {
   // Fails if a message of a line on the cloud this device is leaving is delivered (here into the
   // line of that name on this device, which is not the cloud's), or refused but not as
@@ -289,8 +299,7 @@ describe("msg.deliver", () => {
     );
     r.held.delete("dev");
     r.deliver(envelope(), ["dev"], 1);
-    await until(() => r.sent.some((s) => s.op === "msg.reject"));
-    await new Promise((res) => setTimeout(res, 50));
+    await until(() => r.sent.some((s) => s.op === "msg.reject") && r.timers.pending() === 1);
     assert.deepEqual(r.acks(), []);
     assert.equal(r.w.store.cloudLines.cursor(ME), null);
   });
@@ -405,7 +414,7 @@ describe("an item not taken stays first (5.10: contiguous)", () => {
     const second = envelope();
     r.deliver(first, ["dev"], 1);
     r.deliver(second, ["dev2"], 2);
-    await new Promise((res) => setTimeout(res, 50));
+    await until(() => r.sent.some((s) => s.op === "msg.reject") && r.timers.pending() === 1);
     assert.deepEqual(r.acks(), [], "not the second before the first");
     assert.equal(r.w.store.cloudLines.cursor(ME), null);
     refuse = false;
@@ -417,11 +426,7 @@ describe("an item not taken stays first (5.10: contiguous)", () => {
     // Failing on and on: the connection made again.
     refuse = true;
     r.deliver(envelope(), ["dev"], 3);
-    for (let i = 0; i < MAX_FAILURES; i++) {
-      await new Promise((res) => setTimeout(res, 20));
-      r.timers.advance(60_000);
-    }
-    await until(() => r.reconnects() === 1);
+    await exhaustRetries(r, 1);
     assert.deepEqual(r.w.store.cloudLines.cursor(ME), { id: "q1", seq: 2 });
   });
 
@@ -432,7 +437,7 @@ describe("an item not taken stays first (5.10: contiguous)", () => {
     r.setPullable(false);
     const m = envelope();
     r.deliver(m, ["dev"], 1, { line_version: 9 });
-    await new Promise((res) => setTimeout(res, 30));
+    await until(() => r.timers.pending() === 1);
     assert.deepEqual(r.acks(), []);
     assert.deepEqual(
       r.sent.filter((x) => x.op === "msg.reject"),
@@ -473,7 +478,9 @@ describe("refusals and failures that keep coming", () => {
     r.held.delete("dev2");
     const m = envelope();
     r.deliver(m, ["dev", "dev2"], 1);
-    await until(() => r.sent.filter((x) => x.op === "msg.reject").length === 2);
+    await until(
+      () => r.sent.filter((x) => x.op === "msg.reject").length === 2 && r.timers.pending() === 1,
+    );
     // dev is held here now: still refused, as the relay was told.
     r.held.add("dev");
     refuseDev2 = false;
@@ -507,11 +514,7 @@ describe("refusals and failures that keep coming", () => {
       // The relay replays it on each new connection.
       r.inbox.hello();
       r.deliver(m, ["dev"], 1, { queue: { id: `q${round}`, seq: 1 } });
-      for (let i = 0; i < MAX_FAILURES; i++) {
-        await new Promise((res) => setTimeout(res, 15));
-        r.timers.advance(60_000);
-      }
-      await until(() => r.reconnects() === round + 1);
+      await exhaustRetries(r, round + 1);
     }
     assert.deepEqual(r.reconnectDelays, [5_000, 10_000, 20_000]);
     // An item taken resets it: the next failing one waits from the first again.
@@ -519,11 +522,7 @@ describe("refusals and failures that keep coming", () => {
     r.deliver(envelope(), ["dev2"], 1, { queue: { id: "q9", seq: 1 } });
     await until(() => r.acks().length === 1);
     r.deliver(m, ["dev"], 2, { queue: { id: "q9", seq: 2 } });
-    for (let i = 0; i < MAX_FAILURES; i++) {
-      await new Promise((res) => setTimeout(res, 15));
-      r.timers.advance(60_000);
-    }
-    await until(() => r.reconnects() === 4);
+    await exhaustRetries(r, 4);
     assert.equal(r.reconnectDelays[3], 5_000);
   });
 
