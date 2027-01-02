@@ -29,6 +29,7 @@ import {
   listedContent,
   pendingContent,
   refuseHandoverHere,
+  refuseUnknown,
 } from "../cli/confirming.ts";
 import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
 import { visible } from "../cli/picker.ts";
@@ -395,6 +396,7 @@ export class UiInbox {
     if (kind === "confirm" && content["kind"] === "user.admit") {
       throw inTerminal();
     }
+    if (kind === "confirm") refuseUnknown(content, LANGUAGE);
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);
     return {

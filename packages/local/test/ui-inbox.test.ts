@@ -237,6 +237,22 @@ describe("the decision inbox (4.13)", () => {
     assert.deepEqual(await r.inbox.request("proposal.reject", given), { state: "rejected" });
   });
 
+  // Fails if the page can have a proposal signed that this version cannot say what it does.
+  it("a kind it does not know: shown, never signed; rejected as ever", async (t) => {
+    const content = { ...contentOf(), kind: "line.paint", params: { colour: "blue" } };
+    const r = rig(t, { content: () => content });
+    const shown = (await r.inbox.request("proposal.show", { proposal_id: ID })) as {
+      page: { title: string };
+    };
+    assert.match(shown.page.title, /does not know \(line\.paint\)/);
+    const given = { proposal_id: ID, content_sha256: contentHash(content), proof: passphrase };
+    const refused = await failure(r.inbox.request("proposal.confirm", given));
+    assert.equal(refused?.code, "not_allowed");
+    assert.match(String(refused?.message), /nothing was signed.*Upgrade/);
+    assert.ok(!r.ops.some((x) => x.op === "proposal.challenge"), "nothing signed");
+    assert.deepEqual(await r.inbox.request("proposal.reject", given), { state: "rejected" });
+  });
+
   // Fails if proposal.show does not give the content's hash computed here (JCS), the page from the
   // content, or may_confirm from proposal.list.
   it("proposal.show: the hash computed here, the page, may_confirm", async (t) => {

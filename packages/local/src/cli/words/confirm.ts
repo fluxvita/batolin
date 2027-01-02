@@ -12,6 +12,8 @@ export const en = {
   no_key:
     "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
   handover_here: "The hub is to move to this computer. Run here: {command}",
+  unknown_kind:
+    "Not confirmed, and nothing was signed: this version of batolin cannot say what it does ({kind}). Upgrade batolin on this computer, then run batolin confirm again. To refuse it: batolin confirm --reject {id}",
   no_content: "the hub's proposal has no content",
   other_content: "the hub gave another proposal's content than {id}'s: nothing sent",
   bad_listed: "the hub listed a proposal id that is not one",
@@ -120,6 +122,10 @@ export const zh: Chinese<typeof en> = {
   ],
   no_key: ["af15c88f", "这台电脑没有确认密钥。加入局域网中枢时会生成：batolin device join --lan"],
   handover_here: ["7f9ea5d5", "中枢移交到这台电脑，要在这里执行：{command}"],
+  unknown_kind: [
+    "b739f0c8",
+    "没有确认，也没有签：这个版本的 batolin 说不出它要做什么（{kind}）。先把这台电脑上的 batolin 升级，再执行 batolin confirm。不想要它的：batolin confirm --reject {id}",
+  ],
   no_content: ["957d36f7", "中枢给的提案没有内容"],
   other_content: ["84cf786f", "中枢给的不是提案 {id} 的内容。什么都没有发出去"],
   bad_listed: ["a251d594", "中枢列出的一个提案编号不合格"],
