@@ -4,7 +4,8 @@
 // what comes of it is another: no account is made and nothing is opened, the computer is theirs.
 //
 // A kind of its own, not device.approve with more in it: a computer with an earlier batolin would
-// show that as it always did, without who asked for it. This one it does not know, and cannot sign.
+// show that as it always did, without who asked for it. Of one it does not know it says not to
+// confirm it, and shows all that is in it; it signs all the same if the person goes on.
 
 import type { DatabaseSync } from "node:sqlite";
 import type { AdmittedOwn, Because } from "../../protocol/admission.ts";

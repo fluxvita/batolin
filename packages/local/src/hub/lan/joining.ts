@@ -657,34 +657,19 @@ export class Joining implements LanOps {
     if (its === undefined || (its.admission !== null && !admin)) {
       throw new ProtocolError("not_found", "no join is waiting with this index");
     }
-    this.voidJoin(its.index, now, "join_rejected", its.admission === null ? null : "not_them");
-    if (its.admission !== null) this.away(its.admission, now);
+    this.voidJoin(its.index, now, "join_rejected", its.admission);
     return {};
   }
 
-  /** One with the invitation `id` was turned away: what that ends, if anything (turnedAway). */
-  private away(id: string, now: number): void {
-    const { db } = this.o;
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const p of turnedAway(db, id, now)) this.o.proposals.cancel(p, "join_rejected");
-      db.exec("COMMIT");
-    } catch (err) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
-  /** The join voided and an approval made for it cancelled, at once: not left to be confirmed. */
-  private voidJoin(
-    index: number,
-    now: number,
-    why: string,
-    ended: AdmissionEnd | null = null,
-  ): void {
+  /**
+   * The join voided and an approval made for it cancelled, at once: not left to be confirmed.
+   * `away`: the invitation it came with, if the administrator turned it away: counted with it.
+   */
+  private voidJoin(index: number, now: number, why: string, away: string | null = null): void {
     const db = this.o.db;
     db.exec("BEGIN IMMEDIATE");
     try {
+      const ended: AdmissionEnd | null = away === null ? null : "not_them";
       db.prepare("UPDATE lan_joins SET voided = ?, ended = ? WHERE id = ?").run(now, ended, index);
       const claimed = db
         .prepare(
@@ -694,6 +679,9 @@ export class Joining implements LanOps {
         )
         .get(index) as { proposal_id: string } | undefined;
       if (claimed !== undefined) this.o.proposals.cancel(claimed.proposal_id, why);
+      for (const p of away === null ? [] : turnedAway(db, away, now)) {
+        this.o.proposals.cancel(p, why);
+      }
       db.exec("COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");

@@ -258,6 +258,18 @@ describe("turned away", () => {
     assert.equal((await h.list()).length, 1);
   });
 
+  // Fails if a join can be turned away and not counted: whoever asks has one more try.
+  it("counted as it is turned away, or neither", async (t) => {
+    const h = await asking(t);
+    h.db.exec(`CREATE TRIGGER no BEFORE UPDATE OF open ON lan_admissions
+      BEGIN SELECT RAISE(ABORT, 'no room'); END`);
+    await h.ch.ask("join.reject", { index: h.indexes[0] });
+    assert.equal((await h.joins()).length, 1, "it waits still");
+    h.db.exec("DROP TRIGGER no");
+    result(await h.ch.ask("join.reject", { index: h.indexes[0] }));
+    assert.equal((await h.joins()).length, 0);
+  });
+
   // Fails if asking alone uses it up: anybody on the network could take it away from its computer.
   it("asking does not use it: another is let in, those waiting are done", async (t) => {
     const h = await asking(t, 2);
