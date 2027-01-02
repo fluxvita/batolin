@@ -230,8 +230,24 @@ describe("the run log and the queue", () => {
   // Fails if a queued message's id (to open it) or stage is not shown.
   it("queue.list's rows", () => {
     assert.deepEqual(
-      queueRows([{ message: { id: "m1", subject: "t.x" }, stage: "hold", mode: "passive" }]),
-      [{ messageId: "m1", text: "hold (passive) m1 on t.x" }],
+      queueRows([
+        { message: { id: "m1", subject: "t.x" }, stage: "hold", mode: "passive" },
+        {
+          message: { id: "m2", subject: "t.y" },
+          stage: "closed",
+          mode: "turn",
+          until: "2026-12-30T08:00:00Z",
+        },
+      ]),
+      [
+        { messageId: "m1", stage: "hold", until: null, text: "hold (passive) m1 on t.x" },
+        {
+          messageId: "m2",
+          stage: "closed",
+          until: "2026-12-30T08:00:00Z",
+          text: "Waiting (closed) (turn) m2 on t.y",
+        },
+      ],
     );
   });
 });

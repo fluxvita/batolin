@@ -345,7 +345,7 @@ export const en = {
   hub_no_backup:
     "the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
   hub_backup_of_no_use:
-    "the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+    "the LAN hub has a new certificate since its last backup: should this computer be lost, that backup still brings back its accounts, lines and rules, and every computer has to join again. batolin hub backup <file>, kept on another computer",
   hub_backup_old:
     "the LAN hub was last backed up at {time}: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine",
   hub_offline_long:
@@ -950,8 +950,8 @@ export const zh: Chinese<typeof en> = {
     "局域网中枢从来没有备份过：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
   ],
   hub_backup_of_no_use: [
-    "05499c70",
-    "局域网中枢上次备份之后换过证书，那份备份现在用不上了：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+    "e9f2c207",
+    "局域网中枢上次备份之后换过证书：这台电脑要是没了，那份备份还能恢复出账号、line 和规则，但每台电脑都要重新加入。执行 batolin hub backup <file>，把文件放在另一台电脑上",
   ],
   hub_backup_old: [
     "c7d90908",

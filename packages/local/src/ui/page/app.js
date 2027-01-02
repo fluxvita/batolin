@@ -155,6 +155,7 @@ import {
   wildcardPrefixesByDevice,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
+import { createHoursController } from "./work-hours.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
@@ -1070,6 +1071,7 @@ function startBrowserApp() {
     historyPopoverOpen: false,
     notifyPopoverOpen: false,
     bgPopoverOpen: false,
+    hoursPopoverOpen: false,
     notifyPrefs: loadNotifyPrefs(),
     desktopNotifyHintDismissed: readPref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED) === "1",
     desktopNotifyHintTriggered: false,
@@ -1709,6 +1711,42 @@ function startBrowserApp() {
     renderOverlay: (force) => overlayCtrl.render(force),
     renderSeatDrawer: () => drawerCtrl.renderSeatDrawer(),
     setQuietMode,
+    closeHoursPopover: () => hoursCtrl.closePopover(),
+  });
+
+  const hoursCtrl = createHoursController({
+    page,
+    ask,
+    showReceipt,
+    closeOtherTopPopovers: () => popoversCtrl.closeAllTopPopovers("hours"),
+    hideUiTooltip: () => popoversCtrl.hideUiTooltip(),
+    openOpsHours: () => {
+      showView("dev");
+      hoursCtrl.renderOpsPanel();
+      hoursCtrl.focusPanel();
+    },
+    onViewChange: () => {
+      if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
+    },
+    listLocalSeats: () => {
+      /** @type {{ line: string, seat: string }[]} */
+      const out = [];
+      const seen = new Set();
+      /** @param {string} ln @param {Map<string, Record<string, unknown>>} objs */
+      const collect = (ln, objs) => {
+        for (const [name, o] of objs) {
+          if (!isSeat(o) || isForeignSeat(o, page.me, page.localDevice)) continue;
+          if (!isSeatOnThisComputer(o, page.localDevice)) continue;
+          const k = `${ln}:${name}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push({ line: ln, seat: name });
+        }
+      };
+      for (const [ln, snap] of page.allLines) collect(ln, snap.objects);
+      if (page.line !== null) collect(page.line, page.status.objects);
+      return out.sort((a, b) => `${a.line}:${a.seat}`.localeCompare(`${b.line}:${b.seat}`));
+    },
   });
 
   const refusedNote = createRefusedNote({
@@ -1801,6 +1839,13 @@ function startBrowserApp() {
       if (line && line !== page.line) selectLine(line);
       openBoardThreadsDrawer(threadId);
     },
+    openOpsHours: () => {
+      showView("dev");
+      hoursCtrl.renderOpsPanel();
+      hoursCtrl.focusPanel();
+    },
+    isHoursSupported: () => hoursCtrl.isSupported(),
+    hoursSourcesHeld: () => hoursCtrl.hoursSourcesHeld(),
     draw,
   });
 
@@ -2509,6 +2554,7 @@ function startBrowserApp() {
     }
     opsCtrl.syncAccountHostSelect();
     if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+    hoursCtrl.applyLocalHours(raw["hours"]);
     hubNoticesCtrl.render();
     drawEndingLines();
     draw();
@@ -4106,7 +4152,11 @@ function startBrowserApp() {
       updateSegmentedSlider("nav-slider", `nav.views button[data-view="${view}"]`, ""),
     );
     if (view === "now") ambient?.redraw();
-    if (view === "dev") void opsStatsCtrl.refresh();
+    if (view === "dev") {
+      void opsStatsCtrl.refresh();
+      hoursCtrl.renderOpsPanel();
+      if (hoursCtrl.isSupported()) void hoursCtrl.refresh();
+    }
     draw();
   }
 
@@ -4418,6 +4468,9 @@ function startBrowserApp() {
       }
       el("triage-dock").removeAttribute("data-sig");
       draw();
+    });
+    el("hours-btn").addEventListener("click", () => {
+      hoursCtrl.togglePopover();
     });
     el("history-toggle-btn").addEventListener("click", () => {
       const next = !page.historyPopoverOpen;
@@ -4840,7 +4893,7 @@ function startBrowserApp() {
       if (target === null) return;
       if (
         target.closest(
-          "#ui-menu, #line-picker-btn, #pal-line-btn, #avatar-popover, #history-popover, #history-toggle-btn, #notify-popover, #notify-toggle-btn, #bg-popover, #bg-pill",
+          "#ui-menu, #line-picker-btn, #pal-line-btn, #avatar-popover, #history-popover, #history-toggle-btn, #notify-popover, #notify-toggle-btn, #hours-popover, #hours-btn, #bg-popover, #bg-pill",
         ) === null
       ) {
         popoversCtrl.closeAllTopPopovers();
@@ -4883,6 +4936,9 @@ function startBrowserApp() {
         } else if (popoversCtrl.isAvatarPopoverOpen()) {
           e.preventDefault();
           popoversCtrl.closeAvatarPopover();
+        } else if (hoursCtrl.isPopoverOpen()) {
+          e.preventDefault();
+          hoursCtrl.closePopover({ restoreFocus: true });
         } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
