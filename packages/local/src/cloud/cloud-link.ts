@@ -457,8 +457,13 @@ interface Try {
 /** Test-only: `discover` finds the hubs of the network, by mDNS; how long before another is followed. */
 export const seekHooks = { discover: () => discover(), followAfterMs: FOLLOW_AFTER_MS };
 
+/** An event refused for its line's name is said at most this often. */
+const REFUSED_SAID_MS = 10 * 60_000;
+
 export class CloudLink {
   private readonly o: CloudLinkOptions;
+  /** When an event was last said to be refused: the hub may send one after the other. */
+  private refusedAt = -Infinity;
   /** What its hub calls the lines that have another name here. */
   readonly names: LineNames;
   private readonly now: () => number;
@@ -592,6 +597,9 @@ export class CloudLink {
 
   /** Something of a line the hub has under a name that is another line's here: not taken (0043). */
   private refused(frame: Incoming): void {
+    const at = this.now();
+    if (at - this.refusedAt < REFUSED_SAID_MS) return;
+    this.refusedAt = at;
     this.o.log(`cloud: ${String(frame["event"])} of a line whose name is another's here: refused`);
     this.o.refused?.(String(frame["event"]));
   }

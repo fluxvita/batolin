@@ -60,6 +60,12 @@ describe("a line's two names", () => {
     assert.deepEqual(names.reply("invite.list", from({ ok: true, result: invites })), {
       ...{ ok: true, result: { ...invites, sent: [{ line: "default" }] } },
     });
+    const invitation = from({ ok: true, result: { id: "i", line: "home" } });
+    assert.deepEqual(
+      names.reply("admission.create", invitation),
+      invitation,
+      "for another computer",
+    );
     const refused = from({ ok: false, error: { code: "not_joined", message: "home" } });
     assert.equal(names.reply("status.list", refused), refused);
   });
@@ -86,7 +92,14 @@ describe("a line's two names", () => {
       /home here is not the hub's/,
     );
     assert.throws(() => names.proposal("line.remove", { line: "home" }), /home here is not/);
-    assert.equal(names.event(from({ event: "msg.deliver", envelope: { line: "default" } })), null);
+    assert.equal(names.event(from({ event: "sync.changed", line: "default" })), null);
+    // The relay's has to be answered: marked, for the inbox to refuse.
+    const queued = {
+      event: "msg.deliver",
+      queue: { id: "q", seq: 1 },
+      envelope: { line: "default" },
+    };
+    assert.deepEqual(names.event(from(queued)), { ...queued, line_not_here: true });
     assert.deepEqual(
       names.hello(from({ lines: ["default", "home"] })),
       { lines: ["default"] },
@@ -131,7 +144,7 @@ describe("a line's two names", () => {
     const sb = new Sandbox(t);
     const path = join(sb.home, "local.db");
     let store = Store.open(path);
-    const free = () => false;
+    const free = { taken: () => false, joined: () => false };
     store.hubSettings("").nameLine("lan:one", { here: "default", there: "home" }, free);
     assert.throws(
       () => store.hubSettings("").nameLine("lan:one", { here: "ops", there: "home" }, free),
@@ -141,8 +154,23 @@ describe("a line's two names", () => {
       () =>
         store
           .hubSettings("")
-          .nameLine("lan:one", { here: "ops", there: "team" }, (l) => l === "team"),
+          .nameLine(
+            "lan:one",
+            { here: "ops", there: "team" },
+            { ...free, taken: (l: string) => l === "team" },
+          ),
       { code: "name_taken" },
+    );
+    assert.throws(
+      () =>
+        store
+          .hubSettings("")
+          .nameLine(
+            "lan:one",
+            { here: "ops", there: "other" },
+            { ...free, joined: (l) => l === "ops" },
+          ),
+      { code: "not_allowed" },
     );
     store.close();
     store = Store.open(path);

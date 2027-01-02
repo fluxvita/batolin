@@ -26,7 +26,7 @@ import type { CloudLines } from "../local/store/cloud-lines.ts";
 import type { StoredMessage } from "../local/store/store.ts";
 import type { ConnectionState } from "./connection.ts";
 import { ConnectionLost } from "./connection.ts";
-import type { HubOp } from "./line-names.ts";
+import { type HubOp, NOT_HERE } from "./line-names.ts";
 
 /** The most items waiting in memory; the relay has at most 256 in flight (5.10). */
 export const MAX_WAITING = 1024;
@@ -274,12 +274,14 @@ export class CloudInbox {
       ? f["to"].filter((s): s is string => typeof s === "string")
       : [];
     const parsed = envelope(f["envelope"]);
-    if (!parsed.ok || !this.o.lines.isJoined(parsed.message.line)) {
+    // Its name there is another line's here (0043): never stored as that one's.
+    const nowhere = f[NOT_HERE] === true;
+    if (!parsed.ok || nowhere || !this.o.lines.isJoined(parsed.message.line)) {
       // The relay's check is the boundary; this one, a guardrail (5.10): what is malformed, or
       // for a line not taken part in, is refused (the sender hears of it), never stored.
       // A line this device is leaving (0035): not_joined, whatever line of that name is here.
       const reason = parsed.ok
-        ? this.o.leaving?.(parsed.message.line) === true
+        ? nowhere || this.o.leaving?.(parsed.message.line) === true
           ? "not_joined"
           : "not_allowed"
         : parsed.reason;

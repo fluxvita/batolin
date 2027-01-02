@@ -80,12 +80,20 @@ export class HubSettings {
   }
 
   /**
-   * `here` is `there` on `link` from now on. Refused where either name is another line's: `taken`
-   * says which names there are here, so that what comes for one never goes to the other.
+   * `here` is `there` on `link` from now on. Refused where `there` is another line's: `taken` says
+   * which names there are here, so that what comes for one never goes to the other. And for a line
+   * that is on the hub already (`joined`): what is on its way has its name of now.
    */
-  nameLine(link: string, { here, there }: TwoNames, taken: (line: string) => boolean): void {
+  nameLine(
+    link: string,
+    { here, there }: TwoNames,
+    is: { taken: (line: string) => boolean; joined: (line: string) => boolean },
+  ): void {
+    if (is.joined(here)) {
+      throw new ProtocolError("not_allowed", `line ${here} is on the hub already: leave it first`);
+    }
     const others = this.lineNames(link).filter((n) => n.here !== here);
-    if (here !== there && (taken(there) || others.some((n) => n.there === there))) {
+    if (here !== there && (is.taken(there) || others.some((n) => n.there === there))) {
       throw new ProtocolError("name_taken", `there is another line ${there} here`);
     }
     const names = here === there ? others : [...others, { here, there }];

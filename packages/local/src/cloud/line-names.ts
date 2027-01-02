@@ -17,6 +17,8 @@ type Places = readonly string[];
 interface Frame {
   params?: Places;
   result?: Places;
+  /** In the reply, left as the hub names it: it goes on to another computer. */
+  there?: Places;
 }
 
 const LINE: Frame = { params: ["line"] };
@@ -65,7 +67,8 @@ export const HUB_REQUESTS = {
   "hub.kept": NONE,
   "invite.list": { result: ["sent[].line", "received[].line", "opening[].line"] },
   "invite.decline": LINE,
-  "admission.create": { params: ["line"], result: ["line"] },
+  // For the text a colleague is given: on their computer the line has the hub's name.
+  "admission.create": { params: ["line"], there: ["line"] },
   "admission.list": { result: ["[].line"] },
   "admission.cancel": NONE,
   "confirm_key.reset": NONE,
@@ -160,22 +163,27 @@ export class LineNames {
 
   /** The reply to `op`, as it is read here. */
   reply(op: HubOp, frame: Incoming): Record<string, unknown> {
-    const places = (HUB_REQUESTS[op] as Frame).result ?? [];
+    const { result: places = [], there = [] } = HUB_REQUESTS[op] as Frame;
     // What is signed stays as it is.
-    if (op !== "proposal.show") look(`${op} result`, frame["result"], places);
+    if (op !== "proposal.show") look(`${op} result`, frame["result"], [...places, ...there]);
     if (this.none || frame["ok"] !== true || places.length === 0) return frame;
     const result = changed(frame["result"], places, (l) => this.here(l));
     return { ...frame, result: result === GONE ? null : result };
   }
 
-  /** An event, or null where it is of a line that has no name here. */
+  /**
+   * An event, or null where it is of a line that has no name here. One of the relay's queue is
+   * never null: it has to be answered, or the next one's acknowledgement would take it along, its
+   * sender none the wiser. It is marked (NOT_HERE), and refused where the others are (inbox.ts).
+   */
   event(frame: Incoming): Record<string, unknown> | null {
     if (AS_THERE.has(String(frame["event"]))) return frame;
     const places = HUB_EVENTS[String(frame["event"])] ?? NOTICE;
     look(`event ${String(frame["event"])}`, frame, places);
     if (this.none) return frame;
     const mine = changed(frame, places, (l) => this.here(l));
-    return mine === GONE ? null : (mine as typeof frame);
+    if (mine !== GONE) return mine as typeof frame;
+    return frame["queue"] === undefined ? null : { ...frame, [NOT_HERE]: true };
   }
 
   hello(reply: Incoming): Record<string, unknown> {
@@ -190,6 +198,9 @@ export class LineNames {
     return (this.none ? params : changed(params, places, (l) => this.there(l))) as Outgoing;
   }
 }
+
+/** In a frame of the relay's queue: its line has no name here. */
+export const NOT_HERE = "line_not_here";
 
 /** Of a value that names a line with no name here: it is left out of the list it is in. */
 const GONE = Symbol("gone");
