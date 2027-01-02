@@ -40,6 +40,93 @@ export const DEVICE_APPROVE_SOMEBODY_ELSE_NOTE =
   "Not approved. To let somebody else in, the hub's administrator (you, it may be) runs: batolin hub user add <name>, and gives them the pairing code";
 
 /**
+ * Proposal kinds this version knows how to display and confirm on the page
+ * (kept in lockstep with `packages/local/src/cli/confirm-page.ts` minus terminal-only kinds).
+ * Any kind outside this set and `TERMINAL_ONLY_PROPOSAL_KINDS` is treated as unknown from a
+ * newer hub: shown and rejectable, never offered Confirm or a confirm passphrase (#1304).
+ * @type {ReadonlySet<string>}
+ */
+export const UI_CONFIRMABLE_PROPOSAL_KINDS = new Set([
+  "device.approve",
+  "device.rejoin",
+  "device.revoke",
+  "device.lines",
+  "hub.handover",
+  "hub.rekey",
+  "user.remove",
+  "invite.create",
+  "invite.open",
+  "invite.accept",
+  "invite.revoke",
+  "collaborator.remove",
+  "line.create",
+  "line.rules",
+  "line.remove",
+]);
+
+/**
+ * Known proposal kinds that the UI process refuses to confirm (`not_allowed`) because confirming
+ * them requires a terminal flow (comparing a check code or reading a one-time pairing/reset code).
+ * Rejecting them on the page remains allowed (#1304).
+ * @type {ReadonlyMap<string, { reason: "admit" | "account", command: string, summary: string }>}
+ */
+export const TERMINAL_ONLY_PROPOSAL_KINDS = new Map([
+  [
+    "user.admit",
+    {
+      reason: "admit",
+      command: "batolin invite admit",
+      summary:
+        "Letting somebody in happens in a terminal, where their check code is compared: batolin invite admit",
+    },
+  ],
+  [
+    "user.add",
+    {
+      reason: "account",
+      command: "batolin confirm",
+      summary:
+        "Adding an account happens in a terminal, where its pairing code is shown: batolin confirm",
+    },
+  ],
+  [
+    "user.reset",
+    {
+      reason: "account",
+      command: "batolin confirm",
+      summary:
+        "Resetting an account happens in a terminal, where its code is shown: batolin confirm",
+    },
+  ],
+]);
+
+export const UNKNOWN_PROPOSAL_UPGRADE_NOTE =
+  "This version of batolin does not know this kind of proposal. Upgrade batolin on this computer first to confirm it.";
+
+/**
+ * Classifies whether a proposal kind can be confirmed in this page, must be confirmed in a
+ * terminal, or is an unknown kind from a newer hub that requires upgrading batolin first (#1304).
+ * @param {unknown} kind
+ * @returns {
+ *   | { mode: "confirmable" }
+ *   | { mode: "terminal_only", reason: "admit" | "account", command: string, summary: string }
+ *   | { mode: "unknown_kind" }
+ * }
+ */
+export function classifyProposalConfirmability(kind) {
+  if (typeof kind === "string" && UI_CONFIRMABLE_PROPOSAL_KINDS.has(kind)) {
+    return { mode: "confirmable" };
+  }
+  if (typeof kind === "string") {
+    const term = TERMINAL_ONLY_PROPOSAL_KINDS.get(kind);
+    if (term !== undefined) {
+      return { mode: "terminal_only", ...term };
+    }
+  }
+  return { mode: "unknown_kind" };
+}
+
+/**
  * @typedef {{
  *   proposal_id: string,
  *   kind: string,
@@ -204,8 +291,12 @@ export function humanProposalKind(kind) {
     case "device.approve":
     case "device.join":
       return "Approve device";
+    case "device.rejoin":
+      return "Rejoin device";
     case "device.revoke":
       return "Revoke device";
+    case "device.lines":
+      return "Device lines";
     case "line.rules":
       return "Line rules";
     case "line.create":
@@ -214,20 +305,26 @@ export function humanProposalKind(kind) {
       return "Remove line";
     case "hub.handover":
       return "Hub handover";
+    case "hub.rekey":
+      return "Hub rekey";
     case "invite.create":
       return "Send invite";
+    case "invite.open":
+      return "Open seats";
     case "invite.accept":
       return "Accept invite";
     case "invite.revoke":
       return "Revoke invite";
     case "collaborator.remove":
       return "Remove collaborator";
+    case "user.admit":
+      return "Admit collaborator";
     case "user.add":
     case "user.remove":
     case "user.reset":
       return "Account access";
     default:
-      return "Proposal";
+      return kind === "" ? "Proposal" : "Unknown proposal";
   }
 }
 
@@ -431,6 +528,7 @@ export function createInboxSheetController(deps) {
   async function openProposalSheet(proposalOrId, opts = {}) {
     const proposalId = typeof proposalOrId === "string" ? proposalOrId : proposalOrId.proposal_id;
     const mySeq = ++loadSeq;
+    clearPassphraseInput();
     lastFocusBeforeSheet = deps.captureFocusTarget();
     deps.closeMenus();
     page.activeProposal = {
@@ -826,6 +924,8 @@ export function createInboxSheetController(deps) {
 
       const form = document.createElement("form");
       form.className = "prop-proof";
+      const confirmGuard = classifyProposalConfirmability(detail.kind);
+      const isConfirmGuardBlocked = confirmGuard.mode !== "confirmable";
       const isHandover = detail.kind === "hub.handover";
       const isHandoverAccept = isHandover && detail.target_here === true;
       const isHandoverFirstConfirm = isHandover && detail.target_here === false;
@@ -879,7 +979,29 @@ export function createInboxSheetController(deps) {
         );
       }
 
-      if (!detail.may_confirm) {
+      if (isConfirmGuardBlocked) {
+        const guardNote = document.createElement("div");
+        guardNote.className = "prop-owner-note is-theirs";
+        guardNote.setAttribute("role", "status");
+        guardNote.dataset["propConfirmGuard"] = confirmGuard.mode;
+        guardNote.append(
+          t(
+            "p",
+            confirmGuard.mode === "unknown_kind"
+              ? UNKNOWN_PROPOSAL_UPGRADE_NOTE
+              : confirmGuard.summary,
+            { className: "prop-owner-note-main" },
+          ),
+          t(
+            "p",
+            detail.may_confirm
+              ? "Nothing can be confirmed here. You can still reject it below, or leave it until it expires."
+              : "This device cannot confirm this proposal right now. You can still withdraw it below, or leave it until it expires.",
+            { className: "prop-owner-note-sub" },
+          ),
+        );
+        form.append(guardNote);
+      } else if (!detail.may_confirm) {
         form.append(
           t(
             "p",
@@ -889,7 +1011,8 @@ export function createInboxSheetController(deps) {
         );
       }
 
-      const needsDeviceOwnerConfirm = isDeviceApproval && !isRejoin && detail.may_confirm;
+      const needsDeviceOwnerConfirm =
+        !isConfirmGuardBlocked && isDeviceApproval && !isRejoin && detail.may_confirm;
       /** @type {"mine" | "theirs" | "no"} */
       let ownerChoice = "no";
       let rejectPassOpen = false;
@@ -939,7 +1062,17 @@ export function createInboxSheetController(deps) {
       pass.autocomplete = "off";
       pass.className = "prop-pass";
       pass.placeholder = "Enter local passphrase (used once, cleared immediately)";
-      form.append(pass);
+      /** @type {HTMLDivElement | null} */
+      let rejectPassHost = null;
+      if (isConfirmGuardBlocked) {
+        // Keep the sheet free of any passphrase field on open; reveal it only when rejecting (#1304).
+        rejectPassHost = document.createElement("div");
+        rejectPassHost.id = "prop-reject-pass-host";
+        rejectPassHost.hidden = true;
+        form.append(rejectPassHost);
+      } else {
+        form.append(pass);
+      }
 
       const foot = document.createElement("div");
       foot.className = "prop-foot";
@@ -949,7 +1082,7 @@ export function createInboxSheetController(deps) {
       rejectBtn.textContent = detail.may_confirm ? "Reject proposal" : "Withdraw proposal";
       /** @type {HTMLButtonElement | null} */
       let confirmBtn = null;
-      if (detail.may_confirm && !isHandoverUnknown) {
+      if (detail.may_confirm && !isHandoverUnknown && !isConfirmGuardBlocked) {
         confirmBtn = document.createElement("button");
         confirmBtn.type = "submit";
         confirmBtn.className = "btn-gold sm";
@@ -967,7 +1100,8 @@ export function createInboxSheetController(deps) {
         );
       }
 
-      const canApproveNow = () => !needsDeviceOwnerConfirm || ownerChoice === "mine";
+      const canApproveNow = () =>
+        !isConfirmGuardBlocked && (!needsDeviceOwnerConfirm || ownerChoice === "mine");
 
       const syncOwnerGate = () => {
         if (!needsDeviceOwnerConfirm) return;
@@ -1037,6 +1171,15 @@ export function createInboxSheetController(deps) {
 
       /** @param {"confirm" | "reject"} action */
       const submitDecision = async (action) => {
+        if (action === "confirm" && isConfirmGuardBlocked) {
+          errP.textContent =
+            confirmGuard.mode === "unknown_kind"
+              ? UNKNOWN_PROPOSAL_UPGRADE_NOTE
+              : confirmGuard.summary;
+          errP.hidden = false;
+          pass.value = "";
+          return;
+        }
         if (action === "confirm" && !canApproveNow()) {
           errP.textContent =
             ownerChoice === "theirs"
@@ -1171,6 +1314,10 @@ export function createInboxSheetController(deps) {
 
       form.addEventListener("submit", (e) => {
         e.preventDefault();
+        if (isConfirmGuardBlocked) {
+          if (rejectPassOpen) void submitDecision("reject");
+          return;
+        }
         if (needsDeviceOwnerConfirm && !canApproveNow()) {
           if (rejectPassOpen) void submitDecision("reject");
           return;
@@ -1178,6 +1325,24 @@ export function createInboxSheetController(deps) {
         if (detail.may_confirm) void submitDecision("confirm");
       });
       rejectBtn.addEventListener("click", () => {
+        if (isConfirmGuardBlocked && !rejectPassOpen) {
+          rejectPassOpen = true;
+          pass.value = "";
+          pass.hidden = false;
+          pass.disabled = false;
+          pass.placeholder = detail.may_confirm
+            ? "Enter local passphrase to reject this proposal (not confirmed)"
+            : "Enter local passphrase to withdraw this proposal (not confirmed)";
+          if (rejectPassHost !== null) {
+            rejectPassHost.hidden = false;
+            rejectPassHost.replaceChildren(pass);
+          }
+          rejectBtn.textContent = detail.may_confirm ? "Confirm rejection" : "Confirm withdrawal";
+          errP.hidden = true;
+          errP.textContent = "";
+          pass.focus();
+          return;
+        }
         if (needsDeviceOwnerConfirm && !canApproveNow() && !rejectPassOpen) {
           rejectPassOpen = true;
           errP.hidden = true;

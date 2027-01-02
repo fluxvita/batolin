@@ -3,6 +3,7 @@
 import { prefersReducedMotion, te } from "./canvas-shared.js";
 import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
+import { classifyProposalConfirmability, humanProposalKind } from "./inbox-sheet.js";
 import { isElsewhereUnnamed } from "./not-delivered.js";
 import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
@@ -633,30 +634,6 @@ export function renderTriageDock(ctx) {
 
   // 0034 / #383 Decision Inbox: Global Account & LAN Governance (not scoped to a single Line)
   if (govCount > 0) {
-    /** @param {string} kind */
-    const govKindLabel = (kind) => {
-      switch (kind) {
-        case "device.approve":
-        case "device.join":
-          return "Approve device";
-        case "device.revoke":
-          return "Revoke device";
-        case "line.rules":
-          return "Line rules";
-        case "line.create":
-          return "Create line";
-        case "line.remove":
-          return "Remove line";
-        case "hub.handover":
-          return "Hub handover";
-        case "invite.create":
-          return "Send invite";
-        case "invite.accept":
-          return "Accept invite";
-        default:
-          return "Account approval";
-      }
-    };
     const gSec = doc.createElement("div");
     gSec.className = "tr-gov-sec";
     const gHead = doc.createElement("div");
@@ -667,6 +644,15 @@ export function renderTriageDock(ctx) {
     );
     gSec.append(gHead);
     for (const p of proposals) {
+      const guard = classifyProposalConfirmability(p.kind);
+      const canConfirmInPage = p.may_confirm && guard.mode === "confirmable";
+      const statusLabel = !p.may_confirm
+        ? "Withdraw only"
+        : guard.mode === "unknown_kind"
+          ? "Upgrade to confirm"
+          : guard.mode === "terminal_only"
+            ? "Confirm in terminal"
+            : "Review & sign";
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "tr-gov-card";
@@ -678,7 +664,7 @@ export function renderTriageDock(ctx) {
       top.className = "tr-gov-top";
       top.append(
         iconEl(doc, "key", { size: 11 }),
-        te(doc, "span", govKindLabel(p.kind)),
+        te(doc, "span", humanProposalKind(p.kind)),
         ...(!p.may_confirm ? [te(doc, "span", "Withdraw only", { className: "badge-muted" })] : []),
       );
       main.append(
@@ -689,14 +675,14 @@ export function renderTriageDock(ctx) {
           "span",
           (() => {
             const exp = formatExpiryShort(p.expires_at_ms);
-            return `${p.may_confirm ? "Review & sign" : "Withdraw only"}${exp ? ` · expires ${exp}` : ""}`;
+            return `${statusLabel}${exp ? ` · expires ${exp}` : ""}`;
           })(),
           { className: "tr-gov-sub" },
         ),
       );
       btn.append(
         main,
-        te(doc, "span", p.may_confirm ? "Review" : "View", { className: "btn-gold sm" }),
+        te(doc, "span", canConfirmInPage ? "Review" : "View", { className: "btn-gold sm" }),
       );
       btn.addEventListener("click", () => ctx.onOpenProposal?.(p));
       gSec.append(btn);

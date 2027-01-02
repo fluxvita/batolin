@@ -219,7 +219,8 @@ describe("approval sheet check-code hero card, signed statement integrity, and L
     assert.equal(humanProposalKind("device.approve"), "Approve device");
     assert.equal(humanProposalKind("hub.handover"), "Hub handover");
     assert.equal(humanProposalKind("line.rules"), "Line rules");
-    assert.equal(humanProposalKind("unknown.future"), "Proposal");
+    assert.equal(humanProposalKind("unknown.future"), "Unknown proposal");
+    assert.equal(humanProposalKind(""), "Proposal");
   });
 
   it("renders prominent check-code hero card, keeps every signed line verbatim inside .prop-lines, and folds metadata into Technical details", async () => {
