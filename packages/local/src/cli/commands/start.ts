@@ -17,7 +17,15 @@
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
@@ -483,6 +491,30 @@ async function leavesDefault(client: Client, dir: string, signal: AbortSignal): 
   } catch {
     return true;
   }
+}
+
+/** What batolin writes in an account's directory, as it is now: the settings and the skill. */
+function writtenIn(dir: string): string {
+  const text = (path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === undefined) throw err;
+      return { code };
+    }
+  };
+  return JSON.stringify(
+    [join("skills", "batolin", "SKILL.md"), "settings.json"].map((f) => text(join(dir, f))),
+  );
+}
+
+/** The Claude Code accounts taken in, by the local process as it is now. */
+async function takenInNow(client: Client, signal: AbortSignal): Promise<(string | null)[]> {
+  const now = (await client.request("local.status", {}, { signal })) as StartStatus;
+  return (now.configured_accounts ?? [])
+    .filter((a) => a.host === HOST)
+    .map((a) => a.config_dir ?? null);
 }
 
 /** Runs `command` with its output taken: --json, results kept, nothing written. */
@@ -1075,6 +1107,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         first !== undefined &&
         !given.includes(ownDir ?? "") &&
         (await leavesDefault(client, first, ctx.signal));
+      const ownBefore = ownDir === null ? "" : writtenIn(ownDir);
       const { accounts, add } = candidates(
         ...[status, given, homeDir, claudeFound, withoutDefault],
       );
@@ -1226,6 +1259,8 @@ export function startCommand(deps: StartDeps = {}): Command {
         }
         recorder.changed("the hosts' executables recorded");
       }
+      // One of --account took the default account's place: the first that could be taken in.
+      let placed = false;
       for (const a of accounts.filter((x) => x.selected)) {
         if (!isDir(a.config_dir)) {
           a.scan = "absent";
@@ -1250,10 +1285,11 @@ export function startCommand(deps: StartDeps = {}): Command {
               "account.add",
               {
                 ...{ host: HOST, env: { CLAUDE_CONFIG_DIR: a.config_dir } },
-                ...(withoutDefault && a.config_dir === first ? { instead_of_default: true } : {}),
+                ...(withoutDefault && !placed ? { instead_of_default: true } : {}),
               },
               { signal: ctx.signal },
-            )) as { changed: boolean };
+            )) as { changed: boolean; default_out?: boolean };
+            if (r.default_out === true) placed = true;
             a.scan = r.changed ? "added" : "unchanged";
             undecline(home, { host: a.host, dir: a.config_dir });
             recorder.changed(`${a.config_dir} taken in`);
@@ -1502,8 +1538,17 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 6. What next.
       const last: string[] = [];
-      const leftAlone = withoutDefault && ownDir !== null && isDir(ownDir) ? ownDir : null;
+      // Said only as read back: it is not among the accounts, and nothing of it was written.
+      const leftAlone =
+        placed &&
+        ownDir !== null &&
+        isDir(ownDir) &&
+        writtenIn(ownDir) === ownBefore &&
+        !(await takenInNow(client, ctx.signal)).includes(ownDir)
+          ? ownDir
+          : null;
       if (leftAlone !== null) last.push(w("default_left", { dir: tilde(leftAlone, homeDir) }));
+      else if (withoutDefault && !placed) last.push(w("none_taken"));
       const unasked = accounts.filter((a) => a.allowed === "added").length;
       // What was asked in this run, with how to change it, is not said again.
       const asked = answers?.allow != null;

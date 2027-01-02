@@ -1985,7 +1985,9 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
-                defaultHooked: () => hookedAt(accountDir("claude-code", {}), this.paths.home),
+                setUpBefore: () =>
+                  (this.store?.currentLine() ?? null) !== null ||
+                  hookedAt(accountDir("claude-code", {}), this.paths.home),
                 guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);

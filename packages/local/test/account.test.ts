@@ -182,6 +182,29 @@ describe("account.add and account.remove", () => {
     assert.equal(code(await s.op.request("account.remove", dflt)), "bad_request");
   });
 
+  // Fails if what config.json has is not enough to tell that it is not the first time: the account in
+  // `env`, or the ones in `scan`, would lose the default one, or go themselves.
+  it("instead_of_default: only where nothing is taken in", async (t) => {
+    const of = (dir: string) => ({ CLAUDE_CONFIG_DIR: dir });
+    const first = { instead_of_default: true };
+    for (const had of ["env", "scan", null] as const) {
+      const s = await serve(t, { version: 1 });
+      const [x, y] = ["x", "y"].map((d) => join(s.accounts, d)) as [string, string];
+      for (const d of [x, y]) mkdirSync(d);
+      if (had === "env") result(await s.op.request("account.add", { ...env(x), ...first }));
+      if (had === "scan") result(await s.op.request("account.add", env(x)));
+      const check = { ...env(y), ...first, check: true };
+      const before = readFileSync(join(s.sb.home, "config.json"), "utf8");
+      assert.equal(result(await s.op.request("account.add", check))["default_out"], had === null);
+      assert.equal(readFileSync(join(s.sb.home, "config.json"), "utf8"), before);
+      const added = result(await s.op.request("account.add", { ...env(y), ...first }));
+      assert.equal(added["default_out"], had === null ? true : undefined);
+      const mine = fileOf(s.sb.home).adapters["claude-code"];
+      const want = { env: { env: of(x), scan: [of(y)] }, scan: { scan: [of(x), of(y)] } };
+      assert.deepEqual(mine, had === null ? { env: of(y) } : want[had]);
+    }
+  });
+
   // Fails if an invalid config.json is changed (it must be fixed first), a variable that is not
   // an account variable is taken, or a session may not change accounts (4.13 "接入命令"), or
   // may take in a directory that is not there or is in a git working tree.

@@ -73,6 +73,7 @@ allowed: ；batolin 的命令已允许
 not_allowed: ；batolin 的命令没能允许
 odd: （不像账号目录）
 default_left: 没有动 ~/.claude。要接入它：batolin account add ~/.claude
+none_taken: --account 写明的账号一个都没有接成，所以 batolin 哪个账号都没有装。换一个能接的，再执行一次 batolin start
 not_used: ~/.claude 还没用过：先用这个账号打开一次 Claude Code，再执行 batolin start
 not_taken: dsh：没能用上：EACCES
 no_hook: ~/.claude：hook 没有装上：EACCES

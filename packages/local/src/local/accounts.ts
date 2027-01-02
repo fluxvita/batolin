@@ -107,10 +107,11 @@ export interface AccountsOptions {
    */
   hostCheck?: (config: Config, host: string) => string | null;
   /**
-   * Whether ~/.claude has hooks of this data directory: it was taken in before, though nothing
-   * says so in config.json. Absent, or not to be told: it counts as taken in.
+   * Whether ~/.claude may have been taken in before, though nothing says so in config.json: start was
+   * through here once (a line is in use), or it has hooks of this data directory. Hooks alone do not
+   * tell: none go into a settings.json that is a link. Absent: it counts as taken in.
    */
-  defaultHooked?: () => boolean;
+  setUpBefore?: () => boolean;
   /** batolin's own, which a seat's sandbox may not reach (4.8); none by default. */
   guarded?: Guarded;
   /**
@@ -858,8 +859,8 @@ export function accountRequests(o: AccountsOptions) {
   /**
    * account.add's `instead_of_default` (4.14, #1278): the account is the first taken in, and the
    * only one asked for, so it becomes the default one and the host's own directory is left alone.
-   * Whether it did: not where that one was taken in before, by config.json or by its hooks. Null:
-   * it is to be added as any other. `check`: only whether it would.
+   * Whether it did: not where that one was taken in before, by config.json, by its hooks, or maybe
+   * at an earlier start. Null: it is to be added as any other. `check`: only whether it would.
    */
   function insteadOfDefault(ctx: RequestContext, host: string, env: Env, check: boolean) {
     checkSessionDir(ctx.caller, env);
@@ -867,8 +868,8 @@ export function accountRequests(o: AccountsOptions) {
     if (
       host !== "claude-code" ||
       key(host, env) === key(host, {}) ||
-      o.defaultHooked === undefined ||
-      o.defaultHooked()
+      o.setUpBefore === undefined ||
+      o.setUpBefore()
     ) {
       return check ? not : null;
     }

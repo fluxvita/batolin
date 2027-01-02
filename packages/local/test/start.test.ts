@@ -298,6 +298,71 @@ describe("batolin start --account on a new computer (#1278)", () => {
     assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
   });
 
+  // Fails if what was taken in before is told by its hooks alone: a settings.json kept elsewhere, and
+  // linked, gets none, and the account would go at the next start; or if hooks a person took out do so.
+  it("taken in before, and no hooks in it: it stays", async (t) => {
+    for (const linked of [true, false]) {
+      const s = await serve(t);
+      const settings = join(claude(s), "settings.json");
+      if (linked) {
+        writeFileSync(join(s.home, "kept.json"), "{}");
+        symlinkSync(join(s.home, "kept.json"), settings);
+      }
+      await go(s);
+      if (!linked) {
+        const out = ["hook", "uninstall", "--config-dir", claude(s), "--yes"];
+        const r = await cli(out, s.env);
+        assert.match(r.stderr, /is still taken in, and batolin start puts its hooks back/);
+      }
+      assert.ok(!existsSync(settings) || !readFileSync(settings, "utf8").includes("hook claude"));
+      const r = await go(s, "--account", s.elsewhere);
+      assert.equal(r.json["default_left"], null, String(linked));
+      assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
+    }
+  });
+
+  // Fails if the first one named is not taken in after all, and the default account is, though it is
+  // said to have been left.
+  it("the first that is taken in goes in its place", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-accounts", "work");
+    const term = terminal();
+    const argv = ["--line", "p", "--account", s.elsewhere, "--account", work];
+    const run = startIn(s, term, argv);
+    await term.type("Add a path", KEY.space + KEY.enter);
+    const { json } = await run;
+    assert.deepEqual(dirsOf(json), [work]);
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: work } });
+    assert.equal(json?.["default_left"], claude(s));
+  });
+
+  // Fails if it is said to have been left as it is without a look at it afterwards.
+  it("changed meanwhile, by whomever: not said to be as it was", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p", "--account", s.elsewhere]);
+    await term.type("Add a path", "");
+    writeFileSync(join(claude(s), "settings.json"), "{}");
+    term.stdin.write(KEY.enter);
+    const { json } = await run;
+    assert.deepEqual(dirsOf(json), [s.elsewhere]);
+    assert.equal(json?.["default_left"], null);
+  });
+
+  // Fails if none could be taken in, and it is said that the default account was left, as if the rest
+  // had gone well.
+  it("none taken in: said so", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p", "--account", s.elsewhere], undefined, false);
+    await term.type("Add a path", KEY.space + KEY.enter);
+    await term.type("Several computers used together?", KEY.enter);
+    await run;
+    assert.match(term.out(), /None of the accounts named with --account was taken in/);
+    assert.doesNotMatch(term.out(), /was left as it is/);
+    assert.ok(!existsSync(join(claude(s), "settings.json")));
+  });
+
   // Fails if naming the default account beside another leaves it out.
   it("named itself: taken in", async (t) => {
     const s = await serve(t);
@@ -313,11 +378,19 @@ describe("batolin start --account on a new computer (#1278)", () => {
     const seat = ["seat", "add", "default:aide", "--host", "claude-code", "--cwd", s.home, "--yes"];
     const added = await cli(seat, s.env);
     assert.equal(added.code, EXIT.ok, added.stderr);
+    assert.doesNotMatch(added.stdout + added.stderr, /not taken in here/);
     const r = await cli(["account", "rm", claude(s), "--yes"], s.env);
     assert.equal(r.code, EXIT.ok, r.stderr);
     assert.match(r.stderr, /go on using \S+\.claude, and its quota: default:aide\./);
     assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: s.elsewhere } });
     assert.ok(!readFileSync(join(claude(s), "settings.json"), "utf8").includes("batolin"));
+    // Out, and a seat that would use it all the same: said before it is declared.
+    const more = await cli(seat.with(2, "default:other"), s.env);
+    assert.equal(more.code, EXIT.ok, more.stderr);
+    assert.match(
+      more.stdout + more.stderr,
+      /\.claude \(the host's own\), which is not taken in here/,
+    );
   });
 });
 
