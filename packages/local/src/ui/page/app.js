@@ -490,6 +490,7 @@ function computeThreadStatesStamp(states) {
  * @param {typeof buildThreads} [buildFn]
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
+  const lang = getLanguage();
   const me = typeof targetPage.me === "string" ? targetPage.me : "";
   const localDevice = typeof targetPage.localDevice === "string" ? targetPage.localDevice : null;
   const closedStamp =
@@ -512,6 +513,7 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
   if (activeLine !== null) {
     const activeSnap = ensureLineSnapshot(targetPage.allLines, activeLine);
     const activeKey = [
+      lang,
       activeSnap.msgRev,
       targetPage.messages.size,
       activeSnap.objRev,
@@ -535,6 +537,7 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
     }
   } else {
     const activeKey = [
+      lang,
       0,
       targetPage.messages.size,
       0,
@@ -558,6 +561,7 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
   for (const snap of targetPage.allLines.values()) {
     if (snap.line === activeLine) continue;
     const snapKey = [
+      lang,
       snap.msgRev,
       snap.messages.size,
       snap.objRev,

@@ -29,6 +29,8 @@ import {
 import { appendSvgIcon, deviceIconName, hostIconName } from "./icons.js";
 import { prefersReducedMotion } from "./motion.js";
 import { quoted, visible } from "./text.js";
+import { t as say } from "./words-board.js";
+import { t as sayForyou } from "./words-foryou.js";
 
 export {
   analyzeCoastlineExposure,
@@ -338,9 +340,7 @@ export function renderConstellationCosmos(ctx) {
       destroyCosmosRuntime(prevRuntime);
       COSMOS_RUNTIMES.delete(stageEl);
     }
-    stageEl.replaceChildren(
-      te(doc, "p", "Loading lines and shared resources…", { className: "hint" }),
-    );
+    stageEl.replaceChildren(te(doc, "p", say("constel.loading"), { className: "hint" }));
     return;
   }
 
@@ -390,7 +390,7 @@ export function renderConstellationCosmos(ctx) {
   const svg = svgEl(doc, "svg", {
     viewBox: `0 0 ${lay.width} ${lay.height}`,
     role: "group",
-    "aria-label": "batolin all-lines overview",
+    "aria-label": say("constel.ariaOverview"),
   });
 
   // 1. Cached 180×180 seamless frosted film-grain pattern & per-pebble luminous washes
@@ -955,7 +955,7 @@ export function renderConstellationCosmos(ctx) {
       "text-anchor": "middle",
       class: "c-spine-lbl",
     });
-    dl.textContent = "Shared devices";
+    dl.textContent = say("constel.sharedDevices");
     svg.append(dl);
     devSpineLbl = dl;
   }
@@ -969,7 +969,7 @@ export function renderConstellationCosmos(ctx) {
       "text-anchor": "middle",
       class: "c-spine-lbl",
     });
-    ql.textContent = "Shared account quotas";
+    ql.textContent = say("constel.sharedQuotas");
     svg.append(ql);
     quotaSpineLbl = ql;
   }
@@ -1004,13 +1004,12 @@ export function renderConstellationCosmos(ctx) {
     nm.textContent = visible(clip(res.label, 19));
     rg.append(nm);
 
-    const lineUnit = res.lines.length === 1 ? "line" : "lines";
     const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
     const quotaSub = res.observedLabel ? `${res.sub} · ${res.observedLabel}` : res.sub;
     const fullSub =
       res.kind === "device"
-        ? `${res.lines.length} ${lineUnit} · ${res.sub}`
-        : `${quotaSub} · ${res.lines.length} ${lineUnit}`;
+        ? say("constel.deviceSub", { count: res.lines.length, sub: res.sub })
+        : say("constel.quotaSub", { count: res.lines.length, sub: quotaSub });
     sub.textContent = visible(fullSub);
     rg.append(sub);
     resTextJobs.push({ nm, fullName: res.label, sub, fullSub, maxW: Math.max(72, res.w - 37) });
@@ -1052,9 +1051,10 @@ export function renderConstellationCosmos(ctx) {
     const tipTitle =
       res.kind === "quota" &&
       res.level === "at" &&
-      res.sub !== "limited" &&
-      !res.sub.includes("reached")
-        ? `${res.label} · ${res.sub} · quota reached`
+      res.sub !== sayForyou("threads.quotaLimited") &&
+      !res.sub.includes("reached") &&
+      res.sub !== sayForyou("threads.quotaReached")
+        ? say("constel.quotaReachedHead", { label: res.label, sub: res.sub })
         : `${res.label} (${res.sub})`;
     const pathNote =
       res.kind === "quota" && res.accountPath && res.accountPath !== res.label
@@ -1064,7 +1064,7 @@ export function renderConstellationCosmos(ctx) {
     const tipSubParts = [];
     if (pathNote !== "") tipSubParts.push(pathNote);
     if (res.kind === "quota" && res.quotaDetail) tipSubParts.push(res.quotaDetail);
-    tipSubParts.push(`Lines: ${lineDesc}`, "Drag to reposition");
+    tipSubParts.push(say("constel.tipLines", { lines: lineDesc }), say("constel.dragToReposition"));
     const tipSub = tipSubParts.join(" · ");
     rg.addEventListener("mouseenter", () => {
       if (runtime.draggedIdx >= 0 || runtime.draggedResId !== null) return;
@@ -1410,9 +1410,19 @@ export function renderConstellationCosmos(ctx) {
       isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
     );
     const ariaBadgeBits = [];
-    if (failedCount > 0) ariaBadgeBits.push(`${failedCount} failed`);
-    if (blockedOnlyCount > 0) ariaBadgeBits.push(`${blockedOnlyCount} blocked`);
-    const ariaName = `Line ${ariaHasName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} — ${fullMeta}${ariaBadgeBits.length > 0 ? ` · ${ariaBadgeBits.join(" · ")}` : ""}, press Enter to open`;
+    if (failedCount > 0) ariaBadgeBits.push(say("ov.countFailed", { count: failedCount }));
+    if (blockedOnlyCount > 0) {
+      ariaBadgeBits.push(say("ov.countBlocked", { count: blockedOnlyCount }));
+    }
+    const islandNameLabel = ariaHasName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line;
+    const ariaName =
+      ariaBadgeBits.length > 0
+        ? say("constel.islandAriaBadges", {
+            name: islandNameLabel,
+            meta: fullMeta,
+            badges: ariaBadgeBits.join(" · "),
+          })
+        : say("constel.islandAria", { name: islandNameLabel, meta: fullMeta });
     ig.setAttribute("aria-label", visible(ariaName));
     islandsLayer.append(ig);
 
@@ -1640,16 +1650,33 @@ export function renderConstellationCosmos(ctx) {
     const hasCustomName = Boolean(
       isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
     );
-    const islTipTitle = `${hasCustomName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} · ${isl.mode}${isl.team ? " · team" : ""}${isl.pending ? " · not on the hub yet" : ""}`;
-    const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
-    const tipStatusBits = [`${isl.seats.length} ${seatUnit}`, `${isl.workingCount} working`];
-    if (failedCount > 0) tipStatusBits.push(`${failedCount} failed`);
-    if (blockedOnlyCount > 0) tipStatusBits.push(`${blockedOnlyCount} blocked`);
-    const aboutPrefix =
+    const modeLabel = isl.mode === "star" ? say("constel.modeStar") : say("constel.modeMesh");
+    const tipTitleBits = [
+      hasCustomName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line,
+      modeLabel,
+    ];
+    if (isl.team) tipTitleBits.push(say("constel.teamTag"));
+    if (isl.pending) tipTitleBits.push(say("constel.notOnHubYet"));
+    const islTipTitle = tipTitleBits.join(" · ");
+    const tipStatusBits = [
+      say("ov.seatsCount", { count: isl.seats.length }),
+      say("ov.countWorking", { count: isl.workingCount }),
+    ];
+    if (failedCount > 0) tipStatusBits.push(say("ov.countFailed", { count: failedCount }));
+    if (blockedOnlyCount > 0) {
+      tipStatusBits.push(say("ov.countBlocked", { count: blockedOnlyCount }));
+    }
+    const statusText = tipStatusBits.join(" · ");
+    const aboutText =
       typeof isl.about === "string" && isl.about.trim() !== ""
-        ? `${quoted(clip(isl.about, 110))}${isl.canEdit === false ? " (from the line's owner)" : ""} — `
+        ? isl.canEdit === false
+          ? say("constel.aboutFromOwner", { about: quoted(clip(isl.about, 110)) })
+          : quoted(clip(isl.about, 110))
         : "";
-    const islTipSub = `${aboutPrefix}${tipStatusBits.join(" · ")}. Click to open or drag to reposition.`;
+    const islTipSub =
+      aboutText !== ""
+        ? say("constel.islandTipSubWithAbout", { about: aboutText, status: statusText })
+        : say("constel.islandTipSub", { status: statusText });
     ig.addEventListener("mouseenter", () => {
       runtime.hoveredIdx = nodeIdx;
       runtime.hoverFocus = `line:${isl.line}`;
@@ -1716,7 +1743,7 @@ export function renderConstellationCosmos(ctx) {
       "data-cosmos-add": "1",
       tabindex: "0",
       role: "button",
-      "aria-label": "New line",
+      "aria-label": say("constel.newLine"),
     });
     const fillPath = svgEl(doc, "path", { class: "c-ghost-pebble" });
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
@@ -1727,14 +1754,14 @@ export function renderConstellationCosmos(ctx) {
       "text-anchor": "middle",
       class: "c-isl-name c-ghost-lbl",
     });
-    gl.textContent = "New line";
+    gl.textContent = say("constel.newLine");
     const gs = svgEl(doc, "text", {
       x: 0,
       y: 25,
       "text-anchor": "middle",
       class: "c-isl-meta",
     });
-    gs.textContent = "Workspace";
+    gs.textContent = say("constel.workspace");
     contentGroup.append(gl, gs);
     gg.append(fillPath, contentGroup);
     islandsLayer.append(gg);
@@ -1813,8 +1840,8 @@ export function renderConstellationCosmos(ctx) {
     gg.addEventListener("mouseenter", () =>
       showTipForTarget(
         { x: ghostNd.x - ghostNd.r, y: ghostNd.y - ghostNd.r, w: ghostNd.r * 2, h: ghostNd.r * 2 },
-        "New line",
-        "Create a separate line workspace",
+        say("constel.newLine"),
+        say("constel.newLineTipSub"),
       ),
     );
     gg.addEventListener("mouseleave", hideTip);

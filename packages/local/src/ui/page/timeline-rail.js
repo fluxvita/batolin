@@ -13,6 +13,7 @@ import {
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+import { t as say } from "./words-board.js";
 
 export const TIMELINE_SIZE_PREF_KEY = "batolin.ui.timelineSize";
 
@@ -63,7 +64,7 @@ export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size, tallB
   dockEl.classList.toggle("is-compact", isCompact);
   dockEl.classList.toggle("is-expanded", isExpanded);
   bodyEl.hidden = isCompact;
-  const label = isCompact ? "Expand timeline" : "Collapse timeline";
+  const label = isCompact ? say("tl.expandTimeline") : say("tl.collapseTimeline");
   toggleBtn.title = label;
   toggleBtn.setAttribute("aria-label", label);
   toggleBtn.setAttribute("aria-expanded", String(!isCompact));
@@ -76,8 +77,8 @@ export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size, tallB
     icSlot.replaceChildren(iconEl(doc, isCompact ? "chevron-up" : "chevron-down", { size: 13 }));
   }
   if (tallBtn !== null && tallBtn !== undefined) {
-    const tallLabel = isExpanded ? "Normal height" : "Taller";
-    tallBtn.title = isExpanded ? "Restore normal timeline height" : "Switch to taller timeline";
+    const tallLabel = isExpanded ? say("tl.normalHeight") : say("tl.taller");
+    tallBtn.title = isExpanded ? say("tl.restoreNormalHeight") : say("tl.switchTaller");
     tallBtn.setAttribute("aria-pressed", String(isExpanded));
     const textSlot =
       (typeof tallBtn.querySelector === "function" ? tallBtn.querySelector("span") : null) ??
@@ -161,11 +162,21 @@ export function renderTimelineRail(ctx) {
     {
       key: /** @type {const} */ ("all"),
       icon: "layers",
-      label: isMulti ? "All lines" : "All",
+      label: isMulti ? say("rail.allLines") : say("triage.tabAll"),
       count: entries.length,
     },
-    { key: /** @type {const} */ ("needs"), icon: "alert", label: "Blocked", count: countNeeds },
-    { key: /** @type {const} */ ("mine"), icon: "person", label: "Mine", count: countMine },
+    {
+      key: /** @type {const} */ ("needs"),
+      icon: "alert",
+      label: say("tl.filterBlocked"),
+      count: countNeeds,
+    },
+    {
+      key: /** @type {const} */ ("mine"),
+      icon: "person",
+      label: say("tl.filterMine"),
+      count: countMine,
+    },
   ];
 
   keyedList(
@@ -176,7 +187,7 @@ export function renderTimelineRail(ctx) {
       const b = doc.createElement("button");
       b.type = "button";
       b.className = "tl-fbtn";
-      b.title = `${d.label} (${d.count})`;
+      b.title = say("tl.filterCountTitle", { label: d.label, count: d.count });
       b.setAttribute("aria-label", d.label);
       b.append(
         iconEl(doc, d.icon, { size: 11 }),
@@ -188,7 +199,8 @@ export function renderTimelineRail(ctx) {
     (el, d) => {
       const node = /** @type {HTMLElement} */ (el);
       node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
-      node.title = `${d.label} (${d.count})`;
+      node.title = say("tl.filterCountTitle", { label: d.label, count: d.count });
+      node.setAttribute("aria-label", d.label);
       const c = node.querySelector(".tl-fcnt");
       if (c !== null) c.textContent = String(d.count);
     },
@@ -202,7 +214,10 @@ export function renderTimelineRail(ctx) {
       te(doc, "span", `${cov.visibleDevices}/${cov.totalDevices}`),
     );
     covEl.title = visible(
-      `Showing messages seen by this device (${cov.localDevice}) only; remote devices (${cov.remoteDevices.join(", ")}) require sync.`,
+      say("tl.partialCoverageTip", {
+        local: cov.localDevice,
+        remote: cov.remoteDevices.join(", "),
+      }),
     );
   }
 
@@ -222,21 +237,19 @@ export function renderTimelineRail(ctx) {
     hintsWrap.append(node);
   };
   if (isMulti) {
-    addKbd("G", "Back to line");
-    addKbd("⌘K", "Quick jump");
+    addKbd("G", say("tl.kbdBackToLine"));
+    addKbd("⌘K", say("tl.kbdQuickJump"));
   } else if (ctx.highlightedThread !== null) {
-    addKbd("Esc", "Clear filter");
+    addKbd("Esc", say("tl.kbdClearFilter"));
   } else {
-    addKbd("P", "Permission lens");
-    addKbd("G", "All lines");
-    addKbd("⌘K", "Quick jump");
+    addKbd("P", say("tl.kbdPermLens"));
+    addKbd("G", say("rail.allLines"));
+    addKbd("⌘K", say("tl.kbdQuickJump"));
   }
   hintEl.append(hintsWrap);
 
   if (filtered.length === 0) {
-    bodyEl.replaceChildren(
-      te(doc, "div", "No threads match this filter", { className: "tl-empty" }),
-    );
+    bodyEl.replaceChildren(te(doc, "div", say("tl.emptyFiltered"), { className: "tl-empty" }));
     return;
   }
 
@@ -290,7 +303,7 @@ export function renderTimelineRail(ctx) {
       if (s.anchorSource !== null) {
         const aic = doc.createElement("span");
         aic.className = "tl-anchor-ic";
-        aic.title = visible(`Source: ${s.anchorSource}`);
+        aic.title = visible(say("tl.sourceTitle", { source: s.anchorSource }));
         aic.append(iconEl(doc, "source", { size: 12 }));
         meta.append(aic);
       }
@@ -306,7 +319,16 @@ export function renderTimelineRail(ctx) {
             ? `${s.doneChildren}/${s.totalChildren} !`
             : `${s.doneChildren}/${s.totalChildren}`;
         rp.title = visible(
-          `Sub-threads ${s.doneChildren}/${s.totalChildren}${s.blockedSeats.length > 0 ? ` · blocked: ${s.blockedSeats.join(", ")}` : ""}`,
+          s.blockedSeats.length > 0
+            ? say("tl.subThreadsBlocked", {
+                done: s.doneChildren,
+                total: s.totalChildren,
+                seats: s.blockedSeats.join(", "),
+              })
+            : say("tl.subThreads", {
+                done: s.doneChildren,
+                total: s.totalChildren,
+              }),
         );
         meta.append(rp);
       }
@@ -318,7 +340,7 @@ export function renderTimelineRail(ctx) {
           const closeBtn = doc.createElement("button");
           closeBtn.type = "button";
           closeBtn.className = "ic-btn sm";
-          closeBtn.title = "Mark done locally";
+          closeBtn.title = say("tl.markDoneLocally");
           closeBtn.append(iconEl(doc, "check", { size: 12 }));
           closeBtn.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -329,7 +351,7 @@ export function renderTimelineRail(ctx) {
         const openBtn = doc.createElement("button");
         openBtn.type = "button";
         openBtn.className = "ic-btn sm";
-        openBtn.title = "Open full thread";
+        openBtn.title = say("triage.openFullThread");
         openBtn.append(iconEl(doc, "external-arrow", { size: 11 }));
         openBtn.addEventListener("click", (e) => {
           e.stopPropagation();

@@ -12,7 +12,9 @@
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
 import { isSeatOpenUnasked } from "./capabilities.js";
+import { ours } from "./i18n.js";
 import { quoted, visible } from "./text.js";
+import { t as say } from "./words-board.js";
 
 /** Seat node size and gaps (px, in SVG units). */
 export const NODE_W = 196;
@@ -159,15 +161,16 @@ const UTF8_ENCODER = new TextEncoder();
  */
 export function validateDescriptionField(what, value) {
   const max = what === "title" ? SEAT_TITLE_MAX : SEAT_ABOUT_MAX;
-  if (DESC_BLANK_RE.test(value)) return "Write something, or leave it empty to clear it.";
+  if (DESC_BLANK_RE.test(value)) return say("graph.descBlankError");
+  const field = ours(say(what === "title" ? "graph.fieldTitle" : "graph.fieldAbout"));
   if ([...value].length > max.chars || UTF8_ENCODER.encode(value).length > max.bytes) {
-    return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
+    return say("graph.descTooLong", { field, chars: max.chars, bytes: max.bytes });
   }
   for (const ch of value) {
     const code = ch.codePointAt(0) ?? 0;
     if (code === 0x200c || code === 0x200d || code === 0xfe0e || code === 0xfe0f) continue;
     if ((code >= 0xd800 && code <= 0xdfff) || DESC_CHAR_UNSEEN_RE.test(ch)) {
-      return `${what} is one line, without control characters and characters that cannot be seen`;
+      return say("graph.descSingleLine", { field });
     }
   }
   return null;
@@ -271,7 +274,7 @@ export function formatSeatHeading(obj, seatName, localDevice = null) {
     return `${quoted(info.title)} (@${cleanSeat})`;
   }
   if (info.kind === "session" && info.sessionName !== null) {
-    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
+    return say("graph.seatSessionHeading", { seat: cleanSeat, session: quoted(info.sessionName) });
   }
   return `@${cleanSeat}`;
 }
@@ -292,7 +295,7 @@ export function formatSeatAddressFirst(obj, seatName, localDevice = null) {
     return `@${cleanSeat} ${quoted(info.title)}`;
   }
   if (info.kind === "session" && info.sessionName !== null) {
-    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
+    return say("graph.seatSessionHeading", { seat: cleanSeat, session: quoted(info.sessionName) });
   }
   return `@${cleanSeat}`;
 }
@@ -549,7 +552,7 @@ export function topology(objects, rules, localDevice, seenPairs = new Set()) {
   const people = new Map();
   for (const s of seats) {
     if (s["seat"] === hubName) continue;
-    const user = team ? (str(s["user"]) ?? "(unknown)") : null;
+    const user = team ? (str(s["user"]) ?? say("graph.unknownUser")) : null;
     const pk = user ?? "";
     let person = people.get(pk);
     if (person === undefined) {
@@ -573,7 +576,7 @@ export function topology(objects, rules, localDevice, seenPairs = new Set()) {
   }
   // In star mode, keep the hub's own device visible even when the hub is its only seat there.
   if (hubObj !== null) {
-    const user = team ? (str(hubObj["user"]) ?? "(unknown)") : null;
+    const user = team ? (str(hubObj["user"]) ?? say("graph.unknownUser")) : null;
     const pk = user ?? "";
     const person = people.get(pk) ?? { user, devices: [] };
     people.set(pk, person);
@@ -974,17 +977,19 @@ export function seatLines(o) {
   if (o["state"] === "blocked") {
     const attention = /** @type {{ kind?: unknown } | undefined} */ (o["attention"]);
     return {
-      sub: str(o["waiting_for"]) ?? "needs a person",
-      meta: `needs you · ${str(attention?.kind) ?? "blocked"}`,
+      sub: str(o["waiting_for"]) ?? say("graph.needsPerson"),
+      meta: say("graph.needsYouKind", { kind: str(attention?.kind) ?? "blocked" }),
     };
   }
-  if (o["state"] === "unknown") bits.push(str(o["remote_reason"]) ?? "state unknown");
+  if (o["state"] === "unknown") bits.push(str(o["remote_reason"]) ?? say("graph.stateUnknown"));
   else {
     const queued = Number(o["undelivered"] ?? 0) + Number(o["unconfirmed"] ?? 0);
-    if (queued > 0) bits.push(`${queued} queued`);
+    if (queued > 0) bits.push(say("graph.queuedCount", { count: queued }));
     const reading = contextReading(o);
-    if (reading !== null) bits.push(`context ${reading.shortLabel}`);
-    if (bits.length === 0) bits.push(o["instance"] === null ? "not running" : "ready");
+    if (reading !== null) bits.push(say("graph.contextLabel", { label: reading.shortLabel }));
+    if (bits.length === 0) {
+      bits.push(o["instance"] === null ? say("graph.notRunning") : say("graph.ready"));
+    }
   }
   return { sub, meta: bits.join(" · ") };
 }
@@ -1058,9 +1063,9 @@ export function contextHealth(input) {
   }
   if (ratio === null) return null;
   const pct = floorSubHundredPercent(ratio * 100);
-  if (pct >= 82) return { pct, ratio, tier: "critical", label: "critical" };
-  if (pct >= 65) return { pct, ratio, tier: "warm", label: "warm" };
-  return { pct, ratio, tier: "healthy", label: "healthy" };
+  if (pct >= 82) return { pct, ratio, tier: "critical", label: say("graph.ctxCritical") };
+  if (pct >= 65) return { pct, ratio, tier: "warm", label: say("graph.ctxWarm") };
+  return { pct, ratio, tier: "healthy", label: say("graph.ctxHealthy") };
 }
 
 /**
@@ -1092,7 +1097,7 @@ export function formatCompactTokens(tokens) {
  * @returns {string}
  */
 export function formatContextTokens(tokens) {
-  return `${formatCompactTokens(tokens)} tok`;
+  return say("graph.tokensUnit", { tokens: formatCompactTokens(tokens) });
 }
 
 /**
@@ -1150,7 +1155,7 @@ export function contextTokens(o) {
  *       pct: null,
  *       ratio: null,
  *       tier: null,
- *       label: "measured",
+ *       label: string,
  *       usedTokens: number,
  *       windowTokens: null,
  *       shortLabel: string,
@@ -1179,9 +1184,16 @@ export function contextReading(o) {
     const shortLabel = `${health.pct}%`;
     const detailLabel =
       usedTokens !== null && windowTokens !== null
-        ? `${health.pct}% (${formatCompactTokens(usedTokens)} / ${formatCompactTokens(windowTokens)} tok)`
+        ? say("graph.ctxDetailRatio", {
+            pct: health.pct,
+            used: formatCompactTokens(usedTokens),
+            window: formatCompactTokens(windowTokens),
+          })
         : windowTokens !== null
-          ? `${health.pct}% of ${formatContextTokens(windowTokens)}`
+          ? say("graph.ctxDetailOf", {
+              pct: health.pct,
+              window: formatContextTokens(windowTokens),
+            })
           : shortLabel;
     return {
       kind: "known",
@@ -1203,11 +1215,11 @@ export function contextReading(o) {
       pct: null,
       ratio: null,
       tier: null,
-      label: "measured",
+      label: say("graph.ctxMeasured"),
       usedTokens: onlyTokens,
       windowTokens: null,
       shortLabel,
-      detailLabel: `${shortLabel} (window size not reported)`,
+      detailLabel: say("graph.ctxWindowUnknown", { shortLabel }),
     };
   }
   return null;
@@ -1515,7 +1527,9 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
   const targetObj = objectsBySeat?.get(targetSeat);
   const targetTitle =
     seatTitle(targetObj, targetSeat) ??
-    (UUID_ROUTE_RE.test(targetSeat) ? `session ${targetSeat.slice(0, 8)}` : `@${targetSeat}`);
+    (UUID_ROUTE_RE.test(targetSeat)
+      ? say("graph.sessionShortId", { id: targetSeat.slice(0, 8) })
+      : `@${targetSeat}`);
   const isCrossSeat = targetSeat !== "" && targetSeat !== cardSeat;
   const targetHealth = targetObj !== undefined ? contextHealth(targetObj) : null;
   const targetPct = targetHealth?.pct ?? null;
@@ -1537,20 +1551,24 @@ export function analyzeDecisionOption(opt, cardSeat, objectsBySeat) {
         : null;
   const actionLabel =
     actionScope === "external"
-      ? "External / merge"
+      ? say("graph.scopeExternal")
       : actionScope === "code"
-        ? "Repo change"
+        ? say("graph.scopeCode")
         : actionScope === "draft"
-          ? "Draft / read-only"
+          ? say("graph.scopeDraft")
           : null;
 
   const highRisk = isCrossSeat || isOverloaded || isIrreversible;
   const reasons = [];
-  if (isCrossSeat) reasons.push(`route to ${targetTitle}`);
-  if (isOverloaded && targetPct !== null) reasons.push(`context ${targetPct}%`);
-  if (isIrreversible) reasons.push("irreversible external/merge");
+  if (isCrossSeat) reasons.push(say("graph.reasonRouteTo", { target: targetTitle }));
+  if (isOverloaded && targetPct !== null) {
+    reasons.push(say("graph.reasonContextPct", { pct: targetPct }));
+  }
+  if (isIrreversible) reasons.push(say("graph.reasonIrreversible"));
   const confirmPrompt =
-    reasons.length > 0 ? `Confirm again · ${reasons.join(" · ")}` : "Click again to confirm";
+    reasons.length > 0
+      ? say("graph.confirmAgainReasons", { reasons: ours(reasons.join(" · ")) })
+      : say("graph.confirmAgain");
 
   return {
     targetSeat,
@@ -2080,9 +2098,9 @@ export function inbox(objects, me = "", localDevice = null) {
           : (str(attention?.kind) ?? "blocked"),
       what:
         o["state"] === "failed" || o["state"] === "start_failed"
-          ? "stopped after repeated failures"
-          : (str(o["waiting_for"]) ?? "waiting for a person"),
-      where: str(o["device_name"]) ?? "this device",
+          ? say("graph.inboxFailed")
+          : (str(o["waiting_for"]) ?? say("graph.inboxWaiting")),
+      where: str(o["device_name"]) ?? say("graph.thisDevice"),
     });
   }
   return rows.sort((a, b) => a.seat.localeCompare(b.seat));
@@ -2147,7 +2165,8 @@ export function seatBackground(o) {
       const rawKind = str(obj["kind"]) ?? "other";
       const kind =
         rawKind === "shell" || rawKind === "subagent" || rawKind === "cron" ? rawKind : "other";
-      const label = str(obj["label"]) ?? str(obj["name"]) ?? `Background task ${i + 1}`;
+      const label =
+        str(obj["label"]) ?? str(obj["name"]) ?? say("graph.bgTaskFallback", { index: i + 1 });
       const id = str(obj["id"]) ?? `bg-${i + 1}`;
       items.push({
         id,
@@ -2179,11 +2198,11 @@ export function seatBackground(o) {
     items.filter((it) => !it.paused && it.kind === "subagent").length,
   );
   const shCount = Math.max(shell, items.filter((it) => !it.paused && it.kind === "shell").length);
-  if (subCount > 0) parts.push(`${subCount} subagent`);
-  if (shCount > 0) parts.push(`${shCount} shell`);
-  if (cronCount > 0) parts.push(`${cronCount} cron`);
-  if (parts.length === 0 && count > 0) parts.push(`${count} background`);
-  if (pausedCount > 0) parts.push(`${pausedCount} paused`);
+  if (subCount > 0) parts.push(say("graph.bgSubagent", { count: subCount }));
+  if (shCount > 0) parts.push(say("graph.bgShell", { count: shCount }));
+  if (cronCount > 0) parts.push(say("graph.bgCron", { count: cronCount }));
+  if (parts.length === 0 && count > 0) parts.push(say("graph.bgGeneric", { count }));
+  if (pausedCount > 0) parts.push(say("graph.bgPaused", { count: pausedCount }));
 
   return {
     count,
@@ -2272,7 +2291,6 @@ const T_GAP = 12;
 const T_ENC_PAD = 14;
 const T_ENC_HEAD = 30;
 const T_PAD = 24;
-const UNNAMED_COMPUTER_LABEL = "computer not named";
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number, name: string, obj: StateObject,
@@ -2410,20 +2428,18 @@ export function deriveRescueSeats(objects, me, localDevice = null) {
     if (st === "failed" || st === "start_failed") {
       out.set(name, {
         taskTitle:
-          h !== null
-            ? `Seat failed (${h.pct}% context) — needs rescue`
-            : "Seat failed — needs rescue",
+          h !== null ? say("graph.rescueFailedCtx", { pct: h.pct }) : say("graph.rescueFailed"),
       });
     } else if (h !== null && h.tier === "critical") {
       out.set(name, {
-        taskTitle: `Context ${h.pct}% · near limit — consider handoff`,
+        taskTitle: say("graph.rescueCtxNearLimit", { pct: h.pct }),
       });
     } else if (st === "blocked" && (lost > 0 || (h !== null && h.tier === "warm"))) {
       out.set(name, {
         taskTitle:
           lost > 0
-            ? `Blocked with ${lost} undelivered — needs rescue`
-            : `Blocked at ${h?.pct ?? 0}% context — needs rescue`,
+            ? say("graph.rescueBlockedUndelivered", { count: lost })
+            : say("graph.rescueBlockedCtx", { pct: h?.pct ?? 0 }),
       });
     }
   }
@@ -2760,7 +2776,7 @@ export function territoryLayout(opts) {
         if (entry === undefined) {
           entry = {
             groupKey,
-            name: realName ?? UNNAMED_COMPUTER_LABEL,
+            name: realName ?? say("graph.unnamedComputer"),
             realName,
             seats: [],
           };
@@ -4273,14 +4289,11 @@ function islandPebbleRadius(item, me = "", localDevice = null) {
     item.seats.length > 0
       ? item.seats.filter((s) => stateClass(s["state"]) === "working").length
       : item.workingCount;
-  const seatUnit = item.seats.length === 1 ? "seat" : "seats";
   const metaBits = [
     ...(hasDistinctTitle ? [item.line] : []),
-    `${item.seats.length} ${seatUnit}`,
-    ...(busyCount > 0 ? [`${busyCount} busy`] : []),
-    ...(item.waitCount > 0
-      ? [`${item.waitCount} ${item.waitCount === 1 ? "needs you" : "need you"}`]
-      : []),
+    say("ov.seatsCount", { count: item.seats.length }),
+    ...(busyCount > 0 ? [say("ov.poolBusy", { count: busyCount })] : []),
+    ...(item.waitCount > 0 ? [say("interior.needsYou", { count: item.waitCount })] : []),
   ];
   if (splitIslandMetaBits(metaBits).length <= 1) return base;
   const hasBadge =

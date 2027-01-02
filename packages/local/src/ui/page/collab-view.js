@@ -3,7 +3,7 @@
 // alongside the live Board canvas; sending happens from `#seat-drawer` (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
-import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked } from "./capabilities.js";
 import { renderRelations, renderTasks, renderThread } from "./collab.js";
 import { formatSeatAddressFirst, isSeat } from "./graph.js";
 import { textElement, visible } from "./text.js";
@@ -15,6 +15,8 @@ import {
   systemSubjectSeat,
   threadOrder,
 } from "./threads.js";
+import { t as say } from "./words-foryou.js";
+import { t as saySeat } from "./words-seat.js";
 
 export const BOARD_THREADS_WIDTH_PREF_KEY = "batolin.ui.boardThreadsWidth";
 export const BOARD_THREADS_EXPANDED_PREF_KEY = "batolin.ui.boardThreadsExpanded";
@@ -82,10 +84,12 @@ export function syncBoardThreadsDrawerLayout(drawerEl, expandBtn, widthPx, expan
   if (expandBtn !== null) {
     expandBtn.classList.toggle("is-on", isExpanded);
     expandBtn.setAttribute("aria-pressed", String(isExpanded));
-    expandBtn.title = isExpanded ? "Restore docked drawer width" : "Expand threads across board";
+    expandBtn.title = isExpanded
+      ? say("collabView.titleRestoreDrawer")
+      : say("collabView.titleExpandThreads");
     const span =
       typeof expandBtn.querySelector === "function" ? expandBtn.querySelector("span") : null;
-    const label = isExpanded ? "Restore" : "Expand";
+    const label = isExpanded ? say("collabView.restore") : say("collabView.expand");
     if (span !== null) span.textContent = label;
     else expandBtn.textContent = label;
   }
@@ -238,10 +242,10 @@ export function createCollabViewController(deps) {
       done: allRoots.filter((r) => r.status === "done").length,
     };
     const pillDefs = /** @type {const} */ ([
-      { id: "all", label: "All" },
-      { id: "needs_you", label: "Needs you" },
-      { id: "active", label: "Active" },
-      { id: "done", label: "Done" },
+      { id: "all", label: say("collabView.filterAll") },
+      { id: "needs_you", label: say("collabView.filterNeedsYou") },
+      { id: "active", label: say("collabView.filterActive") },
+      { id: "done", label: say("collabView.filterDone") },
     ]);
     pillsHost.replaceChildren(
       ...pillDefs.map((def) => {
@@ -359,11 +363,12 @@ export function createCollabViewController(deps) {
     if (ccWrap !== null) ccWrap.hidden = true;
     const nowChk = /** @type {HTMLInputElement | null} */ (optEl("composer-now-mode"));
     if (nowChk !== null) nowChk.disabled = true;
+    const writeFromDetailsMsg = saySeat("cap.writeFromDetails");
     const ta = /** @type {HTMLTextAreaElement | null} */ (optEl("composer-text"));
     if (ta !== null) {
       ta.disabled = true;
       ta.value = "";
-      ta.placeholder = WRITE_FROM_DETAILS_MESSAGE;
+      ta.placeholder = writeFromDetailsMsg;
     }
     const sendBtn = /** @type {HTMLButtonElement | null} */ (optEl("composer-send"));
     if (sendBtn !== null) {
@@ -376,14 +381,11 @@ export function createCollabViewController(deps) {
       openBtn.type = "button";
       openBtn.className = "btn-gold sm btd-open-seat-btn";
       openBtn.setAttribute("data-open-seat-details", targetSeat);
-      openBtn.textContent = visible(`Open ${targetLabel} details`);
+      openBtn.textContent = visible(say("collabView.openSeatDetails", { seat: targetLabel }));
       openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
-      note.replaceChildren(
-        t("span", `${WRITE_FROM_DETAILS_MESSAGE} `, { className: "hint" }),
-        openBtn,
-      );
+      note.replaceChildren(t("span", `${writeFromDetailsMsg} `, { className: "hint" }), openBtn);
     } else {
-      note.replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+      note.replaceChildren(t("span", writeFromDetailsMsg, { className: "hint" }));
     }
     const guardEl = el("composer-guard");
     const targetObj = targetSeat !== null ? page.status.objects.get(targetSeat) : undefined;

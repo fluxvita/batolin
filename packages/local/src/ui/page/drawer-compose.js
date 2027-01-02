@@ -12,6 +12,7 @@
 //     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
 // Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
+import { seatStateLabel } from "./canvas-shared.js";
 import {
   formatSeatAddressFirst,
   isForeignSeat,
@@ -19,8 +20,10 @@ import {
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
+import { ours } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { quoted, renderPlainText, textElement, visible } from "./text.js";
+import { t as say } from "./words-seat.js";
 
 /** Envelope version required for `parts` (spec §5.10, decision 0059). */
 export const PARTS_ENVELOPE = 3;
@@ -303,24 +306,27 @@ export function toAskedParts(parts) {
  */
 export function validatePartsAndBody(parts, body) {
   if (parts.length > MAX_PARTS) {
-    return `At most ${MAX_PARTS} quotes and files can be attached per message.`;
+    return say("compose.maxPartsError", { max: MAX_PARTS });
   }
   let partsTotal = 0;
   for (const p of parts) {
     const limit = p.kind === "file" ? MAX_FILE_BYTES : MAX_QUOTE_BYTES;
     if (p.sizeBytes > limit) {
       return p.kind === "file"
-        ? `${quoted(p.name)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`
-        : `Quote exceeds the ${formatByteSizeShort(MAX_QUOTE_BYTES)} limit.`;
+        ? say("compose.fileExceedsLimit", {
+            name: quoted(p.name),
+            limit: formatByteSizeShort(MAX_FILE_BYTES),
+          })
+        : say("compose.quoteExceedsLimit", { limit: formatByteSizeShort(MAX_QUOTE_BYTES) });
     }
     partsTotal += p.sizeBytes;
   }
   if (partsTotal > MAX_PARTS_BYTES) {
-    return `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`;
+    return say("compose.partsExceedTotal", { limit: formatByteSizeShort(MAX_PARTS_BYTES) });
   }
   const bodyBytes = utf8Bytes(body);
   if (partsTotal + bodyBytes > MAX_BODY_BYTES) {
-    return `The message and its quotes/files exceed ${formatByteSizeShort(MAX_BODY_BYTES)}.`;
+    return say("compose.bodyAndPartsExceed", { limit: formatByteSizeShort(MAX_BODY_BYTES) });
   }
   return null;
 }
@@ -432,12 +438,12 @@ export function formatByteSizeShort(bytes) {
 function readBlobTextFallback(file) {
   return new Promise((resolve, reject) => {
     if (typeof FileReader !== "function") {
-      reject(new Error("FileReader unavailable"));
+      reject(new Error(say("compose.fileReaderUnavailable")));
       return;
     }
     const reader = new FileReader();
     reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => reject(reader.error ?? new Error("Read failed"));
+    reader.onerror = () => reject(reader.error ?? new Error(say("compose.readFailed")));
     reader.readAsText(file, "utf-8");
   });
 }
@@ -455,7 +461,7 @@ export async function readPlainTextFile(file, existingPartsBytes = 0, existingPa
   if (existingPartsCount >= MAX_PARTS) {
     return {
       ok: false,
-      error: `At most ${MAX_PARTS} quotes and files can be attached per message.`,
+      error: say("compose.maxPartsError", { max: MAX_PARTS }),
     };
   }
   const rawName = typeof file?.name === "string" ? file.name : "";
@@ -467,17 +473,20 @@ export async function readPlainTextFile(file, existingPartsBytes = 0, existingPa
   ) {
     return {
       ok: false,
-      error: "File name is invalid (at most 255 bytes, with no slashes or control characters).",
+      error: say("compose.invalidFileName"),
     };
   }
   if (!isSupportedPlainTextFile({ name: baseName, type: file?.type })) {
-    return { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE };
+    return { ok: false, error: say("compose.binaryUnsupported") };
   }
   const declaredSize = typeof file?.size === "number" && Number.isFinite(file.size) ? file.size : 0;
   if (declaredSize > MAX_FILE_BYTES) {
     return {
       ok: false,
-      error: `${quoted(baseName)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`,
+      error: say("compose.fileExceedsLimit", {
+        name: quoted(baseName),
+        limit: formatByteSizeShort(MAX_FILE_BYTES),
+      }),
     };
   }
   let rawText = "";
@@ -488,25 +497,28 @@ export async function readPlainTextFile(file, existingPartsBytes = 0, existingPa
       rawText = await readBlobTextFallback(/** @type {Blob} */ (/** @type {unknown} */ (file)));
     }
   } catch {
-    return { ok: false, error: `Could not read ${quoted(baseName)}.` };
+    return { ok: false, error: say("compose.couldNotReadFile", { name: quoted(baseName) }) };
   }
   if (
     rawText.includes("\0") ||
     (typeof rawText.isWellFormed === "function" && !rawText.isWellFormed())
   ) {
-    return { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE };
+    return { ok: false, error: say("compose.binaryUnsupported") };
   }
   const byteLen = utf8Bytes(rawText);
   if (byteLen > MAX_FILE_BYTES) {
     return {
       ok: false,
-      error: `${quoted(baseName)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`,
+      error: say("compose.fileExceedsLimit", {
+        name: quoted(baseName),
+        limit: formatByteSizeShort(MAX_FILE_BYTES),
+      }),
     };
   }
   if (existingPartsBytes + byteLen > MAX_PARTS_BYTES) {
     return {
       ok: false,
-      error: `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`,
+      error: say("compose.partsExceedTotal", { limit: formatByteSizeShort(MAX_PARTS_BYTES) }),
     };
   }
   return {
@@ -709,8 +721,11 @@ export function buildDrawerReferenceItems(opts) {
           key: "info:cross-line",
           action: "info",
           disabled: true,
-          label: `Only messages on ${quoted(opts.seatLine)} can be quoted`,
-          sub: `@${opts.currentSeat} is on line ${quoted(opts.seatLine)}; switch to that line to quote its messages.`,
+          label: say("compose.quoteCrossLineLabel", { line: quoted(opts.seatLine) }),
+          sub: say("compose.quoteCrossLineSub", {
+            seat: opts.currentSeat,
+            line: quoted(opts.seatLine),
+          }),
         },
       ];
     }
@@ -720,8 +735,10 @@ export function buildDrawerReferenceItems(opts) {
           key: "info:no-messages",
           action: "info",
           disabled: true,
-          label: "No quotable messages on this line yet",
-          sub: `Only messages on ${quoted(opts.seatLine || "this line")} (excluding batolin notices) can be quoted.`,
+          label: say("compose.noQuotableMessagesLabel"),
+          sub: say("compose.noQuotableMessagesSub", {
+            line: quoted(opts.seatLine || say("compose.thisLineFallback")),
+          }),
         },
       ];
     }
@@ -753,12 +770,14 @@ export function buildDrawerReferenceItems(opts) {
       const fromObj = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (m["from"]);
       const senderLabel =
         fromObj?.kind === "person"
-          ? "you"
+          ? say("compose.senderYou")
           : fromObj?.kind === "source"
-            ? `source ${typeof fromObj.name === "string" && fromObj.name !== "" ? fromObj.name : ""}`.trim()
+            ? typeof fromObj.name === "string" && fromObj.name !== ""
+              ? say("compose.senderSourceNamed", { name: fromObj.name })
+              : say("compose.senderSourcePlain")
             : typeof fromObj?.name === "string" && fromObj.name !== ""
               ? `@${fromObj.name}`
-              : "message";
+              : say("compose.senderMessageFallback");
       const bodyStr = typeof m["body"] === "string" ? m["body"] : "";
       const snip = stripQuoteSnippet(bodyStr, 100);
       if (
@@ -784,9 +803,9 @@ export function buildDrawerReferenceItems(opts) {
         disabled,
         label: `#${shortId} · ${senderLabel}`,
         sub: atCap
-          ? `At most ${MAX_PARTS} quotes and files per message`
+          ? say("compose.atMostPartsSub", { max: MAX_PARTS })
           : overTotal
-            ? `Exceeds ${formatByteSizeShort(MAX_PARTS_BYTES)} total parts limit`
+            ? say("compose.exceedsPartsLimitSub", { limit: formatByteSizeShort(MAX_PARTS_BYTES) })
             : snip,
       });
       if (items.length >= 8) break;
@@ -815,7 +834,8 @@ export function buildDrawerReferenceItems(opts) {
         continue;
       }
       const addrLabel = formatSeatAddressFirst(s, name, localDev);
-      const st = stateClass(s["state"]);
+      const st = s["state"] === "start_failed" ? "start_failed" : stateClass(s["state"]);
+      const stLabel = seatStateLabel(s, st);
       const cannotReply = Boolean(opts.cannotAnswer?.has(name));
       const selected = opts.extraTargets.has(name);
       const capReached = !selected && totalSelected >= MAX_RECIPIENTS;
@@ -826,13 +846,15 @@ export function buildDrawerReferenceItems(opts) {
         seat: name,
         disabled,
         active: selected,
-        label: selected ? `Remove ${addrLabel}` : `Also send to ${addrLabel}`,
+        label: selected
+          ? say("compose.fanoutRemove", { label: addrLabel })
+          : say("compose.fanoutAlsoSend", { label: addrLabel }),
         sub:
           cannotReply && !selected
-            ? "Cannot answer you under current rules"
+            ? say("compose.cannotAnswerSub")
             : capReached
-              ? `At most ${MAX_RECIPIENTS} seats per message`
-              : st,
+              ? say("compose.maxRecipientsSub", { max: MAX_RECIPIENTS })
+              : stLabel,
       });
     }
     return items;
@@ -858,8 +880,9 @@ export function buildDrawerReferenceItems(opts) {
       continue;
     }
     const addrLabel = !isForeign ? formatSeatAddressFirst(s, name, localDev) : `@${name}`;
-    const st = stateClass(s["state"]);
-    const foreignOwnerTag = owner !== "" ? `@${owner}` : "owner unknown";
+    const st = s["state"] === "start_failed" ? "start_failed" : stateClass(s["state"]);
+    const stLabel = seatStateLabel(s, st);
+    const foreignOwnerTag = owner !== "" ? `@${owner}` : say("compose.ownerUnknown");
     items.push({
       key: `mention:${name}`,
       action: "mention",
@@ -867,8 +890,8 @@ export function buildDrawerReferenceItems(opts) {
       insertText: `@${name}`,
       label: addrLabel,
       sub: isForeign
-        ? `Mention @${name} in text (${foreignOwnerTag} · does not add recipient)`
-        : `${st} · mention in text`,
+        ? say("compose.mentionForeignSub", { seat: name, owner: foreignOwnerTag })
+        : say("compose.mentionOwnSub", { state: stLabel }),
     });
     if (items.length >= 10) break;
   }
@@ -902,9 +925,9 @@ export function countOtherOwnSeats(objects, currentSeat, me, localDevice = null)
  * @returns {string}
  */
 export function formatSendButtonLabel(targets, drawerSeat) {
-  if (targets.length === 0) return "Send";
-  if (targets.length === 1 && targets[0] === drawerSeat) return "Send";
-  return `Send to ${targets.map((s) => `@${s}`).join(", ")}`;
+  if (targets.length === 0) return say("compose.send");
+  if (targets.length === 1 && targets[0] === drawerSeat) return say("compose.send");
+  return say("compose.sendTo", { targets: targets.map((s) => `@${s}`).join(", ") });
 }
 
 /**
@@ -932,7 +955,9 @@ export function renderDrawerFanoutBar(doc, hostEl, opts) {
   const label = textElement(
     doc,
     "span",
-    isRetrySubset ? "Remaining unsent:" : `To @${primarySeat} +`,
+    isRetrySubset
+      ? say("compose.remainingUnsent")
+      : say("compose.toPrimaryPlus", { seat: primarySeat }),
     { className: "drawer-fanout-lbl mono" },
   );
   const chips = shownChips.map((seat) => {
@@ -940,13 +965,14 @@ export function renderDrawerFanoutBar(doc, hostEl, opts) {
     const chip = doc.createElement("span");
     chip.className = `drawer-chip is-seat${blocked ? " is-warn" : ""}`;
     chip.setAttribute("data-fanout-seat", seat);
-    if (blocked) chip.title = "This seat cannot reply to you under current rules.";
+    if (blocked) chip.title = say("compose.seatCannotReplyTitle");
     chip.append(textElement(doc, "span", `@${seat}`, { className: "mono" }));
     const rmBtn = doc.createElement("button");
     rmBtn.type = "button";
     rmBtn.className = "drawer-chip-rm";
-    rmBtn.title = `Remove @${seat}`;
-    rmBtn.setAttribute("aria-label", `Remove @${seat}`);
+    const rmSeatLabel = say("compose.removeSeatChip", { seat });
+    rmBtn.title = rmSeatLabel;
+    rmBtn.setAttribute("aria-label", rmSeatLabel);
     rmBtn.append(iconEl(doc, "close", { size: 9 }));
     rmBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -987,12 +1013,9 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
     prompt.className = "drawer-secret-prompt";
     prompt.setAttribute("data-secret-prompt", sec.name);
     prompt.append(
-      textElement(
-        doc,
-        "span",
-        `Attach ${quoted(sec.name)}? Its name looks like a key or secret file, and files are kept as long as the message, by default up to 14 days.`,
-        { className: "drawer-secret-text" },
-      ),
+      textElement(doc, "span", say("compose.secretFileConfirm", { name: quoted(sec.name) }), {
+        className: "drawer-secret-text",
+      }),
     );
     const acts = doc.createElement("div");
     acts.className = "drawer-secret-acts";
@@ -1000,7 +1023,7 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
     okBtn.type = "button";
     okBtn.className = "btn-gold sm";
     okBtn.setAttribute("data-confirm-secret", sec.id);
-    okBtn.textContent = "Attach file";
+    okBtn.textContent = say("compose.attachFileBtn");
     okBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       onConfirmSecret(sec.id);
@@ -1009,7 +1032,7 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
     cancelBtn.setAttribute("data-cancel-secret", sec.id);
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = say("compose.cancel");
     cancelBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       onCancelSecret(sec.id);
@@ -1018,6 +1041,9 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
     prompt.append(acts);
     nodes.push(prompt);
   }
+
+  const retentionNote = say("compose.fileRetentionNote");
+  const truncationNote = say("compose.fileTruncationNote");
 
   if (parts.length > 0) {
     const chipRow = doc.createElement("div");
@@ -1028,12 +1054,13 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
       if (part.kind === "file") {
         chip.className = `drawer-chip is-file${part.overInlineLimit ? " is-over-4k" : ""}`;
         chip.setAttribute("data-attach-id", part.id);
+        const sizeShort = formatByteSizeShort(part.sizeBytes);
         const metaTxt = part.overInlineLimit
-          ? `${formatByteSizeShort(part.sizeBytes)} · >4 KiB`
-          : formatByteSizeShort(part.sizeBytes);
+          ? say("compose.sizeOver4k", { size: sizeShort })
+          : sizeShort;
         chip.title = part.overInlineLimit
-          ? `${part.name} (${formatByteSizeShort(part.sizeBytes)}) · ${FILE_RETENTION_NOTE} ${FILE_TRUNCATION_NOTE}`
-          : `${part.name} (${formatByteSizeShort(part.sizeBytes)}) · ${FILE_RETENTION_NOTE}`;
+          ? `${part.name} (${sizeShort}) · ${retentionNote} ${truncationNote}`
+          : `${part.name} (${sizeShort}) · ${retentionNote}`;
         chip.append(
           iconEl(doc, "paperclip", { size: 10 }),
           textElement(doc, "span", part.name, { className: "drawer-chip-name mono" }),
@@ -1041,7 +1068,11 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
         );
       } else if (part.kind === "quote_msg") {
         chip.className = "drawer-chip is-quote";
-        chip.title = `Quoted message #${part.shortId} (${part.senderLabel}): ${part.snippet}`;
+        chip.title = say("compose.quotedMsgTitle", {
+          id: part.shortId,
+          sender: part.senderLabel,
+          snippet: part.snippet,
+        });
         chip.append(
           iconEl(doc, "reply", { size: 10 }),
           textElement(doc, "span", `#${part.shortId} · ${part.senderLabel}`, {
@@ -1053,13 +1084,19 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
         );
       } else {
         chip.className = "drawer-chip is-quote";
-        const cutTag = part.cut ? " (cut to 2 KiB)" : "";
-        chip.title = `Quoted from @${part.seat}'s transcript${cutTag}: ${part.snippet}`;
+        chip.title = part.cut
+          ? say("compose.quotedTxCutTitle", { seat: part.seat, snippet: part.snippet })
+          : say("compose.quotedTxTitle", { seat: part.seat, snippet: part.snippet });
         chip.append(
           iconEl(doc, "reply", { size: 10 }),
-          textElement(doc, "span", `@${part.seat}${cutTag}`, {
-            className: "drawer-chip-name mono",
-          }),
+          textElement(
+            doc,
+            "span",
+            part.cut ? say("compose.quotedTxCutChip", { seat: part.seat }) : `@${part.seat}`,
+            {
+              className: "drawer-chip-name mono",
+            },
+          ),
           textElement(doc, "span", stripQuoteSnippet(part.snippet, 34), {
             className: "drawer-chip-meta",
           }),
@@ -1070,10 +1107,10 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
       rmBtn.className = "drawer-chip-rm";
       const rmLabel =
         part.kind === "file"
-          ? `Remove ${part.name}`
+          ? say("compose.removeFileChip", { name: part.name })
           : part.kind === "quote_msg"
-            ? `Remove quote #${part.shortId}`
-            : `Remove quote from @${part.seat}`;
+            ? say("compose.removeQuoteIdChip", { id: part.shortId })
+            : say("compose.removeQuoteSeatChip", { seat: part.seat });
       rmBtn.title = rmLabel;
       rmBtn.setAttribute("aria-label", rmLabel);
       rmBtn.append(iconEl(doc, "close", { size: 9 }));
@@ -1090,9 +1127,7 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
   const fileParts = parts.filter((p) => p.kind === "file");
   if (fileParts.length > 0) {
     const anyOver4k = fileParts.some((p) => p.kind === "file" && p.overInlineLimit);
-    const noteText = anyOver4k
-      ? `${FILE_RETENTION_NOTE} ${FILE_TRUNCATION_NOTE}`
-      : FILE_RETENTION_NOTE;
+    const noteText = anyOver4k ? `${retentionNote} ${truncationNote}` : retentionNote;
     nodes.push(textElement(doc, "p", noteText, { className: "drawer-parts-note" }));
   }
 
@@ -1107,9 +1142,9 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
 export function summarizeStagedParts(parts) {
   if (parts.length === 0) return "";
   const labels = parts.map((p) => {
-    if (p.kind === "file") return `file ${quoted(p.name)}`;
-    if (p.kind === "quote_msg") return `quote #${p.shortId}`;
-    return `quote @${p.seat}`;
+    if (p.kind === "file") return say("compose.summaryFile", { name: quoted(p.name) });
+    if (p.kind === "quote_msg") return say("compose.summaryQuoteId", { id: p.shortId });
+    return say("compose.summaryQuoteSeat", { seat: p.seat });
   });
   return `[${labels.join(", ")}]`;
 }
@@ -1222,7 +1257,7 @@ export function summarizeMessageContent(msg, allLineIds) {
   const parts = normalizeMessageParts(msg["parts"]);
   if (parts.length > 0) {
     const labels = parts.map((p) => {
-      if (p.kind === "file") return `file ${quoted(p.name)}`;
+      if (p.kind === "file") return say("compose.summaryFile", { name: quoted(p.name) });
       const shortId =
         p.messageId !== null
           ? allLineIds !== undefined
@@ -1230,18 +1265,29 @@ export function summarizeMessageContent(msg, allLineIds) {
             : p.messageId.slice(-SHORT_ID_MIN)
           : null;
       if (p.fromKind === "seat" && p.fromName !== "") {
-        return shortId !== null ? `quote @${p.fromName} #${shortId}` : `quote @${p.fromName}`;
+        return shortId !== null
+          ? say("compose.summaryQuoteSeatId", { seat: p.fromName, id: shortId })
+          : say("compose.summaryQuoteSeat", { seat: p.fromName });
       }
       if (p.fromKind === "source") {
-        return `quote ${p.fromName ? `source ${quoted(p.fromName)}` : "source"}${shortId ? ` #${shortId}` : ""}`;
+        if (p.fromName !== "") {
+          return shortId !== null
+            ? say("compose.summaryQuoteSourceNamedId", { name: quoted(p.fromName), id: shortId })
+            : say("compose.summaryQuoteSourceNamed", { name: quoted(p.fromName) });
+        }
+        return shortId !== null
+          ? say("compose.summaryQuoteSourceId", { id: shortId })
+          : say("compose.summaryQuoteSource");
       }
-      return shortId !== null ? `quote #${shortId}` : "quote";
+      return shortId !== null
+        ? say("compose.summaryQuoteId", { id: shortId })
+        : say("compose.summaryQuotePlain");
     });
     return `[${labels.join(", ")}]`;
   }
   const count = normalizePartsCount(msg);
   if (count > 0) {
-    return `[${count} ${count === 1 ? "quote or file" : "quotes/files"}]`;
+    return say("compose.summaryPartsCount", { count });
   }
   return "";
 }
@@ -1261,15 +1307,22 @@ export function formatQuoteAttribution(part, allLineIds) {
       : null;
   if (part.fromKind === "person") {
     return shortId !== null
-      ? `Quoted from your earlier message · #${shortId}`
-      : "Quoted from your earlier message";
+      ? say("compose.attrYourEarlierId", { id: shortId })
+      : say("compose.attrYourEarlier");
   }
   if (part.fromKind === "source") {
-    const srcLabel = part.fromName !== "" ? `source ${quoted(part.fromName)}` : "a source";
-    return shortId !== null ? `Quoted from ${srcLabel} · #${shortId}` : `Quoted from ${srcLabel}`;
+    const srcLabel =
+      part.fromName !== ""
+        ? ours(say("compose.senderSourceNamed", { name: quoted(part.fromName) }))
+        : ours(say("compose.attrSourceFallback"));
+    return shortId !== null
+      ? say("compose.attrSourceId", { source: srcLabel, id: shortId })
+      : say("compose.attrSource", { source: srcLabel });
   }
-  const who = part.fromName !== "" ? `@${part.fromName}` : "a seat";
-  return shortId !== null ? `Quoted from ${who} · #${shortId}` : `Quoted from ${who}'s transcript`;
+  const who = part.fromName !== "" ? `@${part.fromName}` : ours(say("compose.attrSeatFallback"));
+  return shortId !== null
+    ? say("compose.attrSeatId", { who, id: shortId })
+    : say("compose.attrSeatTranscript", { who });
 }
 
 /**
@@ -1301,7 +1354,7 @@ export function renderMessageExtras(doc, msg, opts = {}) {
     const alsoRow = textElement(
       doc,
       "p",
-      `Also addressed to ${alsoTo.map((s) => `@${s}`).join(", ")}`,
+      say("compose.alsoAddressedTo", { targets: alsoTo.map((s) => `@${s}`).join(", ") }),
       { className: "msg-also-to mono" },
     );
     alsoRow.setAttribute("data-also-to", alsoTo.join(","));
@@ -1326,7 +1379,7 @@ export function renderMessageExtras(doc, msg, opts = {}) {
         );
         if (part.cut) {
           head.append(
-            textElement(doc, "span", "cut to 2 KiB", {
+            textElement(doc, "span", say("compose.cutTo2k"), {
               className: "msg-part-cut mono",
             }),
           );
@@ -1349,7 +1402,7 @@ export function renderMessageExtras(doc, msg, opts = {}) {
         sum.className = "msg-part-head";
         sum.append(
           iconEl(doc, "paperclip", { size: 10 }),
-          textElement(doc, "span", `File ${quoted(part.name)}`, {
+          textElement(doc, "span", say("compose.fileHeading", { name: quoted(part.name) }), {
             className: "msg-part-title mono",
           }),
           textElement(doc, "span", formatByteSizeShort(part.sizeBytes), {
@@ -1371,7 +1424,7 @@ export function renderMessageExtras(doc, msg, opts = {}) {
     const countNote = textElement(
       doc,
       "p",
-      `${partsCount} ${partsCount === 1 ? "quote or file" : "quotes/files"} attached (content not shown)`,
+      say("compose.partsAttachedNotShown", { count: partsCount }),
       { className: "msg-parts-count mono" },
     );
     countNote.setAttribute("data-parts-count", String(partsCount));

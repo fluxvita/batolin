@@ -2,10 +2,12 @@
 
 import { prefersReducedMotion, te } from "./canvas-shared.js";
 import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
+import { getLanguage } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { isElsewhereUnnamed } from "./not-delivered.js";
 import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
+import { t as say } from "./words-board.js";
 
 /** @type {WeakMap<Element, () => void>} */
 const pillToggleHandlers = new WeakMap();
@@ -141,10 +143,10 @@ export function renderTriageDock(ctx) {
       const fyCount = fyQuestions > 0 ? fyQuestions : fyUnread;
       const fyLabel =
         fyCount > 0
-          ? `For you · ${fyCount}`
+          ? say("triage.forYouCount", { count: fyCount })
           : ndCount > 0
-            ? `For you · ${ndCount} not delivered`
-            : "For you";
+            ? say("triage.forYouNotDelivered", { count: ndCount })
+            : say("triage.forYou");
       forYouPill.classList.toggle("has-waiting", fyQuestions > 0);
       forYouPill.classList.toggle("has-unread", fyQuestions === 0 && fyUnread > 0);
       forYouPill.classList.toggle(
@@ -164,15 +166,18 @@ export function renderTriageDock(ctx) {
         ),
         te(doc, "span", fyLabel),
       );
-      const ndSuffix = ndCount > 0 ? `, ${ndCount} not delivered in last 24h` : "";
       forYouPill.title =
         fyQuestions > 0
-          ? `For you (${fyQuestions} waiting for your answer${ndSuffix})`
+          ? ndCount > 0
+            ? say("triage.forYouTipWaitingNd", { count: fyQuestions, nd: ndCount })
+            : say("triage.forYouTipWaiting", { count: fyQuestions })
           : fyUnread > 0
-            ? `For you (${fyUnread} unread from your sessions${ndSuffix})`
+            ? ndCount > 0
+              ? say("triage.forYouTipUnreadNd", { count: fyUnread, nd: ndCount })
+              : say("triage.forYouTipUnread", { count: fyUnread })
             : ndCount > 0
-              ? `For you (${ndCount} not delivered in the last 24 hours)`
-              : "For you — messages from your sessions and new message";
+              ? say("triage.forYouTipNotDelivered", { count: ndCount })
+              : say("triage.forYouTipDefault");
     }
   }
 
@@ -188,11 +193,13 @@ export function renderTriageDock(ctx) {
         extCount > 0 && items.length > 0 ? `${items.length}+${extCount}` : String(totalAll),
       ),
     );
-    const parts = [`${items.length} on this line`];
-    if (fyQuestions > 0) parts.push(`${fyQuestions} waiting in For you`);
-    if (govCount > 0) parts.push(`${govCount} proposals/joins`);
-    if (other.length > 0) parts.push(`${other.length} on other lines`);
-    needsPill.title = `${parts.join(", ")} (T)`;
+    const parts = [say("triage.onThisLine", { count: items.length })];
+    if (fyQuestions > 0) parts.push(say("triage.waitingInForYou", { count: fyQuestions }));
+    if (govCount > 0) parts.push(say("triage.proposalsJoins", { count: govCount }));
+    if (other.length > 0) parts.push(say("triage.onOtherLines", { count: other.length }));
+    needsPill.title = say("triage.needsPillTitle", {
+      parts: parts.join(getLanguage() === "zh" ? "，" : ", "),
+    });
   } else if (forYouPill === null && fySupported) {
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
@@ -200,18 +207,18 @@ export function renderTriageDock(ctx) {
         doc,
         "span",
         fyUnread > 0
-          ? `For you · ${fyUnread}`
+          ? say("triage.forYouCount", { count: fyUnread })
           : ndCount > 0
-            ? `For you · ${ndCount} not delivered`
-            : "For you",
+            ? say("triage.forYouNotDelivered", { count: ndCount })
+            : say("triage.forYou"),
       ),
     );
     needsPill.title =
       fyUnread > 0
-        ? `For you (${fyUnread} unread messages from your sessions)`
+        ? say("triage.forYouTipUnreadMsgs", { count: fyUnread })
         : ndCount > 0
-          ? `For you (${ndCount} not delivered in the last 24 hours)`
-          : "For you — messages from your sessions and new message";
+          ? say("triage.forYouTipNotDelivered", { count: ndCount })
+          : say("triage.forYouTipDefault");
   }
 
   const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
@@ -258,7 +265,7 @@ export function renderTriageDock(ctx) {
         )
         .join(",")
     : "";
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items
+  const sig = `${getLanguage()}|${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items
     .map((i) => {
       const sObj = i.seat ? ctx.objects.get(i.seat) : undefined;
       const sInfo = i.seat ? seatDisplayInfo(sObj, i.seat, ctx.localDevice) : null;
@@ -313,7 +320,7 @@ export function renderTriageDock(ctx) {
   }
   pillToggleHandlers.set(pill, ctx.onToggleOpen);
   pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
-  pill.title = ctx.triageOpen ? "Collapse inbox (T)" : "Expand inbox (T)";
+  pill.title = ctx.triageOpen ? say("triage.collapseInbox") : say("triage.expandInbox");
   pill.setAttribute("aria-expanded", String(ctx.triageOpen));
 
   const cnt = doc.createElement("span");
@@ -338,21 +345,21 @@ export function renderTriageDock(ctx) {
   if (govCount > 0) {
     const govChip = doc.createElement("span");
     govChip.className = "tr-mini";
-    govChip.title = `${govCount} pending proposals/joins`;
+    govChip.title = say("triage.pendingGovTip", { count: govCount });
     govChip.append(iconEl(doc, "shield", { size: 10 }), te(doc, "span", String(govCount)));
     chips.append(govChip);
   }
   if (fyQuestions > 0) {
     const fyChip = doc.createElement("span");
     fyChip.className = "tr-mini";
-    fyChip.title = `${fyQuestions} waiting in For you`;
+    fyChip.title = say("triage.waitingInForYou", { count: fyQuestions });
     fyChip.append(iconEl(doc, "question", { size: 10 }), te(doc, "span", String(fyQuestions)));
     chips.append(fyChip);
   }
   if (other.length > 0) {
     const oChip = doc.createElement("span");
     oChip.className = "tr-mini is-other-line";
-    oChip.title = `${other.length} pending on other lines`;
+    oChip.title = say("triage.pendingOtherLinesTip", { count: other.length });
     oChip.append(
       iconEl(doc, "external-arrow", { size: 10 }),
       te(doc, "span", String(other.length)),
@@ -401,7 +408,7 @@ export function renderTriageDock(ctx) {
   const tabDefs = [
     {
       id: "all",
-      label: "All",
+      label: say("triage.tabAll"),
       count: totalAll,
       warn: hasBad || fyQuestions > 0,
     },
@@ -409,21 +416,21 @@ export function renderTriageDock(ctx) {
   if (fySupported) {
     tabDefs.push({
       id: "for_you",
-      label: "For you",
+      label: say("triage.forYou"),
       count: fyQuestions > 0 ? fyQuestions : fyUnread,
       warn: fyQuestions > 0,
     });
   }
   tabDefs.push({
     id: "attention",
-    label: "Attention",
+    label: say("triage.tabAttention"),
     count: attnCount,
     warn: hasBad,
   });
   if (govCount > 0) {
     tabDefs.push({
       id: "account",
-      label: "Account",
+      label: say("triage.tabAccount"),
       count: govCount,
       warn: proposals.some((p) => p.kind === "hub.handover"),
     });
@@ -456,8 +463,8 @@ export function renderTriageDock(ctx) {
   const closeBtn = doc.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
-  closeBtn.title = "Close (Esc)";
-  closeBtn.setAttribute("aria-label", "Close inbox");
+  closeBtn.title = say("triage.closeEsc");
+  closeBtn.setAttribute("aria-label", say("triage.closeInboxAria"));
   closeBtn.append(iconEl(doc, "close", { size: 12 }));
   closeBtn.addEventListener("click", ctx.onToggleOpen);
   head.replaceChildren(tabsWrap, closeBtn);
@@ -491,7 +498,7 @@ export function renderTriageDock(ctx) {
     pBtn.type = "button";
     pBtn.className = `prio-tag is-${item.priority.toLowerCase()}`;
     pBtn.textContent = item.priority;
-    pBtn.title = "Cycle priority (P0 → P1 → P2)";
+    pBtn.title = say("triage.cyclePriority");
     pBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       ctx.onCyclePriority?.(item.key, item.priority);
@@ -502,20 +509,29 @@ export function renderTriageDock(ctx) {
       ? seatInfo?.kind === "title" && seatInfo.title !== null
         ? `${quoted(clip(seatInfo.title, 20))} (@${seatName})`
         : seatInfo?.kind === "session" && seatInfo.sessionName !== null
-          ? `@${seatName} · session ${quoted(clip(seatInfo.sessionName, 16))}`
+          ? say("graph.seatSessionHeading", {
+              seat: seatName,
+              session: quoted(clip(seatInfo.sessionName, 16)),
+            })
           : `@${seatName}`
       : item.badge;
     const fullHeading = seatName
       ? formatSeatHeading(seatObj, seatName, ctx.localDevice)
       : item.badge;
-    const remoteDev =
+    const remoteDevice =
       seatInfo?.isRemote && typeof seatObj?.["device_name"] === "string"
-        ? ` on ${seatObj["device_name"]}`
-        : "";
+        ? seatObj["device_name"]
+        : null;
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
-    tag.title = visible(seatName ? `View ${fullHeading}${remoteDev} details` : item.badge);
+    tag.title = visible(
+      seatName
+        ? remoteDevice !== null
+          ? say("triage.viewSeatDetailsOnDevice", { heading: fullHeading, device: remoteDevice })
+          : say("triage.viewSeatDetails", { heading: fullHeading })
+        : item.badge,
+    );
     tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
     tag.addEventListener("click", () => {
       if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);
@@ -546,15 +562,21 @@ export function renderTriageDock(ctx) {
       const decBtn = doc.createElement("button");
       decBtn.type = "button";
       decBtn.className = "btn-gold sm";
-      decBtn.title = `View question (${optCount} options)`;
-      decBtn.append(iconEl(doc, "layers", { size: 11 }), te(doc, "span", `Question (${optCount})`));
+      decBtn.title = say("triage.viewQuestionOptions", { count: optCount });
+      decBtn.append(
+        iconEl(doc, "layers", { size: 11 }),
+        te(doc, "span", say("triage.questionCount", { count: optCount })),
+      );
       decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
       decRow.append(decBtn);
       if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-subtle sm";
-        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.append(
+          iconEl(doc, "terminal", { size: 11 }),
+          te(doc, "span", say("triage.enterSeat")),
+        );
         enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
         decRow.append(enterBtn);
       }
@@ -562,7 +584,7 @@ export function renderTriageDock(ctx) {
         const thBtn = doc.createElement("button");
         thBtn.type = "button";
         thBtn.className = "ic-btn sm";
-        thBtn.title = "Open full thread";
+        thBtn.title = say("triage.openFullThread");
         thBtn.append(iconEl(doc, "external-arrow", { size: 12 }));
         const tid = item.threadId;
         thBtn.addEventListener("click", () => ctx.onOpenThread(tid));
@@ -578,14 +600,17 @@ export function renderTriageDock(ctx) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-gold sm";
-        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.append(
+          iconEl(doc, "terminal", { size: 11 }),
+          te(doc, "span", say("triage.enterSeat")),
+        );
         enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
         acts.append(enterBtn);
       }
       const viewBtn = doc.createElement("button");
       viewBtn.type = "button";
       viewBtn.className = "btn-subtle sm";
-      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Open"));
+      viewBtn.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", say("triage.open")));
       viewBtn.addEventListener("click", () => {
         if (seatName) ctx.onInspectSeat(seatName);
       });
@@ -601,7 +626,10 @@ export function renderTriageDock(ctx) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-gold sm";
-        enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter"));
+        enterBtn.append(
+          iconEl(doc, "terminal", { size: 11 }),
+          te(doc, "span", say("triage.enterSeat")),
+        );
         enterBtn.addEventListener("click", () => ctx.onEnterSeat?.(seatName, enterBtn));
         acts.append(enterBtn);
       } else {
@@ -610,7 +638,7 @@ export function renderTriageDock(ctx) {
         viewTx.className = "btn-subtle sm";
         viewTx.append(
           iconEl(doc, caps.supportsTranscript ? "transcript" : "layers", { size: 11 }),
-          te(doc, "span", caps.supportsTranscript ? "Open" : "Details"),
+          te(doc, "span", caps.supportsTranscript ? say("triage.open") : say("triage.details")),
         );
         viewTx.addEventListener("click", () => {
           if (seatName) ctx.onInspectSeat(seatName);
@@ -621,7 +649,10 @@ export function renderTriageDock(ctx) {
         const clearBtn = doc.createElement("button");
         clearBtn.type = "button";
         clearBtn.className = "btn-subtle sm";
-        clearBtn.append(iconEl(doc, "refresh", { size: 11 }), te(doc, "span", "Clear & retry"));
+        clearBtn.append(
+          iconEl(doc, "refresh", { size: 11 }),
+          te(doc, "span", say("triage.clearAndRetry")),
+        );
         clearBtn.addEventListener("click", () => ctx.onClear(seatName));
         acts.append(clearBtn);
       }
@@ -638,23 +669,23 @@ export function renderTriageDock(ctx) {
       switch (kind) {
         case "device.approve":
         case "device.join":
-          return "Approve device";
+          return say("triage.govApproveDevice");
         case "device.revoke":
-          return "Revoke device";
+          return say("triage.govRevokeDevice");
         case "line.rules":
-          return "Line rules";
+          return say("triage.govLineRules");
         case "line.create":
-          return "Create line";
+          return say("triage.govCreateLine");
         case "line.remove":
-          return "Remove line";
+          return say("triage.govRemoveLine");
         case "hub.handover":
-          return "Hub handover";
+          return say("triage.govHubHandover");
         case "invite.create":
-          return "Send invite";
+          return say("triage.govSendInvite");
         case "invite.accept":
-          return "Accept invite";
+          return say("triage.govAcceptInvite");
         default:
-          return "Account approval";
+          return say("triage.govAccountApproval");
       }
     };
     const gSec = doc.createElement("div");
@@ -662,8 +693,8 @@ export function renderTriageDock(ctx) {
     const gHead = doc.createElement("div");
     gHead.className = "tr-stack-head tr-gov-head";
     gHead.append(
-      te(doc, "span", `Account & LAN (${govCount})`),
-      te(doc, "span", "Global", { className: "tr-gov-scope" }),
+      te(doc, "span", say("triage.govHeading", { count: govCount })),
+      te(doc, "span", say("triage.govScopeGlobal"), { className: "tr-gov-scope" }),
     );
     gSec.append(gHead);
     for (const p of proposals) {
@@ -679,7 +710,9 @@ export function renderTriageDock(ctx) {
       top.append(
         iconEl(doc, "key", { size: 11 }),
         te(doc, "span", govKindLabel(p.kind)),
-        ...(!p.may_confirm ? [te(doc, "span", "Withdraw only", { className: "badge-muted" })] : []),
+        ...(!p.may_confirm
+          ? [te(doc, "span", say("triage.withdrawOnly"), { className: "badge-muted" })]
+          : []),
       );
       main.append(
         top,
@@ -689,14 +722,23 @@ export function renderTriageDock(ctx) {
           "span",
           (() => {
             const exp = formatExpiryShort(p.expires_at_ms);
-            return `${p.may_confirm ? "Review & sign" : "Withdraw only"}${exp ? ` · expires ${exp}` : ""}`;
+            if (p.may_confirm) {
+              return exp
+                ? say("triage.reviewAndSignExpires", { time: exp })
+                : say("triage.reviewAndSign");
+            }
+            return exp
+              ? say("triage.withdrawOnlyExpires", { time: exp })
+              : say("triage.withdrawOnly");
           })(),
           { className: "tr-gov-sub" },
         ),
       );
       btn.append(
         main,
-        te(doc, "span", p.may_confirm ? "Review" : "View", { className: "btn-gold sm" }),
+        te(doc, "span", p.may_confirm ? say("triage.review") : say("triage.view"), {
+          className: "btn-gold sm",
+        }),
       );
       btn.addEventListener("click", () => ctx.onOpenProposal?.(p));
       gSec.append(btn);
@@ -712,15 +754,15 @@ export function renderTriageDock(ctx) {
       top.className = "tr-gov-top";
       top.append(
         iconEl(doc, "shield", { size: 11 }),
-        te(doc, "span", j.rejoin ? "LAN broadcast · Rejoin" : "LAN broadcast · New device"),
+        te(doc, "span", j.rejoin ? say("triage.lanRejoin") : say("triage.lanNewDevice")),
       );
       main.append(
         top,
         te(doc, "span", quoted(j.device_name), { className: "tr-gov-title" }),
         ...(j.address ? [te(doc, "span", j.address, { className: "tr-gov-sub" })] : []),
-        te(doc, "span", "Only claim if this is your computer", { className: "tr-gov-sub" }),
+        te(doc, "span", say("triage.onlyClaimYours"), { className: "tr-gov-sub" }),
       );
-      btn.append(main, te(doc, "span", "Inspect", { className: "btn-subtle sm" }));
+      btn.append(main, te(doc, "span", say("triage.inspect"), { className: "btn-subtle sm" }));
       btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
       gSec.append(btn);
     }
@@ -734,7 +776,9 @@ export function renderTriageDock(ctx) {
       te(
         doc,
         "div",
-        items.length > 0 ? `Other lines (${other.length})` : `Across lines (${other.length})`,
+        items.length > 0
+          ? say("triage.otherLines", { count: other.length })
+          : say("triage.acrossLines", { count: other.length }),
         { className: "tr-sec-lbl" },
       ),
     );
@@ -762,9 +806,7 @@ export function renderTriageDock(ctx) {
   if (attnNodes.length > 0) {
     attnPane.append(...attnNodes);
   } else {
-    attnPane.append(
-      te(doc, "p", "All seats look clear right now.", { className: "tr-empty hint" }),
-    );
+    attnPane.append(te(doc, "p", say("triage.allClear"), { className: "tr-empty hint" }));
   }
 
   const govPane = doc.createElement("div");

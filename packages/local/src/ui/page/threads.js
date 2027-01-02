@@ -23,6 +23,8 @@ import {
   normalizePriority,
   seatQuestion,
 } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
+import { t as say } from "./words-foryou.js";
 
 export { isForeignSeat, isSeatOnThisComputer };
 
@@ -132,8 +134,16 @@ export function formatAlsoToNote(seats) {
     list.push(clean);
   }
   if (list.length === 0) return null;
-  const full = `also to ${list.map((s) => `@${s}`).join(", ")}`;
-  const short = list.length <= 2 ? full : `also to @${list[0]}, @${list[1]} +${list.length - 2}`;
+  const sep = getLanguage() === "zh" ? "、" : ", ";
+  const full = say("threads.alsoTo", { seats: list.map((s) => `@${s}`).join(sep) });
+  const short =
+    list.length <= 2
+      ? full
+      : say("threads.alsoToMore", {
+          first: list[0] ?? "",
+          second: list[1] ?? "",
+          count: list.length - 2,
+        });
   return { short, full, seats: list };
 }
 
@@ -182,7 +192,7 @@ export function isSystemNoticeThread(thread) {
 /** The sender's name, whatever kind. @param {Envelope} m */
 export function senderName(m) {
   if (m.from?.kind === "system") return "batolin";
-  if (m.from?.kind === "person") return "You";
+  if (m.from?.kind === "person") return say("threads.you");
   return String(m.from?.name ?? "?");
 }
 
@@ -217,7 +227,9 @@ export function titleOf(body, parts, partsCount) {
     const first = /** @type {Record<string, unknown> | null} */ (parts[0] ?? null);
     if (first !== null && typeof first === "object") {
       if (first["kind"] === "file" && typeof first["name"] === "string" && first["name"] !== "") {
-        return `File "${first["name"]}"${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+        return parts.length > 1
+          ? say("threads.titleFileMore", { name: first["name"], count: parts.length - 1 })
+          : say("threads.titleFile", { name: first["name"] });
       }
       if (first["kind"] === "quote") {
         const from = /** @type {Record<string, unknown> | undefined} */ (first["from"]);
@@ -225,17 +237,19 @@ export function titleOf(body, parts, partsCount) {
           from?.["kind"] === "seat" && typeof from["name"] === "string"
             ? `@${from["name"]}`
             : from?.["kind"] === "source" && typeof from["name"] === "string"
-              ? `source ${from["name"]}`
-              : "earlier message";
-        return `Quote from ${who}${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+              ? ours(say("threads.quoteFromSource", { name: from["name"] }))
+              : ours(say("threads.quoteEarlierMessage"));
+        return parts.length > 1
+          ? say("threads.titleQuoteMore", { who, count: parts.length - 1 })
+          : say("threads.titleQuote", { who });
       }
     }
   }
   if (typeof partsCount === "number" && Number.isFinite(partsCount) && partsCount > 0) {
     const n = Math.floor(partsCount);
-    return `${n} ${n === 1 ? "quote or file" : "quotes/files"}`;
+    return say("threads.titlePartsCount", { count: n });
   }
-  return "(no text)";
+  return say("threads.noText");
 }
 
 /** Whether a seat's hard state counts as abnormal / requiring attention. @param {unknown} state */
@@ -334,7 +348,7 @@ export function buildThreads(messages, states, opts = {}) {
     const to =
       recipient(m.subject) ??
       (sysTarget !== null ? { kind: /** @type {const} */ ("seat"), name: sysTarget.name } : null);
-    const toLabel = to?.kind === "person" ? "You" : to?.name;
+    const toLabel = to?.kind === "person" ? say("threads.you") : to?.name;
     for (const n of [from, toLabel]) {
       if (n !== undefined && n !== "batolin" && !t.participants.includes(n)) t.participants.push(n);
     }
@@ -412,7 +426,7 @@ function messageNeedsReason(t, forYou = null) {
     for (let i = t.messages.length - 1; i >= 0; i--) {
       const m = t.messages[i];
       if (m !== undefined && forYou.waitingIds.has(m.id)) {
-        return "Question";
+        return say("threads.needsQuestion");
       }
     }
   }
@@ -436,10 +450,10 @@ function messageNeedsReason(t, forYou = null) {
     if (kind === "question" && lastTo?.kind !== "person") {
       return null;
     }
-    return kind === "question" ? "Question" : "Review";
+    return kind === "question" ? say("threads.needsQuestion") : say("threads.needsReview");
   }
   if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {
-    return "Needs reply";
+    return say("threads.needsReply");
   }
   return null;
 }
@@ -493,11 +507,14 @@ function classifyThread(
     if (o["state"] === "blocked") {
       return {
         status: "needs_you",
-        reason: attention?.kind === "question" ? `${seat} asked` : `${seat} waiting`,
+        reason:
+          attention?.kind === "question"
+            ? say("threads.seatAsked", { seat })
+            : say("threads.seatWaiting", { seat }),
         source: "seat",
       };
     }
-    return { status: "needs_you", reason: `${seat} failed`, source: "seat" };
+    return { status: "needs_you", reason: say("threads.seatFailed", { seat }), source: "seat" };
   }
 
   // 4. Active: any assignee seat is working/running (on its latest open thread) or a child is active/needs_you.
@@ -615,18 +632,34 @@ export function threadOrder(/** @type {Thread} */ a, /** @type {Thread} */ b) {
 
 /** Display labels for honest 4-state thread statuses. */
 export const STATUS_TEXT = {
-  needs_you: "Needs you",
-  active: "Active",
-  quiet: "Quiet",
-  done: "Done",
+  get needs_you() {
+    return say("threads.statusNeedsYou");
+  },
+  get active() {
+    return say("threads.statusActive");
+  },
+  get quiet() {
+    return say("threads.statusQuiet");
+  },
+  get done() {
+    return say("threads.statusDone");
+  },
 };
 
 /** Display labels for trusted envelope kinds. */
 export const KIND_TEXT = {
-  progress: "Progress",
-  question: "Question",
-  review: "Review",
-  done: "Done",
+  get progress() {
+    return say("threads.kindProgress");
+  },
+  get question() {
+    return say("threads.kindQuestion");
+  },
+  get review() {
+    return say("threads.kindReview");
+  },
+  get done() {
+    return say("threads.kindDone");
+  },
 };
 
 /** The top of the tree a thread is in (following `parent`). @param {Map<string, Thread>} threads @param {string} id */
@@ -721,9 +754,10 @@ export function seatActivity(o) {
   if (act === undefined || act === null) return null;
   const tool = typeof act["last_tool"] === "string" ? act["last_tool"] : null;
   const steps = typeof act["steps_this_turn"] === "number" ? act["steps_this_turn"] : null;
-  if (tool === null && steps === null) return null;
-  if (tool !== null && steps !== null) return `${tool} · step ${steps}`;
-  return tool !== null ? `tool ${tool}` : `step ${steps}`;
+  if (tool !== null && steps !== null) return say("threads.activityToolStep", { tool, steps });
+  if (tool !== null) return say("threads.activityTool", { tool });
+  if (steps !== null) return say("threads.activityStep", { steps });
+  return null;
 }
 
 /**
@@ -836,7 +870,7 @@ export function classifyWebAlertState(
     return {
       tone: /** @type {"alert"} */ ("alert"),
       favicon: "icon-alert.svg",
-      title: `🔴 (${total} alert) batolin`,
+      title: say("threads.tabTitleAlert", { count: total }),
       total,
     };
   }
@@ -844,7 +878,7 @@ export function classifyWebAlertState(
     return {
       tone: /** @type {"question"} */ ("question"),
       favicon: "icon-question.svg",
-      title: `❓ (${total} pending) batolin`,
+      title: say("threads.tabTitlePending", { count: total }),
       total,
     };
   }
@@ -901,7 +935,9 @@ export function seatAttentionKey(seat, o) {
   const rawDetail =
     sq?.text ??
     (typeof o["waiting_for"] === "string" && o["waiting_for"] !== "" ? o["waiting_for"] : null) ??
-    (isQ ? "Seat asked a question" : "Waiting for host approval");
+    (isQ
+      ? say("threads.seatAskedQuestion", {}, "en")
+      : say("threads.waitingHostApproval", {}, "en"));
   return `seat:${seat}:${isQ ? "question" : "permission"}:${String(sq?.toolUseId ?? att?.since ?? rawDetail)}`;
 }
 
@@ -1002,7 +1038,7 @@ export function attentionItems(
         (typeof o["waiting_for"] === "string" && o["waiting_for"] !== ""
           ? o["waiting_for"]
           : null) ??
-        (isQ ? "Seat asked a question" : "Waiting for host approval");
+        (isQ ? say("threads.seatAskedQuestion") : say("threads.waitingHostApproval"));
       const key = seatAttentionKey(seat, o);
       const priority = deriveDecisionPriority(
         {
@@ -1018,12 +1054,12 @@ export function attentionItems(
         kind: isQ ? "question" : "permission",
         priority,
         badge: isIdeAsk
-          ? "IDE question"
+          ? say("threads.badgeIdeQuestion")
           : isQ
-            ? "Needs answer"
+            ? say("threads.badgeNeedsAnswer")
             : sq?.tool
-              ? `Approval · ${sq.tool}`
-              : "Host approval",
+              ? say("threads.badgeApprovalTool", { tool: sq.tool })
+              : say("threads.badgeHostApproval"),
         title: `${seat} · ${where}`,
         detail: `${toolPrefix}${rawDetail}`,
         where,
@@ -1032,12 +1068,12 @@ export function attentionItems(
         ...(th !== undefined ? { threadId: th.id } : {}),
         actionLabel:
           (sq?.optionItems.length ?? 0) > 0
-            ? "Decide"
+            ? say("threads.actionDecide")
             : isIdeAsk
-              ? "Answer in IDE"
+              ? say("threads.actionAnswerInIde")
               : isQ
-                ? "Reply"
-                : "Open host",
+                ? say("threads.actionReply")
+                : say("threads.actionOpenHost"),
         actionType:
           (sq?.optionItems.length ?? 0) > 0
             ? "decide"
@@ -1053,12 +1089,12 @@ export function attentionItems(
         key,
         kind: "failed",
         priority: deriveDecisionPriority({ kind: "failed" }, priorityOverrides.get(key) ?? null),
-        badge: st === "start_failed" ? "Start failed" : "Failed",
+        badge: st === "start_failed" ? say("threads.badgeStartFailed") : say("threads.badgeFailed"),
         title: `${seat} · ${where}`,
-        detail: String(o["waiting_for"] ?? "Stopped with error; restart or clear state"),
+        detail: String(o["waiting_for"] ?? say("threads.detailStoppedError")),
         where,
         seat,
-        actionLabel: "Clear state",
+        actionLabel: say("threads.actionClearState"),
         actionType: "clear",
       });
     }
@@ -1075,12 +1111,12 @@ export function attentionItems(
         key,
         kind: "quota",
         priority: deriveDecisionPriority({ kind: "quota" }, priorityOverrides.get(key) ?? null),
-        badge: "Quota reached",
+        badge: say("threads.badgeQuotaReached"),
         title: `${seat} · ${acctDisplay}`,
-        detail: "Account quota reached; check quota before dispatching.",
+        detail: say("threads.detailQuotaReached"),
         where,
         seat,
-        actionLabel: "View accounts",
+        actionLabel: say("threads.actionViewAccounts"),
         actionType: "accounts",
       });
     }
@@ -1127,12 +1163,12 @@ export function attentionItems(
         { kind: "person_msg", title: th.title, detail: snippet },
         priorityOverrides.get(key) ?? null,
       ),
-      badge: th.needsReason ?? "Needs you",
+      badge: th.needsReason ?? say("threads.statusNeedsYou"),
       title: `${from} · ${th.title}`,
       detail: snippet,
       where: localDevice,
       threadId: th.id,
-      actionLabel: "Open thread",
+      actionLabel: say("threads.actionOpenThread"),
       actionType: "thread",
     });
   }
@@ -1310,7 +1346,7 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
     return {
       blocked: true,
       level: /** @type {"error"} */ ("error"),
-      reason: `Seat ${targetName} is waiting for host approval. Click Enter to open its terminal on ${device}.`,
+      reason: say("threads.guardWaitingApproval", { seat: targetName, device }),
       bypassingHub,
       remote,
       device,
@@ -1322,7 +1358,7 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
     return {
       blocked: true,
       level: /** @type {"error"} */ ("error"),
-      reason: `Seat ${targetName} is ${state}; restart or clear its error state first.`,
+      reason: say("threads.guardSeatFailed", { seat: targetName, state }),
       bypassingHub,
       remote,
       device,
@@ -1337,9 +1373,9 @@ export function dispatchGuard(targetObj, targetName, hubName, localDevice) {
       bypassingHub && !canDirectQuestion ? "warn" : canDirectQuestion ? "info" : "none"
     ),
     reason: canDirectQuestion
-      ? `${targetName} is waiting for your answer; replies go directly to it.`
-      : bypassingHub
-        ? `Direct to ${targetName}: hub ${hubName} will not see this unless passive CC is enabled.`
+      ? say("threads.guardWaitingAnswer", { seat: targetName })
+      : bypassingHub && hubName !== null
+        ? say("threads.guardBypassHub", { seat: targetName, hub: hubName })
         : "",
     bypassingHub,
     remote,
@@ -1573,20 +1609,20 @@ export function parseLinks(text) {
         label = `${segs[0]}/${segs[1]}`;
       }
     } else if (strippedHost.includes("feishu.cn") || strippedHost.includes("larkoffice.com")) {
-      provider = "Feishu";
+      provider = say("threads.linkFeishu");
       const kindMap = {
-        docx: "Doc",
-        wiki: "Wiki",
-        base: "Base",
-        sheets: "Sheet",
-        slides: "Slides",
+        docx: say("threads.linkDoc"),
+        wiki: say("threads.linkWiki"),
+        base: say("threads.linkBase"),
+        sheets: say("threads.linkSheet"),
+        slides: say("threads.linkSlides"),
       };
       const k = segs[0] ?? "";
-      const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? "Link";
+      const kLabel = kindMap[/** @type {keyof typeof kindMap} */ (k)] ?? say("threads.linkGeneric");
       label = `${kLabel} ${(segs[1] ?? "").slice(0, 12)}`;
     } else if (strippedHost === "figma.com" || strippedHost.endsWith(".figma.com")) {
       provider = "Figma";
-      const rawSeg = segs[2] ?? segs[1] ?? "Design";
+      const rawSeg = segs[2] ?? segs[1] ?? say("threads.linkDesign");
       let decoded = rawSeg;
       try {
         decoded = decodeURIComponent(rawSeg);
@@ -1634,11 +1670,11 @@ export function minutesSince(ts, now) {
 /** Human-friendly relative time in Chinese. @param {string} ts @param {number} now */
 export function agoText(ts, now) {
   const mins = minutesSince(ts, now);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return say("threads.agoJustNow");
+  if (mins < 60) return say("threads.agoMinutes", { count: mins });
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
+  if (hrs < 24) return say("threads.agoHours", { count: hrs });
+  return say("threads.agoDays", { count: Math.floor(hrs / 24) });
 }
 
 /** A time as `HH:MM`, in this browser's time zone. @param {string} ts */
@@ -1704,13 +1740,17 @@ export function formatQuotaResetShort(iso, nowMs = Date.now()) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return "";
   const diffMs = ms - nowMs;
-  if (diffMs <= 0) return "from before reset";
+  if (diffMs <= 0) return say("threads.quotaBeforeReset");
   const diffMin = Math.ceil(diffMs / 60_000);
-  if (diffMin < 60) return `resets in ${diffMin}m`;
+  if (diffMin < 60) return say("threads.quotaResetsMin", { mins: diffMin });
   const hrs = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
-  if (hrs < 48) return mins > 0 ? `resets in ${hrs}h${mins}m` : `resets in ${hrs}h`;
-  return `resets in ${Math.round(hrs / 24)}d`;
+  if (hrs < 48) {
+    return mins > 0
+      ? say("threads.quotaResetsHrMin", { hours: hrs, mins })
+      : say("threads.quotaResetsHr", { hours: hrs });
+  }
+  return say("threads.quotaResetsDay", { days: Math.round(hrs / 24) });
 }
 
 /**
@@ -1719,17 +1759,17 @@ export function formatQuotaResetShort(iso, nowMs = Date.now()) {
  * @param {"ok" | "near" | "at" | null} sigLvl
  */
 function quotaLevelWords(sigLvl) {
-  if (sigLvl === "at") return "quota reached";
-  if (sigLvl === "near") return "near limit";
-  if (sigLvl === "ok") return "ok";
-  return "unreported";
+  if (sigLvl === "at") return say("threads.quotaReached");
+  if (sigLvl === "near") return say("threads.quotaNearLimit");
+  if (sigLvl === "ok") return say("threads.quotaOk");
+  return say("threads.quotaUnreported");
 }
 
 /** @param {string} sub */
 function quotaWordRank(sub) {
-  if (sub === "quota reached") return 3;
-  if (sub === "near limit") return 2;
-  if (sub === "ok") return 1;
+  if (sub === say("threads.quotaReached")) return 3;
+  if (sub === say("threads.quotaNearLimit")) return 2;
+  if (sub === say("threads.quotaOk")) return 1;
   return 0;
 }
 
@@ -1768,8 +1808,10 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
       windows: [],
       observedAt: since,
       observedLabel,
-      summary: "limited",
-      detail: observedLabel ? `Rate-limited since ${observedLabel}` : "Rate-limited",
+      summary: say("threads.quotaLimited"),
+      detail: observedLabel
+        ? say("threads.quotaRateLimitedSince", { time: observedLabel })
+        : say("threads.quotaRateLimited"),
       reason: null,
     };
   }
@@ -1786,7 +1828,10 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
       const displayPercent = floorSubHundredPercent(clamped);
       windows.push({
         group: typeof w["group"] === "string" && w["group"] !== "" ? w["group"] : null,
-        name: typeof w["name"] === "string" && w["name"] !== "" ? w["name"] : "quota",
+        name:
+          typeof w["name"] === "string" && w["name"] !== ""
+            ? w["name"]
+            : say("threads.quotaWindowDefault"),
         rawUsedPercent: clamped,
         usedPercent: displayPercent,
         resetsAt: typeof w["resets_at"] === "string" ? w["resets_at"] : null,
@@ -1815,7 +1860,7 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
         const rst = formatQuotaResetShort(w.resetsAt, nowMs);
         return `${wName} ${w.usedPercent}%${rst ? ` (${rst})` : ""}`;
       });
-      if (observedLabel !== "") detailParts.push(`as of ${observedLabel}`);
+      if (observedLabel !== "") detailParts.push(say("threads.quotaAsOf", { time: observedLabel }));
       return {
         state: "known",
         level,
@@ -1837,8 +1882,10 @@ export function normalizeAccountQuota(raw, nowMs = Date.now()) {
     windows: [],
     observedAt: null,
     observedLabel: "",
-    summary: "unreported",
-    detail: reason ? `Quota unreported (${reason})` : "Quota unreported",
+    summary: say("threads.quotaUnreported"),
+    detail: reason
+      ? say("threads.quotaUnreportedReason", { reason })
+      : say("threads.quotaUnreportedTitle"),
     reason,
   };
 }
@@ -2020,12 +2067,12 @@ export function accountQuotaPools(
     const detail = hasMeasured
       ? matched.detail
       : sigLvl === "at"
-        ? "Quota reached (level only)"
+        ? say("threads.quotaReachedLevelOnly")
         : sigLvl === "near"
-          ? "Near quota limit (level only)"
+          ? say("threads.quotaNearLevelOnly")
           : sigLvl === "ok"
-            ? "Within quota limit (level only)"
-            : (matched?.detail ?? "Quota unreported");
+            ? say("threads.quotaWithinLevelOnly")
+            : (matched?.detail ?? say("threads.quotaUnreportedTitle"));
     let pool = pools.get(key);
     if (pool === undefined) {
       pool = {
@@ -2057,13 +2104,17 @@ export function accountQuotaPools(
       pool.sub = sub;
       pool.observedLabel = observedLabel;
       pool.detail = detail;
-    } else if (pool.usedPct === null && sub === "limited" && pool.sub !== "limited") {
+    } else if (
+      pool.usedPct === null &&
+      sub === say("threads.quotaLimited") &&
+      pool.sub !== say("threads.quotaLimited")
+    ) {
       pool.sub = sub;
       pool.observedLabel = observedLabel;
       pool.detail = detail;
     } else if (
       pool.usedPct === null &&
-      pool.sub !== "limited" &&
+      pool.sub !== say("threads.quotaLimited") &&
       quotaWordRank(sub) > quotaWordRank(pool.sub)
     ) {
       pool.sub = sub;
@@ -2937,7 +2988,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: null,
           canManage,
           boundary,
-          ruleSource: `Not listed in ${pubCheck.source}`,
+          ruleSource: say("threads.permNotListedIn", { source: pubCheck.source }),
           bypassWarning: false,
         };
       }
@@ -2952,7 +3003,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: null,
           canManage: false,
           boundary,
-          ruleSource: "Cross-user isolated (route via open hub)",
+          ruleSource: say("threads.permCrossUserIsolatedHub"),
           bypassWarning: false,
         };
       }
@@ -2964,7 +3015,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: null,
           canManage: false,
           boundary,
-          ruleSource: `Not listed in ${senderPub.source}`,
+          ruleSource: say("threads.permNotListedIn", { source: senderPub.source }),
           bypassWarning: false,
         };
       }
@@ -2975,7 +3026,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: null,
           canManage: false,
           boundary,
-          ruleSource: `Star-isolated (route via @${hubName})`,
+          ruleSource: say("threads.permStarIsolated", { hub: hubName }),
           bypassWarning: false,
         };
       }
@@ -3007,7 +3058,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: capped,
           canManage: false,
           boundary,
-          ruleSource: `open gate (max ${capped})`,
+          ruleSource: say("threads.permOpenGate", { max: capped }),
           bypassWarning: false,
         };
       }
@@ -3017,7 +3068,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
         maxDeliver: null,
         canManage: false,
         boundary,
-        ruleSource: "§6.2 cross-user isolated by default",
+        ruleSource: say("threads.permCrossUserDefault"),
         bypassWarning: false,
       };
     }
@@ -3032,9 +3083,10 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
         maxDeliver: applyRecipientCaps(to, toUser, "now"),
         canManage: true,
         boundary,
-        ruleSource: bypass
-          ? `Direct from operator (bypasses @${hubName})`
-          : "Operator direct route",
+        ruleSource:
+          bypass && hubName !== null
+            ? say("threads.permDirectBypassHub", { hub: hubName })
+            : say("threads.permDirectRoute"),
         bypassWarning: bypass,
       };
     }
@@ -3048,7 +3100,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: applyRecipientCaps(to, toUser, "now"),
           canManage,
           boundary,
-          ruleSource: canManage ? "star.hub + manage" : "star.hub",
+          ruleSource: canManage ? say("threads.permStarHubManage") : "star.hub",
           bypassWarning: false,
         };
       }
@@ -3059,7 +3111,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
           maxDeliver: applyRecipientCaps(to, toUser, "turn"),
           canManage,
           boundary,
-          ruleSource: "star.hub return route",
+          ruleSource: say("threads.permStarHubReturn"),
           bypassWarning: false,
         };
       }
@@ -3069,7 +3121,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
         maxDeliver: null,
         canManage,
         boundary,
-        ruleSource: `Star-isolated (route via @${hubName})`,
+        ruleSource: say("threads.permStarIsolated", { hub: hubName }),
         bypassWarning: false,
       };
     }
@@ -3095,7 +3147,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
             maxDeliver: deliv,
             canManage,
             boundary,
-            ruleSource: `grants.publish (${deliv})`,
+            ruleSource: say("threads.permGrantsPublish", { deliver: deliv }),
             bypassWarning: false,
           };
         }
@@ -3106,7 +3158,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
         maxDeliver: null,
         canManage,
         boundary,
-        ruleSource: "No grant route",
+        ruleSource: say("threads.permNoGrant"),
         bypassWarning: false,
       };
     }
@@ -3120,7 +3172,7 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
       maxDeliver: maxDeliv,
       canManage,
       boundary,
-      ruleSource: pubCheck.source || "Default same-user seat.* route",
+      ruleSource: pubCheck.source || say("threads.permDefaultSameUser"),
       bypassWarning: false,
     };
   };
@@ -3187,53 +3239,60 @@ export function evaluatePermissions(rules, states, me, actor, opts = {}) {
 export function dryRunDispatch(rules, states, me, fromActor, toSeat, deliver, opts = {}) {
   const mat = evaluatePermissions(rules, states, me, fromActor, opts);
   const rel = mat.outgoing.get(toSeat);
-  const fromLabel = fromActor === "__person__" ? "you" : `@${fromActor}`;
+  const fromLabel = fromActor === "__person__" ? say("threads.dryRunYou") : `@${fromActor}`;
   if (rel === undefined) {
     return {
       verdict: "deny",
-      headline: "Target seat not found",
-      detail: `@${toSeat} is not on this line.`,
+      headline: say("threads.dryRunNotFound"),
+      detail: say("threads.dryRunNotOnLine", { seat: toSeat }),
       ruleSource: "state",
     };
   }
   if (rel.effect === "deny") {
     return {
       verdict: "deny",
-      headline: `Denied · ${fromLabel} → @${toSeat}`,
-      detail: `Matched explicit deny rule (${rel.ruleSource}).`,
+      headline: say("threads.dryRunDenied", { from: fromLabel, seat: toSeat }),
+      detail: say("threads.dryRunDeniedDetail", { source: rel.ruleSource }),
       ruleSource: rel.ruleSource,
     };
   }
   if (rel.effect === "isolated") {
     return {
       verdict: "deny",
-      headline: `Isolated · ${fromLabel} ✕ @${toSeat}`,
-      detail: `${rel.ruleSource}. Declare an explicit grant in rules.json to allow traffic.`,
+      headline: say("threads.dryRunIsolated", { from: fromLabel, seat: toSeat }),
+      detail: say("threads.dryRunIsolatedDetail", { source: rel.ruleSource }),
       ruleSource: rel.ruleSource,
     };
   }
   if (deliverRank(deliver) > deliverRank(rel.maxDeliver)) {
+    const max = String(rel.maxDeliver);
     return {
       verdict: "deny",
-      headline: `Blocked · max deliver is ${rel.maxDeliver}`,
-      detail: `Requested ${deliver} exceeds rule limit ${rel.maxDeliver} (${rel.ruleSource}).`,
+      headline: say("threads.dryRunBlockedMax", { max }),
+      detail: say("threads.dryRunBlockedMaxDetail", {
+        deliver,
+        max,
+        source: rel.ruleSource,
+      }),
       ruleSource: rel.ruleSource,
     };
   }
   if (rel.bypassWarning || deliver === "now") {
     return {
       verdict: "warn",
-      headline: `Allowed with warning · ${deliver} → @${toSeat}`,
+      headline: say("threads.dryRunWarn", { deliver, seat: toSeat }),
       detail: rel.bypassWarning
-        ? `${rel.ruleSource}; bypasses hub context.`
-        : `now interrupts @${toSeat} immediately.`,
+        ? say("threads.dryRunWarnBypass", { source: rel.ruleSource })
+        : say("threads.dryRunWarnNow", { seat: toSeat }),
       ruleSource: rel.ruleSource,
     };
   }
   return {
     verdict: "allow",
-    headline: `Allowed · ${fromLabel} → @${toSeat} (${deliver})`,
-    detail: `Matched ${rel.ruleSource}${rel.canManage ? " (with manage)" : ""}.`,
+    headline: say("threads.dryRunAllowed", { from: fromLabel, seat: toSeat, deliver }),
+    detail: rel.canManage
+      ? say("threads.dryRunAllowedDetailManage", { source: rel.ruleSource })
+      : say("threads.dryRunAllowedDetail", { source: rel.ruleSource }),
     ruleSource: rel.ruleSource,
   };
 }
@@ -3320,12 +3379,12 @@ export function sharedResourceGraph(
         const quotaDetail = hasMeasured
           ? matched.detail
           : sigLvl === "at"
-            ? "Quota reached (level only)"
+            ? say("threads.quotaReachedLevelOnly")
             : sigLvl === "near"
-              ? "Near quota limit (level only)"
+              ? say("threads.quotaNearLevelOnly")
               : sigLvl === "ok"
-                ? "Within quota limit (level only)"
-                : (matched?.detail ?? "Quota unreported");
+                ? say("threads.quotaWithinLevelOnly")
+                : (matched?.detail ?? say("threads.quotaUnreportedTitle"));
         let qEntry = quotaMap.get(qKey);
         if (qEntry === undefined) {
           qEntry = {
@@ -3354,13 +3413,17 @@ export function sharedResourceGraph(
             qEntry.sub = sub;
             qEntry.observedLabel = observedLabel;
             qEntry.quotaDetail = quotaDetail;
-          } else if (qEntry.usedPct === null && sub === "limited" && qEntry.sub !== "limited") {
+          } else if (
+            qEntry.usedPct === null &&
+            sub === say("threads.quotaLimited") &&
+            qEntry.sub !== say("threads.quotaLimited")
+          ) {
             qEntry.sub = sub;
             qEntry.observedLabel = observedLabel;
             qEntry.quotaDetail = quotaDetail;
           } else if (
             qEntry.usedPct === null &&
-            qEntry.sub !== "limited" &&
+            qEntry.sub !== say("threads.quotaLimited") &&
             quotaWordRank(sub) > quotaWordRank(qEntry.sub)
           ) {
             qEntry.sub = sub;
@@ -3388,7 +3451,7 @@ export function sharedResourceGraph(
         id: `dev:${d.name}`,
         kind: /** @type {const} */ ("device"),
         label: d.name,
-        sub: d.local ? "LOCAL" : "RELAY",
+        sub: d.local ? say("threads.deviceLocal") : say("threads.deviceRelay"),
         local: d.local,
         level: /** @type {"ok" | "near" | "at"} */ (totalBlocked > 0 ? "near" : "ok"),
         lines,
@@ -3782,15 +3845,19 @@ export function wildcardPrefixesByDevice(pools, objects = [], opts = {}) {
 export function formatWildcardTagTitle(prefixes) {
   const items = prefixes.filter((p) => typeof p === "string" && p !== "").map((p) => `${p}…`);
   if (items.length === 0) {
-    return "Matching seats are started here when a message comes for them.";
+    return say("threads.wildcardTagGeneric");
   }
+  const sep = getLanguage() === "zh" ? "、" : ", ";
   const list =
     items.length === 1
-      ? items[0]
+      ? (items[0] ?? "")
       : items.length === 2
-        ? `${items[0]} or ${items[1]}`
-        : `${items.slice(0, -1).join(", ")}, or ${items[items.length - 1]}`;
-  return `Seats named ${list} are started here when a message comes for them.`;
+        ? say("threads.listOrTwo", { first: items[0] ?? "", second: items[1] ?? "" })
+        : say("threads.listOrMany", {
+            head: items.slice(0, -1).join(sep),
+            last: items[items.length - 1] ?? "",
+          });
+  return say("threads.wildcardTagNamed", { prefixes: list });
 }
 
 /**
