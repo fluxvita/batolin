@@ -105,6 +105,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "seat unregister",
   "send",
   "session ls",
+  "setup ask",
   "start",
   "stats",
   "status",

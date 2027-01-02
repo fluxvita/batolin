@@ -22,10 +22,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { joinPageOf } from "../src/cli/join-page-text.ts";
+import { setupPageOf } from "../src/cli/setup-page-text.ts";
 import type { Ask } from "../src/cloud/admission-wait.ts";
 import { JoinAsks } from "../src/local/join-asks.ts";
+import { SETUP_AGAIN_MS, SetupAsks } from "../src/local/setup-asks.ts";
 import { readInvite, writeInvite } from "../src/protocol/admission.ts";
 import { joinAssets } from "../src/ui/join-page/assets.ts";
+import { setupAssets } from "../src/ui/setup-page/assets.ts";
 import { freePort } from "./hub/ports.ts";
 
 const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
@@ -8997,6 +9000,97 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     } finally {
       await closePage(cdp, targetId);
       await asks.close();
+    }
+  });
+
+  // Fails if the page after setup comes with a button under the keyboard, or one that can be clicked at
+  // once; if the box is not ticked at first, a box unticked is a yes, or a yes is not one; or if what
+  // the session wrote is taken for more than text.
+  it("after setup: read, clicked, and a helper (#1264)", async () => {
+    let url = "";
+    let clock = Date.now();
+    const given: string[] = [];
+    let config = "a";
+    const home = mkdtempSync(join(tmpdir(), "bl-setup-page-"));
+    const asks = new SetupAsks({
+      home,
+      now: () => clock,
+      ...{ lineOf: () => "default", others: () => null, trusted: () => null },
+      hasHelper: () => false,
+      declare: (seat, sha256) => {
+        if (sha256 !== undefined) given.push(seat.name);
+        return { sha256: config };
+      },
+      append: () => {},
+      assets: setupAssets,
+      render: (view) => setupPageOf(view, "zh"),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const session = (n: number) => ({
+      ...{ key: `s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code", account: null },
+      ...{ name: "<b id=x>work</b>", directory: home },
+    });
+    const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
+    const yes = ".join-buttons button:nth-child(1)";
+    const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
+    try {
+      await asks.ask(session(1), {});
+      const { cdp, targetId } = await openPage(url);
+      try {
+        await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 2');
+        assert.equal(await cdp.eval(ready), false, "not in the first second");
+        assert.equal(await cdp.eval("document.activeElement === document.body"), true);
+        assert.equal(await cdp.eval('document.querySelector(".join-sure input").checked'), true);
+        assert.equal(await cdp.eval('document.querySelector("#x")'), null);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.screenshot("setup-1-asked");
+        const phone = { width: 375, height: 812, deviceScaleFactor: 2, mobile: true };
+        await cdp.send("Emulation.setDeviceMetricsOverride", phone);
+        const fits = "document.documentElement.scrollWidth <= window.innerWidth";
+        assert.equal(await cdp.eval(fits), true);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.waitFor(ready);
+        assert.deepEqual(given, []);
+        clock += 60_000;
+        await cdp.clickReal(yes);
+        await cdp.waitFor('document.querySelector(".join-buttons") === null');
+        assert.equal(await cdp.eval("document.title"), "帮手配好了");
+        assert.deepEqual(given, ["helper"]);
+        await cdp.screenshot("setup-2-added");
+        assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+      clock += SETUP_AGAIN_MS;
+      await asks.ask(session(2), { name: "second" });
+      const next = await openPage(url);
+      try {
+        await next.cdp.waitFor(ready);
+        clock += 60_000;
+        await next.cdp.clickReal(".join-sure input");
+        // Looked at again, and drawn anew: what it says of that stays, and the tick stays away.
+        config = "b";
+        const note =
+          'document.querySelector(".setup-note")?.textContent.includes("内容变了") === true';
+        const ticked = 'document.querySelector(".join-sure input").checked';
+        await next.cdp.waitFor(note, 15_000);
+        assert.equal(await next.cdp.eval(ticked), false);
+        await new Promise((r) => setTimeout(r, 6000));
+        assert.deepEqual([await next.cdp.eval(note), await next.cdp.eval(ticked)], [true, false]);
+        await next.cdp.waitFor(ready);
+        await next.cdp.clickReal(yes);
+        await next.cdp.waitFor('document.title === "没有配帮手"');
+        assert.deepEqual(given, ["helper"]);
+      } finally {
+        await closePage(next.cdp, next.targetId);
+      }
+    } finally {
+      await asks.close();
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
