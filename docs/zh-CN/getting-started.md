@@ -580,10 +580,10 @@ btl hub accept
 ```
 
 ```
-this device is the hub now (pid 7718), at https://192.168.1.21:7443
+this computer is the hub now (pid 7718), at https://192.168.1.21:7443
 certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
-the other devices follow it on their own (hub.moved)
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+the other computers follow it on their own (hub.moved)
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>
 ```
 
 旧中枢把一切交出去，再告诉每台设备新中枢在哪里。box 仍是这个网络的一台设备，也连到新中枢。

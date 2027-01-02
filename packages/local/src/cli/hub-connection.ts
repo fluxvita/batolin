@@ -115,8 +115,7 @@ export async function oldHubWithin(
 }
 
 /** How long is waited, as a person is told. */
-export const waitText = () => `up to ${waitSeconds()} s`;
-const waitSeconds = () => String(Math.ceil(hubWaitHooks.waitMs / 1000));
+export const waitSeconds = () => String(Math.ceil(hubWaitHooks.waitMs / 1000));
 
 /** The wait for the hub's connection as a person sees it; `plain` where nothing is drawn. */
 export const forHub =

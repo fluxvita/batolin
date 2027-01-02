@@ -50,10 +50,10 @@ import {
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
-import { listenProblemNow } from "../../local/hub-accept.ts";
+import { listenErrorNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { quoted } from "../../names.ts";
-import { drawn, readLine, yesNo, yesNoIn } from "../asking.ts";
+import { drawn, readLine, type yesNo, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
@@ -64,7 +64,7 @@ import {
   forHub,
   oldHubWithin,
   viaHub,
-  waitText,
+  waitSeconds,
 } from "../hub-connection.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { localTime } from "../person-time.ts";
@@ -75,6 +75,7 @@ import { CONFIRM_HANG, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
+import { hubMoveWords } from "../words/hub-move.ts";
 import { personWords } from "../words/person.ts";
 import { answerSuperseded, othersToAnswer } from "./hub-superseded.ts";
 import { resetByAdministrator } from "./hub-user.ts";
@@ -810,8 +811,8 @@ function idleSleepLine(allow: boolean, live: AwakeState | null, say: HubWords): 
   }
 }
 
-/** Test-only: how hub accept finds the new hub's address and port free (listenProblemNow). */
-export const hubAcceptHooks = { probe: listenProblemNow };
+/** Test-only: how hub accept finds the new hub's address and port free (listenErrorNow). */
+export const hubAcceptHooks = { probe: listenErrorNow };
 
 export const hubAccept: Command = {
   name: "hub accept",
@@ -819,6 +820,7 @@ export const hubAccept: Command = {
   usage:
     "batolin hub accept [--listen <address>[:<port>]] [--same-user] [--passphrase-file <path>] [--] [<proposal_id>]\n" +
     "       batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]",
+  chinese: true,
   options: {
     listen: { type: "string" },
     "same-user": { type: "boolean" },
@@ -827,20 +829,25 @@ export const hubAccept: Command = {
     "old-hub-gone": { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 1) throw new UsageError("takes at most one proposal id");
+    const language = await ctx.language("stderr");
+    const say = hubMoveWords(language);
+    const outLanguage = await ctx.language("stdout");
+    const result = hubMoveWords(outLanguage);
+    if (positionals.length > 1) throw new UsageError(say("one_id"));
     const given = positionals[0];
     if (given !== undefined && !/^[A-Za-z0-9_-]{22}$/.test(given)) {
-      throw new UsageError("a proposal id is 22 base64url characters");
+      throw new UsageError(say("bad_id"));
     }
     if (values["abandon"] === true) {
       for (const other of ["listen", "same-user", "passphrase-file"]) {
-        if (values[other] !== undefined) throw new UsageError(`--abandon takes no --${other}`);
+        if (values[other] !== undefined)
+          throw new UsageError(say("abandon_takes_no", { option: other }));
       }
       await operatorHubDir(ctx, "hub accept");
       return abandon(ctx, given, values["old-hub-gone"] === true);
     }
     if (values["old-hub-gone"] !== undefined) {
-      throw new UsageError("--old-hub-gone goes with --abandon");
+      throw new UsageError(say("goes_with_abandon"));
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
@@ -848,20 +855,18 @@ export const hubAccept: Command = {
     if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
       throw new RequestError({
         code: "not_found",
-        message: "this device has not joined a LAN hub",
+        message: say("not_joined"),
       });
     }
     const me = cloud.file.device_id;
     // The same consequence as hub start's (5.11): the hub's data will be this user's.
-    if (!(await sameUserConfirmed(ctx, values, "en"))) return EXIT.ok;
+    if (!(await sameUserConfirmed(ctx, values, language))) return EXIT.ok;
     // Where the new hub listens, found free now: before the hand-over is confirmed (the old hub
     // then freezes), a port taken is said and nothing done. 7443 unless --listen says (5.11:
     // the port goes into hub.moved; it is never changed for another).
-    const where = await chooseListen(ctx, values["listen"] as string | undefined, "en");
+    const where = await chooseListen(ctx, values["listen"] as string | undefined, language);
     if (where.listen.address === null || where.port === 0) {
-      throw new UsageError(
-        "the new hub needs an address other devices reach and a port (not 0): --listen <address>[:<port>]",
-      );
+      throw new UsageError(say("address_needed"));
     }
     // Past the commit, the new hub's port is its own already: not probed (5.11).
     const left = readAcceptRecord(dir);
@@ -869,11 +874,14 @@ export const hubAccept: Command = {
       const busy = await hubAcceptHooks.probe(where.listen.address, where.port);
       // The hub handed over from here lets go of it when the network comes back (5.11).
       const own = busy !== null && (await heldByHandedOver(home, where.listen.address, where.port));
-      if (busy !== null && !own) throw new UsageError(`${busy}: give another with --listen`);
+      if (busy !== null && !own) {
+        const at = { address: where.listen.address, port: String(where.port) };
+        throw new UsageError(say("busy", { ...at, why: busy }));
+      }
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
-      (await viaHub(ctx, client, "cloud.control", { operation: op, params }, "en")) as Record<
+      (await viaHub(ctx, client, "cloud.control", { operation: op, params }, language)) as Record<
         string,
         unknown
       >;
@@ -887,30 +895,31 @@ export const hubAccept: Command = {
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
     if (under !== null) {
-      const plain = `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`;
-      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain, "en"));
+      const waits = say("under_way", { stage: visible(under.stage), seconds: waitSeconds() });
+      const plain = `batolin: ${waits}\n`;
+      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain, language));
     }
     if (under === null) {
-      id ??= await handoverToMe(control, me);
+      id ??= await handoverToMe(control, me, language);
       if (id === undefined) {
-        ctx.emit({ proposals: [] }, () => "no hand-over of the hub to this device to accept");
+        ctx.emit({ proposals: [] }, () => result("none"));
         return EXIT.error;
       }
-      const content = await pendingContent(control, id, "confirm", "en");
+      const content = await pendingContent(control, id, "confirm", language);
       // Only a hand-over of the hub to this very device is confirmed here; anything else is
       // refused before the passphrase is asked, and nothing is sent.
       const refused =
         content["kind"] !== "hub.handover"
-          ? "not a hand-over of the hub"
+          ? say("not_one")
           : (content["params"] as { device?: unknown } | undefined)?.device !== me
-            ? "a hand-over to another device than this one"
+            ? say("not_to_here")
             : null;
       if (refused !== null) {
-        throw new RequestError({ code: "not_allowed", message: `${refused}: nothing sent` });
+        throw new RequestError({ code: "not_allowed", message: refused });
       }
-      await sayLeftBehind(ctx, control, dir);
+      await sayLeftBehind(ctx, control, dir, language);
       // Shown before the passphrase: what is typed for is what is on the screen.
-      await note(ctx, confirmPage(content, "en").join("\n"), CONFIRM_HANG);
+      await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
       const decided = await decide(
         ctx,
         { dir: place, networkId: cloud.file.network_id, control },
@@ -918,20 +927,17 @@ export const hubAccept: Command = {
           id,
           content,
           kind: "confirm",
-          language: "en",
+          language,
           passphraseFile:
             typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         },
       );
       if (decided === null) {
-        ctx.stderr.write("batolin: nothing sent\n");
+        ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
         return EXIT.ok;
       }
       if (decided["state"] !== "confirmed") {
-        ctx.emit(
-          decided,
-          () => `the hand-over is ${visible(String(decided["state"]))}: not taken over`,
-        );
+        ctx.emit(decided, () => result("ended", { state: visible(String(decided["state"])) }));
         return EXIT.error;
       }
     }
@@ -939,7 +945,7 @@ export const hubAccept: Command = {
     const went = [hubDir(home), setAsideDir(home)].map(wentAt).find((at) => at !== null) ?? null;
     let r: { address: string; fingerprint: string; epoch: number; pid: number };
     try {
-      r = (await waiting(ctx, "Taking the hub over from the other computer", () =>
+      r = (await waiting(ctx, say("taking"), () =>
         client.request(
           "hub.accept",
           { proposal_id: id, listen: where.listen, port: where.port },
@@ -949,9 +955,7 @@ export const hubAccept: Command = {
     } catch (err) {
       // Interrupted here: the local process is not, and goes on with it.
       if (ctx.signal.aborted) {
-        ctx.stderr.write(
-          "batolin: the local process goes on with the hand-over; batolin hub status shows where it stands\n",
-        );
+        ctx.stderr.write(`batolin: ${say("goes_on")}\n`);
       }
       throw err;
     }
@@ -963,15 +967,13 @@ export const hubAccept: Command = {
             .map((d) => d.name);
     ctx.emit({ state: "accepted", ...r, ...(went === null ? {} : { not_back_yet: off }) }, () =>
       [
-        `this device is the hub now (pid ${r.pid}), at ${r.address}`,
-        `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
-        "the other devices follow it on their own (hub.moved)",
-        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+        result("here", { pid: String(r.pid), address: r.address }),
+        result("fingerprint", { print: r.fingerprint, epoch: String(r.epoch) }),
+        result("others_follow"),
+        result("backup"),
         ...(off.length === 0
           ? []
-          : [
-              `not seen since the hub went from here: ${off.map(visible).join(", ")}. They follow by themselves when they are next on, within 7 days; one with a batolin before 0.2.4 joins again (batolin device rejoin)`,
-            ]),
+          : [result("not_seen", { names: inARow(off.map(visible), outLanguage) })]),
       ].join("\n"),
     );
     return EXIT.ok;
@@ -997,6 +999,7 @@ export async function sayLeftBehind(
   ctx: Pick<CommandContext, "stderr">,
   control: (op: string) => Promise<Record<string, unknown>>,
   dir: string,
+  language: Language,
 ): Promise<void> {
   if (wentAt(dir) === null) return;
   const off = leftBehind(dir);
@@ -1010,9 +1013,8 @@ export async function sayLeftBehind(
   }
   const names = off.filter((d) => !seen.has(d.id)).map((d) => visible(d.name));
   if (names.length === 0) return;
-  ctx.stderr.write(
-    `batolin: off since before the hub first came back here: ${names.join(", ")}. Once it is here again they have to join again (batolin device rejoin). To spare them that, have them on and connected first\n`,
-  );
+  const said = hubMoveWords(language)("left_behind", { names: inARow(names, language) });
+  ctx.stderr.write(`batolin: ${said}\n`);
 }
 
 /** A hand-over to this machine, for hub status: its proposal and stage, and what to do next. */
@@ -1044,17 +1046,11 @@ export function nextOf(stage: string, say: HubWords): string | null {
   }
 }
 
-/** What follows if the old hub took the commit after all (5.11 "放弃接手"), said before asking. */
-const GONE_CONSEQUENCE =
-  "the old hub cannot be reached. Give the hand-over up only if the old hub is gone and the hand-over did not complete: if it did take the commit, the devices follow its hub.moved to a hub that no longer exists (this one, given up), and each has to join again.";
-
 /**
  * Given up at these, the hub there is has stopped for the hand-over and does not know: it goes on
  * once its time is up. At `committing` it has gone on already, or is gone (5.11).
  */
 const HUB_PAUSED_IN: ReadonlySet<string> = new Set(["initialized", "transferred"]);
-const STILL_PAUSED =
-  "the hub you have may still be paused for this hand-over: it goes on by itself within 10 minutes of when you confirmed it here. Messages between computers wait until then, and go out after it";
 
 /**
  * batolin hub accept --abandon (5.11 "放弃接手"): the local process gives the hand-over up when
@@ -1066,6 +1062,9 @@ async function abandon(
   proposalId: string | undefined,
   oldHubGone: boolean,
 ): Promise<number> {
+  const language = await ctx.language("stderr");
+  const say = hubMoveWords(language);
+  const result = hubMoveWords(await ctx.language("stdout"));
   const client = await ctx.connect();
   const ask = (gone: boolean) =>
     client.request(
@@ -1084,23 +1083,23 @@ async function abandon(
     if (!(err instanceof RequestError && err.code === "offline")) throw err;
     if (!oldHubGone) {
       if (!interactive(ctx)) {
-        throw new UsageError(`${GONE_CONSEQUENCE} To give it up anyway, give --old-hub-gone.`);
+        throw new UsageError(say("gone_option", { why: say("gone") }));
       }
-      ctx.stderr.write(`${GONE_CONSEQUENCE}\n`);
-      if (!(await yesNo(ctx, "Give it up?"))) {
-        ctx.stderr.write("batolin: nothing changed\n");
+      ctx.stderr.write(`${say("gone")}\n`);
+      if (!(await yesNoIn(language)(ctx, say("give_up")))) {
+        ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
         return EXIT.ok;
       }
     } else {
-      ctx.stderr.write(`batolin: ${GONE_CONSEQUENCE}\n`);
+      ctx.stderr.write(`batolin: ${say("gone")}\n`);
     }
     r = await ask(true);
   }
   const a = r.abandoned;
   ctx.emit({ state: "abandoned", ...a }, () =>
     [
-      `the hand-over ${visible(a.proposal_id)} (${visible(a.stage)}) is given up: what it made here is removed`,
-      ...(HUB_PAUSED_IN.has(a.stage) ? [STILL_PAUSED] : []),
+      result("given_up", { id: visible(a.proposal_id), stage: visible(a.stage) }),
+      ...(HUB_PAUSED_IN.has(a.stage) ? [result("still_paused")] : []),
     ].join("\n"),
   );
   return EXIT.ok;
@@ -1110,6 +1109,7 @@ async function abandon(
 async function handoverToMe(
   control: (op: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>,
   me: string,
+  language: Language,
 ): Promise<string | undefined> {
   const listed = (await control("proposal.list")) as unknown as {
     proposal_id: string;
@@ -1122,7 +1122,7 @@ async function handoverToMe(
     if (typeof p.proposal_id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(p.proposal_id)) {
       throw new RequestError({
         code: "internal",
-        message: "the hub listed a proposal id that is not one",
+        message: hubMoveWords(language)("bad_listed"),
       });
     }
     const shown = await control("proposal.show", { proposal_id: p.proposal_id });

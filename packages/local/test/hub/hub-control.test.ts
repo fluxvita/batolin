@@ -458,9 +458,9 @@ describe("hub start, status and stop at a Chinese terminal (0054)", () => {
     }
   });
 
-  // Fails if hub accept, which is English still, asks in Chinese what it shares with hub start:
-  // whether to go on with a hub that sessions can change, and which address (0054, 4).
-  it("hub accept: English throughout", async (t) => {
+  // Fails if hub accept asks in English what it shares with hub start (whether to go on with a hub
+  // that sessions can change, which address), or what is its own (0054, 4).
+  it("hub accept: Chinese throughout", async (t) => {
     const home = emptyHome(t);
     writeCloudFile(home, {
       origin: "https://127.0.0.1:7443",
@@ -469,11 +469,14 @@ describe("hub start, status and stop at a Chinese terminal (0054)", () => {
       ...LAN_PIN,
     });
     const asked = await at(home, ["hub", "accept", "--listen", "127.0.0.1:7443"], "n\n");
-    assert.match(asked.stderr, /^Sessions of this user can change the hub's data directly: /);
-    assert.match(asked.stderr, /Go on\? \[y\/N\] /);
+    assert.match(asked.stderr, /^这个系统用户名下的会话，不用你确认就能直接改中枢的数据：/);
+    assert.match(asked.stderr, /要继续吗？ \[y\/N\] /);
     const other = await at(home, ["hub", "accept", "--same-user", "--listen", "0.0.0.0"]);
-    assert.match(other.stderr, /not an address of this machine to listen on/);
-    for (const r of [asked, other]) assert.doesNotMatch(r.stdout + r.stderr, HAN);
+    assert.match(other.stderr, /不是这台电脑上能监听的地址/);
+    const ids = await at(home, ["hub", "accept", "one", "two"]);
+    assert.match(ids.stderr, /用法不对：最多写一个提案编号/);
+    const to = await at(home, ["hub", "handover"]);
+    assert.match(to.stderr, /用法不对：写明移交给哪台电脑：/);
   });
 });
 
