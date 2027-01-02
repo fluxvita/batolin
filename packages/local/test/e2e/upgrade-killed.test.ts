@@ -116,11 +116,9 @@ const waiting = async (d: Device, name: string) =>
  * from the first. With no step to run there is nothing to be killed in.
  */
 const KILLED: readonly (readonly [string, readonly Chain[]])[] = [
-  // The invitations for a computer of one's own (0069). Once a release has the step, the check
-  // below asks for the last one without it by name.
+  // The invitations of joining with one text (0063). Once a release has the step, the check below
+  // asks for the last one without it by name.
   [OLDER_DATA, ["control.db, LAN"]],
-  // Those of joining with one text (0063).
-  ["v0.6.1", ["control.db, LAN"]],
   ["v0.5.1", ["local.db"]],
   ["v0.4.2", ["control.db", "control.db, LAN"]],
   ["v0.2.0", ["local.db", "control.db", "control.db, LAN"]],

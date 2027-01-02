@@ -424,7 +424,7 @@ describe("back to the release before, which restores the hub itself", {
         await b.upgrade();
         const yes = { when: /Remove (?:it|line [a-z0-9-]+)\?[^◇]*$/, type: "y" };
         const r = await box.ok([...gone], { answers: gone[0] === "line" ? [yes, ...MINE] : MINE });
-        const told = r.all.indexOf(`there is no going back to ${OLDER_DATA.slice(1)}`);
+        const told = r.all.indexOf("there is no going back to 0.6.1");
         const asked = r.all.search(
           /Remove (?:it|line [a-z0-9-]+)\?|passphrase on this computer, to confirm/,
         );
@@ -432,10 +432,9 @@ describe("back to the release before, which restores the hub itself", {
         await all.wait("the copy gone", async () => (existsSync(copy) ? null : true));
       }
       assert.equal(existsSync(copy), false);
-      // No release reads the data but this one (where one does: cli-go-back.test.ts, #1254).
-      const no = await box.cli(["local", "go-back", "--yes"]);
-      assert.notEqual(no.code, 0);
-      assert.match(no.stderr, /There is no data from before an upgrade/);
+      // Nothing is put back; the release before this one reads the data, 0.6.1 does not (#1254).
+      const no = await box.ok(["local", "go-back", "--yes"]);
+      assert.match(no.stdout, /cannot go back to 0\.6\.1 or earlier: .*no copy from before/);
       assert.equal(await b.version(), NEXT);
       all.done();
     });

@@ -1,7 +1,7 @@
 // Letting another computer of the administrator's own in, which asked with an invitation for that
 // (5.11 "自己的另一台电脑", decision record 0069): what they are shown and sign (device.admit), and
-// carrying it out. The join is one of those with an invitation (joining.ts, admissions.ts); only what
-// comes of it is another: no account is made and nothing is opened, the computer is theirs.
+// carrying it out. The join is one of those with an invitation (joining.ts, admissions.ts); only
+// what comes of it is another: no account is made and nothing is opened, the computer is theirs.
 //
 // A kind of its own, not device.approve with more in it: a computer with an earlier batolin would
 // show that as it always did, without who asked for it. This one it does not know, and cannot sign.

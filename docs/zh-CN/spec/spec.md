@@ -3105,7 +3105,7 @@ sequenceDiagram
 - **它没有确认密钥**：不能确认、拒绝任何提案，也不能交第一把（`confirm_key.first` 只给从来没有过确认密钥的账号）。这挡的是再放别的电脑进来、改规则、移交中枢；**挡不住它上面的会话给这条 line 上别的席位发消息、派活**，批准一台，给的就是这些。收回靠吊销。
 - 令牌的答复里 `admitted` 是 `{kind: "own", name, line}`，`name` 是它归的账号。
 - 有人拿着它在申请、名额满了，通知是 `own_computer.asked`、`own_computer.crowded`（`{line}`），不用 `admission.*`：旧版本会说成有人要加入。
-- 旧中枢不认识 `kind`，回 `bad_request`：不会当成另一种发出去。
+- 旧中枢不认识 `kind`，回 `bad_request`：不会当成另一种发出去。中枢退回上一版时还没用掉的，那一版不会拿它放任何人进来。
 
 **删除账号**
 

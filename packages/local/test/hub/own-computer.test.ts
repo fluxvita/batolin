@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { admitCheckCode } from "../../src/protocol/admission.ts";
-import { DEVICE_CODE, type H, hub, type Row } from "./admission-rig.ts";
+import { LAN_CHAIN } from "../../src/hub/lan/accounts.ts";
+import { ADMISSIONS_PER_LINE, admitCheckCode } from "../../src/protocol/admission.ts";
+import { LATEST, released, withoutTag } from "../e2e/release.ts";
+import { removeTree } from "../helpers.ts";
+import { DESK, DEVICE_CODE, type H, hub, type Row } from "./admission-rig.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { code, result } from "./lan-rig.ts";
 
@@ -49,8 +55,8 @@ async function asking(t: TestContext, n = 1, over: object = {}) {
 }
 
 describe("asked for", () => {
-  // Fails if it is good for longer than an hour, says less or more than that computer needs, is to be
-  // had by another member or for a line that is not theirs, or has anything of an account in it.
+  // Fails if it is good for longer than an hour, says less or more than that computer needs, is
+  // to be had by another member or for a line that is not theirs, or has anything of an account in it.
   it("the administrator's, for a line of theirs, for an hour", async (t) => {
     const h = await hub(t);
     const made = result(await ask(h));
@@ -110,13 +116,16 @@ describe("asked for", () => {
     assert.deepEqual(await good(), [second]);
     const third = result(await ask(h))["id"];
     assert.deepEqual(await good(), [third], "a person's to do");
+    // Nor does it take one of the ten places a line has for others: bob's is the first.
+    for (let i = 1; i < ADMISSIONS_PER_LINE; i++) result(await h.create({ name: `n${i}x` }));
+    assert.equal(code(await h.create({ name: "one-more" })), "limit_reached");
   });
 });
 
 describe("let in", () => {
-  // Fails if it becomes anything but the administrator's own computer on that line: an account made,
-  // something opened, no one told; if what is signed leaves out who asked and because of whom; or if
-  // the invitation is good afterwards.
+  // Fails if it becomes anything but the administrator's own computer on that line: an account
+  // made, something opened, no one told; if what is signed leaves out who asked and because of whom;
+  // or if the invitation is good afterwards.
   it("theirs, on the line; who asked for it is in what is signed", async (t) => {
     const h = await asking(t, 1, { ...bySeat, because: BECAUSE });
     const [waits] = await h.joins();
@@ -176,7 +185,7 @@ describe("let in", () => {
     // What is carried out is looked at again: the invitation is another kind's by then.
     const claimed = await h.claim();
     h.db
-      .prepare("UPDATE lan_admissions SET kind = 'person', name = 'bob' WHERE id = ?")
+      .prepare("UPDATE lan_admissions SET name = 'bob', open = 'null' WHERE id = ?")
       .run(h.invite);
     assert.equal(result(await h.decide(h.admin, claimed))["reason"], "invite_invalid");
     assert.equal(h.device(), undefined);
@@ -186,7 +195,7 @@ describe("let in", () => {
     const index = (await h.joins()).at(-1)?.["index"] as number;
     const made = await h.claim({}, index);
     assert.equal((await h.content(made)).kind, "user.admit");
-    h.db.prepare("UPDATE lan_admissions SET kind = 'own' WHERE id = ?").run(bob);
+    h.db.prepare("UPDATE lan_admissions SET name = ':own', open = '{}' WHERE id = ?").run(bob);
     assert.equal(result(await h.decide(h.admin, made))["reason"], "invite_invalid");
   });
 
@@ -258,5 +267,33 @@ describe("turned away", () => {
     assert.equal(h.device(), undefined);
     assert.ok(h.device(h.all[1]));
     assert.deepEqual(await h.poll(h.a), { error: "access_denied", why: "another_admitted" });
+  });
+});
+
+describe("read by the release before", () => {
+  // Fails if that one, gone back to within the hour, lets that computer in as somebody, whatever
+  // name and opening are given; or if its storage is another's than that release knows.
+  it("nobody is let in with it", { skip: withoutTag(LATEST) }, async (t) => {
+    const h = await asking(t);
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-then-")));
+    t.after(() => removeTree(root));
+    const src = released(root, LATEST);
+    await import(`${src}hub/lan/start.ts`);
+    const { LAN_CHAIN: then } = await import(`${src}hub/lan/accounts.ts`);
+    assert.equal(LAN_CHAIN.steps.length, then.steps.length);
+    const { admitAsked } = await import(`${src}hub/lan/admitting.ts`);
+    const [join_] = await h.joins();
+    const row = h.db
+      .prepare("SELECT * FROM lan_joins WHERE id = ?")
+      .get(join_?.["index"] as number);
+    const user = (h.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as Row)[
+      "value"
+    ];
+    const waits = { ...row, index: join_?.["index"] };
+    for (const given of [{}, { name: "bob" }, { name: "bob", open: DESK }]) {
+      assert.throws(() => admitAsked(h.db, user, waits, [], given, h.now()), {
+        code: "bad_request",
+      });
+    }
   });
 });

@@ -61,7 +61,7 @@ import {
   type Proposals,
   SUPERSEDED,
 } from "../proposals/proposals.ts";
-import { admission, tellAdmission, turnedAway } from "./admissions.ts";
+import { admission, OWN, tellAdmission, turnedAway } from "./admissions.ts";
 import { admitAsked, admittedBy, type WaitingJoin } from "./admitting.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
@@ -607,8 +607,9 @@ export class Joining implements LanOps {
     return this.o.db
       .prepare(
         `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires,
-           j.device, j.check_code, j.admission, i.line, i.kind,
-           CASE i.kind WHEN 'own' THEN u.name ELSE i.name END AS name
+           j.device, j.check_code, j.admission, i.line,
+           CASE WHEN i.id IS NULL THEN NULL WHEN i.name = '${OWN}' THEN 'own' ELSE 'person' END AS kind,
+           CASE i.name WHEN '${OWN}' THEN u.name ELSE i.name END AS name
          FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id

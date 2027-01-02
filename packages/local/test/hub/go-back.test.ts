@@ -85,7 +85,7 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
     const before = h.kept();
     const plan = prepareGoBack(h.home);
     assert.deepEqual(plan.restore.options, [`--revoke=${SPARE}`, "--removed-user", "alice"]);
-    assert.deepEqual([plan.stale, plan.about.from, plan.devices], [false, OLDER_DATA.slice(1), 0]);
+    assert.deepEqual([plan.stale, plan.about.from, plan.devices], [false, "0.6.1", 0]);
     assert.deepEqual(h.kept(), before, "the copy is as it was");
     assert.notEqual(stepsTaken(h.dir)?.lan, LAN_THEN, "and the hub");
     assert.equal(existsSync(h.aside), false);
@@ -110,8 +110,8 @@ describe("going back to the hub of before an upgrade (4.13, 0066)", () => {
     assert.equal(existsSync(h.dir), false);
     assert.deepEqual(files(h.aside), now);
     const back = goingBack(h.home);
-    assert.deepEqual([back?.from, back?.commands], [OLDER_DATA.slice(1), ["one", "two"]]);
-    assert.equal(aboutCopies(h.home, "after-upgrade").hub?.to, OLDER_DATA.slice(1));
+    assert.deepEqual([back?.from, back?.commands], ["0.6.1", ["one", "two"]]);
+    assert.equal(aboutCopies(h.home, "after-upgrade").hub?.to, "0.6.1");
     assert.equal(undoGoBack(h.home), true);
     assert.deepEqual(files(h.dir), now);
     assert.equal(goingBack(h.home), null);

@@ -71,15 +71,13 @@ export const LAN_ADMISSIONS = `
 `;
 
 /**
- * The LAN chain's step for those for a computer of one's own (0069): `because`, whose messages the
- * session had that asked, as JSON, null where that is not known; `refused`, how many joins the
- * administrator turned away. `name`, `prefix` and `open` say nothing of one of that kind.
+ * What an invitation for a computer of one's own (0069) has for its name and prefix, which are
+ * neither's: in the table there was, so that the release before reads the hub still. That one takes
+ * such a row for somebody's, and refuses to let anybody in with it: no account can be named so, and
+ * its `open` ({because, refused}: whose messages the session had that asked, null where that is not
+ * known, and how many joins were turned away) opens nothing.
  */
-export const LAN_OWN_ADMISSIONS = `
-  ALTER TABLE lan_admissions ADD COLUMN kind TEXT NOT NULL DEFAULT 'person';
-  ALTER TABLE lan_admissions ADD COLUMN because TEXT;
-  ALTER TABLE lan_admissions ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
-`;
+export const OWN = ":own";
 
 /** How long the row of one that ended is kept. */
 const ENDED_KEPT_MS = 7 * 24 * 3600_000;
@@ -119,8 +117,7 @@ export interface OwnAdmission extends AnyAdmission {
 
 export type AdmissionRow = PersonAdmission | OwnAdmission;
 
-const COLUMNS =
-  "id, name, line, prefix, open, user_id, device, by_session, seat, created, expires, kind, because";
+const COLUMNS = "id, name, line, prefix, open, user_id, device, by_session, seat, created, expires";
 
 function rowOf(r: Record<string, unknown>): AdmissionRow {
   const any: AnyAdmission = {
@@ -130,13 +127,16 @@ function rowOf(r: Record<string, unknown>): AdmissionRow {
     seat: typeof r["seat"] === "string" ? r["seat"] : null,
     expires: Number(r["expires"]),
   };
-  if (r["kind"] === "own") {
-    const because = r["because"] === null ? null : (JSON.parse(String(r["because"])) as Because[]);
-    return { ...any, kind: "own", because };
-  }
+  if (r["name"] === OWN) return { ...any, kind: "own", because: ownOf(r["open"]).because };
   const open = JSON.parse(String(r["open"])) as AdmissionOpen;
   return { ...any, kind: "person", name: String(r["name"]), prefix: String(r["prefix"]), open };
 }
+
+interface OwnState {
+  because: Because[] | null;
+  refused: number;
+}
+const ownOf = (open: unknown) => JSON.parse(String(open)) as OwnState;
 
 /** The invitation `id` while it is good; null: there is none, its time is over, or it ended. */
 export function admission(db: DatabaseSync, id: string, now: number): AdmissionRow | null {
@@ -286,7 +286,7 @@ export class Admissions implements LanOps {
       // One for a name at a time: the one before is void, and its prefix does not stand in the way.
       const before = db
         .prepare(`SELECT id FROM lan_admissions
-           WHERE kind = 'person' AND name = ? AND ended IS NULL AND expires > ?`)
+           WHERE name = ? AND ended IS NULL AND expires > ?`)
         .all(name, now) as { id: string }[];
       // A person's to replace: a session would end the one they gave, and who asks with it already.
       if (asked && before.length > 0) {
@@ -300,7 +300,7 @@ export class Admissions implements LanOps {
       const { n } = db
         .prepare(
           `SELECT count(*) AS n FROM lan_admissions
-           WHERE kind = 'person' AND line = ? AND ended IS NULL AND expires > ?`,
+           WHERE name != '${OWN}' AND line = ? AND ended IS NULL AND expires > ?`,
         )
         .get(line, now) as { n: number };
       if (n >= ADMISSIONS_PER_LINE) {
@@ -314,7 +314,7 @@ export class Admissions implements LanOps {
         ...[db, line, { userId: "", user: `${LAN}:${name}`, name, prefix }, open as never],
       );
       db.prepare(
-        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'person', NULL)`,
+        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         ...[id, name, line, prefix, JSON.stringify(open), c.user, c.device, asked ? 1 : 0],
         ...[asked ? String(seat) : null, now, expires],
@@ -360,7 +360,7 @@ export class Admissions implements LanOps {
           `SELECT a.id, EXISTS (SELECT 1 FROM lan_joins j WHERE j.admission = a.id
              AND j.voided IS NULL AND j.device_code_hash IS NOT NULL AND j.expires > ?1) AS asking
            FROM lan_admissions a
-           WHERE a.kind = 'own' AND a.user_id = ?2 AND a.ended IS NULL AND a.expires > ?1`,
+           WHERE a.name = '${OWN}' AND a.user_id = ?2 AND a.ended IS NULL AND a.expires > ?1`,
         )
         .all(now, c.user) as { id: string; asking: number }[];
       // A session does not take away one a computer asks with already: its code is on the screen.
@@ -373,10 +373,10 @@ export class Admissions implements LanOps {
       }
       for (const b of before) this.end(b.id, now);
       db.prepare(
-        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, '', ?, '', 'null', ?, ?, ?, ?, ?, ?, 'own', ?)`,
+        `INSERT INTO lan_admissions (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
-        ...[id, line, c.user, c.device, asked ? 1 : 0, asked ? String(seat) : null, now, expires],
-        because === undefined ? null : JSON.stringify(because),
+        ...[id, OWN, line, OWN, JSON.stringify({ because: because ?? null, refused: 0 })],
+        ...[c.user, c.device, asked ? 1 : 0, asked ? String(seat) : null, now, expires],
       );
       db.exec("COMMIT");
     } catch (err) {
@@ -446,7 +446,7 @@ export class Admissions implements LanOps {
     if (why !== null) throw new ControlError("name_taken", `the prefix ${prefix}: ${why}`);
     const others = db
       .prepare(`SELECT prefix FROM lan_admissions
-         WHERE kind = 'person' AND line = ? AND ended IS NULL AND expires > ?`)
+         WHERE line = ? AND ended IS NULL AND expires > ?`)
       .all(line, now) as { prefix: string }[];
     const clash = others.find((o) => o.prefix.startsWith(prefix) || prefix.startsWith(o.prefix));
     if (clash !== undefined) {
@@ -461,7 +461,7 @@ export class Admissions implements LanOps {
     const now = this.now();
     const rows = this.o.db
       .prepare(
-        `SELECT a.id, a.name, a.line, a.created, a.expires, a.by_session, a.seat, a.kind, a.user_id,
+        `SELECT a.id, a.name, a.line, a.created, a.expires, a.by_session, a.seat, a.user_id,
            d.name AS device_name,
            (SELECT count(*) FROM lan_joins j WHERE j.admission = a.id AND j.voided IS NULL
               AND j.device_code_hash IS NOT NULL AND j.expires > ?1) AS asking
@@ -471,7 +471,7 @@ export class Admissions implements LanOps {
       .all(now) as Record<string, unknown>[];
     return rows.map((r) => ({
       ...{ id: String(r["id"]), line: String(r["line"]) },
-      ...(r["kind"] === "own"
+      ...(r["name"] === OWN
         ? { kind: "own" as const, name: this.nameOf(String(r["user_id"])) }
         : { name: String(r["name"]) }),
       ...{ created: Number(r["created"]), expires: Number(r["expires"]) },
@@ -529,10 +529,12 @@ export function tellAdmission(
  * caller's transaction; the proposals made for what waits with it, for the caller to cancel.
  */
 export function turnedAway(db: DatabaseSync, id: string, now: number): string[] {
-  const r = db
-    .prepare("UPDATE lan_admissions SET refused = refused + 1 WHERE id = ? RETURNING kind, refused")
-    .get(id) as { kind: string; refused: number } | undefined;
-  if (r?.kind !== "own" || r.refused < OWN_REFUSED_MAX) return [];
+  const r = db.prepare("SELECT open FROM lan_admissions WHERE id = ? AND name = ?").get(id, OWN);
+  if (r === undefined) return [];
+  const own = ownOf((r as { open: string }).open);
+  own.refused += 1;
+  db.prepare("UPDATE lan_admissions SET open = ? WHERE id = ?").run(JSON.stringify(own), id);
+  if (own.refused < OWN_REFUSED_MAX) return [];
   return endAdmission(db, id, "invite_cancelled", now);
 }
 
