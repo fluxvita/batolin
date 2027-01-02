@@ -3811,9 +3811,11 @@ export function createSeatDrawerController(deps) {
         }
       } else {
         for (const e of foldEntries) {
-          expandedStepEntries.delete(e);
+          const wasExpanded = expandedStepEntries.delete(e);
           expandedFallbackKeys.delete(fallbackKeyOf(e));
-          if (lastRenderWasLive && !transcriptReplaySynced) collapsedLiveEntries.add(e);
+          if (wasExpanded && lastRenderWasLive && !transcriptReplaySynced) {
+            collapsedLiveEntries.add(e);
+          }
         }
       }
     }
@@ -4305,9 +4307,11 @@ export function createSeatDrawerController(deps) {
           }
         } else {
           for (const e of foldEntries) {
-            expandedStepEntries.delete(e);
+            const wasExpanded = expandedStepEntries.delete(e);
             expandedFallbackKeys.delete(fallbackKeyOf(e));
-            if (usingLiveEntries && !transcriptReplaySynced) collapsedLiveEntries.add(e);
+            if (wasExpanded && usingLiveEntries && !transcriptReplaySynced) {
+              collapsedLiveEntries.add(e);
+            }
           }
         }
         if (typeof list.dispatchEvent === "function" && typeof Event === "function") {
