@@ -168,17 +168,17 @@ describe("line remove: what is said before it is asked (4.13)", () => {
     const all = { ...HERE, seats: SEATS, sources: ["ci"], queued: 4, declared: 1 };
     assert.deepEqual(hereLines({ ...all, rules_file: "/d/lines/team/rules.json" }), [
       "line team is removed from this computer, for good:",
+      "  4 messages not delivered yet: they are lost, and whoever sent them is not told",
       "  2 seats: dev (working, batolin started it, and stops it now); qa (idle)",
-      "  sessions you opened go on, without a seat",
       "  1 source: ci",
-      "  4 messages not delivered yet: they are lost, and who sent them is not told",
       "  1 declaration in config.json (a backup is made)",
       "  its rules file, moved aside, not deleted: /d/lines/team/rules.json",
+      "  sessions you opened go on, without a seat",
     ]);
     assert.deepEqual(hereLines(HERE), [
       "line team is removed from this computer, for good:",
-      "  no seats",
       "  no message waits",
+      "  no seats",
     ]);
   });
 
@@ -189,7 +189,7 @@ describe("line remove: what is said before it is asked (4.13)", () => {
     assert.deepEqual(hubLines("team", ON_HUB, "box"), [
       "line team is removed from the hub, for good: its rules and its names go, and the name can be used again",
       "  3 messages on the hub, not delivered yet: they are lost",
-      "  your other computer, each clearing its own in 7 days unless you keep the line there (batolin line keep team):",
+      "  your other computer, clearing its own in 7 days unless you keep the line there (batolin line keep team):",
       '    "laptop" (off now): seat ops; source ci',
       "  collaborators, who only leave it; nothing is cleared on their computers:",
       '    "Bo": 2 computers, seat bo-dev',
@@ -327,7 +327,7 @@ describe("line remove: a line on the hub", () => {
     const looked: unknown[] = [];
     const r = await run(
       t,
-      { values: { use: "defalut" } },
+      { values: { use: "ops" } },
       {
         ...OWNER,
         "line.remove": (p) => {
@@ -336,14 +336,18 @@ describe("line remove: a line on the hub", () => {
             return { ...HERE, joined: true, view: "owner", current: true };
           }
           looked.push(p["use"]);
-          throw refused("bad_request", "there is no line defalut on this computer");
+          throw refused("bad_request", "there is no line ops on this computer");
         },
       },
       { says: "y" },
     );
     assert.equal(codeOf(r.ended), "bad_request");
-    assert.deepEqual([looked, r.asked], [["defalut"], []]);
+    assert.deepEqual([looked, r.asked], [["ops"], []]);
     assert.ok(!r.ops.includes("cloud.propose") && !r.ops.includes("line.remove"));
+    const typo = await run(t, { values: { use: "defalut" } }, OWNER, { says: "y" });
+    assert.equal(codeOf(typo.ended), "bad_request");
+    assert.match((typo.ended as Error).message, /no line defalut on this computer/);
+    assert.deepEqual([typo.ops, typo.asked], [["line.list"], []]);
   });
 
   // Fails if one on the hub is cleared here without the hub, because whose it is is not known yet;

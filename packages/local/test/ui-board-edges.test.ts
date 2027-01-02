@@ -1004,6 +1004,80 @@ describe("merged single-line board edges and quiet at-rest reveal DOM (#1149)", 
         (n.getAttribute("class") ?? "").split(/\s+/).includes("t-pair-group"),
       );
       assert.equal(unloadedPairs.length, 0);
+
+      // Quiet pair with a working seat marks the pair group `.is-quiet-hidden` and the line `.is-live.is-quiet` (#1286)
+      const quietMsg = makeMsg("m-quiet-live", "alpha", "beta", QUIET_PAIR_MS + 30_000, {
+        ts: new Date(Date.now() - (QUIET_PAIR_MS + 30_000)).toISOString(),
+        kind: "done",
+      });
+      const workingObjects = new Map<string, Record<string, unknown>>([
+        ["alpha", { seat: "alpha", user: "alice", state: "idle", instance: "i1" }],
+        ["beta", { seat: "beta", user: "alice", state: "working", instance: "i2" }],
+      ]);
+      const quietMessages = new Map([[String(quietMsg["id"]), quietMsg]]);
+      renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: workingObjects,
+        line: "mesh-team",
+        lineRole: "owner",
+        rules: { version: 1 },
+        messages: quietMessages as never,
+        threads: buildThreads([quietMsg] as never, workingObjects),
+        seenPairs: new Set(["alpha->beta"]),
+        localDevice: "alice-mac",
+        me: "alice",
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Map() as never,
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        renderRev: "quiet-live-1286",
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const quietGroup = dom.findAll(
+        graph,
+        (n) =>
+          n.getAttribute("data-pair") === "alpha|beta" &&
+          (n.getAttribute("class") ?? "").includes("t-pair-group"),
+      )[0];
+      const quietEdge = dom.findAll(
+        graph,
+        (n) =>
+          n.getAttribute("data-pair") === "alpha|beta" &&
+          (n.getAttribute("class") ?? "").includes("t-pair-edge"),
+      )[0];
+      assert.ok(quietGroup?.getAttribute("class")?.includes("is-quiet-hidden"));
+      assert.ok(quietEdge?.getAttribute("class")?.includes("is-live"));
+      assert.ok(quietEdge?.getAttribute("class")?.includes("is-quiet"));
     } finally {
       dom.restore();
     }
