@@ -1031,15 +1031,19 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
   await eventually(() => p.ops("adapter.sessions").length > before);
   const reconnected = await again(t, p, [{ session_id: S2, title: "default:review" }]);
   await reconnected.sent;
-  await new Promise((x) => setTimeout(x, 50));
+  // Wait until the adapter has stored the reconnected plugin's sessions list while the scan is
+  // still held (so onSessions joins `scan`), with no fixed sleep.
+  const channel = (
+    p.adapter as unknown as {
+      channel: { sessions(): Map<string, { sessionId: string }> } | null;
+    }
+  ).channel;
+  await until(() => [...(channel?.sessions().values() ?? [])].some((s) => s.sessionId === S2));
   gate = null;
   open();
   await scan;
   assert.deepEqual(pushes(p), [""], "not judged yet");
-  await until(async () => {
-    await p.adapter.scanOnce();
-    return pushes(p).length === 2;
-  });
+  await p.adapter.scanOnce();
   assert.deepEqual(pushes(p), ["", "now,turn,passive"]);
 });
 
