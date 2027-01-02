@@ -293,7 +293,8 @@ export function refusedSeats(line, records, isHere, now) {
  * @param {Rec | undefined} o @param {string | null} localDevice
  */
 export function isSeatHere(o, localDevice) {
-  if (o === undefined) return false;
+  if (o === undefined || o === null) return false;
+  if (o["device_name"] === null) return false;
   const device = str(o["device_name"]);
   // One of another computer that the hub cannot say now has a reason in its place.
   return device === "" ? !("remote_reason" in o) : device === localDevice;
@@ -308,7 +309,9 @@ export const ANOTHER_COMPUTER = "another computer";
  * @param {Rec | null | undefined} o
  */
 export const isElsewhereUnnamed = (o) =>
-  o !== null && o !== undefined && str(o["device_name"]) === "" && "remote_reason" in o;
+  o !== null &&
+  o !== undefined &&
+  (o["device_name"] === null || (str(o["device_name"]) === "" && "remote_reason" in o));
 
 /** What is said of one, at the top of its line and in its open details. @param {Refused} r */
 export function refusedText(r) {

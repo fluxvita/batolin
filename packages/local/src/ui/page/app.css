@@ -4158,6 +4158,47 @@ button.skydive-pill:not(:disabled):active {
   stroke: #64748b;
   color: #64748b;
 }
+.t-foreign-operator .t-fop-person {
+  font: 600 10.5px var(--sans);
+  fill: var(--ink);
+}
+.t-foreign-operator .t-fop-privacy {
+  font: 500 9.5px var(--sans);
+  fill: var(--ink-3);
+}
+.t-no-seat-card {
+  cursor: grab;
+}
+.t-no-seat-card.is-grabbed {
+  cursor: grabbing;
+}
+.t-no-seat-box {
+  fill: rgba(255, 255, 255, 0.9);
+  stroke: rgba(124, 58, 237, 0.34);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+}
+.t-no-seat-card.is-multi-selected .t-no-seat-box {
+  stroke: var(--blue-bright);
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+.t-no-seat-status {
+  font: 600 10.5px var(--sans);
+  fill: var(--ink);
+}
+.t-no-seat-sub {
+  font: 500 9.5px var(--sans);
+  fill: var(--ink-3);
+}
+.t-no-seat-prefix-lbl {
+  font: 500 9px var(--sans);
+  fill: var(--ink-3);
+}
+.t-no-seat-prefix-val {
+  font: 600 9.5px var(--mono);
+  fill: #5b21b6;
+}
 .t-airlock {
   cursor: pointer;
 }
@@ -18720,6 +18761,98 @@ button.who-pill.is-seat:hover {
 .hub-notices-ops .hn-history {
   border-top: 0;
   padding-top: 4px;
+}
+
+/* ── Ops People & Invitations Panel (#705) ──────────────────────────────────────────────────── */
+.people-ops-panel .people-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.people-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.people-sec + .people-sec {
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+.people-sec-head {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.people-card {
+  padding: 10px 12px;
+  border: 1px solid var(--hair);
+  border-radius: 10px;
+  background: var(--bg-card, rgba(255, 255, 255, 0.72));
+}
+.people-card.is-waiting,
+.people-card.is-opening {
+  border-style: dashed;
+}
+.people-kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(112px, max-content) minmax(0, 1fr);
+  gap: 5px 12px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.people-kv.is-compact {
+  gap: 4px 10px;
+}
+.people-kv dt {
+  margin: 0;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.people-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.people-cmd-dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.people-cmd-code {
+  padding: 2px 6px;
+  border: 1px solid var(--hair);
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.04);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.people-stale-note {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.08);
+  font-size: 11.5px;
+  color: var(--gold-ink);
+}
+.people-empty {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .people-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .people-kv dd {
+    margin-bottom: 5px;
+  }
 }
 @media (max-width: 600px) {
   .hn-item,

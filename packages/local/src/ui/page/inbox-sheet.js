@@ -657,9 +657,13 @@ export function createInboxSheetController(deps) {
         "span",
         pState !== null
           ? humanProposalKind(detail?.kind ?? "")
-          : j?.rejoin
-            ? "LAN broadcast · Rejoin"
-            : "LAN broadcast",
+          : j?.admission
+            ? j.admission.kind === "own"
+              ? "Invitation · Own computer"
+              : "Invitation · Waiting to be checked"
+            : j?.rejoin
+              ? "LAN broadcast · Rejoin"
+              : "LAN broadcast",
         { className: "prop-scope-kind" },
       ),
     );
@@ -670,9 +674,13 @@ export function createInboxSheetController(deps) {
         pState !== null
           ? (detail?.page.title ??
               (pState.loading ? "Loading approval request…" : "Unable to load approval request"))
-          : j?.rejoin
-            ? "A device asks to join again"
-            : "A new device asks to join",
+          : j?.admission
+            ? j.admission.kind === "own"
+              ? "An invited computer of yours waits to be checked"
+              : "An invited computer waits to be checked"
+            : j?.rejoin
+              ? "A device asks to join again"
+              : "A new device asks to join",
         { className: "prop-title" },
       ),
     );
@@ -1196,17 +1204,43 @@ export function createInboxSheetController(deps) {
     }
 
     if (j !== null) {
+      const adm = j.admission ?? null;
+      const isOwnAdmission = adm?.kind === "own";
+      const safeAdmName =
+        adm !== null && !isOwnAdmission && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(adm.name)
+          ? adm.name
+          : null;
+      const admitCommand =
+        safeAdmName !== null ? `batolin invite admit ${safeAdmName}` : "batolin invite admit";
+
       const infoNote = document.createElement("div");
       infoNote.className = "prop-lan-note";
       const noteCopy = document.createElement("div");
       noteCopy.className = "prop-lan-note-copy";
-      noteCopy.append(
-        t("strong", "Sent to everyone on this LAN."),
-        t(
-          "span",
-          " Only claim if you just started joining your own computer. If it belongs to a teammate, close this window — claiming locks it to your account, and rejecting cancels their request.",
-        ),
-      );
+      if (adm !== null) {
+        noteCopy.append(
+          t(
+            "strong",
+            isOwnAdmission
+              ? "Own computer waiting to be checked (not on the line yet)."
+              : "Invited computer waiting to be checked (does not take part yet).",
+          ),
+          t(
+            "span",
+            isOwnAdmission
+              ? " Compare its check code and let it in from your terminal. It cannot be claimed as a new confirm-key device here."
+              : " Compare the check code with them in person or by phone, then let them in from your terminal. Never claim another person's computer as yours.",
+          ),
+        );
+      } else {
+        noteCopy.append(
+          t("strong", "Sent to everyone on this LAN."),
+          t(
+            "span",
+            " Only claim if you just started joining your own computer. If it belongs to a teammate, close this window — claiming locks it to your account, and rejecting cancels their request.",
+          ),
+        );
+      }
       infoNote.append(iconEl(document, "info", { size: 14 }), noteCopy);
 
       const kvBox = document.createElement("div");
@@ -1219,12 +1253,30 @@ export function createInboxSheetController(deps) {
         t("dt", "LAN address"),
         t("dd", j.address || "LAN", { className: "mono" }),
         t("dt", "Request"),
-        t("dd", j.rejoin ? "Rejoin existing device" : "New device"),
+        t(
+          "dd",
+          adm !== null
+            ? isOwnAdmission
+              ? "Invitation (own computer waiting to be checked)"
+              : "Invitation (computer waiting to be checked · not taking part yet)"
+            : j.rejoin
+              ? "Rejoin existing device"
+              : "New device",
+        ),
       );
+      if (adm !== null && !isOwnAdmission && adm.name !== "") {
+        kv.append(t("dt", "Invited name"), t("dd", adm.name, { className: "mono" }));
+      }
+      if (adm !== null && adm.line !== "") {
+        kv.append(t("dt", "Line"), t("dd", adm.line, { className: "mono" }));
+      }
       if (j.created) {
         const whenDd = t("dd", formatLocalWhen(j.created) || j.created);
         whenDd.title = visible(j.created);
         kv.append(t("dt", "Requested"), whenDd);
+      }
+      if (adm !== null) {
+        kv.append(t("dt", "Admit in terminal"), t("dd", admitCommand, { className: "mono" }));
       }
       kvBox.append(kv);
 
@@ -1236,7 +1288,10 @@ export function createInboxSheetController(deps) {
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
       rejectBtn.className = "btn-subtle danger sm";
-      rejectBtn.title = "Cancels this request for everyone on the LAN";
+      rejectBtn.title =
+        adm !== null
+          ? "Cancels this waiting invitation request"
+          : "Cancels this request for everyone on the LAN";
       rejectBtn.textContent = "Reject join";
 
       const rightActs = document.createElement("div");
@@ -1244,19 +1299,24 @@ export function createInboxSheetController(deps) {
       const ignoreBtn = document.createElement("button");
       ignoreBtn.type = "button";
       ignoreBtn.className = "btn-subtle sm";
-      ignoreBtn.textContent = "Not mine";
+      ignoreBtn.textContent = adm !== null ? "Close" : "Not mine";
       ignoreBtn.addEventListener("click", closeProposalSheet);
+      rightActs.append(ignoreBtn);
 
-      const claimBtn = document.createElement("button");
-      claimBtn.type = "button";
-      claimBtn.className = "btn-gold sm";
-      claimBtn.dataset["joinClaim"] = "1";
-      claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim as my device"));
-      rightActs.append(ignoreBtn, claimBtn);
+      /** @type {HTMLButtonElement | null} */
+      let claimBtn = null;
+      if (adm === null) {
+        claimBtn = document.createElement("button");
+        claimBtn.type = "button";
+        claimBtn.className = "btn-gold sm";
+        claimBtn.dataset["joinClaim"] = "1";
+        claimBtn.append(iconEl(document, "shield", { size: 12 }), t("span", "Claim as my device"));
+        rightActs.append(claimBtn);
+      }
 
       rejectBtn.addEventListener("click", async () => {
         rejectBtn.disabled = true;
-        claimBtn.disabled = true;
+        if (claimBtn !== null) claimBtn.disabled = true;
         errP.hidden = true;
         try {
           const r = await rejectPendingJoin(deps.ask, j.index);
@@ -1278,32 +1338,34 @@ export function createInboxSheetController(deps) {
           if (deps.isOverlaySurface) deps.renderOverlay(true);
         } finally {
           rejectBtn.disabled = false;
-          claimBtn.disabled = false;
+          if (claimBtn !== null) claimBtn.disabled = false;
         }
       });
 
-      claimBtn.addEventListener("click", async () => {
-        rejectBtn.disabled = true;
-        claimBtn.disabled = true;
-        errP.hidden = true;
-        try {
-          const res = await claimPendingJoin(deps.ask, j.index);
-          if (!res.ok) {
-            errP.textContent = `Claim failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`;
-            errP.hidden = false;
-            return;
+      if (claimBtn !== null) {
+        claimBtn.addEventListener("click", async () => {
+          rejectBtn.disabled = true;
+          if (claimBtn !== null) claimBtn.disabled = true;
+          errP.hidden = true;
+          try {
+            const res = await claimPendingJoin(deps.ask, j.index);
+            if (!res.ok) {
+              errP.textContent = `Claim failed (${res.error.code}${res.error.message ? `: ${res.error.message}` : ""})`;
+              errP.hidden = false;
+              return;
+            }
+            await deps.refreshInbox();
+            await openProposalSheet(res.proposal_id, {
+              fromJoin: true,
+              joinRejoin: j.rejoin === true,
+            });
+            deps.draw();
+          } finally {
+            rejectBtn.disabled = false;
+            if (claimBtn !== null) claimBtn.disabled = false;
           }
-          await deps.refreshInbox();
-          await openProposalSheet(res.proposal_id, {
-            fromJoin: true,
-            joinRejoin: j.rejoin === true,
-          });
-          deps.draw();
-        } finally {
-          rejectBtn.disabled = false;
-          claimBtn.disabled = false;
-        }
-      });
+        });
+      }
 
       foot.append(rejectBtn, rightActs);
       sheet.append(infoNote, kvBox, errP, foot);

@@ -3859,6 +3859,23 @@ const backend: UiBackend = {
         broadcastInbox();
         return {};
       }
+      case "collaborator.list": {
+        const targetLine = typeof params["line"] === "string" ? params["line"] : l.name;
+        if (targetLine === "team-line") {
+          return {
+            line: "team-line",
+            view: "owner",
+            owner: ME,
+            self: ME,
+            collaborators: [
+              { user: "lan:sam", name: "Sam", prefix: "sam-" },
+              { user: "lan:mia", name: "Mia", prefix: "mia-" },
+            ],
+            stale: false,
+          };
+        }
+        throw reqErr("not_found", `line ${targetLine} is not a shared line`);
+      }
       case "hub.addresses":
         return demoHubAddresses.map((a) => ({ ...a }));
       case "hub.accept": {

@@ -46,6 +46,7 @@ import {
   clip,
   contextReading,
   formatSeatHeading,
+  isForeignSeat,
   isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
@@ -321,6 +322,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   wildcardDevices?: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
  *   ephemeralSeats?: ReadonlySet<string> | ReadonlyMap<string, { taskTitle?: string }>,
  *   replyBlockedCauses?: ReadonlyMap<string, string> | null,
+ *   collaborators?: import("./perm-inspector.js").CollaboratorLineInfo | null,
  *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
@@ -526,6 +528,7 @@ export function renderTerritoryCanvas(ctx) {
       typeof c.onImportSeats === "function" ? 1 : 0,
       typeof c.onCollapseAllPools === "function" ? 1 : 0,
       typeof c.onCustomizeAvatar === "function" ? 1 : 0,
+      c.collaborators ? JSON.stringify(c.collaborators) : "",
       objsSig,
       flowSig,
       hiSeatsSig,
@@ -549,13 +552,19 @@ export function renderTerritoryCanvas(ctx) {
             : ctx.localDevice,
         ),
     ).size;
+    const selfKey = ctx.me !== "" && ctx.me !== "you" && ctx.me !== "operator" ? ctx.me : "\0self";
     const uCount = curLay.team
-      ? new Set(
-          seats.map((s) => {
+      ? new Set([
+          selfKey,
+          ...seats.map((s) => {
+            if (!isForeignSeat(s, ctx.me, ctx.localDevice)) return selfKey;
             const u = resolveSeatUser(s, ctx.me, ctx.localDevice);
             return u.startsWith("\0") ? "\0unknown" : u;
           }),
-        ).size
+          ...(curLay.foreignOperators ?? []).map((f) =>
+            f.user === "unknown" ? "\0unknown" : f.user,
+          ),
+        ]).size
       : 0;
     const badgeSig = `canvas:${curLay.mode}:${ownDevCount}:${uCount}`;
     const badgesEmpty =
@@ -579,7 +588,7 @@ export function renderTerritoryCanvas(ctx) {
       if (curLay.team) {
         const uc = doc.createElement("span");
         uc.className = "lb-chip";
-        uc.title = `${uCount} collaborators (isolated + open gates)`;
+        uc.title = `${uCount} people (isolated + open gates)`;
         uc.append(iconEl(doc, "gate", { size: 11 }), te(doc, "span", String(uCount)));
         lineBadgesEl.append(uc);
       }
@@ -795,6 +804,7 @@ export function renderTerritoryCanvas(ctx) {
       flowEdges,
       pairModel,
       nodeOffsets: live().nodeOffsets,
+      collaborators: live().collaborators ?? null,
     });
 
   /**
@@ -898,6 +908,8 @@ export function renderTerritoryCanvas(ctx) {
     const opGroupRef = { el: null, x: lay.operator.x, y: lay.operator.y };
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const fopGroupRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const noSeatCardRefs = new Map();
     /** @type {SVGElement | null} */
     let srcHeadEl = null;
     /**
@@ -999,6 +1011,12 @@ export function renderTerritoryCanvas(ctx) {
         const ref = fopGroupRefs.get(fop.user);
         if (ref !== undefined) {
           setTranslate(ref.el, fop.x - ref.x, fop.y - ref.y);
+        }
+      }
+      for (const nsc of nextLay.noSeatCards ?? []) {
+        const ref = noSeatCardRefs.get(nsc.user);
+        if (ref !== undefined) {
+          setTranslate(ref.el, nsc.x - ref.x, nsc.y - ref.y);
         }
       }
       for (const enc of nextLay.enclosures) {
@@ -1680,7 +1698,29 @@ export function renderTerritoryCanvas(ctx) {
         class: "t-fop-label",
       });
       ft.textContent = visible(isUnknown ? "UNKNOWN" : clip(fop.label.toUpperCase(), 7));
-      fog.append(ft);
+      const fPerson = svgEl(doc, "text", {
+        x: fop.cx,
+        y: fop.cy + fop.r + 16,
+        "text-anchor": "middle",
+        class: "t-fop-person",
+      });
+      fPerson.textContent = visible(
+        isUnknown ? "Owner unknown" : clip(fop.displayName || fop.label, 24),
+      );
+      const fPrivacy = svgEl(doc, "text", {
+        x: fop.cx,
+        y: fop.cy + fop.r + 29,
+        "text-anchor": "middle",
+        class: "t-fop-privacy",
+      });
+      fPrivacy.textContent =
+        fop.role === "owner"
+          ? "line owner · their computers are not shown to you"
+          : (fop.privacyNote ??
+            (isUnknown
+              ? "owner unknown · off this computer"
+              : "their computers are not shown to you"));
+      fog.append(ft, fPerson, fPrivacy);
       bindDraggable(fog, {
         offsetKey: fopKey,
         multiSelectable: true,
@@ -1690,10 +1730,12 @@ export function renderTerritoryCanvas(ctx) {
           if (upEv.shiftKey) live().onToggleNodeSelect(fopKey);
         },
       });
-      const fTipHead = isUnknown ? "Owner unknown" : `${fop.label} (${fop.user})`;
+      const fTipHead = isUnknown ? "Owner unknown" : visible(fop.displayName || fop.label);
       const fTipSub = isUnknown
         ? "Off-computer seat with unknown owner · treated as another person's · drag to move"
-        : "Collaborator territory · cross-user boundary · drag to move";
+        : fop.role === "owner"
+          ? "Line owner · their computers are not shown to you · drag to move"
+          : "Takes part on this line · their computers are not shown to you · drag to move";
       fog.addEventListener("mouseenter", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
         showTip(e, fTipHead, fTipSub);
@@ -1705,6 +1747,69 @@ export function renderTerritoryCanvas(ctx) {
       fog.addEventListener("mouseleave", hideTip);
       fopGroupRefs.set(fop.user, { el: fog, x: fop.x, y: fop.y });
       svg.append(fog);
+    }
+
+    // 2c. Collaborators taking part with no seats on board yet (#705)
+    for (const nsc of lay.noSeatCards ?? []) {
+      const nscKey = `noseat:${nsc.user}`;
+      const isMulti = ctx.selectedNodes.has(nscKey);
+      const cg = svgEl(doc, "g", {
+        class: `t-no-seat-card${isMulti ? " is-multi-selected" : ""}`,
+        "data-no-seat-user": nsc.user,
+        "data-drag-key": nscKey,
+      });
+      cg.append(
+        svgEl(doc, "rect", {
+          x: nsc.x,
+          y: nsc.y,
+          width: nsc.w,
+          height: nsc.h,
+          rx: 12,
+          class: "t-no-seat-box",
+        }),
+      );
+      const tStatus = svgEl(doc, "text", {
+        x: nsc.x + nsc.w / 2,
+        y: nsc.y + (nsc.prefix !== "" ? 23 : 30),
+        "text-anchor": "middle",
+        class: "t-no-seat-status",
+      });
+      tStatus.textContent = nsc.statusLine;
+      const tNext = svgEl(doc, "text", {
+        x: nsc.x + nsc.w / 2,
+        y: nsc.y + (nsc.prefix !== "" ? 39 : 48),
+        "text-anchor": "middle",
+        class: "t-no-seat-sub",
+      });
+      tNext.textContent = nsc.nextStepLine;
+      cg.append(tStatus, tNext);
+      if (nsc.prefix !== "") {
+        const tPrefLbl = svgEl(doc, "text", {
+          x: nsc.x + 14,
+          y: nsc.y + 59,
+          class: "t-no-seat-prefix-lbl",
+        });
+        tPrefLbl.textContent = "Seat prefix";
+        const tPrefVal = svgEl(doc, "text", {
+          x: nsc.x + nsc.w - 14,
+          y: nsc.y + 59,
+          "text-anchor": "end",
+          class: "t-no-seat-prefix-val",
+        });
+        tPrefVal.textContent = visible(clip(`${nsc.prefix}*`, 18));
+        cg.append(tPrefLbl, tPrefVal);
+      }
+      bindDraggable(cg, {
+        offsetKey: nscKey,
+        multiSelectable: true,
+        leadBox: nsc,
+        onClick: (upEv) => {
+          hideTip();
+          if (upEv.shiftKey) live().onToggleNodeSelect(nscKey);
+        },
+      });
+      noSeatCardRefs.set(nsc.user, { el: cg, x: nsc.x, y: nsc.y });
+      svg.append(cg);
     }
 
     // 3. Hardware Enclosures (Draggable translucent hardware bays)
@@ -1992,8 +2097,8 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(eg);
     }
 
-    // 3b. Serene Empty-Line Canvas Card (when a line has 0 seats)
-    if (lay.nodes.length === 0) {
+    // 3b. Serene Empty-Line Canvas Card (when a line has 0 seats and 0 collaborator cards)
+    if (lay.nodes.length === 0 && (lay.noSeatCards?.length ?? 0) === 0) {
       const ew = 340;
       const eh = 132;
       const ex = Math.round((lay.width - ew) / 2);
