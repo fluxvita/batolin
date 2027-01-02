@@ -119,7 +119,23 @@ function question(v: unknown): ReportedQuestion | null {
 
 function context(v: unknown): Record<string, unknown> {
   if (!isObject(v)) throw bad("signals.context must be an object");
-  if (v["state"] === "unknown") return unknownSignal(v, "signals.context");
+  if (v["state"] === "unknown") {
+    const base = unknownSignal(v, "signals.context");
+    if (v["used_tokens"] === undefined) return base;
+    if (base["reason"] !== "no_window_size") {
+      throw bad("signals.context.used_tokens requires reason no_window_size when state is unknown");
+    }
+    return {
+      ...base,
+      used_tokens: count(v["used_tokens"], "signals.context.used_tokens"),
+      ...(v["source"] === undefined
+        ? {}
+        : { source: shownText(v["source"], "signals.context.source", 64) }),
+      ...(v["observed_at"] === undefined
+        ? {}
+        : { observed_at: time(v["observed_at"], "signals.context.observed_at") }),
+    };
+  }
   if (v["state"] !== "known") throw bad("signals.context.state must be known or unknown");
   const tokens = v["window_tokens"];
   if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
@@ -129,6 +145,9 @@ function context(v: unknown): Record<string, unknown> {
     state: "known",
     used_percent: percent(v["used_percent"], "signals.context.used_percent"),
     window_tokens: tokens,
+    ...(v["used_tokens"] === undefined
+      ? {}
+      : { used_tokens: count(v["used_tokens"], "signals.context.used_tokens") }),
     source: shownText(v["source"], "signals.context.source", 64),
     observed_at: time(v["observed_at"], "signals.context.observed_at"),
   };

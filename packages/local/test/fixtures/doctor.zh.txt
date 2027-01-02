@@ -65,7 +65,17 @@
 # rules_ok
 规则和 config.json：没有问题
 # rules_problems
-规则和 config.json：有问题（下面几条是英文）
+规则和 config.json：有问题（英文的几条是检查程序的原话）
+# rules_drafts
+规则和 config.json：有草稿和生效的规则不一样
+# draft_differs
+这份规则草稿和中枢上 line team 的不一样：limits、open。现在生效的是中枢上的，这份只是草稿
+# draft_behind
+这份规则草稿和中枢上 line team 的不一样：limits、open。现在生效的是中枢上的，这份只是草稿。它不是照中枢现在的规则改的，提交不了：先 pull，再把你的改动加回去
+# draft_push
+想用草稿：batolin rules push <line>
+# draft_pull
+想换成中枢的：batolin rules pull <line>。草稿会留成 rules.json.bak，以前留的那份会盖掉
 # builtin_is
 内置适配器：claude-code running
 # builtin_pid

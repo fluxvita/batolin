@@ -432,11 +432,11 @@ export function remoteObject(
 
 const UNKNOWN = { state: "unknown", reason: "not_reported" } as const;
 
-/** Text from another device: control and unseen characters out, at most 200 characters. */
-function remoteText(v: unknown): string | null {
+/** Text from another device: control and unseen characters out, at most `max` characters. */
+function remoteText(v: unknown, max = 200): string | null {
   if (typeof v !== "string") return null;
   const t = v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu, " ").trim();
-  return t === "" ? null : [...t].slice(0, 200).join("");
+  return t === "" ? null : [...t].slice(0, max).join("");
 }
 
 /** Another device's signals (4.7) as the cloud gave them, checked again; unknown where not. */
@@ -462,7 +462,7 @@ export function remoteSignals(v: unknown): SeatSignals {
           options: Array.isArray(q["options"])
             ? q["options"]
                 .slice(0, 32)
-                .map(remoteText)
+                .map((x) => remoteText(x))
                 .filter((x): x is string => x !== null)
             : null,
           since,
@@ -482,21 +482,51 @@ export function remoteSignals(v: unknown): SeatSignals {
     return r;
   };
   const context = known(o["context"], ["used_percent", "window_tokens"]);
+  const rawCtx =
+    typeof o["context"] === "object" && o["context"] !== null && !Array.isArray(o["context"])
+      ? (o["context"] as Record<string, unknown>)
+      : null;
+  const ctxUsedTokens = (r: Record<string, unknown> | null): number | null => {
+    const n = r?.["used_tokens"];
+    return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const remoteContext: SeatSignals["context"] = (() => {
+    if (context !== null) {
+      const ut = ctxUsedTokens(context);
+      return {
+        state: "known",
+        used_percent: Math.min(100, context["used_percent"] as number),
+        window_tokens: context["window_tokens"] as number,
+        ...(ut === null ? {} : { used_tokens: ut }),
+        source: remoteText(context["source"], 64) ?? "unknown",
+        observed_at: context["observed_at"] as string,
+      };
+    }
+    if (rawCtx?.["state"] === "unknown") {
+      const ut = ctxUsedTokens(rawCtx);
+      const reason = remoteText(rawCtx["reason"], 64) ?? "not_reported";
+      const at = rawCtx["observed_at"];
+      if (ut !== null && reason === "no_window_size") {
+        const src = remoteText(rawCtx["source"], 64);
+        return {
+          state: "unknown",
+          reason,
+          used_tokens: ut,
+          ...(src === null ? {} : { source: src }),
+          ...(typeof at === "string" && at.length <= TIME_CHARS && isRfc3339(at)
+            ? { observed_at: at }
+            : {}),
+        };
+      }
+    }
+    return UNKNOWN;
+  })();
   const bg = known(o["background"], ["count"]);
   const by = bg?.["by_type"] as Record<string, unknown> | undefined;
   const level = o["quota_level"];
   return {
     question,
-    context:
-      context !== null
-        ? {
-            state: "known",
-            used_percent: Math.min(100, context["used_percent"] as number),
-            window_tokens: context["window_tokens"] as number,
-            source: remoteText(context["source"]) ?? "unknown",
-            observed_at: context["observed_at"] as string,
-          }
-        : UNKNOWN,
+    context: remoteContext,
     background:
       bg !== null &&
       by !== undefined &&

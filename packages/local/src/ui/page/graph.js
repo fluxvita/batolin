@@ -2115,7 +2115,7 @@ export const T_SEAT_H = 54;
 export const T_HUB_W = 212;
 export const T_HUB_H = 62;
 export const T_POOL_W = 166;
-export const T_POOL_H = 58;
+export const T_POOL_H = 54;
 export const T_SRC_W = 108;
 export const T_SRC_H = 30;
 const T_GAP = 12;
@@ -2130,7 +2130,8 @@ const UNNAMED_COMPUTER_LABEL = "computer not named";
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, prefix: string,
  *   device: string, seats: StateObject[], working: number, idle: number, stopped: number }} TPool
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, name: string, local: boolean,
- *   asleep: boolean, user: string, isForeign: boolean, seats: TNode[], pools: TPool[] }} TEnclosure
+ *   asleep: boolean, user: string, isForeign: boolean, seats: TNode[], pools: TPool[],
+ *   expandedPools: { key: string, prefix: string, count: number }[] }} TEnclosure
  * @typedef {{ x: number, y: number, w: number, h: number, user: string, isForeign: boolean,
  *   visibility: "blackbox" | "transparent", seatCount: number }} TZone
  * @typedef {{ id: string, x: number, y: number, w: number, h: number, fromUser: string,
@@ -2196,6 +2197,8 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
 
   /** @type {{ key: string, prefix: string, seats: StateObject[], working: number, idle: number, stopped: number }[]} */
   const pools = [];
+  /** @type {{ key: string, prefix: string, count: number }[]} */
+  const expandedGroups = [];
   for (const [prefix, list] of byPrefix) {
     const key = `${deviceKey}|${prefix}`;
     if (list.length >= 4 && !expandedPools.has(key)) {
@@ -2209,6 +2212,9 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
       }
       pools.push({ key, prefix, seats: list, working, idle, stopped });
     } else {
+      if (list.length >= 4 && expandedPools.has(key)) {
+        expandedGroups.push({ key, prefix, count: list.length });
+      }
       for (const s of list) standalone.push(s);
     }
   }
@@ -2223,7 +2229,55 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
   };
   standalone.sort((a, b) => prio(a) - prio(b) || byName(a, b));
   pools.sort((a, b) => a.prefix.localeCompare(b.prefix));
-  return { standalone, pools };
+  expandedGroups.sort((a, b) => a.prefix.localeCompare(b.prefix));
+  return { standalone, pools, expandedGroups };
+}
+
+/**
+ * Derives live rescue-flame seats strictly from real state signals on the viewer's own seats:
+ *   1. Failed / start_failed seat
+ *   2. Context overload (`contextHealth >= 82%`, tier `"critical"`)
+ *   3. Blocked seat with elevated context (`>= 65%`, tier `"warm"`) or undelivered messages
+ * Foreign collaborators and unknown-owner off-computer seats (§4.13, #1134) are excluded.
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {string} me
+ * @param {string | null | undefined} [localDevice]
+ * @returns {Map<string, { taskTitle: string }>}
+ */
+export function deriveRescueSeats(objects, me, localDevice = null) {
+  /** @type {Map<string, { taskTitle: string }>} */
+  const out = new Map();
+  const self = typeof me === "string" ? me.trim() : "";
+  for (const [name, o] of objects.entries()) {
+    if (!isSeat(o) || isForeignSeat(o, me, localDevice)) continue;
+    const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
+    const isOwn =
+      owner !== "" ? self !== "" && owner === self : isSeatOnThisComputer(o, localDevice);
+    if (!isOwn) continue;
+    const st = String(o["state"] ?? "");
+    const h = contextHealth(o);
+    const lost = Number(o["failed_deliveries"] ?? 0);
+    if (st === "failed" || st === "start_failed") {
+      out.set(name, {
+        taskTitle:
+          h !== null
+            ? `Seat failed (${h.pct}% context) — needs rescue`
+            : "Seat failed — needs rescue",
+      });
+    } else if (h !== null && h.tier === "critical") {
+      out.set(name, {
+        taskTitle: `Context ${h.pct}% · near limit — consider handoff`,
+      });
+    } else if (st === "blocked" && (lost > 0 || (h !== null && h.tier === "warm"))) {
+      out.set(name, {
+        taskTitle:
+          lost > 0
+            ? `Blocked with ${lost} undelivered — needs rescue`
+            : `Blocked at ${h?.pct ?? 0}% context — needs rescue`,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -2346,7 +2400,11 @@ export function territoryLayout(opts) {
    * @param {number} maxCols
    */
   const measureEnclosure = (devSeats, devKey, maxCols) => {
-    const { standalone, pools: pList } = foldDeviceSeats(devSeats, devKey, expanded);
+    const {
+      standalone,
+      pools: pList,
+      expandedGroups,
+    } = foldDeviceSeats(devSeats, devKey, expanded);
     const total = Math.max(1, standalone.length + pList.length);
     const cols = Math.min(maxCols, total);
     const rows = Math.ceil(total / cols);
@@ -2354,7 +2412,7 @@ export function territoryLayout(opts) {
       pList.length > 0 && standalone.length === 0 ? T_POOL_H : Math.max(T_SEAT_H, T_POOL_H);
     const w = T_ENC_PAD * 2 + cols * T_SEAT_W + (cols - 1) * T_GAP;
     const h = T_ENC_HEAD + T_ENC_PAD + rows * itemH + (rows - 1) * T_GAP + T_ENC_PAD;
-    return { standalone, pList, cols, rows, itemH, w, h };
+    return { standalone, pList, expandedGroups, cols, rows, itemH, w, h };
   };
 
   /**
@@ -2471,6 +2529,7 @@ export function territoryLayout(opts) {
       isForeign: dev.isForeign,
       seats: encNodes,
       pools: encPools,
+      expandedPools: m.expandedGroups,
     };
     enclosures.push(enc);
     return enc;
@@ -2526,7 +2585,9 @@ export function territoryLayout(opts) {
       d,
       m: measureEnclosure(d.seats, `${me}|${d.name}`, 2),
     }));
-    const useEnclosures = ownDevices.length > 1 || devMeasured.some((x) => x.m.pList.length > 0);
+    const useEnclosures =
+      ownDevices.length > 1 ||
+      devMeasured.some((x) => x.m.pList.length > 0 || x.m.expandedGroups.length > 0);
     const devRowW =
       devMeasured.reduce((acc, x) => acc + x.m.w, 0) + Math.max(0, devMeasured.length - 1) * 16;
     const ownMinW = Math.max(

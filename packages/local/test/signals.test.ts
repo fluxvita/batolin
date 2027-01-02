@@ -91,6 +91,42 @@ describe("parsing the raw observations (4.14)", () => {
       "unknown",
       "over 8 KiB",
     );
+    // Numerator-only readings (e.g. Antigravity transcript) stay `unknown` with `no_window_size`
+    // and carry measured `used_tokens` without fabricating a percentage (4.7, 0033).
+    assert.deepEqual(parseContext({ used_tokens: 148_200, source: "transcript" }, AT), {
+      state: "unknown",
+      reason: "no_window_size",
+      used_tokens: 148_200,
+      source: "transcript",
+      observed_at: AT,
+    });
+    // Full window + percentage + directly measured tokens (e.g. Codex rollout).
+    assert.deepEqual(
+      parseContext(
+        {
+          used_percentage: 21.2,
+          context_window_size: 258_400,
+          used_tokens: 54_874,
+          source: "rollout",
+        },
+        AT,
+      ),
+      {
+        state: "known",
+        used_percent: 21.2,
+        window_tokens: 258_400,
+        used_tokens: 54_874,
+        source: "rollout",
+        observed_at: AT,
+      },
+    );
+    // Negative, fractional, or non-numeric `used_tokens` are rejected as `not_valid`.
+    for (const badTokens of [-1, 12.5, "100", Number.NaN]) {
+      assert.deepEqual(parseContext({ used_tokens: badTokens, source: "transcript" }, AT), {
+        state: "unknown",
+        reason: "not_valid",
+      });
+    }
   });
 
   // Fails if Claude Code's rate_limits are not the account's windows (seven_day named weekly,

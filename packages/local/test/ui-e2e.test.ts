@@ -11398,4 +11398,93 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("renders 166x54 stacked pool decks on scale-fleet, expands with non-overlapping header fold chip, and folds all back cleanly (#1268)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("line-select").options.length > 0');
+      await cdp.chooseLine("scale-fleet");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-pool").length === 2 && document.querySelector(\'#territory-graph .t-rescue-flame[data-ephemeral-seat="indexer"]\') !== null',
+      );
+
+      const restMetrics = await cdp.eval<{
+        poolSizes: string[];
+        poolCircles: number;
+        indexerBox: string;
+        flameIsSibling: boolean;
+        foldAllHidden: boolean;
+      }>(`(() => {
+        const pools = [...document.querySelectorAll("#territory-graph .t-pool")];
+        const indexerNode = document.querySelector('#territory-graph .t-node[data-seat="indexer"]');
+        const indexerRect = indexerNode?.querySelector(".t-node-box");
+        const flame = document.querySelector('#territory-graph .t-rescue-flame[data-ephemeral-seat="indexer"]');
+        return {
+          poolSizes: pools.map((p) => {
+            const b = p.querySelector(".t-pool-box");
+            return (b?.getAttribute("width") ?? "") + "x" + (b?.getAttribute("height") ?? "");
+          }),
+          poolCircles: pools.reduce((n, p) => n + p.querySelectorAll(".t-pool-ring, .t-pool-ring-outer, circle:not([class^='t-dot-'])").length, 0),
+          indexerBox: (indexerRect?.getAttribute("width") ?? "") + "x" + (indexerRect?.getAttribute("height") ?? ""),
+          flameIsSibling: Boolean(flame && indexerNode && flame.parentElement === indexerNode.parentElement && !indexerNode.contains(flame)),
+          foldAllHidden: document.querySelector("#canvas-meta .pool-collapse-pill") === null,
+        };
+      })()`);
+      assert.deepEqual(restMetrics.poolSizes, ["166x54", "166x54"]);
+      assert.equal(restMetrics.poolCircles, 0);
+      assert.equal(restMetrics.indexerBox, "166x54");
+      assert.equal(restMetrics.flameIsSibling, true);
+      assert.equal(restMetrics.foldAllHidden, true);
+
+      // Expand first pool via real pointer click and verify local fold chip never overlaps device name or tag
+      await cdp.clickReal('#territory-graph .t-pool[data-pool-key*="worker-"]');
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-node[data-seat="worker-1"]\') !== null && document.querySelectorAll("#territory-graph .t-encl-fold-btn").length === 1',
+      );
+      const headerCheck = await cdp.eval<{
+        overlapsName: boolean;
+        overlapsTag: boolean;
+        foldLabel: string;
+        foldAllHiddenWithOne: boolean;
+      }>(`(() => {
+        const foldBtn = document.querySelector("#territory-graph .t-encl-fold-btn");
+        const encl = foldBtn?.closest(".t-encl-group");
+        const nameEl = encl?.querySelector(".t-encl-name");
+        const tagEl = encl?.querySelector(".t-encl-tag");
+        const fr = foldBtn.getBoundingClientRect();
+        const nr = nameEl.getBoundingClientRect();
+        const tr = tagEl.getBoundingClientRect();
+        const hit = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        return {
+          overlapsName: hit(fr, nr),
+          overlapsTag: hit(fr, tr),
+          foldLabel: foldBtn.querySelector(".t-encl-fold-txt")?.textContent?.trim() ?? "",
+          foldAllHiddenWithOne: document.querySelector("#canvas-meta .pool-collapse-pill") === null,
+        };
+      })()`);
+      assert.equal(
+        headerCheck.overlapsName,
+        false,
+        "header fold chip must not overlap .t-encl-name",
+      );
+      assert.equal(headerCheck.overlapsTag, false, "header fold chip must not overlap .t-encl-tag");
+      assert.equal(headerCheck.foldLabel, "Fold worker-*");
+      assert.equal(headerCheck.foldAllHiddenWithOne, true);
+
+      // Expand second pool so Fold all (2) appears, then fold all back into compact stacked decks
+      await cdp.clickReal('#territory-graph .t-pool[data-pool-key*="qa-"]');
+      await cdp.waitFor(
+        'document.querySelector("#canvas-meta .pool-collapse-pill") !== null && document.querySelectorAll("#territory-graph .t-pool").length === 0',
+      );
+      await cdp.clickReal("#canvas-meta .pool-collapse-pill");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-pool").length === 2 && document.querySelector("#canvas-meta .pool-collapse-pill") === null',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
