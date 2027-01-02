@@ -1047,16 +1047,17 @@ const liveDemoWorkers = new Set<Worker>();
 let cleanupHooksInstalled = false;
 
 function killGroupSync(proc: ChildProcess | null, signal: NodeJS.Signals): void {
-  if (!proc || proc.exitCode !== null) return;
+  if (!proc) return;
   if (typeof proc.pid === "number") {
     try {
       process.kill(-proc.pid, signal);
-      return;
     } catch {}
   }
-  try {
-    proc.kill(signal);
-  } catch {}
+  if (proc.exitCode === null) {
+    try {
+      proc.kill(signal);
+    } catch {}
+  }
 }
 
 function stopAllRuntimesSync(): void {
@@ -1077,17 +1078,30 @@ function stopAllRuntimesSync(): void {
 
 async function stopSuiteChromeAsync(rt: SuiteChromeRuntime): Promise<void> {
   liveChromes.delete(rt);
-  await new Promise<void>((resolve) => {
-    if (rt.chromeProc.exitCode !== null) return resolve();
-    rt.chromeProc.once("exit", () => resolve());
-    killGroupSync(rt.chromeProc, "SIGTERM");
-    setTimeout(() => {
-      if (rt.chromeProc.exitCode === null) killGroupSync(rt.chromeProc, "SIGKILL");
-      resolve();
-    }, 1200);
-  });
+  if (rt.chromeProc.exitCode !== null) {
+    killGroupSync(rt.chromeProc, "SIGKILL");
+  } else {
+    await new Promise<void>((resolve) => {
+      let killTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        killTimer = null;
+        killGroupSync(rt.chromeProc, "SIGKILL");
+        resolve();
+      }, 1200);
+      rt.chromeProc.once("exit", () => {
+        if (killTimer !== null) {
+          clearTimeout(killTimer);
+          killTimer = null;
+        }
+        killGroupSync(rt.chromeProc, "SIGKILL");
+        resolve();
+      });
+      killGroupSync(rt.chromeProc, "SIGTERM");
+    });
+  }
   if (rt.userDataDir) {
-    rmSync(rt.userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    try {
+      rmSync(rt.userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+    } catch {}
   }
 }
 
@@ -1100,7 +1114,7 @@ function ensureCleanupHooks(): void {
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.once(sig, () => {
       stopAllRuntimesSync();
-      process.exit(130);
+      process.exit(sig === "SIGTERM" ? 143 : 130);
     });
   }
 }
@@ -1196,11 +1210,18 @@ export function installBrowserSuite(onReady?: (demoPort: number) => void): {
       method: "PUT",
     });
     const tab = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-    const cdp = await CdpSession.connect(tab.webSocketDebuggerUrl);
-    if (url !== "about:blank") {
-      await cdp.send("Page.navigate", { url });
+    let cdp: CdpSession | null = null;
+    try {
+      cdp = await CdpSession.connect(tab.webSocketDebuggerUrl);
+      if (url !== "about:blank") {
+        await cdp.send("Page.navigate", { url });
+      }
+      return { cdp, targetId: tab.id };
+    } catch (err) {
+      cdp?.close();
+      await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tab.id}`).catch(() => {});
+      throw err;
     }
-    return { cdp, targetId: tab.id };
   }
 
   async function closePage(cdp: CdpSession, targetId: string): Promise<void> {
@@ -1211,14 +1232,28 @@ export function installBrowserSuite(onReady?: (demoPort: number) => void): {
   before(async () => {
     const startupTimeoutMs =
       Number(process.env["BATOLIN_E2E_STARTUP_TIMEOUT_MS"] ?? 90_000) || 90_000;
-    const [chromeRt, demoRt] = await Promise.all([
+    const [chromeRes, demoRes] = await Promise.allSettled([
       startSuiteChrome(startupTimeoutMs),
       startSuiteDemoWorker(startupTimeoutMs),
     ]);
-    cdpPort = chromeRt.cdpPort;
-    suiteChrome = chromeRt;
-    suiteDemoWorker = demoRt.demoWorker;
-    onReady?.(demoRt.demoPort);
+    if (chromeRes.status === "rejected" || demoRes.status === "rejected") {
+      const cleanups: Promise<unknown>[] = [];
+      if (chromeRes.status === "fulfilled") {
+        cleanups.push(stopSuiteChromeAsync(chromeRes.value));
+      }
+      if (demoRes.status === "fulfilled") {
+        liveDemoWorkers.delete(demoRes.value.demoWorker);
+        cleanups.push(demoRes.value.demoWorker.terminate().catch(() => 0));
+      }
+      await Promise.allSettled(cleanups);
+      if (chromeRes.status === "rejected") throw chromeRes.reason;
+      if (demoRes.status === "rejected") throw demoRes.reason;
+      throw new Error("E2E startup failed");
+    }
+    cdpPort = chromeRes.value.cdpPort;
+    suiteChrome = chromeRes.value;
+    suiteDemoWorker = demoRes.value.demoWorker;
+    onReady?.(demoRes.value.demoPort);
   });
 
   after(async () => {
