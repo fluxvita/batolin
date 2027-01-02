@@ -227,7 +227,28 @@
 - **`batolin` 的命令在 `auto` 模式的窗口里**：等待的是工作区里的脚本，不碰沙箱外的东西；`batolin` 要连主目录下数据目录里的 socket，是另一回事。请用户在窗口里让它执行 `batolin status`：第一次失败，第二次成功，没有问。看起来是先在沙箱里连不上，再由宿主判断后在沙箱外执行；第一次的报错原文没有拿到，所以这是推断。做了一次。
 - **官方文档**（2026-12-24 读）：更新日志几处提到后台任务和子代理结束会叫醒 agent，没有一页写明交互窗口空闲时也会。共享服务器和 Agent View 现在有文档了（命令行的 Agent View 一页），没有写给外部程序用的接口。插件的 sidecar 写明命令行不运行。
 
-## 15. 没有测的
+## 15. `transcript.jsonl` 里的 token 口径（只读查看）
+
+2027-01-01，macOS。只读扫描本机既有的 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`（共 749 份文件、67,544 条 `PLANNER_RESPONSE` 步骤，涵盖 10 个模型，包括 Gemini 系列与 `claude-opus-5-5-high`）。只读字段名和数字，不读对话正文，不起新轮次、不耗额度。
+
+- **出现的字段**：`PLANNER_RESPONSE` 里和用量相关的字段是 `input_tokens`、`cache_read_tokens`、`output_tokens`、`model`。没有上下文窗口上限字段；`cache_creation_tokens` 在这 67,544 条里出现 0 次。
+- **`input_tokens` 不含 `cache_read_tokens`**：
+  - 全部 67,544 条里，有 **64,049 条（94.8%）** 的 `cache_read_tokens` 大于 `input_tokens`（其中 `claude-opus-5-5-high` 是 30 / 31）。如果 `input_tokens` 已经包含缓存命中部分，不可能小于 `cache_read_tokens`。
+  - 同一对话里前后相邻步骤满足「下一步的 `cache_read_tokens` ≈ 上一步的 `input_tokens + cache_read_tokens`」（相差 1–2 个 token）。以一个 `gemini-helium-tiered-xhigh` 对话的连续步骤为例：
+
+    | 步骤 | `input_tokens` | `cache_read_tokens` | 相加 |
+    |---|---|---|---|
+    | 1 | 24,372 | 0 | 24,372 |
+    | 6 | 22,949 | 24,373 | 47,322 |
+    | 9 | 4,874 | 47,320 | 52,194 |
+    | 14 | 4,028 | 52,192 | 56,220 |
+    | 19 | 8,113 | 56,218 | 64,331 |
+
+  - 缓存失效那一步从反面证实同一口径（一个 `gemini-4-hydrogen-tiered-high` 对话）：前一步 `input_tokens = 4,608`、`cache_read_tokens = 24,728`（相加 `29,336`）；缓存失效时 `input_tokens = 33,817`、`cache_read_tokens = 0`（相加 `33,817`，连续增长而没有回落）；下一步重新命中缓存时 `input_tokens = 4,454`、`cache_read_tokens = 33,815`（相加 `38,269`）。
+- **对适配器的判断**：取最新一条 `PLANNER_RESPONSE` 的 `input_tokens + cache_read_tokens`（如果以后出现正数 `cache_creation_tokens` 一并加上）作为当前一轮的 prompt token 数（`used_tokens`），不会重复计数。记录里没有窗口大小，只报分子，不估百分比。
+- **没有测的**：`~/.gemini/antigravity-cli` 下不同模型提供方会不会写出 `cache_creation_tokens` 或窗口大小字段；发生上下文压缩时的字段变化。
+
+## 16. 没有测的
 
 - 后台命令等着时电脑睡眠、窗口关掉以后怎样；等 14 小时以上。
 - `auto` 模式里，`send`、`reply`、`join` 这类会改东西的命令要出沙箱时问不问人；在沙箱外执行的命令还算不算后台任务；一条放行规则对 `batolin … && 别的命令` 怎么算。

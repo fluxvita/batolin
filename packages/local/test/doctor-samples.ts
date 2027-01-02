@@ -51,6 +51,7 @@ const USUAL: Given = {
   ...{
     text: "…",
     names: "dev",
+    keys: ["limits", "open"],
     events: "SessionStart",
     accounts: `${HOME}/.claude`,
     list: "a1b2…",
