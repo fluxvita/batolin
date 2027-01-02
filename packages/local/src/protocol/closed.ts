@@ -6,7 +6,7 @@ import { isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
 export interface SeatClosed {
   /** Until when; null: it does not change by itself, or is not told. */
   until: string | null;
-  /** Only other users' messages wait. */
+  /** The owner's own seats are not held back. Of their sources, hours.get alone tells. */
   others_only: boolean;
 }
 
