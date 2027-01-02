@@ -343,12 +343,12 @@ describe("the local process refuses an unsafe data directory", () => {
   it("a client reports the reason instead of starting a process", async (t) => {
     const sb = new Sandbox(t);
     chmodSync(sb.home, 0o770);
-    const started = Date.now();
     await assert.rejects(connect(sb.home), (err: unknown) => {
       return err instanceof UnsafeHomeError && /has mode 0770/.test(err.message);
     });
-    assert.ok(Date.now() - started < 1000, "fails fast, without waiting for a spawn");
     assert.equal(existsSync(sb.paths.spawnLock), false);
+    assert.equal(existsSync(sb.paths.log), false);
+    assert.equal(existsSync(sb.paths.pid), false);
     chmodSync(sb.home, 0o700);
   });
 

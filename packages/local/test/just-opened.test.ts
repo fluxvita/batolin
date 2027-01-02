@@ -218,7 +218,8 @@ it("open all the while batolin starts again: woken as before", async (t) => {
 // lost; if it then waits for somebody to write there; if one that only may wake the seat goes in
 // without that; or if a session that has begun a turn is made to wait.
 it("those that go at once: some seconds after it opened, and nobody has to write", async (t) => {
-  const s = await rig(t, 600);
+  // Hold the opening wait far past any pause; expire it explicitly via openingWaitMs below.
+  const s = await rig(t, 60_000);
   await s.open("one", PID);
   await s.send("goes-now", "now");
   await s.send("urgent-one", "now", true);
@@ -226,6 +227,9 @@ it("those that go at once: some seconds after it opened, and nobody has to write
   await sleep(300);
   assert.deepEqual([s.lost, s.entered], [[], []], "nothing pushed yet");
   s.ready();
+  // Expire the opening wait without advancing created, so s.report("busy") still precedes OPENING_MS.
+  s.store.begun.openingWaitMs = 0;
+  s.local.delivery?.pushFor("default", "dev");
   await until(() => s.has("goes-now") + s.has("urgent-one") > 0);
   await s.report("busy");
   await s.report("idle");
@@ -238,10 +242,11 @@ it("those that go at once: some seconds after it opened, and nobody has to write
   await until(() => s.has("may-wake") === 1);
   await s.report("idle");
   assert.deepEqual(s.lost, []);
-  const at = Date.now();
+  // Restore the 60 s window with created still fresh: only having begun a turn lets "later" go.
+  s.store.begun.openingWaitMs = 60_000;
+  assert.equal(s.store.begun.opening("default", "dev"), 0, "it has begun a turn");
   await s.send("later", "now");
   await until(() => s.has("later") === 1);
-  assert.ok(Date.now() - at < 400, "it has begun a turn");
 });
 
 // Fails if, the computer's clock set back since the session opened, what goes at once waits until the

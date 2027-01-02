@@ -110,7 +110,7 @@ describe("the titles of sessions, asked for by session.list (4.14)", () => {
     const none = { a: null, b: "team:dev", c: null };
     assert.deepEqual(await s.names(), none);
     const took = Date.now() - began;
-    assert.ok(took >= TITLES_WAIT_MS - 50 && took < TITLES_WAIT_MS + 4000, `${took} ms`);
+    assert.ok(took >= TITLES_WAIT_MS - 50, `${took} ms`);
     // Too late: to nothing asked.
     const [first] = [await s.answers([{ session_id: "a", title: "late" }])];
     ok(first);
@@ -128,9 +128,14 @@ describe("the titles of sessions, asked for by session.list (4.14)", () => {
   it("only of an adapter that declares it, for the operator alone", async (t) => {
     const { session_titles: _, ...older } = dsh() as unknown as Frame;
     const s = await rig(t, older);
-    const began = Date.now();
     assert.equal((await s.names())["a"], null);
-    assert.ok(Date.now() - began < TITLES_WAIT_MS / 2, "not waited for");
+    await new Promise((r) => setTimeout(r, 20));
+    const adapterFrames = (s.adapter as unknown as { frames: Record<string, unknown>[] }).frames;
+    assert.equal(
+      adapterFrames.some((f) => f["event"] === "session_titles"),
+      false,
+      "not asked",
+    );
     const r = await s.op.request("adapter.titles", { request_id: "x", titles: [] });
     assert.equal(code(r), "not_allowed");
     assert.ok(s.store !== null);

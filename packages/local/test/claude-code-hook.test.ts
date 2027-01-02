@@ -115,16 +115,28 @@ test("parseHookInput: an empty task list is zero, an unreadable status counts as
   for (const raw of [null, "text", [1], 3]) assert.equal(parseHookInput(raw), null);
 });
 
-test("readHookInput waits for the end of input, and gives up on time, size or bad JSON", async () => {
+test("readHookInput waits for the end of input, and gives up on time, size or bad JSON", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  };
   const late = new PassThrough();
   const reading = readHookInput(late, 1000);
-  setTimeout(() => late.end(JSON.stringify(STOP)), 20);
+  t.mock.timers.tick(20);
+  late.end(JSON.stringify(STOP));
   assert.deepEqual(await reading, STOP);
 
   const never = new PassThrough();
-  const t0 = Date.now();
-  assert.equal(await readHookInput(never, 50), null);
-  assert.ok(Date.now() - t0 < 500);
+  let timedOut = false;
+  const waiting = readHookInput(never, 50).then((v) => {
+    timedOut = true;
+    return v;
+  });
+  t.mock.timers.tick(49);
+  await flush();
+  assert.equal(timedOut, false, "not before 50 ms");
+  t.mock.timers.tick(1);
+  assert.equal(await waiting, null);
 
   const bad = new PassThrough();
   const r = readHookInput(bad, 1000);

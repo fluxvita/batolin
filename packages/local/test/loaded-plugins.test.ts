@@ -145,11 +145,19 @@ describe("start's word on an open dsh after an upgrade", () => {
 
   // Fails if start waits, or speaks of restarting, with no dsh open or nothing upgraded.
   it("none open, or nothing upgraded: no wait and no word", async () => {
-    const from = Date.now();
-    assert.deepEqual(await at({ open: 0 }), []);
-    assert.deepEqual(await at({ upgraded: false }), []);
-    assert.deepEqual(await at({ upgraded: false, ask: after(1, plugin()) }), [OLD]);
-    assert.ok(Date.now() - from < 2_000);
+    let asks = 0;
+    const count = (fn: () => Promise<{ host_plugins?: unknown }>) => async () => {
+      asks++;
+      return fn() as ReturnType<ReturnType<typeof after>>;
+    };
+    const check = async (o: Partial<Parameters<typeof pluginsAtEnd>[1]>, expected: string[]) => {
+      asks = 0;
+      assert.deepEqual(await at(o), expected);
+      assert.equal(asks, 1, "asked once without polling");
+    };
+    await check({ open: 0, ask: count(after(1)) }, []);
+    await check({ upgraded: false, ask: count(after(1)) }, []);
+    await check({ upgraded: false, ask: count(after(1, plugin())) }, [OLD]);
   });
 
   // Fails if another person's dsh, or a program of another name, counts as one that is open.
