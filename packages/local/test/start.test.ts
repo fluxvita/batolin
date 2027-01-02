@@ -560,10 +560,15 @@ describe("batolin start: a local process of another version", () => {
         return { unsafe: null };
       },
     };
-    const started = Date.now();
-    const r = await localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS);
+    // Hold setTimeout so localProcess cannot sleep through stopWaitMs; it must take the new version at once.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let r: Awaited<ReturnType<typeof localProcess>>;
+    try {
+      r = await localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS);
+    } finally {
+      t.mock.timers.reset();
+    }
     assert.equal(r.replaced, true);
-    assert.ok(Date.now() - started < 5_000, "not waited out");
     // The entry's change recorded before it is made (4.13 "接入命令").
     assert.deepEqual(race.asked.slice(0, 4), [
       "local.status",

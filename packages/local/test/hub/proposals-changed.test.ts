@@ -20,20 +20,28 @@ describe("proposals.changed (5.11)", () => {
     const a = await r.connect(admin);
     const s = await r.connect(spare);
     const o = await r.connect(other);
-    // joseph's device.revoke of spare: joseph's to confirm.
-    const first = result(await r.submit(a, admin, "device.revoke", { device_name: "spare" }));
-    assert.ok(await a.event((f) => f["event"] === "proposals.changed"), "admin told");
-    assert.ok(await s.event((f) => f["event"] === "proposals.changed"), "spare told");
-    // Two more changes within the second: merged into one, after it.
-    result(await r.submit(a, admin, "device.revoke", { device_name: "box" }));
-    assert.deepEqual(result(await r.decide(a, admin, first["proposal_id"] as string, "reject")), {
-      state: "rejected",
-    });
-    assert.equal(changed(a), 1, "within the second: not yet");
-    await new Promise((resolve) => setTimeout(resolve, PROPOSALS_CHANGED_MIN_MS + 300));
-    assert.equal(changed(a), 2, "merged into one, once the second was up");
-    assert.equal(changed(s), 2);
-    assert.equal(changed(o), 0, "maria's device: none of hers");
-    assert.equal(PROPOSALS_CHANGED_MIN_MS, 1000);
+    const realSetTimeout = globalThis.setTimeout;
+    const waitUntil = async (pred: () => boolean) => {
+      while (!pred()) await new Promise((resolve) => realSetTimeout(resolve, 10));
+    };
+    // Hold Date and setTimeout so a pause cannot expire the 1 s merge window before we check.
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    try {
+      // joseph's device.revoke of spare: joseph's to confirm.
+      const first = result(await r.submit(a, admin, "device.revoke", { device_name: "spare" }));
+      await waitUntil(() => changed(a) === 1 && changed(s) === 1);
+      // Two more changes within the second: merged into one, after it.
+      result(await r.submit(a, admin, "device.revoke", { device_name: "box" }));
+      assert.deepEqual(result(await r.decide(a, admin, first["proposal_id"] as string, "reject")), {
+        state: "rejected",
+      });
+      assert.equal(changed(a), 1, "within the second: not yet");
+      t.mock.timers.tick(PROPOSALS_CHANGED_MIN_MS);
+      await waitUntil(() => changed(a) === 2 && changed(s) === 2);
+      assert.equal(changed(o), 0, "maria's device: none of hers");
+      assert.equal(PROPOSALS_CHANGED_MIN_MS, 1000);
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 });
