@@ -366,12 +366,12 @@ describe("hellos held during a launch (4.14)", () => {
 
   // Fails if a held hello is accepted after the launch failed or timed out.
   it("refuses the held hello when the launch fails or times out", async (t) => {
-    const { sb, ids } = await serve(t);
+    const { sb, ids, held } = await serve(t);
     for (const reason of ["failed", "timeout"] as const) {
       const l = ids.issueLaunchCredential("default", `f${reason.length}`, null);
       const { conn, reply } = await helloLater(sb, { credential: l.credential });
       t.after(() => conn.close());
-      await sleep(50);
+      await until(() => held() === 1);
       ids.failLaunch(l.launch, reason);
       assert.equal(code(await reply), "bad_credential", reason);
     }
@@ -416,14 +416,13 @@ describe("hellos held during a launch (4.14)", () => {
       }
       room -= MAX_HELD_PER_LAUNCH;
     }
-    await sleep(100);
+    await until(() => heldNow() === MAX_HELD);
     const last = ids.issueLaunchCredential("default", "last", null);
     const beyond = await helloLater(sb, { credential: last.credential });
     t.after(() => beyond.conn.close());
     assert.equal(code(await beyond.reply), "limit_reached");
     assert.match(message(await beyond.reply), /limit for the local process/);
     // Settling frees the budget.
-    await until(() => heldNow() === MAX_HELD, 3000);
     ids.bindStarted(l.launch, SESSION);
     await until(() => heldNow() === MAX_HELD - MAX_HELD_PER_LAUNCH, 3000);
     await until(
@@ -504,11 +503,11 @@ describe("held hellos and the credential's lifecycle (4.14)", () => {
         return super.current();
       }
     }
-    const { sb, ids } = await serve(t, { snapshots: new Gated() });
+    const { sb, ids, held } = await serve(t, { snapshots: new Gated() });
     const a = ids.issueLaunchCredential("default", "dev", null);
     const h = await helloLater(sb, { credential: a.credential, pid: process.pid });
     t.after(() => h.conn.close());
-    await sleep(50);
+    await until(() => held() === 1);
     ids.bindStarted(a.launch, SESSION);
     await walked;
     ids.issueCredential("seat", "default", "dev");
