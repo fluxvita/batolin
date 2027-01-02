@@ -177,6 +177,21 @@ const MESSAGES_BY_TIME = `
 `;
 
 /**
+ * Handoff briefs (4.14 seat.brief, 8.2):
+ * - `messages_by_from`: recent messages sent by a seat on a line, newest first.
+ * - `deliveries_by_seat_msg`: covering index for recent non-system deliveries to a seat, newest
+ *   ULID first, eliminating per-subquery temp B-tree sorts on large delivery histories.
+ * - `messages.provenance`: durable accept-time trust classification (`local` | `relayed_own` |
+ *   `relayed_other`; NULL for pre-migration rows) so removing the last collaborator or leaving a
+ *   cloud line never elevates historical collaborator traffic into `From person` handoff briefs.
+ */
+const SEAT_HANDOFF = `
+  CREATE INDEX messages_by_from ON messages (line, from_kind, from_name, ts, id);
+  CREATE INDEX deliveries_by_seat_msg ON deliveries (line, seat, message_id DESC, sender);
+  ALTER TABLE messages ADD COLUMN provenance TEXT CHECK (provenance IN ('local', 'relayed_own', 'relayed_other'));
+`;
+
+/**
  * Delivery (4.6, 4.14 "收件的各步"): per delivery, the mode actually used when it was handed
  * over, when, whether the host could confirm then (awaits_ack: an inbox.ack decides it), and
  * whether the start of a turn was seen after it (turn_seen: on a host that cannot confirm, a
@@ -1087,6 +1102,7 @@ export const MIGRATIONS: readonly string[] = [
   HUBS,
   NOTICE_IDS,
   HUB_SETTINGS,
+  SEAT_HANDOFF,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

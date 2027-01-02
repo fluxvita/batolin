@@ -583,17 +583,27 @@ export class Launcher implements AdapterListener {
   /**
    * `batolin seat start --new-session`: gives the seat's last session up, whose conversation is
    * not carried over, and starts afresh, whatever kept the seat down.
+   *
+   * Optional `beforeResume` runs after `resumeFailed` and `paused: true` are recorded and before
+   * `resumeSeat` pokes the planner, so a handoff brief can be queued without prematurely waking
+   * the previous session and is already in the queue when `resumeSeat` runs with `askedFor` set
+   * (covering both `on_message` seats during closed hours and `always` seats on first turn).
    */
-  startAfresh(line: string, seat: string): void {
+  startAfresh(line: string, seat: string, beforeResume?: () => void): void {
     const last = this.o.records.seat(line, seat).lastSession;
     this.o.records.updateSeat(line, seat, {
+      ...(beforeResume === undefined ? {} : { paused: true }),
       failed: null,
       failedAt: null,
       startFailed: null,
       ...(last === null ? {} : { resumeFailed: last.session_id }),
     });
     this.o.records.clearRestarts(line, seat);
-    this.resumeSeat(line, seat);
+    try {
+      beforeResume?.();
+    } finally {
+      this.resumeSeat(line, seat);
+    }
   }
 
   /**

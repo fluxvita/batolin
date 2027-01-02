@@ -897,6 +897,14 @@ export class CloudLines {
 
   // ---- what comes down from the relay (5.10 "中继队列" 下行) ----
 
+  /** Whether any relayed delivery on `line` has been recorded here (`cloud_delivered`). */
+  hasDeliveredOn(line: string): boolean {
+    return (
+      this.db.prepare("SELECT 1 FROM cloud_delivered WHERE line = ? LIMIT 1").get(line) !==
+      undefined
+    );
+  }
+
   /** A delivery made here (or refused, with its reason) for `messageId` to `seat`, or null. */
   delivered(messageId: string, seat: string): { rejected: string | null } | null {
     const r = this.db

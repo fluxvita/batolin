@@ -169,6 +169,7 @@ import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import type { SeatElsewhere } from "./seat-elsewhere.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
+import { SeatHandoff } from "./seat-handoff.ts";
 import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { SessionModes } from "./session-modes.ts";
 import { setupHandlers } from "./setup.ts";
@@ -242,6 +243,7 @@ export class LocalProcess {
   /** How it is now with what an invitation that waited for the owner opens (4.14 `opening`). */
   private readonly openingOf: OpeningOf;
   private readonly seatDescribe: SeatDescribe | null;
+  private readonly seatHandoff: SeatHandoff | null;
   private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
   private readonly openSessions: () => unknown;
@@ -1250,6 +1252,39 @@ export class LocalProcess {
             attachCommand: (host) => this.declarations.get(host)?.attach_command ?? null,
           });
     const status = this.status;
+    this.seatHandoff =
+      store === null || messages === null
+        ? null
+        : new SeatHandoff({
+            store,
+            messages,
+            callers: this.callers,
+            policy,
+            launcher: this.launcher,
+            config: extra.config ?? null,
+            ...(extra.cloudSubs === undefined ? {} : { cloudSubs: extra.cloudSubs }),
+            ...(extra.hours === undefined ? {} : { hours: extra.hours }),
+            parties: (line) => extra.rules?.rules(line).parties ?? NO_PARTIES,
+            selfUser: (line) => store.cloudLines.selfUserOn(line),
+            ...(elsewhere === undefined ? {} : { elsewhere }),
+            refused: (line, seat) =>
+              cloudNames?.holds(line, "seat", seat) === true
+                ? null
+                : (extra.declaredSeats?.lastError(line, seat) ?? null),
+            unanswered: (line, seat) =>
+              extra.declaredSeats?.notRegistered(line, seat) === true &&
+              extra.declaredSeats.lastError(line, seat) === null,
+            tryNow: async (line, seat) => (await extra.declaredSeats?.tryNow(line, seat)) ?? true,
+            isRemote: (line, seat) => extra.remote?.seats.isRemote(line, seat) === true,
+            isHere: (line, seat) =>
+              store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
+            starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
+            openedTo,
+            seatState: async (line, seat) => (await status?.notice(line, seat))?.state ?? "stopped",
+            sessionName: (line, seat) => this.adapters?.sessionName(line, seat) ?? null,
+            sessionCwd: (line, seat) => this.adapters?.sessionCwd(line, seat) ?? null,
+            log: (l) => log.write(l),
+          });
     // A seat's session's own record, read through its adapter (4.14 seat.transcript.follow, 0036).
     const forTranscripts = this.adapters;
     this.transcripts =
@@ -1836,6 +1871,7 @@ export class LocalProcess {
                 takesPart: (line) => store.cloudLines.isJoined(line),
               })),
           ...(this.seatDescribe?.handlers() ?? []),
+          ...(this.seatHandoff?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
           ...(store === null
             ? []

@@ -67,7 +67,13 @@ import type { SubChange } from "./store/cloud-lines.ts";
 import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import { isSystem, knownUndelivered, owesOutcome } from "./store/messaging.ts";
-import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
+import {
+  type MessageProvenance,
+  messageBytes,
+  type RunEvent,
+  type Store,
+  type StoredMessage,
+} from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 import type { WasSeat } from "./was-seat.ts";
 
@@ -296,6 +302,14 @@ export class Messages {
       ["sub.exists", (ctx) => this.subExists(ctx)],
       ["cap.set", (ctx) => this.capSet(ctx)],
     ];
+  }
+
+  /** Operator-only publish entry point for local handoff orchestration (seat.handoff). */
+  publishAsOperator(ctx: RequestContext, frame: Record<string, unknown>): Record<string, unknown> {
+    if (ctx.caller.kind !== "operator") {
+      throw new ProtocolError("not_allowed", "only an operator can publish a handoff brief");
+    }
+    return this.publish({ ...ctx, request: { ...ctx.request, frame } }) as Record<string, unknown>;
   }
 
   // ---- adapter.publish ----
@@ -773,28 +787,35 @@ export class Messages {
     // does not deliver them twice (5.10).
     let over: OverLimit | null = null;
     const keep = () =>
-      store.accept(message, deliveries, limited, () => {
-        // Counted as it is kept (4.10): over the limit, all of it is rolled back.
-        if (toPerson) {
-          const asked = message.reply_to === null ? null : store.getMessage(message.reply_to);
-          over = store.forPerson.charge(message, asked, this.now());
-          if (over !== null) throw new OverUserLimit();
-        }
-        if (relayed) {
-          store.cloudLines.outboxAdd(message.id, line, message.ts);
-          // Kept from now; moved on when the relay takes it (it may be much later).
-          const at = this.now();
-          for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
-        }
-        for (const d of publisher === null ? [] : deliveries) {
-          // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
-          // one that says it is only on the way.
-          if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
-            this.finish?.replied(line, name, d.seat, message.reply_to);
+      store.accept(
+        message,
+        deliveries,
+        limited,
+        () => {
+          // Counted as it is kept (4.10): over the limit, all of it is rolled back.
+          if (toPerson) {
+            const asked = message.reply_to === null ? null : store.getMessage(message.reply_to);
+            over = store.forPerson.charge(message, asked, this.now());
+            if (over !== null) throw new OverUserLimit();
           }
-          if (notify) this.finish?.add(line, message.id, name, d.seat);
-        }
-      });
+          if (relayed) {
+            store.cloudLines.outboxAdd(message.id, line, message.ts);
+            // Kept from now; moved on when the relay takes it (it may be much later).
+            const at = this.now();
+            for (const d of deliveries)
+              store.cloudLines.markDelivered(message.id, d.seat, line, at);
+          }
+          for (const d of publisher === null ? [] : deliveries) {
+            // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
+            // one that says it is only on the way.
+            if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
+              this.finish?.replied(line, name, d.seat, message.reply_to);
+            }
+            if (notify) this.finish?.add(line, message.id, name, d.seat);
+          }
+        },
+        "local",
+      );
     let accepted: ReturnType<typeof keep>;
     try {
       accepted = keep();
@@ -1248,7 +1269,7 @@ export class Messages {
       for (const [seat, messages] of gone) notices.push({ kind: "sent_dropped", seat, messages });
       for (const n of notices) {
         const { message, delivery } = this.noticeMessage(line, rules, n);
-        store.acceptInTransaction(message, [delivery]);
+        store.acceptInTransaction(message, [delivery], [], "local");
         noticed.push(n.seat);
       }
     });
@@ -1296,7 +1317,7 @@ export class Messages {
    */
   sendNotice(line: string, rules: Rules, n: Notice): string {
     const { message, delivery } = this.noticeMessage(line, rules, n);
-    this.o.store.accept(message, [delivery]);
+    this.o.store.accept(message, [delivery], [], undefined, "local");
     this.onQueued(line, [n.seat]);
     return message.id;
   }
@@ -1377,6 +1398,9 @@ export class Messages {
     this.o.store.accept(
       message,
       built.map((b) => b.delivery),
+      [],
+      undefined,
+      "local",
     );
     this.onQueued(n.line, recipients);
   }
@@ -1388,7 +1412,7 @@ export class Messages {
   noticeInTransaction(line: string, n: Notice): string {
     const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
     const { message, delivery } = this.noticeMessage(line, rules, n);
-    return this.o.store.acceptInTransaction(message, [delivery]).id;
+    return this.o.store.acceptInTransaction(message, [delivery], [], "local").id;
   }
 
   /**
@@ -1715,10 +1739,11 @@ export class Messages {
       deliveries.push({ seat, sender, bytes: messageBytes(message), ceiling: top, urgent });
       records.push(seat);
     }
+    const provenance = relayedProvenance(store, line, message);
     store.transaction(() => {
       if (deliveries.length > 0) {
         if (store.getMessage(message.id) === null) {
-          store.acceptInTransaction(message, deliveries);
+          store.acceptInTransaction(message, deliveries, [], provenance);
         } else {
           store.messaging.insertDeliveries(message.id, line, deliveries);
         }
@@ -1743,10 +1768,11 @@ export class Messages {
     const user = this.o.relay?.user(line) ?? null;
     const theirs =
       message.from.kind === "seat" && user !== null && message.subject === personSubject(user);
+    const provenance = relayedProvenance(store, line, message);
     store.transaction(() => {
       if (theirs && this.now() - acceptedAt <= window) {
         // Seen before, it is not kept twice (its id).
-        store.acceptInTransaction(message, []);
+        store.acceptInTransaction(message, [], [], provenance);
       }
       also();
     });
@@ -2251,4 +2277,28 @@ function urgentHere(message: StoredMessage, seat: string, parties: Parties): boo
   if (from.kind === "person") return true;
   if (from.kind !== "seat") return false;
   return partyOf(from.name, parties) === partyOf(seat, parties);
+}
+
+/**
+ * Classifies a relayed message's sender provenance at ingress while `cloudLines` matches the
+ * message's exact `line_version` (8.2). Fails closed (`relayed_other`) whenever ownership or
+ * sender identity cannot be proven against the synced cloud cache.
+ */
+function relayedProvenance(store: Store, line: string, message: StoredMessage): MessageProvenance {
+  const { from } = message;
+  if (from.kind === "source" || from.kind === "system") return "relayed_other";
+  const selfUser = store.cloudLines.selfUserOn(line);
+  if (from.kind === "person") {
+    return selfUser !== null && from.user === selfUser ? "relayed_own" : "relayed_other";
+  }
+  const cached = store.cloudLines.get(line);
+  if (cached === null || cached.owner === null || selfUser === null) return "relayed_other";
+  const listed = cached.names.find((n) => n.kind === "seat" && n.name === from.name);
+  if (listed === undefined) return "relayed_other";
+  if (listed.user !== undefined) {
+    return listed.user === selfUser ? "relayed_own" : "relayed_other";
+  }
+  return cached.view === "owner" && cached.collaborators.length === 0
+    ? "relayed_own"
+    : "relayed_other";
 }
