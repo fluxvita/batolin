@@ -379,7 +379,7 @@ it("coming back a second time: who is left behind is said", async (t) => {
       { device: "id-before", last_seen: at - 1 },
       { device: "id-seen there", last_seen: at + 1 },
     ];
-    await sayLeftBehind({ stderr } as never, async () => ({ devices: listed }), m.dir);
+    await sayLeftBehind({ stderr } as never, async () => ({ devices: listed }), m.dir, "en");
     return now === undefined ? text : leftBehind(m.dir, now).length;
   };
   assert.equal(await said(), "", "the first time");

@@ -10,16 +10,6 @@ export const words: Words = {
     // A code for another person: commands/hub-user.ts, with hub user add.
     "hub user reset": ["commands/hub.ts"],
   },
-  englishStill: {
-    "commands/hub.ts": [
-      "hubAccept",
-      "sayLeftBehind",
-      "GONE_CONSEQUENCE",
-      "STILL_PAUSED",
-      "abandon",
-      "handoverToMe",
-    ],
-  },
   stays: [
     // Only a session is told so, which reads English.
     /^\$\{what\} is for an operator: /,

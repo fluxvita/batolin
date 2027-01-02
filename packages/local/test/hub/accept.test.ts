@@ -51,7 +51,7 @@ import {
   acceptHandover,
   type HubPort,
   hubAcceptHandlers,
-  listenProblemNow,
+  listenErrorNow,
   ownMoved,
 } from "../../src/local/hub-accept.ts";
 import { localParts } from "../../src/local/process.ts";
@@ -563,7 +563,7 @@ describe("hub accept's same-user check, before it connects", () => {
     // before the connection, on any machine.
     hubAcceptHooks.probe = async () => null;
     t.after(() => {
-      hubAcceptHooks.probe = listenProblemNow;
+      hubAcceptHooks.probe = listenErrorNow;
     });
     const r = await rig(t, { addressCheck: LOOPBACK_TOO });
     const home = targetHome(t, r);
@@ -584,6 +584,7 @@ describe("hub accept's same-user check, before it connects", () => {
       signal: new AbortController().signal,
       json: true,
       inHostSession: async () => false,
+      language: async () => "en",
       connect: async (o?: { autospawn?: boolean }) => {
         connects.push(o ?? {});
         // Asking whether a host account is attached: nothing runs, nothing is started.
@@ -1348,6 +1349,7 @@ describe("hub accept on the command line (review of #191)", () => {
     t: TestContext,
     answer: (op: string, params: Record<string, unknown>) => unknown,
     controller = new AbortController(),
+    language: "en" | "zh" = "en",
   ) {
     const sb = new Sandbox(t);
     const cert = makeCertificate("hub");
@@ -1363,10 +1365,11 @@ describe("hub accept on the command line (review of #191)", () => {
     });
     hubAcceptHooks.probe = async () => null;
     t.after(() => {
-      hubAcceptHooks.probe = listenProblemNow;
+      hubAcceptHooks.probe = listenErrorNow;
     });
     const sent: string[] = [];
     const err: string[] = [];
+    const texts: string[] = [];
     const stderr = new PassThrough();
     stderr.on("data", (d: Buffer) => err.push(d.toString()));
     const client = {
@@ -1392,8 +1395,11 @@ describe("hub accept on the command line (review of #191)", () => {
       signal: controller.signal,
       json: true,
       inHostSession: async () => false,
+      language: async () => language,
       connect: async () => client,
-      emit: () => {},
+      emit: (_: unknown, text: () => string) => {
+        texts.push(text());
+      },
       readStdin: async () => "",
     } as unknown as CommandContext;
     const run = (id: string | null = "h".repeat(22)) =>
@@ -1401,7 +1407,7 @@ describe("hub accept on the command line (review of #191)", () => {
         values: { "same-user": true, listen: `192.0.2.7:${PORT}` } as never,
         positionals: id === null ? [] : [id],
       });
-    return { run, sent, err, home: sb.home };
+    return { run, sent, err, texts, home: sb.home };
   }
 
   // Fails if a hand-over to another device is confirmed (or anything sent past showing it):
@@ -1418,7 +1424,7 @@ describe("hub accept on the command line (review of #191)", () => {
             }
           : new Error(`not expected: ${op}`),
     );
-    await assert.rejects(c.run(id), /another device than this one: nothing sent/);
+    await assert.rejects(c.run(id), /another computer than this one: nothing sent/);
     assert.deepEqual(c.sent, ["hub.accept(check)", "cloud.control:proposal.show"]);
   });
 
@@ -1457,11 +1463,69 @@ describe("hub accept on the command line (review of #191)", () => {
     // Past the commit here: its port is the new hub's own, not probed (it would say taken).
     const dir = prepareHome(hubDir(c.home), undefined, { socket: false }).path;
     writeRecord(dir, { proposal_id: "h".repeat(22), stage: "committing", fingerprint: "f" });
-    hubAcceptHooks.probe = async () => "taken";
+    hubAcceptHooks.probe = async () => "EADDRINUSE";
     await assert.rejects(c.run(), /aborted/);
     assert.deepEqual(c.sent, ["hub.accept(check)", "local.status", "hub.accept"]);
     assert.doesNotMatch(c.err.join(""), /waiting/, "connected already: nothing waited for");
     assert.match(c.err.join(""), /local process goes on with the hand-over; batolin hub status/);
+  });
+
+  // Fails if a person whose system is Chinese reads an English sentence once the hub is here, or is
+  // not told what an earlier backup is worth now; if a port that is taken is not said with its code;
+  // or if what is refused is not in Chinese.
+  it("in Chinese, whole", async (t) => {
+    const answers = (op: string) => {
+      if (op === "hub.accept(check)") {
+        return { under_way: { proposal_id: "h".repeat(22), stage: "committed" } };
+      }
+      return op === "hub.accept"
+        ? { address: "192.0.2.7:7443", fingerprint: "f".repeat(43), epoch: 2, pid: 42 }
+        : new Error(`not expected: ${op}`);
+    };
+    const c = cli(t, answers, undefined, "zh");
+    assert.equal(await c.run(), EXIT.ok, c.err.join(""));
+    const lines = (c.texts[0] ?? "").split("\n");
+    assert.equal(lines[0], "这台电脑现在是中枢了（pid 42），地址 192.0.2.7:7443");
+    assert.match(lines.at(-1) ?? "", /^从以前的备份恢复出来的中枢，你的电脑都不认了。现在重做一份/);
+    for (const line of lines) assert.match(line, /\p{Script=Han}/u, line);
+    hubAcceptHooks.probe = async () => "EADDRINUSE";
+    await assert.rejects(
+      c.run(),
+      /192\.0\.2\.7 的端口 \d+ 监听不了（EADDRINUSE）。用 --listen 换一个/,
+    );
+    // What is read before the passphrase: the page, in the language the rest is in.
+    const id = "h".repeat(22);
+    let me = "";
+    const asked = cli(
+      t,
+      (op) =>
+        op === "hub.accept(check)"
+          ? { under_way: null }
+          : op === "cloud.control:proposal.show"
+            ? {
+                state: "pending",
+                content: {
+                  ...{ proposal_id: id, kind: "hub.handover" },
+                  initiator: { user: "lan:joseph", device: "d", device_name: "box" },
+                  params: { device: me, device_name: "other", user: "lan:joseph" },
+                },
+              }
+            : new Error(`not expected: ${op}`),
+      undefined,
+      "zh",
+    );
+    me = deviceKey(asked.home).thumbprint;
+    await asked.run(id).catch(() => {});
+    assert.match(asked.err.join(""), /把这个局域网中枢移交给 lan:joseph 的一台电脑/);
+    assert.doesNotMatch(asked.err.join(""), /hand this LAN hub over/);
+    const none = cli(
+      t,
+      (op) => (op === "hub.accept(check)" ? { under_way: null } : []),
+      undefined,
+      "zh",
+    );
+    assert.equal(await none.run(null), EXIT.error);
+    assert.deepEqual(none.texts, ["没有要移交给这台电脑的中枢"]);
   });
 
   // Fails if hub accept, run again right after the connection to the old hub went (as its error
@@ -1752,7 +1816,13 @@ describe("giving a hand-over up before its commit (5.11 放弃接手)", () => {
 
 describe("batolin hub accept --abandon", () => {
   /** A context whose local process is hub-accept.ts's handler, the old hub `hub`. */
-  function contextFor(home: string, hub: HubPort, interactive = false) {
+  function contextFor(
+    home: string,
+    hub: HubPort,
+    interactive = false,
+    language: "en" | "zh" = "en",
+    typed = "",
+  ) {
     const [, handler] = hubAcceptHandlers({ home, hub })[0] as [
       string,
       (c: unknown) => Promise<unknown>,
@@ -1779,12 +1849,13 @@ describe("batolin hub accept --abandon", () => {
     const texts: string[] = [];
     const ctx = {
       env: { [HOME_ENV]: home, PATH: "/usr/bin:/bin" },
-      stdin: Readable.from([]),
+      stdin: Object.assign(Readable.from(typed === "" ? [] : [typed]), { isTTY: interactive }),
       stdout: Object.assign(new PassThrough(), { isTTY: interactive }),
-      stderr,
+      stderr: Object.assign(stderr, { isTTY: interactive }),
       signal: new AbortController().signal,
       json: true,
       inHostSession: async () => false,
+      language: async () => language,
       connect: async () => client,
       emit: (v: unknown, text: () => string) => {
         emitted.push(v);
@@ -1880,6 +1951,42 @@ describe("batolin hub accept --abandon", () => {
       } else assert.equal(second, undefined, stage);
       const said = { state: "abandoned", proposal_id: "P".repeat(22), stage };
       assert.deepEqual(a.emitted, [said]);
+    }
+  });
+
+  // Fails if a person whose system is Chinese reads English here, or is not told first what a wrong
+  // answer costs: every computer joins again.
+  it("in Chinese: what it costs first, and what goes on", async (t) => {
+    const s = committingHere(t);
+    const refused = contextFor(s.home, gone, false, "zh");
+    await assert.rejects(
+      hubAccept.run(refused.ctx, { values: { abandon: true } as never, positionals: [] }),
+      /^Error: 放弃错了，每台电脑都要重新加入。.*才放弃。.*加上 --old-hub-gone。$/,
+    );
+    const a = contextFor(committingHere(t, "initialized").home, gone, false, "zh");
+    await hubAccept.run(a.ctx, { values: { abandon: true } as never, positionals: [] });
+    const [first, second] = (a.texts[0] ?? "").split("\n");
+    assert.match(first ?? "", /^已放弃移交 P{22}（initialized）：/);
+    assert.match(second ?? "", /^现在的中枢可能还.*最多 10 分钟.*消息先等着/);
+  });
+
+  // Fails if Enter alone gives the hand-over up (wrong, every computer joins again), or if a yes
+  // does not.
+  it("asked at a terminal: no, unless yes is said", async (t) => {
+    for (const [typed, goes] of [
+      ["\n", false],
+      ["n\n", false],
+      ["y\n", true],
+    ] as const) {
+      const s = committingHere(t);
+      const a = contextFor(s.home, gone, true, "zh", typed);
+      const all = { values: { abandon: true } as never, positionals: [] };
+      assert.equal(await hubAccept.run(a.ctx, all), EXIT.ok);
+      const said = a.err.join("");
+      assert.match(said, /^放弃错了，每台电脑都要重新加入。.*\n.*要放弃吗？/);
+      assert.equal(a.sent.length, goes ? 2 : 1, JSON.stringify(typed));
+      assert.equal(existsSync(join(s.dir, "handover.json")), !goes, "what there is stays");
+      if (!goes) assert.match(said, /batolin: 什么都没有变\n$/);
     }
   });
 
