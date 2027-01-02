@@ -407,6 +407,21 @@ describe("what a person reads in batolin ui, in both languages (0054)", () => {
     assert.equal(idParsed.techLines.length, 1);
     assert.equal(idParsed.summaryLines.length, 0);
 
+    // Supports 3-segment check codes (e.g. `ABCD-EFGH-1234`) without breaking the parenthesized warning.
+    const threeSegProposal = {
+      ...proposal,
+      params: {
+        ...(proposal["params"] as Record<string, unknown>),
+        check_code: "ABCD-EFGH-1234",
+      },
+    };
+    const threeSegEn = parseProposalPageLines(confirmPage(threeSegProposal, "en").slice(1));
+    assert.equal(threeSegEn.checkCode?.code, "ABCD-EFGH-1234");
+    assert.match(threeSegEn.checkCode?.note ?? "", /refuse if the device is not at hand/);
+    const threeSegZh = parseProposalPageLines(confirmPage(threeSegProposal, "zh").slice(1));
+    assert.equal(threeSegZh.checkCode?.code, "ABCD-EFGH-1234");
+    assert.match(threeSegZh.checkCode?.note ?? "", /那台电脑不在手边，就不要批准/);
+
     // Preserves boundary spaces across 32-column box-drawing wraps of long device names.
     const longSpacedName = "alice macbook pro 16 inch work desk build machine";
     const longProposal = {

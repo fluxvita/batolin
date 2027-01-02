@@ -280,7 +280,7 @@ export function parseProposalPageLines(lines) {
     if (trimmed === "") continue;
 
     const codeMatch =
-      /^(?:check code|verification[_ ]code|核对码)\s*[:：]\s*([A-Z0-9]{4,6}-[A-Z0-9]{4,6})(?:\s*[（(]([^)）]+)[)）])?/i.exec(
+      /^(?:check code|verification[_ ]code|核对码)\s*[:：]\s*([A-Z0-9]{4,6}(?:-[A-Z0-9]{4,6})+)(?:\s*[（(]([^)）]+)[)）])?/i.exec(
         trimmed,
       );
     if (codeMatch !== null) {
