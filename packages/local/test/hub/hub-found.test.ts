@@ -256,19 +256,40 @@ describe("the observing connection: bounded, one request (5.11)", () => {
   // Fails if a peer that takes the connection and never does TLS holds the observer beyond its
   // time.
   it("no TLS handshake: given up in time", async (t) => {
-    const silent = createServer(() => {});
+    let accepted: () => void = () => {};
+    const connected = new Promise<void>((r) => {
+      accepted = r;
+    });
+    const silent = createServer(() => accepted());
     await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
     t.after(() => silent.close());
-    const started = Date.now();
-    await assert.rejects(
-      observeHub(
+    // Hold setTimeout so only advancing the 200 ms handshake timer can reject the connection.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let settled = false;
+      const pending = observeHub(
         `https://127.0.0.1:${(silent.address() as { port: number }).port}`,
         undefined,
         200,
-      ),
-      /no TLS handshake in time/,
-    );
-    assert.ok(Date.now() - started < 3000);
+      );
+      pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      const rejected = assert.rejects(pending, /no TLS handshake in time/);
+      await connected;
+      t.mock.timers.tick(199);
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(settled, false, "not before 200 ms");
+      t.mock.timers.tick(1);
+      await rejected;
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 
   // Fails if the observing connection takes a peer speaking TLS 1.2 (a LAN hub speaks 1.3 only).
