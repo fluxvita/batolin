@@ -22,10 +22,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { joinPageOf } from "../src/cli/join-page-text.ts";
+import { setupPageOf } from "../src/cli/setup-page-text.ts";
 import type { Ask } from "../src/cloud/admission-wait.ts";
 import { JoinAsks } from "../src/local/join-asks.ts";
+import { SETUP_AGAIN_MS, SetupAsks } from "../src/local/setup-asks.ts";
 import { readInvite, writeInvite } from "../src/protocol/admission.ts";
 import { joinAssets } from "../src/ui/join-page/assets.ts";
+import { setupAssets } from "../src/ui/setup-page/assets.ts";
 import { freePort } from "./hub/ports.ts";
 
 const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
@@ -1182,16 +1185,35 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // The lines between two that have not written to each other for ten minutes are gone, and stay
       // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
+      // A line that just crossed QUIET_PAIR_MS fades linearly over 6s (`flow-fade`), so allow up to
+      // 7.5s for any in-flight fade to reach 0 (#1286).
       const FLOWS = "#territory-graph .t-flow";
       await cdp.waitFor(
         `document.querySelector("${FLOWS}.is-quiet") !== null && document.querySelector("${FLOWS}:not(.is-quiet)") !== null`,
       );
-      const opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
-        const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
-        return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
-      })()`);
+      const quietDeadline = Date.now() + 7500;
+      let opacities = { quiet: [] as number[], others: [] as number[] };
+      while (true) {
+        opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
+          const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
+          return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
+        })()`);
+        if (
+          opacities.quiet.length > 0 &&
+          opacities.others.length > 0 &&
+          opacities.quiet.every((o) => o === 0) &&
+          opacities.others.every((o) => o > 0)
+        ) {
+          break;
+        }
+        if (Date.now() >= quietDeadline) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
       assert.ok(
-        opacities.quiet.every((o) => o === 0) && opacities.others.every((o) => o > 0),
+        opacities.quiet.length > 0 &&
+          opacities.others.length > 0 &&
+          opacities.quiet.every((o) => o === 0) &&
+          opacities.others.every((o) => o > 0),
         JSON.stringify(opacities),
       );
 
@@ -8981,6 +9003,97 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if the page after setup comes with a button under the keyboard, or one that can be clicked at
+  // once; if the box is not ticked at first, a box unticked is a yes, or a yes is not one; or if what
+  // the session wrote is taken for more than text.
+  it("after setup: read, clicked, and a helper (#1264)", async () => {
+    let url = "";
+    let clock = Date.now();
+    const given: string[] = [];
+    let config = "a";
+    const home = mkdtempSync(join(tmpdir(), "bl-setup-page-"));
+    const asks = new SetupAsks({
+      home,
+      now: () => clock,
+      ...{ lineOf: () => "default", others: () => null, trusted: () => null },
+      hasHelper: () => false,
+      declare: (seat, sha256) => {
+        if (sha256 !== undefined) given.push(seat.name);
+        return { sha256: config };
+      },
+      append: () => {},
+      assets: setupAssets,
+      render: (view) => setupPageOf(view, "zh"),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const session = (n: number) => ({
+      ...{ key: `s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code", account: null },
+      ...{ name: "<b id=x>work</b>", directory: home },
+    });
+    const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
+    const yes = ".join-buttons button:nth-child(1)";
+    const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
+    try {
+      await asks.ask(session(1), {});
+      const { cdp, targetId } = await openPage(url);
+      try {
+        await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 2');
+        assert.equal(await cdp.eval(ready), false, "not in the first second");
+        assert.equal(await cdp.eval("document.activeElement === document.body"), true);
+        assert.equal(await cdp.eval('document.querySelector(".join-sure input").checked'), true);
+        assert.equal(await cdp.eval('document.querySelector("#x")'), null);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.screenshot("setup-1-asked");
+        const phone = { width: 375, height: 812, deviceScaleFactor: 2, mobile: true };
+        await cdp.send("Emulation.setDeviceMetricsOverride", phone);
+        const fits = "document.documentElement.scrollWidth <= window.innerWidth";
+        assert.equal(await cdp.eval(fits), true);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.waitFor(ready);
+        assert.deepEqual(given, []);
+        clock += 60_000;
+        await cdp.clickReal(yes);
+        await cdp.waitFor('document.querySelector(".join-buttons") === null');
+        assert.equal(await cdp.eval("document.title"), "帮手配好了");
+        assert.deepEqual(given, ["helper"]);
+        await cdp.screenshot("setup-2-added");
+        assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+      clock += SETUP_AGAIN_MS;
+      await asks.ask(session(2), { name: "second" });
+      const next = await openPage(url);
+      try {
+        await next.cdp.waitFor(ready);
+        clock += 60_000;
+        await next.cdp.clickReal(".join-sure input");
+        // Looked at again, and drawn anew: what it says of that stays, and the tick stays away.
+        config = "b";
+        const note =
+          'document.querySelector(".setup-note")?.textContent.includes("内容变了") === true';
+        const ticked = 'document.querySelector(".join-sure input").checked';
+        await next.cdp.waitFor(note, 15_000);
+        assert.equal(await next.cdp.eval(ticked), false);
+        await new Promise((r) => setTimeout(r, 6000));
+        assert.deepEqual([await next.cdp.eval(note), await next.cdp.eval(ticked)], [true, false]);
+        await next.cdp.waitFor(ready);
+        await next.cdp.clickReal(yes);
+        await next.cdp.waitFor('document.title === "没有配帮手"');
+        assert.deepEqual(given, ["helper"]);
+      } finally {
+        await closePage(next.cdp, next.targetId);
+      }
+    } finally {
+      await asks.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("renders assistant Markdown transcripts with line_breaks: true, degrades to plain text on older processes and repeated lost-before-synced, guards code/file/image safety, and marks truncated entries", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
@@ -10975,6 +11088,215 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(scalePairs.length, new Set(scalePairs).size);
       await cdp.screenshot("1149-scale-fleet-rest");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("fades a quiet line to opacity 0 and pointer-events none even when it also carries is-live or is-active-now (#1286)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          const RealFetch = window.fetch.bind(window);
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") ${BOARD_FOLLOWED}
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+          // Shift default-line msg.get timestamps back 6 minutes so alpha <-> beta (seeded at 9m
+          // ago) is 15m old (quietMs = 5m > 6s fade), while @alpha / @beta working naturally
+          // assigns BOTH .is-live and .is-quiet to __person__|alpha and alpha|beta.
+          window.fetch = async (input, init) => {
+            const res = await RealFetch(input, init);
+            const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+            if ((url === "api" || url.endsWith("/api")) && init?.body) {
+              try {
+                const body = JSON.parse(String(init.body));
+                if (body.op === "msg.get" && body.line === "default") {
+                  const data = await res.clone().json();
+                  if (data?.ok && data.result && typeof data.result.ts === "string") {
+                    data.result.ts = new Date(Date.parse(data.result.ts) - 6 * 60_000).toISOString();
+                    return new Response(JSON.stringify(data), {
+                      status: res.status,
+                      headers: res.headers,
+                    });
+                  }
+                }
+              } catch {}
+            }
+            return res;
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="alpha"]\') !== null && window.__board?.syncedLines?.["default"] === true',
+      );
+      await cdp.eval(
+        `window.__push(${JSON.stringify({
+          type: "status",
+          line: "default",
+          status: {
+            seat: "beta",
+            state: "working",
+            host: "claude-code",
+            account: "~/.claude",
+            instance: "inst-beta-1286",
+            user: "alice",
+            signals: {},
+          },
+        })})`,
+      );
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph .t-pair-edge[data-pair=\"alpha|beta\"].is-live.is-quiet') !== null",
+      );
+
+      // 1. Real board render: alpha|beta naturally carries both .is-live and .is-quiet after 14 min
+      const naturalQuietLive = await cdp.eval<{
+        classes: string;
+        opacity: number;
+        pointerEvents: string;
+        hitPointerEvents: string;
+      }>(`(() => {
+        const edge = document.querySelector('#territory-graph .t-pair-edge[data-pair="alpha|beta"]');
+        const hit = document.querySelector('#territory-graph .t-pair-group[data-pair="alpha|beta"] .t-pair-hit');
+        const cs = getComputedStyle(edge);
+        return {
+          classes: edge.getAttribute("class") ?? "",
+          opacity: Number(cs.opacity),
+          pointerEvents: cs.pointerEvents,
+          hitPointerEvents: hit ? getComputedStyle(hit).pointerEvents : "",
+        };
+      })()`);
+      assert.match(naturalQuietLive.classes, /\bis-live\b/);
+      assert.match(naturalQuietLive.classes, /\bis-quiet\b/);
+      assert.equal(
+        naturalQuietLive.opacity,
+        0,
+        `quiet+live line must compute opacity 0, got ${naturalQuietLive.opacity} (${naturalQuietLive.classes})`,
+      );
+      assert.equal(naturalQuietLive.pointerEvents, "none");
+      assert.equal(
+        naturalQuietLive.hitPointerEvents,
+        "none",
+        "quiet pair hit target must not intercept pointer events in empty space",
+      );
+
+      // 2. Hovering an unrelated seat (@gamma) must NOT resurrect the faded quiet line to 0.04,
+      //    while hovering @alpha itself reveals @alpha's allowed line cleanly.
+      const gammaBox = await cdp.eval<{ x: number; y: number } | null>(`(() => {
+        const box = document.querySelector('#territory-graph [data-seat="gamma"] > .t-node-box');
+        if (!box) return null;
+        const r = box.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.4), y: Math.round(r.top + r.height * 0.5) };
+      })()`);
+      if (gammaBox !== null) {
+        await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...gammaBox });
+        const duringOtherHover = await cdp.eval<number>(
+          "Number(getComputedStyle(document.querySelector('#territory-graph .t-pair-edge[data-pair=\"alpha|beta\"]')).opacity)",
+        );
+        assert.equal(
+          duringOtherHover,
+          0,
+          "hovering an unrelated seat must keep faded quiet lines at opacity 0",
+        );
+      }
+      const alphaBox = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const box = document.querySelector('#territory-graph [data-seat="alpha"] > .t-node-box');
+        const r = box.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width * 0.4), y: Math.round(r.top + r.height * 0.5) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...alphaBox });
+      await cdp.waitFor(
+        "Number(getComputedStyle(document.querySelector('#territory-graph .t-pair-edge[data-pair=\"alpha|beta\"]')).opacity) > 0.8",
+      );
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 4, y: 4 });
+      await cdp.waitFor(
+        "Number(getComputedStyle(document.querySelector('#territory-graph .t-pair-edge[data-pair=\"alpha|beta\"]')).opacity) === 0",
+      );
+
+      // 3. Direct modifier matrix + mid-fade interpolation check on .t-flow.t-pair-edge:
+      //    both `is-live + is-quiet` and `is-active-now + is-quiet` (and cross-user / cond / carrying)
+      //    interpolate downward at -3s and settle at 0 / pointer-events: none past 6s.
+      const matrix = await cdp.eval<{
+        liveMid: number;
+        liveEnd: number;
+        livePe: string;
+        activeMid: number;
+        activeEnd: number;
+        activePe: string;
+        crossLiveEnd: number;
+        condEnd: number;
+        carryingEnd: number;
+      }>(`(() => {
+        const edge = document.querySelector('#territory-graph .t-pair-edge[data-pair="alpha|beta"]');
+        const measure = (cls, delayMs) => {
+          edge.setAttribute("class", cls);
+          edge.style.setProperty("animation-delay", delayMs + "ms");
+          // Force animation restart with new class/delay
+          edge.style.setProperty("animation-name", "none");
+          void edge.getBoundingClientRect();
+          edge.style.removeProperty("animation-name");
+          const cs = getComputedStyle(edge);
+          return { opacity: Number(cs.opacity), pe: cs.pointerEvents };
+        };
+        const liveMid = measure("t-flow t-pair-edge is-both-wake is-live is-quiet", -3000);
+        const liveEnd = measure("t-flow t-pair-edge is-both-wake is-live is-quiet", -7000);
+        const activeMid = measure("t-flow t-pair-edge is-both-wake is-active-now is-quiet", -3000);
+        const activeEnd = measure("t-flow t-pair-edge is-both-wake is-active-now is-quiet", -7000);
+        const crossLiveEnd = measure("t-flow t-pair-edge is-both-wake is-cross-user is-live is-quiet", -7000);
+        const condEnd = measure("t-flow t-pair-edge is-both-wake is-cond is-quiet", -7000);
+        const carryingEnd = measure("t-flow t-pair-edge is-both-wake is-carrying is-quiet", -7000);
+        return {
+          liveMid: liveMid.opacity,
+          liveEnd: liveEnd.opacity,
+          livePe: liveEnd.pe,
+          activeMid: activeMid.opacity,
+          activeEnd: activeEnd.opacity,
+          activePe: activeEnd.pe,
+          crossLiveEnd: crossLiveEnd.opacity,
+          condEnd: condEnd.opacity,
+          carryingEnd: carryingEnd.opacity,
+        };
+      })()`);
+      assert.ok(
+        matrix.liveMid > 0.2 && matrix.liveMid < 0.68,
+        `expected is-live+is-quiet at -3s to be mid-fade from 0.84 -> 0, got ${matrix.liveMid}`,
+      );
+      assert.equal(matrix.liveEnd, 0);
+      assert.equal(matrix.livePe, "none");
+      assert.ok(
+        matrix.activeMid > 0.15 && matrix.activeMid < 0.6,
+        `expected is-active-now+is-quiet at -3s to be mid-fade from 0.72 -> 0, got ${matrix.activeMid}`,
+      );
+      assert.equal(matrix.activeEnd, 0);
+      assert.equal(matrix.activePe, "none");
+      assert.equal(matrix.crossLiveEnd, 0);
+      assert.equal(matrix.condEnd, 0);
+      assert.equal(matrix.carryingEnd, 0);
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
