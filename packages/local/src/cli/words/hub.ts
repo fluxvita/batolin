@@ -114,7 +114,7 @@ export const en = {
   no_backup: "last backup: none (batolin hub backup <file>)",
   backed_up: "last backup: {time}",
   backed_up_old:
-    "last backup: {time}, of an earlier certificate: with it every computer has to join again",
+    "last backup: {time}, of an earlier certificate: restored from it, every computer has to join again",
   log: "log: {path}",
 
   another_device: "another device",
@@ -297,7 +297,7 @@ export const zh: Chinese<typeof en> = {
   joins: ["f83c622c", "等批准的电脑：{count}（batolin device approve --list）"],
   no_backup: ["20c8b647", "上次备份：还没有过（batolin hub backup <file>）"],
   backed_up: ["2811c18d", "上次备份：{time}"],
-  backed_up_old: ["55e58131", "上次备份：{time}，是换证书之前的，用它恢复，每台电脑都要重新加入"],
+  backed_up_old: ["f0dbeea0", "上次备份：{time}，是换证书之前的，用它恢复，每台电脑都要重新加入"],
   log: ["10fa0ea1", "日志：{path}"],
 
   another_device: ["2fe5d7fa", "另一台电脑"],

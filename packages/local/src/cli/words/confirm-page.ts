@@ -40,7 +40,7 @@ export const en = {
   rekey:
     "the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled",
   rekey_then:
-    "the devices connected follow at once, the others within 30 days; with a backup made before, every computer would have to join again",
+    "the computers connected follow at once, the others within 30 days; with a backup made before, every computer would have to join again",
   mark_rejoin: "mark a device of {user} to join again, for 24 hours",
   mark_rejoin_then:
     "it then joins with its own keys and a check code someone of that account (or the administrator) compares",
@@ -313,7 +313,7 @@ export const zh: Chinese<typeof en> = {
 
   rekey: ["923a4f2e", "中枢换一张新证书，地址不变，然后重新启动；还在等确认的提案全部作废"],
   rekey_then: [
-    "233b1c6d",
+    "7fc4b93e",
     "连着的电脑马上跟过去，其余的 30 天内跟过去；这之前做的备份，以后再用它恢复，每台电脑都要重新加入",
   ],
   mark_rejoin: ["8995bba8", "允许 {user} 的一台电脑在 24 小时内重新加入"],

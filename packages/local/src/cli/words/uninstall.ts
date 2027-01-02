@@ -44,7 +44,11 @@ export const en = {
   delete_hub_no_backup:
     "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends for good, as there is no backup of it. Every computer would have to join a new one. To back it up first: batolin hub backup <file>",
   delete_hub_old_backup:
-    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. The backups of it were made before its certificate changed: one of them still brings back its accounts, lines and rules, and every computer has to join again. To back it up first: batolin hub backup <file>",
+    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. The last backup of it, made at {time}, is from before its certificate changed. If you still have that file and its passphrase, it brings back accounts, lines and rules as they were then, and every computer has to join again. To back it up now: batolin hub backup <file>",
+  delete_hub_old_backup_at:
+    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. The last backup of it, made at {time}, is from before its certificate changed. If you still have that file ({path}) and its passphrase, it brings back accounts, lines and rules as they were then, and every computer has to join again. To back it up now: batolin hub backup <file>",
+  delete_hub_old_backup_gone:
+    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. The last backup of it, made at {time}, is from before its certificate changed, and that file is not at {path} now: unless you have it elsewhere, nothing brings the network back. To back it up now: batolin hub backup <file>",
   delete_hub_backup:
     "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. It can be brought back from the backup made at {time}, as it was then, if you still have that file and its passphrase: batolin hub restore <file>",
   delete_hub_backup_at:
@@ -176,8 +180,16 @@ export const zh: Chinese<typeof en> = {
     "删掉数据目录 {dir}，连同中枢的数据（hub/）：没有备份，网络从此没有了，恢复不了。每台电脑都要重新加入一个新的。想先备份：batolin hub backup <文件>",
   ],
   delete_hub_old_backup: [
-    "9caceb44",
-    "删掉数据目录 {dir}，连同中枢的数据（hub/）：网络在这里就没有了。备份都是换证书以前做的：还能恢复出账号、line 和规则，但每台电脑都要重新加入。想先备份：batolin hub backup <文件>",
+    "06ee535c",
+    "删掉数据目录 {dir}，连同中枢的数据（hub/）：网络到此为止。最近一份备份是 {time} 做的，在换证书以前。那个文件和它的口令都还在的话，能恢复出当时的账号、line 和规则，但每台电脑都要重新加入。想现在再备份一份：batolin hub backup <文件>",
+  ],
+  delete_hub_old_backup_at: [
+    "3f7e5ce5",
+    "删掉数据目录 {dir}，连同中枢的数据（hub/）：网络到此为止。最近一份备份是 {time} 做的，在换证书以前。那个文件（{path}）和它的口令都还在的话，能恢复出当时的账号、line 和规则，但每台电脑都要重新加入。想现在再备份一份：batolin hub backup <文件>",
+  ],
+  delete_hub_old_backup_gone: [
+    "7322cf35",
+    "删掉数据目录 {dir}，连同中枢的数据（hub/）：网络到此为止。最近一份备份是 {time} 做的，在换证书以前，而且那个文件现在不在 {path} 了：别处也没有的话，网络就恢复不了。想现在再备份一份：batolin hub backup <文件>",
   ],
   delete_hub_backup: [
     "0c890dd6",
