@@ -66,6 +66,13 @@ export function refusal(status: number, code: string): PageAnswer {
 export interface PageHostOptions {
   /** 0: any free port. */
   port: number;
+  /**
+   * The name it is opened by. `localhost` for a page that asks for a passkey, which an address cannot:
+   * a browser may take it for ::1 as well as for 127.0.0.1, so the port is held on both.
+   */
+  name?: "127.0.0.1" | "localhost";
+  /** Tests only: the ports tried first, where any will do. */
+  first?: number[];
   /** By name under the prefix, served without a credential; "" is the page shell. */
   assets: ReadonlyMap<string, Asset>;
   /**
@@ -100,6 +107,9 @@ export interface PageHostOptions {
   failureHint?: number;
 }
 
+/** How many ports are tried for one that is free on both addresses (initial value). */
+const PORTS_TRIED = 10;
+
 export const realTimers: Timers = {
   setTimeout: (fn, ms) => {
     const t = setTimeout(fn, ms);
@@ -120,8 +130,8 @@ export function sameSecret(given: string, expected: Buffer): boolean {
 }
 
 /** The Content-Security-Policy for a port (4.13, word for word). */
-export function cspFor(port: number): string {
-  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ws://127.0.0.1:${port}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+export function cspFor(port: number, name = "127.0.0.1"): string {
+  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ws://${name}:${port}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 }
 
 export class PageHost {
@@ -131,7 +141,9 @@ export class PageHost {
   private readonly random: (bytes: number) => Buffer;
   private readonly tokenTtlMs: number;
   private readonly failureHint: number;
-  private server: Server | null = null;
+  /** One, or two for `localhost` (IPv4 and IPv6). */
+  private servers: Server[] = [];
+  private readonly name: string;
   private port = 0;
   /** The random path segment everything is under. */
   readonly prefix: string;
@@ -147,6 +159,7 @@ export class PageHost {
 
   constructor(options: PageHostOptions) {
     this.o = options;
+    this.name = options.name ?? "127.0.0.1";
     this.now = options.now ?? Date.now;
     this.timers = options.timers ?? realTimers;
     this.random = options.random ?? randomBytes;
@@ -158,8 +171,7 @@ export class PageHost {
     this.issuedAt = this.now();
   }
 
-  /** Listens on 127.0.0.1; resolves with the port, rejects as listen does (EADDRINUSE). */
-  async listen(): Promise<number> {
+  private server(): Server {
     // A request without Host reaches the check below (421) rather than Node's own 400.
     const server = createServer({ requireHostHeader: false }, (req, res) => {
       this.onRequest(req, res).catch((err: unknown) => {
@@ -179,15 +191,55 @@ export class PageHost {
       if (socket.writable) this.raw(socket, 400, "bad request\n");
       else socket.destroy();
     });
+    return server;
+  }
+
+  /** Listens there; resolves with the port it has, rejects as listen does (EADDRINUSE). */
+  private async on(host: string, port: number): Promise<number> {
+    const server = this.server();
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen({ host: "127.0.0.1", port: this.o.port, exclusive: true }, () => {
+      server.listen({ host, port, exclusive: true }, () => {
         server.off("error", reject);
         resolve();
       });
     });
-    this.server = server;
-    this.port = (server.address() as { port: number }).port;
+    this.servers.push(server);
+    return (server.address() as { port: number }).port;
+  }
+
+  /** The same port on ::1; false: another program has it there. Without IPv6 there is none to hold. */
+  private async onIpv6(port: number): Promise<boolean> {
+    try {
+      await this.on("::1", port);
+      return true;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return true;
+      if (code === "EADDRINUSE") return false;
+      throw err;
+    }
+  }
+
+  private async closeServers(): Promise<void> {
+    const servers = this.servers;
+    this.servers = [];
+    for (const s of servers) s.closeAllConnections();
+    await Promise.all(servers.map((s) => new Promise<void>((done) => s.close(() => done()))));
+  }
+
+  /** Listens on loopback only; resolves with the port, rejects as listen does (EADDRINUSE). */
+  async listen(): Promise<number> {
+    const first = [...(this.o.first ?? [])];
+    for (let n = 1; ; n++) {
+      this.port = await this.on("127.0.0.1", first.shift() ?? this.o.port);
+      if (this.name !== "localhost" || (await this.onIpv6(this.port))) break;
+      // Whoever has it on ::1 would be sent the address with its token: another port, on both.
+      await this.closeServers();
+      if (this.o.port !== 0 || n === PORTS_TRIED) {
+        throw new Error("no port is free on both 127.0.0.1 and ::1");
+      }
+    }
     this.tokenTimer = this.timers.setTimeout(() => this.expire(), this.tokenTtlMs);
     return this.port;
   }
@@ -199,16 +251,13 @@ export class PageHost {
 
   /** The address with the token, for the launcher file or the terminal. */
   get url(): string {
-    return `http://127.0.0.1:${this.port}/${this.prefix}/#token=${this.token}`;
+    return `http://${this.name}:${this.port}/${this.prefix}/#token=${this.token}`;
   }
 
   async stop(): Promise<void> {
     this.timers.clearTimeout(this.tokenTimer);
-    const server = this.server;
-    this.server = null;
-    if (server === null) return;
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (this.servers.length === 0) return;
+    await this.closeServers();
     this.gone();
   }
 
@@ -216,7 +265,7 @@ export class PageHost {
     return {
       "Content-Type": type,
       "Cache-Control": "no-store",
-      "Content-Security-Policy": cspFor(this.port),
+      "Content-Security-Policy": cspFor(this.port, this.name),
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",
       "X-Content-Type-Options": "nosniff",
@@ -254,11 +303,11 @@ export class PageHost {
   }
 
   private hostOk(req: IncomingMessage): boolean {
-    return req.headers.host === `127.0.0.1:${this.port}`;
+    return req.headers.host === `${this.name}:${this.port}`;
   }
 
   private originOk(req: IncomingMessage): boolean {
-    return req.headers.origin === `http://127.0.0.1:${this.port}`;
+    return req.headers.origin === `http://${this.name}:${this.port}`;
   }
 
   /** The name under the prefix, or null when the path is not under it. */

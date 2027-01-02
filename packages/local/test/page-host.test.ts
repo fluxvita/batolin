@@ -3,7 +3,7 @@
 // (ui-server.test.ts); here, that a page gets nothing it did not ask to have.
 
 import assert from "node:assert/strict";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import { describe, it, type TestContext } from "node:test";
 import { MAX_BODY_BYTES, PageHost, type PageHostOptions, refusal } from "../src/ui/page-host.ts";
 
@@ -169,5 +169,61 @@ describe("a page of its own", () => {
     });
     while (p.said.length < 2) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(p.said, ["expired", "broken: no such file"]);
+  });
+});
+
+describe("a page opened by the name localhost", () => {
+  const ask = (host: string, port: number, path: string, name = "localhost") =>
+    new Promise<number>((resolve, reject) => {
+      const headers = { host: `${name}:${port}` };
+      const req = request({ host, port, path, headers }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on("error", reject).end();
+    });
+  const make = (first: number[]) =>
+    new PageHost({
+      ...{ port: 0, name: "localhost" as const, first },
+      assets: new Map([["", { type: "text/html", body: Buffer.from("<p>") }]]),
+      api: async () => refusal(403, "not_listed"),
+      say: () => {},
+      words: { reused: "", expired: "", failures: () => "", broken: () => "" },
+    });
+  const taken = async (t: TestContext) => {
+    const other = createServer();
+    await new Promise<void>((resolve, reject) => {
+      other.once("error", reject).listen({ host: "::1", port: 0 }, () => resolve());
+    });
+    t.after(() => other.close());
+    return (other.address() as { port: number }).port;
+  };
+
+  // Fails if a browser that takes the name for ::1 gets somebody else there, or is answered by another
+  // name than that: an address of this computer that a page elsewhere made up, say.
+  it("is there on both addresses, by that name alone", async (t) => {
+    const host = make([]);
+    const port = await host.listen();
+    t.after(() => host.stop());
+    assert.match(host.url, new RegExp(`^http://localhost:${port}/`));
+    const path = `/${host.prefix}/`;
+    assert.deepEqual(
+      [await ask("127.0.0.1", port, path), await ask("::1", port, path)],
+      [200, 200],
+    );
+    for (const name of ["127.0.0.1", "[::1]", "evil.example"])
+      assert.equal(await ask("127.0.0.1", port, path, name), 421, name);
+    await host.stop();
+    for (const at of ["127.0.0.1", "::1"]) await assert.rejects(ask(at, port, path), at);
+  });
+
+  // Fails if the address, its token in it, is opened with a port that another program has on ::1.
+  it("another program on ::1: another port, on both", async (t) => {
+    const theirs = await taken(t);
+    const host = make([theirs]);
+    const port = await host.listen();
+    t.after(() => host.stop());
+    assert.notEqual(port, theirs);
+    await assert.rejects(ask("127.0.0.1", theirs, "/"), "nothing of ours is left there");
   });
 });
