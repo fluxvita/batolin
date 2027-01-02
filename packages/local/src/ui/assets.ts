@@ -41,6 +41,7 @@ const SCRIPTS = [
   "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
+  "seat-handoff.js",
   "seat-rebind.js",
   "stats-view.js",
   "text.js",
