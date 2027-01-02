@@ -299,6 +299,10 @@ export interface CallersOptions {
   askNoMore?: (session: RecordedSession) => { line: string; seat: string } | null;
   tellWasSeat?: (session: RecordedSession) => boolean;
   hasLeft?: (session: RecordedSession) => boolean;
+  /** Whether `session` left or was displaced from `line:seat` (Adapters.hasDeparted). */
+  hasDeparted?: (session: RecordedSession, line: string, seat: string) => boolean;
+  /** Whether `session`'s account is taken in for an `explicit` default_account host (Adapters). */
+  accountAllowed?: (session: RecordedSession) => boolean;
   /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
   looking?: LookFor;
   /** Whether a host's adapter takes only what batolin starts, by the configuration (4.15 `claim`). */
@@ -1488,6 +1492,17 @@ export class Callers {
     const asSession: RequestContext = { ...ctx, caller: { kind: "unclaimed", line: to } };
     const as = { session, known: byProcess, adapter: spokenFor !== undefined };
     try {
+      // #1240: a session batolin started for a declared seat, reopened by its person and not yet
+      // claimed by its adapter, stays that seat instead of hitting checkName's isDeclared refusal.
+      if (
+        caller.kind === "unclaimed" &&
+        chosen === null &&
+        this.isStartedDeclaredTarget(session, to, seat, byProcess)
+      ) {
+        return await this.locks().run(to, seat, () =>
+          this.reclaimStartedSeat(ctx, to, seat, session, spokenFor !== undefined),
+        );
+      }
       const { r, from } = await this.locks().run(to, seat, async () => {
         const now = () =>
           this.registerSeatNow(asSession, to, seat, DEFAULT_SEAT_CAPABILITIES, "join", as);
@@ -1528,7 +1543,13 @@ export class Callers {
         this.o.policy.isDeclared(to, seat) ||
         this.o.policy.hasAdmin(to, seat) ||
         its?.registeredBy === "operator";
-      if (given && caller.kind !== "seat" && id !== null && /^[\w.-]+$/.test(id)) {
+      if (
+        err.code !== "not_registered" &&
+        given &&
+        caller.kind !== "seat" &&
+        id !== null &&
+        /^[\w.-]+$/.test(id)
+      ) {
         throw new ProtocolError(
           err.code,
           `${err.message}; your user can give it to this session, in a terminal: batolin seat rebind ${seat} ${id} --line ${to}`,
@@ -1576,6 +1597,174 @@ export class Callers {
         held_by: { session_name: this.o.sessionName?.(to, seat) ?? null, since: now.created },
       };
     }
+  }
+
+  /**
+   * Whether `session` is a process-verified session batolin itself started for the declared seat
+   * `line:seat`, still its latest recorded instance, and neither departed nor displaced (#1240).
+   */
+  private isStartedDeclaredTarget(
+    session: RecordedSession,
+    line: string,
+    seat: string,
+    byProcess: boolean,
+  ): boolean {
+    if (!byProcess || session.host === null || session.sessionId === null) return false;
+    if (!this.o.policy.isDeclared(line, seat)) return false;
+    const identities = this.requireIdentities();
+    const started = identities.startedAs(session.host, session.sessionId);
+    if (started === null || started.line !== line || started.seat !== seat) return false;
+    if (this.o.hasLeft?.(session) === true) return false;
+    if (this.o.hasDeparted?.(session, line, seat) === true) return false;
+    const latest = identities.seat(line, seat)?.instance ?? null;
+    return (
+      latest !== null && latest.host === session.host && latest.sessionId === session.sessionId
+    );
+  }
+
+  /**
+   * Reclaims a declared seat for the very process-verified session batolin started for it when
+   * reopened before its adapter's next claim scan (#1240). Enforces every admission guardrail of
+   * adapter.claim without loosening checkName's isDeclared refusal for any other session.
+   */
+  private async reclaimStartedSeat(
+    ctx: RequestContext,
+    line: string,
+    seat: string,
+    session: RecordedSession,
+    adapter: boolean,
+  ): Promise<Record<string, unknown>> {
+    if (this.o.configInvalid?.() === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        "the local configuration (config.json) is invalid: sessions cannot register seats until it is fixed",
+      );
+    }
+    const p = this.o.policy;
+    const closed = p.closed?.(line) ?? null;
+    if (closed !== null) throw new ProtocolError("not_allowed", closed);
+    if (p.removed?.(line) === true) {
+      throw new ProtocolError("not_allowed", `the line ${line} was removed from this computer`);
+    }
+    if (p.sourceListed(line, seat)) {
+      throw new ProtocolError("not_allowed", `${seat} is the name of a source on line ${line}`);
+    }
+    if (p.hasAdmin(line, seat)) {
+      throw new ProtocolError("not_allowed", `${seat} has admin rights; a session cannot take it`);
+    }
+    const prefix = this.o.wildcardPrefix?.(line, seat) ?? null;
+    if (prefix !== null) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${seat} falls under the wildcard seat ${prefix} of the local configuration; a session cannot take it`,
+      );
+    }
+    const host = session.host as string;
+    const sessionId = session.sessionId as string;
+    if (this.o.hostOff?.(host) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${host} is not enabled: its conversations do not take seats (batolin account add --host ${host})`,
+      );
+    }
+    if (this.o.launchedOnly?.(host) === true) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${host} takes only the instances batolin started (claim: launched)`,
+      );
+    }
+    if (this.o.accountAllowed?.(session) === false) {
+      throw new ProtocolError(
+        "not_allowed",
+        `host_env is not an account of ${host} taken in: its sessions are not claimed`,
+      );
+    }
+    const identities = this.requireIdentities();
+    const existing = identities.seat(line, seat);
+    if (
+      existing === null ||
+      existing.instance === null ||
+      existing.instance.host !== host ||
+      existing.instance.sessionId !== sessionId ||
+      this.o.hasLeft?.(session) === true ||
+      this.o.hasDeparted?.(session, line, seat) === true
+    ) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${seat} is declared in the local configuration; it is not registered`,
+      );
+    }
+    if (
+      (await this.live(existing)) ||
+      identities.latestLaunch(line, seat)?.state === "pending" ||
+      identities.orphanedLaunch(line, seat) !== null
+    ) {
+      throw new ProtocolError("taken", `seat ${seat} is taken`);
+    }
+    // Re-check synchronously after awaiting this.live(existing) so no concurrent claim/launch won.
+    const again = identities.seat(line, seat);
+    if (
+      again === null ||
+      again.instance === null ||
+      again.instance.ended === null ||
+      again.instance.host !== host ||
+      again.instance.sessionId !== sessionId ||
+      identities.latestLaunch(line, seat)?.state === "pending" ||
+      identities.orphanedLaunch(line, seat) !== null
+    ) {
+      throw new ProtocolError("taken", `seat ${seat} is taken`);
+    }
+    const held = identities.liveInstanceOfSession(sessionId);
+    if (held !== null && (held.line !== line || held.seat !== seat)) {
+      throw new ProtocolError(
+        "session_held",
+        `this session is the instance of ${held.seat} on ${held.line} already`,
+      );
+    }
+    const cloud = this.o.cloudNames;
+    if (cloud?.isJoined(line) && !cloud.holds(line, "seat", seat)) {
+      throw new ProtocolError(
+        "not_registered",
+        `seat ${seat} on line ${line} is not registered on ${this.o.upstream?.(line) ?? "the cloud"} by this device`,
+      );
+    }
+    const listed = this.listedUnclaimed(session);
+    let caps: Capabilities = DEFAULT_SEAT_CAPABILITIES;
+    let nextSession = session;
+    if (listed !== null) {
+      const defaults = this.o.declarations
+        ?.all()
+        .find((d) => d.host === listed.host)?.default_capabilities;
+      caps = { push: defaults?.push ?? [], take: [], confirms: defaults?.confirms ?? false };
+      nextSession = {
+        host: listed.host,
+        sessionId: listed.sessionId,
+        hostPid: listed.pid,
+        hostStart: session.hostStart,
+      };
+    }
+    this.noInstanceUnregistered(line, seat);
+    this.o.beforeNewInstance?.(line, seat);
+    const instance = identities.newInstance(line, seat, "declared", caps, nextSession);
+    identities.setClaimedName(instance.seq, null);
+    if (nextSession.sessionId !== null) this.o.release?.(nextSession.sessionId);
+    if (listed !== null) this.o.assign?.(line, seat, instance);
+    this.o.begun?.(instance.seq);
+    const revoked = identities.revokeSeatCredentials(line, seat);
+    this.retireCredentials(revoked);
+    this.retireSeat(line, seat, instance.instance);
+    if (!adapter) this.o.retire(ctx.conn);
+    this.retireSession(nextSession);
+    this.record({ type: "claimed", line, seat, reason: `instance ${instance.instance}` });
+    return {
+      joined: true,
+      line,
+      seat,
+      instance: instance.instance,
+      recorded: false,
+      kept: true,
+      push: this.pushOf(line, seat),
+    };
   }
 
   /** The seat a session is, or is to be again: what taking part, with nothing named, comes to. */

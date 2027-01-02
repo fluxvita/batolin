@@ -3,11 +3,17 @@
 // batolin takes for it. A computer that had batolin before goes on as it was.
 
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join as path } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
+import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
+import { CloudNames } from "../src/cloud/names.ts";
+import { localParts } from "../src/local/process.ts";
+import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
-import { Sandbox, seatsByName } from "./helpers.ts";
-import { type Frame, sessionsRig } from "./sessions-rig.ts";
+import { byLine } from "./by-line.ts";
+import { identity, inProcessWithStore, type RawConn, Sandbox, seatsByName } from "./helpers.ts";
+import { type Frame, LATER, sessionsRig, T } from "./sessions-rig.ts";
 import { code, ok } from "./world.ts";
 
 const NEW = { newly: true };
@@ -247,5 +253,315 @@ describe("session.join with a name alone (4.13 加入, 4.14)", () => {
     const again = await s.cli(["join", "other"]);
     assert.match(again.stdout, /this session is now seat shop on line default/);
     assert.match(again.stdout, /was that seat already/);
+  });
+});
+
+describe("reclaiming a declared seat started by batolin before adapter.claim (#1240)", () => {
+  async function startedDeclaredRig(t: TestContext) {
+    const s = await sessionsRig(t, {}, NEW);
+    const policy = (
+      s.adapters as unknown as {
+        policy: {
+          isDeclared: (line: string, seat: string) => boolean;
+          hasAdmin: (line: string, seat: string) => boolean;
+        };
+      }
+    ).policy;
+    const origDeclared = policy.isDeclared;
+    const origAdmin = policy.hasAdmin;
+    policy.isDeclared = (line: string, seat: string) =>
+      (line === "team" && (seat === "dev" || seat === "other")) || origDeclared(line, seat);
+    t.after(() => {
+      policy.isDeclared = origDeclared;
+      policy.hasAdmin = origAdmin;
+    });
+    const { identities } = s.store;
+    const { launch } = identities.issueLaunchCredential("team", "dev", null);
+    identities.bindStarted(launch, { host: "claude-code", sessionId: "a", pid: 200 });
+    const seq = identities.seat("team", "dev")?.instance?.seq as number;
+    identities.endInstance(seq);
+    assert.equal(s.held("team:dev"), null);
+    await s.list({ ...s.sessions.a, name: "team:dev" }, s.sessions.b);
+    return { s, policy };
+  }
+
+  /** Minimal rig with real config.json content and optional CloudNames override. */
+  async function customConfigRig(
+    t: TestContext,
+    configDoc: Record<string, unknown>,
+    { cloudJoined = false }: { cloudJoined?: boolean } = {},
+  ) {
+    const sb = new Sandbox(t);
+    sb.storeAsMade = true;
+    for (const line of ["default", "team"]) {
+      mkdirSync(path(sb.home, "lines", line), { recursive: true, mode: 0o700 });
+    }
+    writeFileSync(path(sb.home, "config.json"), JSON.stringify(configDoc), { mode: 0o600 });
+    const euid = process.geteuid?.() ?? 0;
+    const table = [
+      `200 1 ${euid} ${T} claude claude`,
+      `300 200 ${euid} ${T} node node batolin`,
+      `800 1 ${euid} ${T} zsh -zsh`,
+      `${process.pid} 800 ${euid} ${T} node node batolin`,
+    ].join("\n");
+    let clock = 0;
+    const snapshots = new ProcessSnapshots({
+      now: () => {
+        clock += 5000;
+        return clock;
+      },
+      read: async () => table,
+      readCommands: async (pids) =>
+        table
+          .split("\n")
+          .filter((r) => pids.includes(Number.parseInt(r, 10)))
+          .join("\n"),
+    });
+    const local = inProcessWithStore(t, sb, (store) => {
+      const base = localParts(sb.paths, store, () => {});
+      if (!cloudJoined) return { ...base, snapshots };
+      const names = new CloudNames({
+        lines: store.cloudLines,
+        deviceId: () => "dev-1",
+        request: async () => ({ id: "1", ok: true, result: {} }),
+      });
+      return {
+        ...base,
+        snapshots,
+        cloudNames: byLine(names, store.cloudLines, () => "dev-1"),
+      };
+    });
+    await local.start(identity(sb.home));
+    const store = local.store as Store;
+    const conns: RawConn[] = [];
+    t.after(() => {
+      for (const c of conns) c.close();
+    });
+    const open = async (fields: Frame) => {
+      const conn = await sb.raw();
+      conns.push(conn);
+      assert.equal((await conn.helloReply(fields))["ok"], true);
+      return conn;
+    };
+    const adapter = await open({
+      client: { kind: "adapter", version: "1" },
+      adapter: claude(null),
+    });
+    ok(await adapter.request("adapter.attach"));
+    const env = { CLAUDE_CONFIG_DIR: "" };
+    const { launch } = store.identities.issueLaunchCredential("team", "dev", null);
+    store.identities.bindStarted(launch, { host: "claude-code", sessionId: "a", pid: 200 });
+    const seq = store.identities.seat("team", "dev")?.instance?.seq as number;
+    store.identities.endInstance(seq);
+    if (cloudJoined) {
+      store.cloudLines.setJoined(["team"]);
+      store.cloudLines.put({
+        line: "team",
+        version: 1,
+        retention_days: 14,
+        rulesText: '{"version": 1}',
+        rulesProblem: null,
+        names: [],
+        subscriptions: [],
+      });
+    }
+    ok(
+      await adapter.request("adapter.sessions", {
+        listed: [env],
+        sessions: [
+          {
+            session_id: "a",
+            pid: 200,
+            name: "team:dev",
+            status: "idle",
+            state: null,
+            host_env: env,
+          },
+        ],
+      }),
+    );
+    const join = (params: Frame) =>
+      open({ pid: 300 }).then((c) => c.request("session.join", params));
+    const held = () => {
+      const i = store.identities.seat("team", "dev")?.instance ?? null;
+      return i === null || i.ended !== null ? null : i.sessionId;
+    };
+    return { local, store, join, held };
+  }
+
+  it("keeps the declared seat on join <name>, CLI join, and join <line>:<seat> without creating a joins row", async (t) => {
+    const { s } = await startedDeclaredRig(t);
+    const r = ok(await s.from("a", "session.join", { name: "shop" })) as Frame;
+    assert.deepEqual(
+      [r["joined"], r["line"], r["seat"], r["kept"], r["recorded"]],
+      [true, "team", "dev", true, false],
+    );
+    assert.equal(s.held("team:dev"), "a");
+    assert.equal(s.store.identities.seat("team", "dev")?.registeredBy, "declared");
+    assert.equal(s.store.identities.seat("team", "dev")?.instance?.claimedName, null);
+    assert.deepEqual(s.records(), []);
+    // A subsequent adapter.claim is idempotent and returns the same live instance.
+    const claimed = ok(await s.claim("a", 200, "dev")) as Frame;
+    assert.equal(claimed["instance"], r["instance"]);
+
+    // Close and reopen again: explicit `join team:dev` before claim also reclaims cleanly.
+    const seq2 = s.store.identities.seat("team", "dev")?.instance?.seq as number;
+    s.store.identities.endInstance(seq2);
+    await s.list({ ...s.sessions.a, name: "team:dev" }, s.sessions.b);
+    const explicit = ok(await s.join("a", "team:dev")) as Frame;
+    assert.deepEqual(
+      [
+        explicit["joined"],
+        explicit["line"],
+        explicit["seat"],
+        explicit["kept"],
+        explicit["recorded"],
+      ],
+      [true, "team", "dev", true, false],
+    );
+    assert.equal(s.held("team:dev"), "a");
+    assert.equal(s.store.identities.seat("team", "dev")?.registeredBy, "declared");
+    assert.deepEqual(s.records(), []);
+
+    // Close and reopen again: CLI `batolin join <name>` keeps the declared seat cleanly.
+    const seq3 = s.store.identities.seat("team", "dev")?.instance?.seq as number;
+    s.store.identities.endInstance(seq3);
+    await s.list({ ...s.sessions.a, name: "team:dev" }, s.sessions.b);
+    const cliRes = await s.cli(["join", "shop"]);
+    assert.equal(cliRes.code, 0, cliRes.stderr);
+    assert.match(cliRes.stdout, /this session is now seat dev on line team/);
+    assert.match(cliRes.stdout, /was that seat already/);
+    assert.equal(s.held("team:dev"), "a");
+    assert.deepEqual(s.records(), []);
+  });
+
+  it("still refuses another declared seat, fresh sessions, and spoofed session_hint callers", async (t) => {
+    const { s } = await startedDeclaredRig(t);
+    // Session `a` trying to join a different declared seat `team:other` is refused.
+    const wrong = await s.join("a", "team:other");
+    assert.equal(code(wrong), "not_allowed");
+    assert.match(message(wrong), /batolin seat rebind other a --line team/);
+    assert.equal(s.held("team:other"), null);
+
+    // Brand-new session `b` cannot take declared `team:dev`.
+    const freshExplicit = await s.join("b", "team:dev");
+    assert.equal(code(freshExplicit), "not_allowed");
+    assert.match(message(freshExplicit), /batolin seat rebind dev b --line team/);
+    s.store.setCurrentLine("team");
+    const freshSingle = await s.from("b", "session.join", { name: "dev" });
+    assert.equal(code(freshSingle), "taken");
+    assert.match(message(freshSingle), /choose another name/);
+    assert.equal(s.held("team:dev"), null);
+
+    // Spoofed `session_hint` from outside session `a` (terminal pid 800, `byProcess === false`,
+    // and session `b` pid 500) is strictly refused on both single-name and explicit join.
+    const spoofTerminal = { pid: 800, session_hint: { host: "claude-code", session_id: "a" } };
+    const spoofConn1 = await s.conn.open(spoofTerminal);
+    const spoofSingle = await spoofConn1.request("session.join", { name: "shop" });
+    assert.equal(code(spoofSingle), "not_allowed");
+    const spoofConn2 = await s.conn.open(spoofTerminal);
+    const spoofExplicit = await spoofConn2.request("session.join", { line: "team", name: "dev" });
+    assert.equal(code(spoofExplicit), "not_allowed");
+    const spoofFromB = await s.conn.open({
+      pid: 500,
+      session_hint: { host: "claude-code", session_id: "a" },
+    });
+    assert.equal(
+      code(await spoofFromB.request("session.join", { line: "team", name: "dev" })),
+      "not_allowed",
+    );
+    assert.equal(s.held("team:dev"), null);
+  });
+
+  it("refuses admin declared seats, busy/pending launches, and sessions displaced by rebind", async (t) => {
+    // 1. Admin declared seat: never reclaimed by a session.
+    {
+      const { s, policy } = await startedDeclaredRig(t);
+      policy.hasAdmin = (line: string, seat: string) => line === "team" && seat === "dev";
+      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "not_allowed");
+      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      assert.equal(s.held("team:dev"), null);
+    }
+
+    // 2. Pending launch on the declared seat: refused as taken.
+    {
+      const { s } = await startedDeclaredRig(t);
+      s.store.identities.issueLaunchCredential("team", "dev", null);
+      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "taken");
+      assert.equal(code(await s.join("a", "team:dev")), "taken");
+      assert.equal(s.held("team:dev"), null);
+    }
+
+    // 3. Displaced by operator `seat rebind`: cannot reclaim even after the new session exits
+    // and the old session reopens under a new process start time.
+    {
+      const { s } = await startedDeclaredRig(t);
+      ok(await s.claim("a", 200, "dev"));
+      ok(
+        await s.from("terminal", "seat.rebind", { seat: "dev", session_id: "b" }, { line: "team" }),
+      );
+      const bSeq = s.store.identities.seat("team", "dev")?.instance?.seq as number;
+      s.store.identities.endInstance(bSeq);
+      s.state.start = LATER;
+      // Session `b` exited; only `a` is listed again.
+      await s.list({ ...s.sessions.a, name: "team:dev" });
+      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      assert.equal(s.held("team:dev"), null);
+    }
+  });
+
+  it("refuses when config.json is invalid, the account is not taken in, or the cloud name is not held", async (t) => {
+    // 1. Account not allowed (explicit default_account host).
+    {
+      const { s } = await startedDeclaredRig(t);
+      const adapters = s.adapters as unknown as {
+        accountAllowed: (session: unknown) => boolean;
+      };
+      const orig = adapters.accountAllowed;
+      adapters.accountAllowed = () => false;
+      t.after(() => {
+        adapters.accountAllowed = orig;
+      });
+      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "not_allowed");
+      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      assert.equal(s.held("team:dev"), null);
+    }
+
+    // 2. Invalid config.json at startup: session reclaim refused.
+    {
+      const r = await customConfigRig(t, { version: 1, extra: 1 });
+      const res = await r.join({ line: "team", name: "dev" });
+      assert.equal(code(res), "not_allowed");
+      assert.match(message(res), /config\.json/);
+      assert.equal(r.held(), null);
+    }
+
+    // 3. Joined cloud line where this device does not hold the declared seat name: not_registered
+    // without a misleading seat rebind hint.
+    {
+      const r = await customConfigRig(
+        t,
+        {
+          version: 1,
+          seats: [
+            {
+              line: "team",
+              name: "dev",
+              kind: "claude-code",
+              run: "manual",
+              start: { argv: ["claude"], cwd: "/srv" },
+            },
+          ],
+        },
+        { cloudJoined: true },
+      );
+      const single = await r.join({ name: "shop" });
+      assert.equal(code(single), "not_registered");
+      assert.doesNotMatch(message(single), /rebind/);
+      const explicit = await r.join({ line: "team", name: "dev" });
+      assert.equal(code(explicit), "not_registered");
+      assert.doesNotMatch(message(explicit), /rebind/);
+      assert.equal(r.held(), null);
+    }
   });
 });
