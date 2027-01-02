@@ -1922,25 +1922,7 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
     }
   });
 
-  it("excludes already-configured seats from Add seat override, hides Add when all seats have overrides, and mentions connected services for own others_only=false banner", async () => {
-    const nowMs = Date.parse("2026-12-30T10:00:00.000Z");
-    const preSplitBanner = formatSeatClosedBanner(
-      { until: null, others_only: false },
-      false,
-      nowMs,
-      false,
-      false,
-    );
-    assert.match(preSplitBanner.detail, /connected services/i);
-    const postSplitBanner = formatSeatClosedBanner(
-      { until: null, others_only: false },
-      false,
-      nowMs,
-      false,
-      true,
-    );
-    assert.equal(/connected services/i.test(postSplitBanner.detail), false);
-
+  it("excludes already-configured seats from Add seat override and hides Add when all seats have overrides", async () => {
     const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
     try {
       const calls: { op: string; params: Record<string, unknown> }[] = [];
@@ -2024,6 +2006,201 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
         dom.el("ops-hours-panel").querySelector('[data-hours-all-seats-configured="true"]') !==
           null,
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("uses the actual boolean sources value for local seat closed banners, ignores it for elsewhere/foreign seats, and resets to null when view is stale (#1297)", async () => {
+    const nowMs = Date.parse("2026-12-30T10:00:00.000Z");
+
+    // 1. Local seat (!isForeign && !elsewhere): all 4 (others_only, sourcesHeld) combinations
+    const othersAndSourcesWait = formatSeatClosedBanner(
+      { until: null, others_only: true },
+      false,
+      nowMs,
+      false,
+      true,
+    );
+    assert.match(
+      othersAndSourcesWait.detail,
+      /other users, scheduled tasks, and connected services wait/i,
+    );
+    assert.match(
+      othersAndSourcesWait.detail,
+      /Your own seats and what you write yourself go through/i,
+    );
+
+    const allWait = formatSeatClosedBanner(
+      { until: null, others_only: false },
+      false,
+      nowMs,
+      false,
+      true,
+    );
+    assert.match(
+      allWait.detail,
+      /other users, your own seats, scheduled tasks, and connected services wait/i,
+    );
+
+    const seatsWaitSourcesGo = formatSeatClosedBanner(
+      { until: null, others_only: false },
+      false,
+      nowMs,
+      false,
+      false,
+    );
+    assert.match(seatsWaitSourcesGo.detail, /Other users' and your own seats' messages wait/i);
+    assert.match(
+      seatsWaitSourcesGo.detail,
+      /Scheduled tasks, connected services, and what you write yourself go through/i,
+    );
+
+    const onlyOthersWait = formatSeatClosedBanner(
+      { until: null, others_only: true },
+      false,
+      nowMs,
+      false,
+      false,
+    );
+    assert.equal(
+      onlyOthersWait.detail,
+      "Other users' messages wait. What you write yourself goes through as usual.",
+    );
+
+    // 2. Pre-#1296 (`sourcesHeld: null`): others_only:false holds sources too; others_only:true does not
+    const preSplitHeld = formatSeatClosedBanner(
+      { until: null, others_only: false },
+      false,
+      nowMs,
+      false,
+      null,
+    );
+    assert.match(preSplitHeld.detail, /scheduled tasks, and connected services wait/i);
+    const preSplitOthersOnly = formatSeatClosedBanner(
+      { until: null, others_only: true },
+      false,
+      nowMs,
+      false,
+      null,
+    );
+    assert.equal(/connected services/i.test(preSplitOthersOnly.detail), false);
+
+    // 3. Own remote seat (`elsewhere: true`) and foreign seat (`isForeign: true`): never claim to know `sources`
+    for (const sourcesVal of [true, false, null] as const) {
+      const remoteOthers = formatSeatClosedBanner(
+        { until: null, others_only: true },
+        false,
+        nowMs,
+        true,
+        sourcesVal,
+      );
+      assert.equal(/connected services|scheduled tasks/i.test(remoteOthers.detail), false);
+      const remoteOwn = formatSeatClosedBanner(
+        { until: null, others_only: false },
+        false,
+        nowMs,
+        true,
+        sourcesVal,
+      );
+      assert.equal(/connected services|scheduled tasks/i.test(remoteOwn.detail), false);
+      const foreign = formatSeatClosedBanner(
+        { until: null, others_only: false },
+        true,
+        nowMs,
+        true,
+        sourcesVal,
+      );
+      assert.equal(/connected services|scheduled tasks/i.test(foreign.detail), false);
+    }
+
+    // 4. Controller `hoursSourcesHeld()` tracks boolean `sources`, fires `onViewChange`, and returns `null` when stale or pre-#1296
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      let viewChanges = 0;
+      let failGet = false;
+      let backendView: Record<string, unknown> = {
+        closed: true,
+        until: null,
+        why: "now",
+        spans: [],
+        own_seats: false,
+        sources: true,
+        tell_others: false,
+        seats: [],
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      };
+      const ctrl = createHoursController({
+        page: { hoursPopoverOpen: false, line: "default" },
+        ask: async (op: string, params?: Record<string, unknown>) => {
+          if (op === "hours.get") {
+            if (failGet) return { ok: false, error: { code: "transient", message: "busy" } };
+            return { ok: true, result: structuredClone(backendView) };
+          }
+          if (op === "hours.set") {
+            if (params?.["sources"] !== undefined) {
+              backendView = { ...backendView, sources: params["sources"] };
+            }
+            if (params?.["own_seats"] !== undefined) {
+              // #1296: enabling own_seats can also return updated sources in the view
+              backendView = {
+                ...backendView,
+                own_seats: params["own_seats"],
+                sources: params["own_seats"] === true ? true : backendView["sources"],
+              };
+            }
+            return { ok: true, result: structuredClone(backendView) };
+          }
+          return { ok: true, result: structuredClone(backendView) };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+        onViewChange: () => {
+          viewChanges += 1;
+        },
+      });
+
+      assert.equal(ctrl.hoursSourcesHeld(), null);
+      ctrl.applyLocalHours({ closed: true, until: null, why: "now", rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.hoursSourcesHeld(), true);
+      assert.ok(viewChanges >= 1);
+      const sourcesFlagCard = dom
+        .el("ops-hours-panel")
+        .querySelector('[data-hours-flag="sources"]');
+      assert.ok(sourcesFlagCard !== null);
+      assert.match(
+        dom.textOf(sourcesFlagCard),
+        /Goes along with your own seats until you set it here/,
+      );
+
+      const beforeToggle = viewChanges;
+      await ctrl.saveFlag("sources", false);
+      assert.equal(ctrl.hoursSourcesHeld(), false);
+      assert.ok(viewChanges > beforeToggle);
+
+      // Enabling own_seats returns sources: true -> hoursSourcesHeld updates and notifies seat drawer immediately
+      const beforeOwn = viewChanges;
+      await ctrl.saveFlag("own_seats", true);
+      assert.equal(ctrl.hoursSourcesHeld(), true);
+      assert.ok(viewChanges > beforeOwn);
+
+      // Stale view (rev advances to 2 while hours.get fails) -> hoursSourcesHeld returns null, not stale true
+      failGet = true;
+      ctrl.applyLocalHours({ closed: true, until: null, why: "now", rev: 2 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.hoursSourcesHeld(), null);
+
+      // Pre-#1296 backend without boolean sources -> hoursSourcesHeld returns null
+      failGet = false;
+      const { sources: _omit, ...pre1296 } = backendView;
+      backendView = pre1296;
+      ctrl.applyLocalHours({ closed: true, until: null, why: "now", rev: 3 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.hoursSourcesHeld(), null);
     } finally {
       dom.restore();
     }

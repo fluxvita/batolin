@@ -493,16 +493,19 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now(), viewRe
 }
 
 /**
- * Honest seat-drawer closed notice copy (Decision 0061, #1151):
+ * Honest seat-drawer closed notice copy (Decision 0061, #1151, #1296, #1297):
  * - Foreign seat or own seat on another computer (`elsewhere`) with `until === null` MUST say
  *   `"Not taking work (resume time not shared)"` (aligned with `spec.md` `status.report` and
  *   `cli/words/hours.ts`, never "permanently closed" or "until changed back").
- * - Local/own seat makes clear that what the owner writes themselves goes through as usual.
+ * - For seats on THIS computer (`!isForeign && !elsewhere`), `sourcesHeld` reflects the actual
+ *   boolean `sources` value from a fresh `hours.get` (`true` / `false`), or `null` when the
+ *   backend predates #1296 (where `others_only: false` holds connected services too) or `view` is
+ *   missing/stale. Never claims to know `sources` for foreign seats or own seats elsewhere.
  * @param {SeatClosedInfo} closed
  * @param {boolean} isForeign
  * @param {number} [nowMs]
  * @param {boolean} [elsewhere]
- * @param {boolean} [sourcesSplit]
+ * @param {boolean | null} [sourcesHeld]
  * @returns {{ headline: string, detail: string }}
  */
 export function formatSeatClosedBanner(
@@ -510,7 +513,7 @@ export function formatSeatClosedBanner(
   isForeign,
   nowMs = Date.now(),
   elsewhere = false,
-  sourcesSplit = false,
+  sourcesHeld = null,
 ) {
   const untilTxt = formatHoursUntil(closed.until, nowMs);
   if (isForeign) {
@@ -531,11 +534,19 @@ export function formatSeatClosedBanner(
       : elsewhere
         ? "Not taking work (resume time not shared)"
         : "Not taking work until changed back";
+  if (elsewhere) {
+    const detail = closed.others_only
+      ? "Other users' messages wait. What you write yourself goes through as usual."
+      : "Other users' and your own seats' messages wait. What you write yourself goes through as usual.";
+    return { headline, detail };
+  }
   const detail = closed.others_only
-    ? "Other users' messages wait. What you write yourself goes through as usual."
-    : sourcesSplit
-      ? "Other users' and your own seats' messages wait. What you write yourself goes through as usual."
-      : "Other users', your own seats', and connected services' messages wait. What you write yourself goes through as usual.";
+    ? sourcesHeld === true
+      ? "Messages from other users, scheduled tasks, and connected services wait. Your own seats and what you write yourself go through as usual."
+      : "Other users' messages wait. What you write yourself goes through as usual."
+    : sourcesHeld === false
+      ? "Other users' and your own seats' messages wait. Scheduled tasks, connected services, and what you write yourself go through as usual."
+      : "Messages from other users, your own seats, scheduled tasks, and connected services wait. What you write yourself goes through as usual.";
   return { headline, detail };
 }
 
@@ -709,6 +720,7 @@ function renderSpanEditorRow(span, opts) {
  *   closeOtherTopPopovers: () => void,
  *   hideUiTooltip?: () => void,
  *   openOpsHours: () => void,
+ *   onViewChange?: () => void,
  *   listLocalSeats?: () => { line: string, seat: string }[],
  *   now?: () => number,
  * }} deps
@@ -806,6 +818,7 @@ export function createHoursController(deps) {
       panel.hidden = true;
       panel.replaceChildren();
     }
+    deps.onViewChange?.();
   }
 
   /** @param {{ restoreFocus?: boolean }} [opts] */
@@ -856,6 +869,16 @@ export function createHoursController(deps) {
   /** @returns {boolean} */
   function isViewStale() {
     return localSummary !== null && viewRev !== localSummary.rev;
+  }
+
+  /**
+   * Returns whether scheduled tasks & connected services are held back on this computer according
+   * to the latest non-stale `hours.get` (`boolean`), or `null` when unavailable/stale/pre-#1296.
+   * @returns {boolean | null}
+   */
+  function hoursSourcesHeld() {
+    if (view === null || isViewStale()) return null;
+    return typeof view.sources === "boolean" ? view.sources : null;
   }
 
   /**
@@ -920,6 +943,7 @@ export function createHoursController(deps) {
       openNoticeActive = false;
     }
     renderAll();
+    deps.onViewChange?.();
   }
 
   /**
@@ -977,6 +1001,7 @@ export function createHoursController(deps) {
     renderHeaderButton();
     if (page.hoursPopoverOpen) renderPopover();
     if (needsFetch) {
+      deps.onViewChange?.();
       void refresh(parsed.rev);
     }
   }
@@ -1699,7 +1724,7 @@ export function createHoursController(deps) {
           "sources",
           "hours-sources-toggle",
           "Hold scheduled tasks & connected services",
-          "Independent switch for your own scheduled tasks and connected services.",
+          "Goes along with your own seats until you set it here.",
           view.sources,
         ),
       );
@@ -2040,6 +2065,7 @@ export function createHoursController(deps) {
     isSupported,
     isPopoverOpen,
     currentView,
+    hoursSourcesHeld,
     applyLocalHours,
     refresh,
     togglePopover,

@@ -171,7 +171,7 @@ function hourMinute(ms) {
  *   openSeatThreads?: (seat: string, line: string, threadId: string) => void,
  *   openOpsHours?: () => void,
  *   isHoursSupported?: () => boolean,
- *   isHoursSourcesSplit?: () => boolean,
+ *   hoursSourcesHeld?: () => boolean | null,
  *   whyGone?: (seat: string) => string | null,
  *   onSubject?: () => void,
  *   draw: () => void,
@@ -4774,7 +4774,7 @@ export function createSeatDrawerController(deps) {
           isForeign,
           Date.now(),
           elsewhere,
-          deps.isHoursSourcesSplit?.() === true,
+          deps.hoursSourcesHeld?.() ?? null,
         );
         closedSec.hidden = false;
         closedSec.className = `drawer-sec drawer-closed-sec${isForeign ? " is-foreign" : ""}`;

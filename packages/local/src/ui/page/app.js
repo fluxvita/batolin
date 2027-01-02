@@ -1725,6 +1725,9 @@ function startBrowserApp() {
       hoursCtrl.renderOpsPanel();
       hoursCtrl.focusPanel();
     },
+    onViewChange: () => {
+      if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
+    },
     listLocalSeats: () => {
       /** @type {{ line: string, seat: string }[]} */
       const out = [];
@@ -1842,10 +1845,7 @@ function startBrowserApp() {
       hoursCtrl.focusPanel();
     },
     isHoursSupported: () => hoursCtrl.isSupported(),
-    isHoursSourcesSplit: () => {
-      const v = hoursCtrl.currentView();
-      return v !== null && v.sources !== null;
-    },
+    hoursSourcesHeld: () => hoursCtrl.hoursSourcesHeld(),
     draw,
   });
 
