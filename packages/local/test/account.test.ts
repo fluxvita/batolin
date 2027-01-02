@@ -117,8 +117,8 @@ describe("account.add and account.remove", () => {
 
   // Fails if a valid config.json is not changed in scan alone (the rest, $comment included,
   // kept), backed up first; remove does not take the entry out (by real path); removing one not
-  // there is not changed false; or the default account can be removed or is added to scan.
-  it("a valid config.json: only scan changed, backed up; remove; the default stays", async (t) => {
+  // there is not changed false; or the default account is added to scan.
+  it("a valid config.json: only scan changed, backed up; remove", async (t) => {
     const original = {
       version: 1,
       $comment: "mine",
@@ -143,7 +143,6 @@ describe("account.add and account.remove", () => {
       changed: false,
       backup: null,
     });
-    assert.equal(code(await s.op.request("account.remove", dflt)), "bad_request");
     assert.deepEqual(result(await s.op.request("account.remove", env(`${work}/`))), {
       changed: true,
       backup: join(s.sb.home, "config.json.bak"),
@@ -153,6 +152,57 @@ describe("account.add and account.remove", () => {
       changed: false,
       backup: null,
     });
+  });
+
+  // Fails if the default account goes though it is the only one, nothing takes its place, or it does
+  // not come back as the host's own directory (named, Claude Code reads another .claude.json).
+  it("the default account out, where another is taken in, and in again", async (t) => {
+    const s = await serve(t);
+    const dflt = env(join(homedir(), ".claude"));
+    assert.equal(code(await s.op.request("account.remove", dflt)), "bad_request");
+    const [work, side] = ["work", "side"].map((d) => join(s.accounts, d)) as [string, string];
+    for (const d of [work, side]) {
+      mkdirSync(d);
+      result(await s.op.request("account.add", env(d)));
+    }
+    assert.equal(result(await s.op.request("account.remove", dflt))["changed"], true);
+    const mine = () => fileOf(s.sb.home).adapters["claude-code"];
+    const of = (dir: string) => ({ CLAUDE_CONFIG_DIR: dir });
+    assert.deepEqual(mine(), { env: of(work), scan: [of(side)] });
+    const status = result(await s.op.request("local.status"));
+    const dirs = (status["configured_accounts"] as { config_dir: string }[]).map(
+      (a) => a.config_dir,
+    );
+    assert.deepEqual(dirs, [work, side]);
+    assert.equal(result(await s.op.request("account.remove", dflt))["changed"], false);
+    assert.equal(result(await s.op.request("account.add", dflt))["changed"], true);
+    assert.deepEqual(mine(), { env: of(work), scan: [of(side), {}] });
+    for (const d of [work, side]) result(await s.op.request("account.remove", env(d)));
+    assert.deepEqual(mine(), { env: {} });
+    assert.equal(code(await s.op.request("account.remove", dflt)), "bad_request");
+  });
+
+  // Fails if what config.json has is not enough to tell that it is not the first time: the account in
+  // `env`, or the ones in `scan`, would lose the default one, or go themselves.
+  it("instead_of_default: only where nothing is taken in", async (t) => {
+    const of = (dir: string) => ({ CLAUDE_CONFIG_DIR: dir });
+    const first = { instead_of_default: true };
+    for (const had of ["env", "scan", null] as const) {
+      const s = await serve(t, { version: 1 });
+      const [x, y] = ["x", "y"].map((d) => join(s.accounts, d)) as [string, string];
+      for (const d of [x, y]) mkdirSync(d);
+      if (had === "env") result(await s.op.request("account.add", { ...env(x), ...first }));
+      if (had === "scan") result(await s.op.request("account.add", env(x)));
+      const check = { ...env(y), ...first, check: true };
+      const before = readFileSync(join(s.sb.home, "config.json"), "utf8");
+      assert.equal(result(await s.op.request("account.add", check))["default_out"], had === null);
+      assert.equal(readFileSync(join(s.sb.home, "config.json"), "utf8"), before);
+      const added = result(await s.op.request("account.add", { ...env(y), ...first }));
+      assert.equal(added["default_out"], had === null ? true : undefined);
+      const mine = fileOf(s.sb.home).adapters["claude-code"];
+      const want = { env: { env: of(x), scan: [of(y)] }, scan: { scan: [of(x), of(y)] } };
+      assert.deepEqual(mine, had === null ? { env: of(y) } : want[had]);
+    }
   });
 
   // Fails if an invalid config.json is changed (it must be fixed first), a variable that is not

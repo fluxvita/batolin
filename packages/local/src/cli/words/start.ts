@@ -98,6 +98,9 @@ export const en = {
   allowed: "; batolin's commands allowed",
   not_allowed: "; batolin's commands not allowed",
   odd: "{more} (does not look like an account directory)",
+  default_left: "{dir} was left as it is. To take it in: batolin account add {dir}",
+  none_taken:
+    "None of the accounts named with --account was taken in, so batolin is not set up in any. Run batolin start again with one that can be",
   not_used:
     "{dir} is not used yet: open Claude Code once with this account, then run batolin start again",
   not_taken: "{what}: not taken in: {why}",
@@ -293,6 +296,11 @@ export const zh: Chinese<typeof en> = {
   allowed: ["36f72b31", "；batolin 的命令已允许"],
   not_allowed: ["7cdce574", "；batolin 的命令没能允许"],
   odd: ["29416444", "{more}（不像账号目录）"],
+  default_left: ["9a8babe7", "没有动 {dir}。要接入它：batolin account add {dir}"],
+  none_taken: [
+    "1baa4d8c",
+    "--account 写明的账号一个都没有接成，所以 batolin 哪个账号都没有装。换一个能接的，再执行一次 batolin start",
+  ],
   not_used: ["c865396a", "{dir} 还没用过：先用这个账号打开一次 Claude Code，再执行 batolin start"],
   not_taken: ["c8f53fd4", "{what}：没能用上：{why}"],
   no_hook: ["9a3096e8", "{dir}：hook 没有装上：{why}"],
