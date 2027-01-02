@@ -7,7 +7,11 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
-import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
+import {
+  collectMarqueeContainedKeys,
+  pruneStaleSelectedNodes,
+  transitionCanvasModePlane,
+} from "./canvas-camera.js";
 import {
   describeReplyBlocked,
   extractHandedLogRecord,
@@ -37,11 +41,13 @@ import {
   parseForYouCounts,
 } from "./for-you.js";
 import {
+  deriveRescueSeats,
   formatSeatHeading,
   hostCapabilities,
   isForeignSeat,
   isSeat,
   isSeatOnThisComputer,
+  MORANDI_HUE_KEYS,
   seatBackground,
   seatDisplayInfo,
   stateClass,
@@ -57,6 +63,15 @@ import {
   normalizeLineMeta,
   renderLineAboutBar,
 } from "./line-describe.js";
+import {
+  captureConstellationOrbs,
+  capturePoolFlipSnapshot,
+  captureRailOrbs,
+  playPoolFlipAnimation,
+  playSpatialOrbFlight,
+  renderLineRail,
+  resetRailPeek,
+} from "./line-rail.js";
 import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
@@ -87,9 +102,13 @@ import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
   fireForYouDesktopNotification,
+  getDesktopNotificationPermission,
   isSnoozed,
   makeAlertSeatOpener,
   recordDecisionHistory,
+  renderDesktopNotifyHintBar,
+  requestDesktopNotificationPermission,
+  shouldShowDesktopNotifyHint,
   showLiveNudgeBar,
 } from "./notify.js";
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
@@ -136,12 +155,14 @@ import {
   wildcardPrefixesByDevice,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
+import { createHoursController } from "./work-hours.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
 const PREF_NOTIFY = "batolin.ui.notifyPrefs";
+const PREF_DESKTOP_NOTIFY_HINT_DISMISSED = "batolin.ui.desktopNotifyHintDismissed";
 const PREF_OFFSETS_PREFIX = "batolin.ui.offsets.";
 const PREF_COSMOS_POS = "batolin.ui.cosmos.pos.v1";
 const PREF_ARCHIVED_PREFIX = "batolin.ui.archived.";
@@ -443,7 +464,7 @@ function computeThreadStatesStamp(states) {
   for (const [seat, o] of states) {
     const att = /** @type {{ kind?: unknown } | null | undefined} */ (o?.["attention"]);
     const user = o !== undefined && "user" in o ? String(o["user"] ?? "null") : "";
-    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "";
+    const dev = o !== undefined && "device_name" in o ? String(o["device_name"] ?? "null") : "";
     const rem = o !== undefined && "remote_reason" in o ? String(o["remote_reason"] ?? "null") : "";
     out += `\0${seat}:${String(o?.["state"] ?? "")}:${String(att?.kind ?? "")}:${user}:${dev}:${rem}`;
   }
@@ -456,6 +477,7 @@ function computeThreadStatesStamp(states) {
  * @param {{
  *   line: string | null,
  *   me?: string,
+ *   localDevice?: string | null,
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   status: { objects: Map<string, Record<string, unknown>> },
  *   threads: Map<string, import("./threads.js").Thread>,
@@ -468,6 +490,7 @@ function computeThreadStatesStamp(states) {
  */
 export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads) {
   const me = typeof targetPage.me === "string" ? targetPage.me : "";
+  const localDevice = typeof targetPage.localDevice === "string" ? targetPage.localDevice : null;
   const closedStamp =
     targetPage.closedThreads.size === 0 ? "" : [...targetPage.closedThreads].sort().join("\0");
   const fallbackFyStamp =
@@ -495,12 +518,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(activeLine),
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       const built = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.threads = built;
       targetPage.activeThreadCacheKey = activeKey;
@@ -516,12 +541,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fallbackFyStamp ?? "",
       me,
+      localDevice ?? "",
     ].join("§");
     if (targetPage.activeThreadCacheKey !== activeKey) {
       targetPage.threads = buildFn(targetPage.messages.values(), targetPage.status.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       targetPage.activeThreadCacheKey = activeKey;
     }
@@ -537,12 +564,14 @@ export function rebuildAllLineThreads(targetPage, forYou, buildFn = buildThreads
       closedStamp,
       fyStampFor(snap.line),
       me,
+      localDevice ?? "",
     ].join("§");
     if (snap.threadCacheKey !== snapKey) {
       snap.threads = buildFn(snap.messages.values(), snap.objects, {
         closedIds: targetPage.closedThreads,
         forYou,
         me,
+        localDevice,
       });
       snap.threadCacheKey = snapKey;
     }
@@ -1042,12 +1071,21 @@ function startBrowserApp() {
     historyPopoverOpen: false,
     notifyPopoverOpen: false,
     bgPopoverOpen: false,
+    hoursPopoverOpen: false,
     notifyPrefs: loadNotifyPrefs(),
+    desktopNotifyHintDismissed: readPref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED) === "1",
+    desktopNotifyHintTriggered: false,
+    desktopNotifyHintRequesting: false,
     quietMode: readPref(PREF_QUIET_MODE) === "1",
     liveNudgeState: { liveNudgeTimer: 0, liveNudgeSeq: 0 },
     /** @type {Set<string>} */
     seenNudgeKeys: new Set(),
     seenNudgesSeeded: false,
+    /** @type {Set<string>} */
+    seenBoardNeedKeys: new Set(),
+    seenBoardNeedsSeeded: false,
+    pendingLineSnapshots: 0,
+    boardFollowingReceived: false,
     backfillDone: false,
     lineActivatedAt: Date.now(),
     /** @type {number | null} */
@@ -1120,11 +1158,15 @@ function startBrowserApp() {
     cosmosPositions: loadCosmosPositions(),
     /** @type {string | null} */
     cosmosFocusKey: null,
+    lineRailExpanded: false,
+    pendingRailAnimateBus: false,
     showRules: true,
     activeOnly: false,
     showMiniMap: true,
     triageOpen: false,
     triageFocusForYou: false,
+    /** @type {"all" | "for_you" | "attention" | "account"} */
+    triageTab: "all",
     /** @type {"all" | "needs" | "mine"} */
     timelineFilter: "all",
     /** @type {"normal" | "compact" | "expanded"} */
@@ -1135,8 +1177,8 @@ function startBrowserApp() {
     highlightAccount: null,
     /** @type {Set<string>} */
     selectedNodes: new Set(),
-    /** @type {Set<string>} */
-    expandedPools: new Set(),
+    /** Per-line expanded wildcard pool keys (`line -> Set<poolKey>`). @type {Map<string, Set<string>>} */
+    expandedPoolsByLine: new Map(),
     /** @type {Map<string, "blackbox" | "transparent">} */
     collabVisibility: new Map(),
     /** @type {Map<string, Map<string, { dx: number, dy: number }>>} */
@@ -1205,13 +1247,21 @@ function startBrowserApp() {
    * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
    */
   const sentOn = new Map();
-  /** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
-  const flowLine = (from, to) =>
-    /** @type {SVGPathElement | null} */ (
+  /** The single merged line between two cards on the board now, forward or reverse (#1149). @param {string} from @param {string} to */
+  const flowLine = (from, to) => {
+    const fwd = /** @type {SVGPathElement | null} */ (
       document.querySelector(
         `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
       )
     );
+    if (fwd !== null) return { path: fwd, reverse: false };
+    const rev = /** @type {SVGPathElement | null} */ (
+      document.querySelector(
+        `#territory-graph .t-flow[data-from="${CSS.escape(to)}"][data-to="${CSS.escape(from)}"]`,
+      )
+    );
+    return rev !== null ? { path: rev, reverse: true } : null;
+  };
   let quietTimer = 0;
   /** Draws the board again when the next line on it is to fade. */
   function drawWhenQuiet() {
@@ -1241,6 +1291,10 @@ function startBrowserApp() {
     flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden || isWindowOccluded()));
   const handleVisibilityChange = () => {
     syncFlights();
+    if (!document.hidden) {
+      syncDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
     if (!isWindowOccluded()) {
       if (occludedDirty) {
         occludedDirty = false;
@@ -1379,6 +1433,100 @@ function startBrowserApp() {
   function saveNotifyPrefs(patch) {
     page.notifyPrefs = { ...page.notifyPrefs, ...patch };
     writePref(PREF_NOTIFY, JSON.stringify(page.notifyPrefs));
+    if (Object.hasOwn(patch, "desktop") || Object.hasOwn(patch, "forYouDesktop")) {
+      syncDesktopNotifyHint();
+    }
+  }
+
+  function dismissDesktopNotifyHint() {
+    page.desktopNotifyHintDismissed = true;
+    page.desktopNotifyHintTriggered = false;
+    page.desktopNotifyHintRequesting = false;
+    writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+    syncDesktopNotifyHint();
+  }
+
+  function syncDesktopNotifyHint() {
+    const canShow = shouldShowDesktopNotifyHint({
+      isOverlay: isOverlaySurface,
+      desktopEnabled: Boolean(page.notifyPrefs.desktop),
+      forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+      dismissed: page.desktopNotifyHintDismissed,
+    });
+    if (!canShow) {
+      if (
+        (page.notifyPrefs.desktop || page.notifyPrefs.forYouDesktop) &&
+        !page.desktopNotifyHintDismissed
+      ) {
+        page.desktopNotifyHintDismissed = true;
+        writePref(PREF_DESKTOP_NOTIFY_HINT_DISMISSED, "1");
+      }
+      page.desktopNotifyHintTriggered = false;
+      page.desktopNotifyHintRequesting = false;
+    }
+    renderDesktopNotifyHintBar({
+      el: document.getElementById("desktop-notify-hint"),
+      visible: canShow && page.desktopNotifyHintTriggered,
+      requesting: page.desktopNotifyHintRequesting,
+      onEnable: () => void enableDesktopNotificationsFromHint(),
+      onDismiss: dismissDesktopNotifyHint,
+    });
+  }
+
+  function maybeTriggerDesktopNotifyHint() {
+    if (page.desktopNotifyHintTriggered || page.desktopNotifyHintDismissed) {
+      syncDesktopNotifyHint();
+      return;
+    }
+    if (
+      shouldShowDesktopNotifyHint({
+        isOverlay: isOverlaySurface,
+        desktopEnabled: Boolean(page.notifyPrefs.desktop),
+        forYouDesktopEnabled: Boolean(page.notifyPrefs.forYouDesktop),
+        dismissed: page.desktopNotifyHintDismissed,
+      })
+    ) {
+      page.desktopNotifyHintTriggered = true;
+      syncDesktopNotifyHint();
+    }
+  }
+
+  async function enableDesktopNotificationsFromHint() {
+    if (page.desktopNotifyHintRequesting) return;
+    const current = getDesktopNotificationPermission();
+    if (current === "unsupported" || current === "denied") {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      return;
+    }
+    if (current === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+      return;
+    }
+    page.desktopNotifyHintRequesting = true;
+    syncDesktopNotifyHint();
+    const res = await requestDesktopNotificationPermission();
+    page.desktopNotifyHintRequesting = false;
+    if (res === "granted") {
+      saveNotifyPrefs({ desktop: true, forYouDesktop: true });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt("Desktop notifications turned on");
+    } else if (res === "denied") {
+      saveNotifyPrefs({ desktop: false, forYouDesktop: false });
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+      showReceipt(
+        "Browser blocked notifications for this site. Allow them in browser site settings.",
+        true,
+      );
+    } else {
+      dismissDesktopNotifyHint();
+      if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
+    }
   }
 
   /** @param {boolean} urgent */
@@ -1550,6 +1698,7 @@ function startBrowserApp() {
     el,
     isOverlaySurface,
     saveNotifyPrefs,
+    onDesktopNotifyChange: () => syncDesktopNotifyHint(),
     playNotificationChime,
     showLiveNudge: (cfg) =>
       showLiveNudgeBar({ isOverlay: isOverlaySurface, state: page.liveNudgeState, cfg }),
@@ -1562,6 +1711,42 @@ function startBrowserApp() {
     renderOverlay: (force) => overlayCtrl.render(force),
     renderSeatDrawer: () => drawerCtrl.renderSeatDrawer(),
     setQuietMode,
+    closeHoursPopover: () => hoursCtrl.closePopover(),
+  });
+
+  const hoursCtrl = createHoursController({
+    page,
+    ask,
+    showReceipt,
+    closeOtherTopPopovers: () => popoversCtrl.closeAllTopPopovers("hours"),
+    hideUiTooltip: () => popoversCtrl.hideUiTooltip(),
+    openOpsHours: () => {
+      showView("dev");
+      hoursCtrl.renderOpsPanel();
+      hoursCtrl.focusPanel();
+    },
+    onViewChange: () => {
+      if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
+    },
+    listLocalSeats: () => {
+      /** @type {{ line: string, seat: string }[]} */
+      const out = [];
+      const seen = new Set();
+      /** @param {string} ln @param {Map<string, Record<string, unknown>>} objs */
+      const collect = (ln, objs) => {
+        for (const [name, o] of objs) {
+          if (!isSeat(o) || isForeignSeat(o, page.me, page.localDevice)) continue;
+          if (!isSeatOnThisComputer(o, page.localDevice)) continue;
+          const k = `${ln}:${name}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push({ line: ln, seat: name });
+        }
+      };
+      for (const [ln, snap] of page.allLines) collect(ln, snap.objects);
+      if (page.line !== null) collect(page.line, page.status.objects);
+      return out.sort((a, b) => `${a.line}:${a.seat}`.localeCompare(`${b.line}:${b.seat}`));
+    },
   });
 
   const refusedNote = createRefusedNote({
@@ -1654,6 +1839,13 @@ function startBrowserApp() {
       if (line && line !== page.line) selectLine(line);
       openBoardThreadsDrawer(threadId);
     },
+    openOpsHours: () => {
+      showView("dev");
+      hoursCtrl.renderOpsPanel();
+      hoursCtrl.focusPanel();
+    },
+    isHoursSupported: () => hoursCtrl.isSupported(),
+    hoursSourcesHeld: () => hoursCtrl.hoursSourcesHeld(),
     draw,
   });
 
@@ -1668,6 +1860,7 @@ function startBrowserApp() {
       draw();
     },
     onNotifyQuestion: (item) => {
+      maybeTriggerDesktopNotifyHint();
       const copy = formatForYouQuestionNotification(item.seat, item.line);
       fireForYouDesktopNotification({
         enabled: Boolean(page.notifyPrefs.forYouDesktop),
@@ -1680,6 +1873,7 @@ function startBrowserApp() {
           setEntryMode(false);
           setConstellationMode(false);
           page.triageOpen = true;
+          page.triageTab = "for_you";
           page.triageFocusForYou = true;
           el("triage-dock").removeAttribute("data-sig");
           void forYouCtrl.refreshNotDelivered();
@@ -1695,6 +1889,8 @@ function startBrowserApp() {
     ask,
     topEl: () => document.getElementById("hub-notices"),
     opsEl: () => document.getElementById("hub-notices-panel"),
+    pillEl: () =>
+      /** @type {HTMLButtonElement | null} */ (document.getElementById("hub-notices-pill")),
     showReceipt,
   });
 
@@ -1732,6 +1928,21 @@ function startBrowserApp() {
     },
     draw,
   });
+
+  /**
+   * Returns the line-scoped set of expanded wildcard pool keys so pool state never leaks across lines.
+   * @param {string | null} line
+   * @returns {Set<string>}
+   */
+  function expandedPoolsForLine(line) {
+    const key = line ?? "";
+    let set = page.expandedPoolsByLine.get(key);
+    if (set === undefined) {
+      set = new Set();
+      page.expandedPoolsByLine.set(key, set);
+    }
+    return set;
+  }
 
   const lineDescribeCtrl = createLineDescribeController({
     page,
@@ -1878,67 +2089,72 @@ function startBrowserApp() {
 
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
-    const snap = ensureLineSnap(line);
-    const fetchTicket = beginStatusFetch(snap.live);
-    const stTask = ask("status.get", {}, line).then((stRes) => {
-      if (stRes.ok && Array.isArray(stRes.result)) {
-        reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
-        if (line === page.line) {
-          reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+    page.pendingLineSnapshots++;
+    try {
+      const snap = ensureLineSnap(line);
+      const fetchTicket = beginStatusFetch(snap.live);
+      const stTask = ask("status.get", {}, line).then((stRes) => {
+        if (stRes.ok && Array.isArray(stRes.result)) {
+          reconcileStatusObjects(snap.objects, stRes.result, fetchTicket);
+          if (line === page.line) {
+            reconcileStatusObjects(page.status.objects, stRes.result, fetchTicket);
+          }
+          bumpLineObjectsRev(page.allLines, line);
         }
-        bumpLineObjectsRev(page.allLines, line);
+      });
+      const [, rulesRes, logRes] = await Promise.all([
+        stTask,
+        ask("rules.show", { line }, line),
+        ask("log.query", { limit: 80 }, line),
+      ]);
+      if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
+        const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
+        snap.rules = rObj.rules ?? null;
+        page.lineRoles.set(line, classifyLineRole(rulesRes.result));
+        const cannot = parseCannotAnswer(rulesRes.result);
+        if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+      } else {
+        page.lineRoles.set(line, "unknown");
       }
-    });
-    const [, rulesRes, logRes] = await Promise.all([
-      stTask,
-      ask("rules.show", { line }, line),
-      ask("log.query", { limit: 80 }, line),
-    ]);
-    if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
-      const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
-      snap.rules = rObj.rules ?? null;
-      page.lineRoles.set(line, classifyLineRole(rulesRes.result));
-      const cannot = parseCannotAnswer(rulesRes.result);
-      if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
-    } else {
-      page.lineRoles.set(line, "unknown");
-    }
-    if (logRes.ok) {
-      const events = logQueryEvents(logRes.result);
-      for (const rec of events) {
-        const rej = extractRejectedLogRecord(rec);
-        if (rej !== null) {
-          setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
-        }
-        const handed = extractHandedLogRecord(rec);
-        if (handed !== null) {
-          setBoundedMap(page.handedMessages, handed.messageId, {
-            ...handed,
-            line: handed.line || line,
-          });
-        }
-        const ended = extractTurnEndedLogRecord(rec);
-        if (ended !== null) {
-          recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
-          trimTurnEndedStore(page.turnEndedMessages);
-        }
-        if (
-          rec["type"] === "degraded" &&
-          rec["reason"] === "reply_blocked" &&
-          typeof rec["seat"] === "string" &&
-          rec["seat"] !== "" &&
-          typeof rec["message"] === "string" &&
-          rec["message"].trim() !== ""
-        ) {
-          page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
-        }
-        const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
-        if (msgId !== null && !snap.messages.has(msgId)) {
-          queueMsgFetch(msgId, line);
+      if (logRes.ok) {
+        const events = logQueryEvents(logRes.result);
+        for (const rec of events) {
+          const rej = extractRejectedLogRecord(rec);
+          if (rej !== null) {
+            setBoundedMap(page.rejectedMessages, rej.messageId, { ...rej, line: rej.line || line });
+          }
+          const handed = extractHandedLogRecord(rec);
+          if (handed !== null) {
+            setBoundedMap(page.handedMessages, handed.messageId, {
+              ...handed,
+              line: handed.line || line,
+            });
+          }
+          const ended = extractTurnEndedLogRecord(rec);
+          if (ended !== null) {
+            recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+            trimTurnEndedStore(page.turnEndedMessages);
+          }
+          if (
+            rec["type"] === "degraded" &&
+            rec["reason"] === "reply_blocked" &&
+            typeof rec["seat"] === "string" &&
+            rec["seat"] !== "" &&
+            typeof rec["message"] === "string" &&
+            rec["message"].trim() !== ""
+          ) {
+            page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
+          }
+          const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
+          if (msgId !== null && !snap.messages.has(msgId)) {
+            queueMsgFetch(msgId, line);
+          }
         }
       }
+      rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
+    } finally {
+      page.pendingLineSnapshots = Math.max(0, page.pendingLineSnapshots - 1);
     }
-    rebuildAllLineThreads(page, forYouCtrl.getThreadDecisionState());
   }
 
   async function loadLines() {
@@ -2167,6 +2383,7 @@ function startBrowserApp() {
     if (page.capabilities.supportsApiV1) {
       if (page.boardId !== null) sendWs({ unfollow: page.boardId });
       page.boardEndReason = null;
+      page.boardFollowingReceived = false;
       page.boardId = page.nextId++;
       sendWs({ follow: "board.follow", id: page.boardId, params: { lines: "all" } });
 
@@ -2188,6 +2405,7 @@ function startBrowserApp() {
     const id = m["id"];
 
     if (type === "following" && id === page.boardId) {
+      page.boardFollowingReceived = true;
       const res =
         /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown, notices?: unknown } | null} */ (
           m["result"] ?? null
@@ -2336,6 +2554,7 @@ function startBrowserApp() {
     }
     opsCtrl.syncAccountHostSelect();
     if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+    hoursCtrl.applyLocalHours(raw["hours"]);
     hubNoticesCtrl.render();
     drawEndingLines();
     draw();
@@ -2470,7 +2689,94 @@ function startBrowserApp() {
     });
   }
 
-  // --- Entry Desk & Quick Jump Palette -----------------------------------------------------------
+  // --- Entry Desk, Left Line Rail & Quick Jump Palette -------------------------------------------
+
+  /** @type {(() => void) | null} */
+  let finishCanvasModeTransition = null;
+  /** @type {(() => void) | null} */
+  let finishSpatialFlight = null;
+
+  /**
+   * Builds ordered Left Line-Relation Rail entries with deterministic hues matching `All lines`.
+   * @param {ReturnType<typeof collectAllLineSnapshots>} snaps
+   */
+  function buildRailEntries(snaps) {
+    return snaps.map((s, idx) => {
+      const objs = [...s.objects.values()];
+      const seats = objs.filter(isSeat);
+      const roots = [...s.threads.values()].filter(
+        (th) => th.parent === null && !isSystemNoticeThread(th),
+      );
+      const users = new Set(
+        seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
+      );
+      let failedCount = 0;
+      let blockedCount = 0;
+      for (const o of seats) {
+        if (isForeignSeat(o, page.me)) continue;
+        const st = stateClass(o["state"]);
+        if (st === "failed" || st === "start_failed") failedCount += 1;
+        else if (st === "blocked") blockedCount += 1;
+      }
+      const lMeta = page.lineMeta.get(s.line) ?? null;
+      const hueKey = MORANDI_HUE_KEYS[idx % MORANDI_HUE_KEYS.length] ?? "sky";
+      return {
+        line: s.line,
+        ...(lMeta?.title ? { displayName: lMeta.title } : {}),
+        hueKey,
+        seatCount: seats.length,
+        workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
+        failedCount,
+        blockedCount,
+        waitCount: roots.filter((r) => r.status === "needs_you").length,
+        team: users.size > 1,
+      };
+    });
+  }
+
+  /**
+   * Highlights shared device enclosures and quota chips inside the Factory board when hovering
+   * a sibling line in the Left Line-Relation Rail.
+   * @param {string[]} sharedDevices
+   * @param {string[]} sharedQuotas
+   */
+  function highlightRailSharedResources(sharedDevices, sharedQuotas) {
+    const graphHost = document.getElementById("territory-graph");
+    if (graphHost !== null) {
+      const devSet = new Set(sharedDevices);
+      for (const g of graphHost.querySelectorAll(".t-encl-group[data-encl]")) {
+        const name = g.getAttribute("data-encl") ?? "";
+        g.classList.toggle("is-rail-shared", devSet.size > 0 && devSet.has(name));
+      }
+    }
+    const acctRail = document.getElementById("account-rail");
+    if (acctRail !== null) {
+      const qSet = new Set(sharedQuotas);
+      for (const chip of acctRail.querySelectorAll(".ar-chip[data-acct-label]")) {
+        const lbl = chip.getAttribute("data-acct-label") ?? "";
+        chip.classList.toggle("is-rail-shared", qSet.size > 0 && qSet.has(lbl));
+      }
+    }
+  }
+
+  /** @param {string | null} lineName @returns {{ x: number, y: number } | null} */
+  function resolveLineIslandCenter(lineName) {
+    if (lineName === null || lineName === "") return null;
+    const constEl = document.getElementById("constellation-view");
+    if (constEl === null || typeof constEl.querySelector !== "function") return null;
+    const esc =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(lineName)
+        : lineName;
+    const isl = constEl.querySelector(`[data-const-line="${esc}"]`);
+    if (isl !== null && typeof isl.getBoundingClientRect === "function") {
+      const r = isl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+    }
+    return null;
+  }
 
   function renderEntryDesk() {
     const desk = el("entry-desk");
@@ -2567,12 +2873,28 @@ function startBrowserApp() {
   }
 
   function syncCanvasModeVisibility() {
+    if (finishCanvasModeTransition !== null) {
+      finishCanvasModeTransition();
+      finishCanvasModeTransition = null;
+    }
+    if (finishSpatialFlight !== null) {
+      finishSpatialFlight();
+      finishSpatialFlight = null;
+    }
     const cosmos = page.constellationMode;
     el("constellation-view").hidden = !cosmos;
     el("territory-viewport").hidden = cosmos;
     el("overview-toggle-btn").classList.toggle("is-on", cosmos);
     el("zoom-const-btn").classList.toggle("is-on", cosmos);
     document.body.classList.toggle("is-constellation-mode", cosmos);
+    if (cosmos) {
+      const railEl = document.getElementById("line-rail");
+      const popEl = document.getElementById("line-rail-popover");
+      resetRailPeek(railEl);
+      if (railEl !== null) railEl.hidden = true;
+      if (popEl !== null) popEl.hidden = true;
+      document.body.classList.remove("has-line-rail");
+    }
     syncLinePickerButton();
   }
 
@@ -2677,11 +2999,42 @@ function startBrowserApp() {
     draw();
   }
 
-  /** @param {boolean} on */
-  function setConstellationMode(on) {
-    page.constellationMode = on;
-    if (on) {
+  /**
+   * @param {boolean} on
+   * @param {{ animate?: boolean, originPoint?: { x: number, y: number } | null, startScale?: number }} [opts]
+   */
+  function setConstellationMode(on, opts = {}) {
+    const next = Boolean(on);
+    const wasConstellation = page.constellationMode;
+    const wantAnimate =
+      Boolean(opts.animate) && wasConstellation !== next && page.view === "now" && !page.entryMode;
+
+    let resolvedOrigin = opts.originPoint ?? null;
+    const preSnaps = wantAnimate ? collectAllLineSnapshots() : [];
+    const preEntries = wantAnimate ? buildRailEntries(preSnaps) : [];
+    const fromOrbs = wantAnimate
+      ? !next
+        ? captureConstellationOrbs(document.getElementById("constellation-view"), preEntries)
+        : captureRailOrbs(document.getElementById("line-rail"))
+      : new Map();
+    if (wantAnimate && !next && resolvedOrigin === null) {
+      resolvedOrigin = resolveLineIslandCenter(page.line);
+    }
+
+    if (finishCanvasModeTransition !== null) {
+      finishCanvasModeTransition();
+      finishCanvasModeTransition = null;
+    }
+    if (finishSpatialFlight !== null) {
+      finishSpatialFlight();
+      finishSpatialFlight = null;
+    }
+
+    page.constellationMode = next;
+    page.pendingRailAnimateBus = wantAnimate && !next;
+    if (next) {
       page.entryMode = false;
+      resetRailPeek(document.getElementById("line-rail"));
       if (page.canvasLens === "perm") setCanvasLens("flow");
       if (page.boardThreadsOpen) {
         page.boardThreadsOpen = false;
@@ -2690,10 +3043,64 @@ function startBrowserApp() {
     } else {
       page.cosmosFocusKey = null;
     }
-    syncCanvasModeVisibility();
+
     syncBoardThreadsVisibility();
-    if (on) renderAll();
-    else draw();
+
+    if (!wantAnimate) {
+      syncCanvasModeVisibility();
+      if (next) renderAll();
+      else draw();
+      return;
+    }
+
+    const constViewEl = el("constellation-view");
+    const viewportEl = el("territory-viewport");
+    const railEl = document.getElementById("line-rail");
+    el("overview-toggle-btn").classList.toggle("is-on", next);
+    el("zoom-const-btn").classList.toggle("is-on", next);
+    document.body.classList.toggle("is-constellation-mode", next);
+    syncLinePickerButton();
+
+    constViewEl.hidden = !next;
+    viewportEl.hidden = next;
+    // Render synchronously so `#line-rail` / `#constellation-view` layout geometry is live for
+    // exact shared-element FLIP orb flight measurements and self-drawing orthogonal bus lines.
+    renderAll();
+    syncFlights();
+    page.pendingRailAnimateBus = false;
+
+    if (!next) {
+      panZoom?.fitToView({}, false);
+    }
+
+    const toOrbs = !next
+      ? captureRailOrbs(railEl)
+      : captureConstellationOrbs(constViewEl, preEntries);
+
+    finishCanvasModeTransition = transitionCanvasModePlane({
+      stageEl: document.getElementById("canvas-stage"),
+      viewportEl,
+      constViewEl,
+      toConstellation: next,
+      animate: true,
+      originPoint: resolvedOrigin,
+      ...(opts.startScale !== undefined ? { startScale: opts.startScale } : {}),
+    });
+
+    if (fromOrbs.size > 0 && toOrbs.size > 0) {
+      finishSpatialFlight = playSpatialOrbFlight({
+        doc: document,
+        flightLayerEl: document.getElementById("spatial-flight-layer"),
+        scanBeamEl: document.getElementById("rail-scan-beam"),
+        railEl,
+        constViewEl,
+        viewportEl,
+        toConstellation: next,
+        activeLine: page.line,
+        fromOrbs,
+        toOrbs,
+      });
+    }
   }
 
   /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
@@ -3021,13 +3428,51 @@ function startBrowserApp() {
       alerts: lineItems,
       doneThreads,
     });
+    const wasSeeded = page.seenNudgesSeeded;
     page.seenNudgesSeeded = nudgeEval.nextSeeded;
     if (nudgeEval.changed && page.line !== null) {
       writePref(`${PREF_SEEN_NUDGES_PREFIX}${page.line}`, JSON.stringify([...page.seenNudgeKeys]));
     }
+    const boardNeedKeys = [
+      ...otherBlockers.map((b) => `other:${b.line}:${b.seat}:${b.kind}`),
+      ...gov.proposals.map((p) => `proposal:${p.proposal_id}`),
+      ...gov.joins.map((j) => `join:${j.index}`),
+    ];
+    let hasFreshBoardNeed = false;
+    const readyToSeedBoardNeeds =
+      page.connected &&
+      page.seenNudgesSeeded &&
+      page.pendingLineSnapshots === 0 &&
+      page.msgFetching.size === 0 &&
+      page.msgFetchQueue.length === 0 &&
+      (page.boardFollowingReceived || !page.capabilities.supportsApiV1);
+    if (
+      !wasSeeded ||
+      !page.seenBoardNeedsSeeded ||
+      page.pendingLineSnapshots > 0 ||
+      page.msgFetching.size > 0 ||
+      page.msgFetchQueue.length > 0
+    ) {
+      for (const k of boardNeedKeys) page.seenBoardNeedKeys.add(k);
+      if (readyToSeedBoardNeeds) {
+        page.seenBoardNeedsSeeded = true;
+      }
+    } else {
+      for (const k of boardNeedKeys) {
+        if (!page.seenBoardNeedKeys.has(k)) {
+          page.seenBoardNeedKeys.add(k);
+          hasFreshBoardNeed = true;
+        }
+      }
+    }
     const notifyLine = page.line;
+    let triggeredHintFromNudge = false;
     for (const it of nudgeEval.freshAlerts) {
       if (!shouldNudgeInQuietMode(it.priority, page.quietMode)) continue;
+      if (!triggeredHintFromNudge) {
+        triggeredHintFromNudge = true;
+        maybeTriggerDesktopNotifyHint();
+      }
       playChime(it.priority === "P0", page.notifyPrefs.sound);
       const openAlertSeat = it.seat
         ? makeAlertSeatOpener(drawerCtrl.openSeatDrawer, it.seat, notifyLine)
@@ -3055,6 +3500,15 @@ function startBrowserApp() {
         urgent: it.priority === "P0",
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
+    }
+    if (
+      !triggeredHintFromNudge &&
+      hasFreshBoardNeed &&
+      (!page.quietMode || alertState.tone === "alert")
+    ) {
+      maybeTriggerDesktopNotifyHint();
+    } else if (!triggeredHintFromNudge) {
+      syncDesktopNotifyHint();
     }
     if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
       const freshDone = nudgeEval.freshDone[0];
@@ -3153,9 +3607,17 @@ function startBrowserApp() {
       notDeliveredCount: forYouCtrl.syncNotDeliveredExpiry(now),
       forYouElement: forYouCtrl.element,
       focusForYou: page.triageFocusForYou,
+      activeTab: page.triageTab,
+      onSelectTab: (tab) => {
+        page.triageTab = tab;
+        page.triageFocusForYou = tab === "for_you";
+        if (tab === "for_you") void forYouCtrl.refreshNotDelivered();
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
       priorityOverrides: page.priorityOverrides,
       triageOpen: page.triageOpen,
-      suppressDock: page.entryMode || page.constellationMode,
+      suppressDock: page.entryMode || (page.constellationMode && !page.triageOpen),
       activeIndex: 0,
       now,
       onToggleOpen: () => {
@@ -3233,6 +3695,81 @@ function startBrowserApp() {
           : {}),
       };
 
+      document.body.classList.toggle("has-seat-drawer", page.queueSeat !== null);
+
+      const allSnaps = collectAllLineSnapshots();
+      const lineRailEl = document.getElementById("line-rail");
+      const lineRailPopEl = document.getElementById("line-rail-popover");
+      const showLineRail =
+        !page.constellationMode &&
+        !page.entryMode &&
+        !isOverlaySurface &&
+        allSnaps.length >= 2 &&
+        page.line !== null;
+      document.body.classList.toggle("has-line-rail", showLineRail);
+      if (lineRailEl !== null) {
+        if (showLineRail) {
+          const railEntries = buildRailEntries(allSnaps);
+          const railResources = sharedResourceGraph(
+            allSnaps,
+            page.localDevice,
+            page.me,
+            liveQuotaAccounts,
+          );
+          renderLineRail({
+            doc: document,
+            railEl: lineRailEl,
+            popoverEl: lineRailPopEl,
+            currentLine: page.line,
+            lines: railEntries,
+            resources: railResources,
+            expandedAll: page.lineRailExpanded,
+            animateBus: page.pendingRailAnimateBus,
+            onToggleExpandedAll: () => {
+              page.lineRailExpanded = !page.lineRailExpanded;
+              draw();
+            },
+            onSelectLine: (ln, dir) => {
+              highlightRailSharedResources([], []);
+              selectLine(ln);
+              const worldEl = document.getElementById("territory-world");
+              if (
+                dir !== 0 &&
+                worldEl !== null &&
+                typeof worldEl.animate === "function" &&
+                !(
+                  typeof globalThis.matchMedia === "function" &&
+                  globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+                )
+              ) {
+                const base = worldEl.style.transform || "";
+                worldEl.animate(
+                  [
+                    { opacity: 0.38, transform: `${base} translateY(${dir * 26}px)` },
+                    { opacity: 1, transform: base || "translateY(0px)" },
+                  ],
+                  { duration: 270, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+                );
+              }
+              requestAnimationFrame(() => panZoom?.fitToView({}, true));
+            },
+            onBackToAllLines: () => {
+              highlightRailSharedResources([], []);
+              setConstellationMode(true, { animate: true });
+            },
+            onHoverLine: (_ln, sharedDevs, sharedQuotas) => {
+              highlightRailSharedResources(sharedDevs, sharedQuotas);
+            },
+          });
+        } else {
+          resetRailPeek(lineRailEl);
+          lineRailEl.hidden = true;
+          lineRailEl.dataset["railSig"] = "";
+          if (lineRailPopEl !== null) lineRailPopEl.hidden = true;
+          highlightRailSharedResources([], []);
+        }
+      }
+
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
         const resources = sharedResourceGraph(snaps, page.localDevice, page.me, liveQuotaAccounts);
@@ -3260,7 +3797,7 @@ function startBrowserApp() {
             seats,
             workingCount: seats.filter((o) => stateClass(o["state"]) === "working").length,
             blockedCount: seats.filter((o) => {
-              if (isForeignSeat(o, page.me)) return false;
+              if (isForeignSeat(o, page.me, page.localDevice)) return false;
               const st = stateClass(o["state"]);
               return st === "blocked" || st === "failed";
             }).length,
@@ -3276,6 +3813,7 @@ function startBrowserApp() {
           tooltipEl: el("cosmos-tooltip"),
           currentLine: page.line,
           me: page.me,
+          localDevice: page.localDevice,
           islands,
           resources,
           offsets: page.cosmosOffsets,
@@ -3288,13 +3826,16 @@ function startBrowserApp() {
           onFocusChange: (k) => {
             page.cosmosFocusKey = k;
           },
-          onSelectLine: (ln) => {
+          onSelectLine: (ln, origin) => {
             selectLine(ln);
-            setConstellationMode(false);
+            setConstellationMode(false, {
+              animate: true,
+              originPoint: origin ? { x: origin.cx, y: origin.cy } : null,
+            });
           },
           onQuickDispatchLine: (ln) => {
             selectLine(ln);
-            setConstellationMode(false);
+            setConstellationMode(false, { animate: true });
             openPalette();
           },
           onEditProject: (ln) => {
@@ -3324,6 +3865,7 @@ function startBrowserApp() {
           messages: page.messages,
           threads: page.threads,
           seenPairs: page.seenPairs,
+          rejectedMessages: page.rejectedMessages.values(),
           sent: sentOn.get(page.line ?? "")?.values() ?? [],
           localDevice: page.localDevice,
           me: page.me,
@@ -3341,7 +3883,8 @@ function startBrowserApp() {
           selectedNodes: page.selectedNodes,
           highlightedThread: page.highlightedThread,
           highlightAccount: page.highlightAccount,
-          expandedPools: page.expandedPools,
+          expandedPools: expandedPoolsForLine(page.line),
+          ephemeralSeats: deriveRescueSeats(page.status.objects, page.me, page.localDevice),
           collabVisibility: page.collabVisibility,
           nodeOffsets: currentNodeOffsets(),
           primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
@@ -3404,13 +3947,60 @@ function startBrowserApp() {
             drawerCtrl.openSeatDrawer(toSeat);
           },
           onTogglePool: (poolKey) => {
-            if (page.expandedPools.has(poolKey)) page.expandedPools.delete(poolKey);
-            else page.expandedPools.add(poolKey);
-            draw();
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            const set = expandedPoolsForLine(page.line);
+            const isExpanding = !set.has(poolKey);
+            if (isExpanding) set.add(poolKey);
+            else set.delete(poolKey);
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey,
+              isExpanding,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
+          },
+          onFoldPools: (poolKeys) => {
+            if (poolKeys.length === 0) return;
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            const set = expandedPoolsForLine(page.line);
+            for (const k of poolKeys) set.delete(k);
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey: poolKeys.length === 1 ? (poolKeys[0] ?? null) : null,
+              isExpanding: false,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
           },
           onCollapseAllPools: () => {
-            page.expandedPools.clear();
-            draw();
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            expandedPoolsForLine(page.line).clear();
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey: null,
+              isExpanding: false,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
           },
           onToggleCollabVis: (user) => {
             const cur = page.collabVisibility.get(user) ?? "blackbox";
@@ -3562,7 +4152,11 @@ function startBrowserApp() {
       updateSegmentedSlider("nav-slider", `nav.views button[data-view="${view}"]`, ""),
     );
     if (view === "now") ambient?.redraw();
-    if (view === "dev") void opsStatsCtrl.refresh();
+    if (view === "dev") {
+      void opsStatsCtrl.refresh();
+      hoursCtrl.renderOpsPanel();
+      if (hoursCtrl.isSupported()) void hoursCtrl.refresh();
+    }
     draw();
   }
 
@@ -3736,13 +4330,15 @@ function startBrowserApp() {
     // Brand & top controls
     el("brand-home-btn").addEventListener("click", () => {
       showView("now");
-      setConstellationMode(!page.constellationMode);
+      setConstellationMode(!page.constellationMode, { animate: true });
     });
     el("overview-toggle-btn").addEventListener("click", () => {
       showView("now");
-      setConstellationMode(!page.constellationMode);
+      setConstellationMode(!page.constellationMode, { animate: true });
     });
-    el("const-exit-btn").addEventListener("click", () => setConstellationMode(false));
+    el("const-exit-btn").addEventListener("click", () =>
+      setConstellationMode(false, { animate: true }),
+    );
     el("entry-plus-btn").addEventListener("click", () => {
       showView("now");
       setEntryMode(!page.entryMode);
@@ -3837,13 +4433,14 @@ function startBrowserApp() {
     // Topbar popovers
     document.getElementById("for-you-pill")?.addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      if (page.triageOpen && page.triageFocusForYou) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab === "for_you") {
         page.triageOpen = false;
         page.triageFocusForYou = false;
       } else {
         page.triageOpen = true;
+        page.triageTab = "for_you";
         page.triageFocusForYou = true;
         void forYouCtrl.refreshNotDelivered();
       }
@@ -3857,16 +4454,23 @@ function startBrowserApp() {
     });
     el("needs-pill").addEventListener("click", () => {
       showView("now");
-      setEntryMode(false);
-      setConstellationMode(false);
-      page.triageOpen = !page.triageOpen;
-      page.triageFocusForYou = false;
-      if (page.triageOpen) {
+      if (page.entryMode) setEntryMode(false);
+      if (page.constellationMode) setConstellationMode(false);
+      if (page.triageOpen && page.triageTab !== "for_you") {
+        page.triageOpen = false;
+        page.triageFocusForYou = false;
+      } else {
+        page.triageOpen = true;
+        page.triageTab = "all";
+        page.triageFocusForYou = false;
         popoversCtrl.hideUiTooltip();
         void forYouCtrl.refreshNotDelivered();
       }
       el("triage-dock").removeAttribute("data-sig");
       draw();
+    });
+    el("hours-btn").addEventListener("click", () => {
+      hoursCtrl.togglePopover();
     });
     el("history-toggle-btn").addEventListener("click", () => {
       const next = !page.historyPopoverOpen;
@@ -4082,7 +4686,9 @@ function startBrowserApp() {
       el("canvas-minimap").hidden = !page.showMiniMap;
       el("zoom-map-btn").classList.toggle("is-on", page.showMiniMap);
     });
-    el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
+    el("zoom-const-btn").addEventListener("click", () =>
+      setConstellationMode(true, { animate: true }),
+    );
 
     // Timeline dock collapse / expand controls
     syncTimelineDockSize(
@@ -4287,7 +4893,7 @@ function startBrowserApp() {
       if (target === null) return;
       if (
         target.closest(
-          "#ui-menu, #line-picker-btn, #pal-line-btn, #avatar-popover, #history-popover, #history-toggle-btn, #notify-popover, #notify-toggle-btn, #bg-popover, #bg-pill",
+          "#ui-menu, #line-picker-btn, #pal-line-btn, #avatar-popover, #history-popover, #history-toggle-btn, #notify-popover, #notify-toggle-btn, #hours-popover, #hours-btn, #bg-popover, #bg-pill",
         ) === null
       ) {
         popoversCtrl.closeAllTopPopovers();
@@ -4302,6 +4908,9 @@ function startBrowserApp() {
         page.triageFocusForYou = false;
         el("triage-dock").removeAttribute("data-sig");
         draw();
+      }
+      if (hubNoticesCtrl.isTopListOpen() && target.closest("#hub-notices") === null) {
+        hubNoticesCtrl.collapseTopList();
       }
     });
 
@@ -4327,6 +4936,9 @@ function startBrowserApp() {
         } else if (popoversCtrl.isAvatarPopoverOpen()) {
           e.preventDefault();
           popoversCtrl.closeAvatarPopover();
+        } else if (hoursCtrl.isPopoverOpen()) {
+          e.preventDefault();
+          hoursCtrl.closePopover({ restoreFocus: true });
         } else if (seatRebindCtrl.isRebindSeatOpen()) {
           e.preventDefault();
           if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
@@ -4361,6 +4973,9 @@ function startBrowserApp() {
           page.triageFocusForYou = false;
           el("triage-dock").removeAttribute("data-sig");
           draw();
+        } else if (hubNoticesCtrl.isTopListOpen()) {
+          e.preventDefault();
+          hubNoticesCtrl.collapseTopList();
         } else if (page.selectedNodes.size > 0) {
           e.preventDefault();
           page.selectedNodes.clear();
@@ -4379,7 +4994,7 @@ function startBrowserApp() {
       }
       if (isEditableTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === "g") setConstellationMode(!page.constellationMode);
+      if (k === "g") setConstellationMode(!page.constellationMode, { animate: true });
       else if (k === "p") setCanvasLens(page.canvasLens === "perm" ? "flow" : "perm");
       else if (k === "f") panZoom?.fitToView();
       else if (k === "0") panZoom?.resetView();
@@ -4405,10 +5020,12 @@ function startBrowserApp() {
           isConstellation: () => page.constellationMode,
           getToolMode: () => page.canvasTool,
           onEnterConstellation: () => {
-            if (!page.constellationMode && page.lineOrder.length > 1) setConstellationMode(true);
+            if (!page.constellationMode && page.lineOrder.length > 1) {
+              setConstellationMode(true, { animate: true });
+            }
           },
           onExitConstellation: () => {
-            if (page.constellationMode) setConstellationMode(false);
+            if (page.constellationMode) setConstellationMode(false, { animate: true });
           },
           onCameraChange: (cam) => {
             ambient?.setCamera(cam.tx, cam.ty, cam.scale);

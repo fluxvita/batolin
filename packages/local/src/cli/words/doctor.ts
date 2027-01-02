@@ -33,6 +33,14 @@ export const en = {
   cloud_unknown: "unknown (local process too old)",
   rules_ok: "rules and config.json: ok",
   rules_problems: "rules and config.json: problems",
+  rules_drafts: "rules and config.json: a draft is not as the rules in effect",
+  draft_differs:
+    "differs from {upstream}'s rules of line {line} in {keys}. Those of {upstream} are in effect; this file is only a draft",
+  draft_behind:
+    "differs from {upstream}'s rules of line {line} in {keys}. Those of {upstream} are in effect; this file is only a draft. It was not made from the rules there now, so it cannot be pushed: pull first, then make your changes again",
+  draft_push: "To put a draft there: batolin rules push <line>",
+  draft_pull:
+    "To have {upstream}'s here instead: batolin rules pull <line>. The draft is kept as rules.json.bak, in place of an earlier one",
   builtin_is: "built-in adapter: {host} {state}",
   builtin_pid: "built-in adapter: {host} {state} (pid {pid})",
   adapters_none: "adapters: none online",
@@ -191,6 +199,8 @@ export const en = {
     "{where} is a session you opened without batolin's plugin (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; put batolin's plugin there with batolin account add --host antigravity",
   name_mismatch:
     "{where} is a session now named {name}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or {upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister",
+  not_by_name:
+    "The session “{name}” has a name like a seat's, but this computer does not take seats by a session's name. To have it take part, tell it: take part in batolin",
   open_unasked:
     "{seat} runs commands without asking, and it is open to {user}: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain {seat} --line {line} shows which rule opens it, and the rules file is where to change it",
   batches_full:
@@ -288,6 +298,12 @@ export const en = {
   the_cloud: "the cloud",
   key_unusable: "cloud.json or the device key cannot be used: {why}",
   unknown: "unknown",
+  setup_passkey:
+    "A fingerprint was registered on {time} on the page after setup: with it, accounts can be let run batolin's commands unasked. If that was not you: batolin setup passkey rm, and batolin account allow-batolin --undo",
+  setup_passkey_unread:
+    "{file} cannot be read ({why}), so no account can be allowed on the page after setup. To register a new fingerprint: batolin setup passkey rm",
+  setup_answers:
+    "{file} cannot be read ({why}), so no session can have you asked whether you want a helper. Delete it, and they can again",
   leaving:
     "{why}; no line on {hub} is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)",
   not_asked:
@@ -329,7 +345,7 @@ export const en = {
   hub_no_backup:
     "the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
   hub_backup_of_no_use:
-    "the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+    "the LAN hub has a new certificate since its last backup: should this computer be lost, that backup still brings back its accounts, lines and rules, and every computer has to join again. batolin hub backup <file>, kept on another computer",
   hub_backup_old:
     "the LAN hub was last backed up at {time}: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine",
   hub_offline_long:
@@ -430,7 +446,21 @@ export const zh: Chinese<typeof en> = {
   not_joined: ["d2f2c284", "没有加入"],
   cloud_unknown: ["c491aed0", "不清楚（后台进程太旧）"],
   rules_ok: ["ea621c28", "规则和 config.json：没有问题"],
-  rules_problems: ["04badcc5", "规则和 config.json：有问题（下面几条是英文）"],
+  rules_problems: ["04badcc5", "规则和 config.json：有问题（英文的几条是检查程序的原话）"],
+  rules_drafts: ["3e4045b3", "规则和 config.json：有草稿和生效的规则不一样"],
+  draft_differs: [
+    "ee94ee3b",
+    "这份规则草稿和{upstream}上 line {line} 的不一样：{keys}。现在生效的是{upstream}上的，这份只是草稿",
+  ],
+  draft_behind: [
+    "8816e041",
+    "这份规则草稿和{upstream}上 line {line} 的不一样：{keys}。现在生效的是{upstream}上的，这份只是草稿。它不是照{upstream}现在的规则改的，提交不了：先 pull，再把你的改动加回去",
+  ],
+  draft_push: ["c328842e", "想用草稿：batolin rules push <line>"],
+  draft_pull: [
+    "64109f67",
+    "想换成{upstream}的：batolin rules pull <line>。草稿会留成 rules.json.bak，以前留的那份会盖掉",
+  ],
   builtin_is: ["03743049", "内置适配器：{host} {state}"],
   builtin_pid: ["25b5dc8b", "内置适配器：{host} {state}（pid {pid}）"],
   adapters_none: ["4d50c19b", "适配器：没有在线的"],
@@ -691,6 +721,10 @@ export const zh: Chinese<typeof en> = {
     "08deae31",
     "{where} 的会话已经改名为 {name}，但席位没有跟着变。可能是那个席位正有会话在用；也可能是不许靠改名占用它（规则或{upstream}不允许、它有管理权，或者它属于一个通配席位）。要换过去：batolin seat rebind，或 batolin seat unregister",
   ],
+  not_by_name: [
+    "a26e03be",
+    "会话 “{name}” 的名字像席位名，但这台电脑不按会话名认领。要它参加，在那个会话里说：参加 batolin",
+  ],
   open_unasked: [
     "d012a8ef",
     "{seat} 不问你就执行，而它放开给了 {user}：TA 写来的话它可能直接照做。改回会问你的模式；或者不再放开：先看是规则里哪一条，batolin rules explain {seat} --line {line}，再到规则文件里改",
@@ -838,6 +872,18 @@ export const zh: Chinese<typeof en> = {
   the_cloud: ["51c1d66e", "云端"],
   key_unusable: ["68a5de19", "cloud.json 或这台电脑的密钥用不了：{why}"],
   unknown: ["b23a6a84", "不清楚"],
+  setup_passkey: [
+    "7a07bc5c",
+    "{time} 在装好以后的一页上登记过一把指纹：用它能放行账号，让会话执行 batolin 的命令不再问你。不是你登记的：执行 batolin setup passkey rm，再执行 batolin account allow-batolin --undo",
+  ],
+  setup_passkey_unread: [
+    "d315c745",
+    "{file} 读不出来（{why}），所以在装好以后的一页上放行不了账号。要重新登记指纹：batolin setup passkey rm",
+  ],
+  setup_answers: [
+    "0f437d01",
+    "{file} 读不出来（{why}），所以会话没法请你决定要不要帮手。删掉它，就又可以了",
+  ],
   leaving: [
     "c37b85ff",
     "{why}。修好之前，不会参加 {hub} 上新的 line（删掉 leaving.json，等于放弃还没有告诉对方的那几次退出）",
@@ -904,8 +950,8 @@ export const zh: Chinese<typeof en> = {
     "局域网中枢从来没有备份过：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
   ],
   hub_backup_of_no_use: [
-    "05499c70",
-    "局域网中枢上次备份之后换过证书，那份备份现在用不上了：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+    "e9f2c207",
+    "局域网中枢上次备份之后换过证书：这台电脑要是没了，那份备份还能恢复出账号、line 和规则，但每台电脑都要重新加入。执行 batolin hub backup <file>，把文件放在另一台电脑上",
   ],
   hub_backup_old: [
     "c7d90908",

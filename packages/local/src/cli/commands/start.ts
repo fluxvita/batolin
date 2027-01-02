@@ -13,14 +13,23 @@
 // 3. The current line: asked for, its default rules file written when it is a line here without
 //    one (line init), set as the current line (line use).
 // 4. doctor.
-// 5. What next: each session joins the line, or is renamed to <line>:<name>.
+// 5. What next: each session takes part when it is told to.
 //
 // Not in a terminal it asks nothing: --yes, --account, --line instead. Operators only.
 
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { allowsBatolin } from "../../adapters/claude-code/allow-batolin.ts";
 import { HOST_PROCESS as DSH_PROCESS } from "../../adapters/dsh/declaration.ts";
 import { isSamePlugin } from "../../adapters/dsh/plugin-files.ts";
 import { copyFailed } from "../../before-upgrade.ts";
@@ -35,8 +44,8 @@ import {
   unsafeText,
   writeHookEntry,
 } from "../../hook-entry.ts";
-import { hubDir } from "../../hub/lan/control.ts";
-import { HUB_FILE } from "../../hub/lan/hub-data.ts";
+import { hubDir, hubStatus } from "../../hub/lan/control.ts";
+import { HUB_FILE, readHub } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
 import {
@@ -69,7 +78,7 @@ import {
 import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
-import { type Renewed, renewHub } from "../hub-renew.ts";
+import { RENEW_WAIT_MS, type Renewed, renewHub, SLOW_STOP_MS, startAgain } from "../hub-renew.ts";
 import { asideLeftOnce, copyKeptOnce, noCopyMade } from "../kept-copy.ts";
 import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
@@ -104,7 +113,7 @@ import {
   putPlugin,
   setUpdating,
 } from "./dsh-account.ts";
-import { allowsBatolin, hookInstall, refuseAllow } from "./hook-setup.ts";
+import { hookInstall, refuseAllow } from "./hook-setup.ts";
 import { accountName } from "./invites.ts";
 import {
   allowAnswered,
@@ -417,6 +426,8 @@ export function candidates(
   given: readonly string[],
   homeDir: string,
   found: readonly { dir: string; found_by: "env" | "resident"; selected: boolean }[] = [],
+  /** Given others only, the host's own directory is not taken in with them (4.13, #1278). */
+  withoutDefault = false,
 ): { accounts: Account[]; add: (dir: string, found_by: FoundBy, selected: boolean) => void } {
   const dirOf = (env: Record<string, string>) =>
     env["CLAUDE_CONFIG_DIR"] ?? (homeDir === "" ? "" : join(homeDir, ".claude"));
@@ -443,7 +454,8 @@ export function candidates(
   // The directories the local process gives (4.14 config_dir: the default account by its home
   // directory, not this command line's).
   const listed: { env: Record<string, string>; config_dir?: string | null }[] =
-    configured.length > 0 ? configured : [{ env: {} }];
+    configured.length > 0 ? [...configured] : [{ env: {} }];
+  if (withoutDefault) listed.length = 0;
   listed.forEach((a, i) => {
     add(a.config_dir ?? dirOf(a.env), i === 0 ? "default" : "scan", true);
   });
@@ -458,6 +470,51 @@ export function candidates(
     if (homeDir !== "") for (const d of homeAccounts(homeDir)) add(d, "home", false);
   }
   return { accounts, add };
+}
+
+/**
+ * Whether `dir`, the first of --account, is taken in instead of the host's own directory: the local
+ * process says so, where nothing was taken in before. When it cannot be told, that one is not
+ * touched either in this run.
+ */
+async function leavesDefault(client: Client, dir: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const r = (await client.request(
+      "account.add",
+      {
+        ...{ host: HOST, env: { CLAUDE_CONFIG_DIR: dir } },
+        ...{ instead_of_default: true, check: true },
+      },
+      { signal },
+    )) as { default_out?: boolean };
+    return r.default_out === true;
+  } catch {
+    return true;
+  }
+}
+
+/** What batolin writes in an account's directory, as it is now: the settings and the skill. */
+function writtenIn(dir: string): string {
+  const text = (path: string) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === undefined) throw err;
+      return { code };
+    }
+  };
+  return JSON.stringify(
+    [join("skills", "batolin", "SKILL.md"), "settings.json"].map((f) => text(join(dir, f))),
+  );
+}
+
+/** The Claude Code accounts taken in, by the local process as it is now. */
+async function takenInNow(client: Client, signal: AbortSignal): Promise<(string | null)[]> {
+  const now = (await client.request("local.status", {}, { signal })) as StartStatus;
+  return (now.configured_accounts ?? [])
+    .filter((a) => a.host === HOST)
+    .map((a) => a.config_dir ?? null);
 }
 
 /** Runs `command` with its output taken: --json, results kept, nothing written. */
@@ -675,6 +732,7 @@ function hubRenewed(
   { w, x }: { w: StartWords; x: StartWords },
   /** What is warned with. */
   language: Language,
+  dir: string,
 ): boolean {
   const version = VERSION;
   const was = (words: StartWords) =>
@@ -689,16 +747,22 @@ function hubRenewed(
     case "current":
       return true;
     case "restarted":
+      if (r.ended !== undefined) say(w("hub_ended", { pid: String(r.ended) }));
       say(w("hub_restarted", { was: was(w), version, pid }));
       return true;
     case "newer":
-      warn(x("hub_newer", { was: was(x), version }));
+      warn(
+        r.opens
+          ? x("hub_newer_opens", { was: was(x), version, start: ours(r.start) })
+          : x("hub_newer", { was: was(x), version }),
+      );
       return true;
     case "busy":
       warn(x("hub_busy", { was: was(x), why: ours(x(`busy_${r.what}`)) }));
       return true;
     case "not_stopped":
-      warn(x("hub_not_stopped", { pid, was: was(x) }));
+      // Told to: said by withoutHub, now and last.
+      if (!r.told) warn(x("hub_not_told", { pid, was: was(x), start: hubStart(dir) }));
       return false;
     case "not_started":
       if (copyFailed(r.reason)) {
@@ -721,6 +785,18 @@ function hubRenewed(
       return true;
   }
 }
+
+/** That this computer's hub, seen to by this start, does not run in the end, and what to do; or null. */
+async function withoutHub(r: Renewed, dir: string, x: StartWords): Promise<string | null> {
+  if (r.state !== "not_started" && !(r.state === "not_stopped" && r.told)) return null;
+  const start = hubStart(dir);
+  if (r.state === "not_stopped") return x("hub_not_stopped", { pid: String(r.pid), start });
+  return (await hubStatus(dir))?.running ? null : x("hub_gone", { start });
+}
+
+/** The command that has this computer's hub run as it did. */
+const hubStart = (dir: string) =>
+  ours(startAgain({ allow_idle_sleep: readHub(dir)?.file.allow_idle_sleep === true }));
 
 /**
  * Stops the local process this command started (by its pid from local.status: a session may
@@ -757,7 +833,9 @@ export async function onCloud(
 }
 
 export function startCommand(deps: StartDeps = {}): Command {
-  return {
+  const steps: Omit<Command, "run"> & {
+    run(ctx: CommandContext, args: Parameters<Command["run"]>[1], end: AtEnd): Promise<number>;
+  } = {
     name: "start",
     summary: "get started: the local process, your accounts, the current line, a check",
     usage:
@@ -775,7 +853,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       "no-copy": { type: "boolean" },
     },
     chinese: true,
-    async run(ctx, { values, positionals }) {
+    async run(ctx, { values, positionals }, end) {
       const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
       const both = { w: startWords(out), x: startWords(err), out };
       const { w, x } = both;
@@ -949,8 +1027,22 @@ export function startCommand(deps: StartDeps = {}): Command {
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
       const hub = session
         ? null
-        : await during(x("after_hub"), () => renewHub(home, ctx.env, undefined, noCopy));
-      if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
+        : await during(x("after_hub"), () =>
+            renewHub(home, ctx.env, undefined, noCopy, () =>
+              warn(x("hub_stopping", { n: Math.ceil((RENEW_WAIT_MS - SLOW_STOP_MS) / 1000) })),
+            ),
+          );
+      if (hub !== null && !hubRenewed(hub, say, warn, both, err, hubDir(home))) failed = true;
+      const without = async () => (hub === null ? null : await withoutHub(hub, hubDir(home), x));
+      if (hub?.state === "not_stopped") {
+        const now = await without();
+        if (now !== null) warn(now);
+      }
+      end.hub = async () => {
+        const last = await without();
+        if (last !== null) warn(last);
+        return last !== null;
+      };
       // After an upgrade, once (0066).
       const kept = session ? null : copyKeptOnce(home, out);
       if (kept !== null) say(kept);
@@ -1009,7 +1101,16 @@ export function startCommand(deps: StartDeps = {}): Command {
           .concat(runningHosts.filter((r) => r.host === h.host).map((r) => r.env))
           .flatMap((e) => (e === null ? [] : [e[h.variable] as string]))
           .filter((d) => !session || workTreeOf(d) === null);
-      const { accounts, add } = candidates(status, given, homeDir, claudeFound);
+      const ownDir = homeDir === "" ? null : real(join(homeDir, ".claude"));
+      const first = given[0];
+      const withoutDefault =
+        first !== undefined &&
+        !given.includes(ownDir ?? "") &&
+        (await leavesDefault(client, first, ctx.signal));
+      const ownBefore = ownDir === null ? "" : writtenIn(ownDir);
+      const { accounts, add } = candidates(
+        ...[status, given, homeDir, claudeFound, withoutDefault],
+      );
       // Not wanted at an earlier start: never chosen by default again, a running session or not.
       for (const a of accounts) {
         if (a.found_by !== "given" && isDeclined(home, { host: a.host, dir: a.config_dir }))
@@ -1158,6 +1259,8 @@ export function startCommand(deps: StartDeps = {}): Command {
         }
         recorder.changed("the hosts' executables recorded");
       }
+      // One of --account took the default account's place: the first that could be taken in.
+      let placed = false;
       for (const a of accounts.filter((x) => x.selected)) {
         if (!isDir(a.config_dir)) {
           a.scan = "absent";
@@ -1180,9 +1283,13 @@ export function startCommand(deps: StartDeps = {}): Command {
           try {
             const r = (await client.request(
               "account.add",
-              { host: HOST, env: { CLAUDE_CONFIG_DIR: a.config_dir } },
+              {
+                ...{ host: HOST, env: { CLAUDE_CONFIG_DIR: a.config_dir } },
+                ...(withoutDefault && !placed ? { instead_of_default: true } : {}),
+              },
               { signal: ctx.signal },
-            )) as { changed: boolean };
+            )) as { changed: boolean; default_out?: boolean };
+            if (r.default_out === true) placed = true;
             a.scan = r.changed ? "added" : "unchanged";
             undecline(home, { host: a.host, dir: a.config_dir });
             recorder.changed(`${a.config_dir} taken in`);
@@ -1338,7 +1445,14 @@ export function startCommand(deps: StartDeps = {}): Command {
       // From here on an open dsh has its new plugin and the local process to come back to.
       const setUpAt = Date.now();
       const line = lineGiven ?? current ?? answers?.line ?? "default";
-      if (lineGiven !== undefined || current === null) {
+      // None of --account taken in: this was not the first time yet, which a current line would say it
+      // was, and the next start would take the default account in (4.13).
+      const none =
+        withoutDefault &&
+        !accounts.some((a) => a.selected && (a.scan === "added" || a.scan === "unchanged"));
+      if (none) {
+        say(w("none_taken"));
+      } else if (lineGiven !== undefined || current === null) {
         let rulesFile: string | null = null;
         const path = join(home, rulesFileOf(line));
         // A session leaves the file to the line's first seat, which gets the same one written.
@@ -1382,7 +1496,9 @@ export function startCommand(deps: StartDeps = {}): Command {
       const marks = drawn !== null && (await personLooks(ctx));
       const report = await during(x("checking"), () => doctorReport(out, ctx, false));
       const check = { code: report.problems ? EXIT.problems : EXIT.ok, result: report.json };
-      const found = doctorFindings(check.result, out);
+      // What was just said of the hub's version is not said again by doctor's words for it.
+      const told = hub?.state === "newer" ? "hub_version" : null;
+      const found = doctorFindings(check.result, out, told);
       drawn?.pause();
       if (found.length === 0 && drawn !== null) drawn.step(w("check"), [w("no_problems")]);
       else if (found.length === 0) say(w("check_none"));
@@ -1397,13 +1513,12 @@ export function startCommand(deps: StartDeps = {}): Command {
       } else for (const f of found) say(w("check_says", { finding: ours(f) }));
 
       // 5. Several computers: asked once, of a person in a terminal, nothing wrong here.
-      let lineNow = line;
       let hint = false;
       // Invitations accepted here: what is next is on those lines, not on the current one (#1114).
       let accepted: string[] = [];
       // Stopped before it was done: what goes on is said there, and nothing is next here.
       let stopped: string[] | null = null;
-      if (interactive && !yes && !ctx.json) {
+      if (interactive && !yes && !ctx.json && !none) {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
@@ -1416,11 +1531,7 @@ export function startCommand(deps: StartDeps = {}): Command {
             at.steps.close(r.stopped);
             throw new AbortedError("batolin start", ctx.signal.reason);
           }
-          const now = (await client.request("local.status", {}, { signal: ctx.signal })) as {
-            current_line?: string | null;
-          };
           stopped = r.stopped;
-          lineNow = r.line ?? now.current_line ?? line;
           if (r.accepted.length > 0) {
             const any = await noClaudeCode(client, ctx.signal);
             const to = nextWords(out);
@@ -1434,6 +1545,18 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 6. What next.
       const last: string[] = [];
+      // Not wanted, as they named others: a session of it that runs does not bring it in later.
+      if (placed && ownDir !== null) decline(home, [{ host: HOST, dir: ownDir }]);
+      // Said only as read back: it is not among the accounts, and nothing of it was written.
+      const leftAlone =
+        placed &&
+        ownDir !== null &&
+        isDir(ownDir) &&
+        writtenIn(ownDir) === ownBefore &&
+        !(await takenInNow(client, ctx.signal)).includes(ownDir)
+          ? ownDir
+          : null;
+      if (leftAlone !== null) last.push(w("default_left", { dir: tilde(leftAlone, homeDir) }));
       const unasked = accounts.filter((a) => a.allowed === "added").length;
       // What was asked in this run, with how to change it, is not said again.
       const asked = answers?.allow != null;
@@ -1471,17 +1594,17 @@ export function startCommand(deps: StartDeps = {}): Command {
           ready: well ? w("ready") : null,
           after,
           next:
-            stopped !== null || accepted.length > 0
+            none || stopped !== null || accepted.length > 0
               ? null
               : {
                   how: w("next"),
-                  what: w("join", { line: lineNow }),
+                  what: w("join"),
                   more: w("more"),
                 },
         });
       } else {
-        if (stopped === null && accepted.length === 0) {
-          last.push(w("next_plain", { line: lineNow }));
+        if (!none && stopped === null && accepted.length === 0) {
+          last.push(w("next_plain"));
         }
         for (const text of last) say(text);
       }
@@ -1510,7 +1633,9 @@ export function startCommand(deps: StartDeps = {}): Command {
               : {}),
           })),
         ],
-        line,
+        // The default account, left alone (4.13 step 2); null where it was not.
+        default_left: leftAlone,
+        line: none ? current : line,
         doctor: check.result,
       };
       if (ctx.json) ctx.emit(json, () => "");
@@ -1520,21 +1645,47 @@ export function startCommand(deps: StartDeps = {}): Command {
       return check.code === EXIT.problems ? EXIT.problems : EXIT.ok;
     },
   };
+  return {
+    ...steps,
+    async run(ctx, args) {
+      const end: AtEnd = { hub: async () => false };
+      let code: number;
+      try {
+        code = await steps.run(ctx, args, end);
+      } catch (err) {
+        await end.hub().catch(() => {});
+        throw err;
+      }
+      return (await end.hub()) && code === EXIT.ok ? EXIT.error : code;
+    },
+  };
+}
+
+/**
+ * What is said last, however start ends (given up, interrupted, failed): `hub`, that no hub runs
+ * where this start had to do with it, and so no other computer connects (#1249). Whether it did.
+ */
+interface AtEnd {
+  hub: () => Promise<boolean>;
 }
 
 export const start: Command = startCommand();
 
 /**
  * doctor's errors and warnings, as lines; its info only counted (4.13 start step 4: the rest is
- * for batolin doctor).
+ * for batolin doctor). `told`: the code of one that was said already.
  */
-export function doctorFindings(result: unknown, language: Language): string[] {
+export function doctorFindings(
+  result: unknown,
+  language: Language,
+  told: string | null = null,
+): string[] {
   if (result === null || typeof result !== "object") return [];
   const checks = ((result as { checks?: Check[] }).checks ?? []).filter(
     (c) => c !== null && typeof c === "object",
   );
   const shown = checks
-    .filter((c) => c.level === "error" || c.level === "warning")
+    .filter((c) => (c.level === "error" || c.level === "warning") && c.code !== told)
     .map((c) => findingLine(language, c));
   const info = countLevels(checks).info;
   if (info > 0) {

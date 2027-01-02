@@ -58,6 +58,7 @@ import {
   type ProcessTable,
   startsTheTool,
 } from "./proctree.ts";
+import { notHere, type SeatElsewhere } from "./seat-elsewhere.ts";
 import type {
   Identities,
   InstanceRecord,
@@ -210,6 +211,8 @@ export interface CallersOptions {
    * unclaimed session's (it stays on `default`). Absent: `default`.
    */
   currentLine?: () => string;
+  /** The seats other devices have, for what a person is told of one (#1135). */
+  elsewhere?: SeatElsewhere;
   /** Names on the lines taken part in on the cloud (5.0, 5.10); none when not joined. */
   cloudNames?: Pick<NamesPort, "isJoined" | "holds" | "register" | "unregister" | "locks">;
   /**
@@ -264,6 +267,8 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The seat was taken away by this computer's user: what they set for it goes too (0061). */
+  takenAway?: (line: string, seat: string) => void;
   /** The seat of this instance was unregistered (Adapters.leftByUnregister): its session, when listed. */
   leftByUnregister?: (
     line: string,
@@ -310,6 +315,16 @@ export interface CallersOptions {
   judgeJoined?: (host: string) => void;
   /** The lines a session may be on without making one: this device's, default, the current one. */
   knownLines?: () => string[];
+  /** For a session that chooses its own seat (4.13 "加入"): the current line, null while not set; */
+  chosenLine?: () => string | null;
+  /** whether a session of a host is a seat by its name here (4.2); */
+  namesSeats?: (host: string) => boolean;
+  /** the seat it joined or was started for, which it is to be again or waits for; */
+  seatBefore?: (session: RecordedSession) => { line: string; seat: string } | null;
+  /** whether other users are on a line, or it is not known yet that there are none; */
+  othersOn?: (line: string) => boolean;
+  /** which of its name and its description a seat has not, that the session may write itself. */
+  toDescribe?: (line: string, seat: string) => ("title" | "about")[];
   /** An instance whose session is in a turn as it registers (Begun.note). */
   begun?: (seq: number) => void;
   /** The seat's new instance joined it explicitly: kept by its session (Adapters.recordJoin). */
@@ -368,6 +383,9 @@ const notTold = (inDsh: string) =>
   );
 
 /** Why `line` or the seat's `name` is none to join, with one that works where a small change does. */
+const anotherName = (line: string, seat: string) =>
+  new ProtocolError("taken", `there is a seat ${line}:${seat} already: choose another name`);
+
 function notAName(what: string, line: unknown, name: unknown): string {
   const given = what === "line" ? line : name;
   const its = typeof given === "string" && given.length <= 64 ? `: not ${quoted(given)}` : "";
@@ -1402,6 +1420,8 @@ export class Callers {
     }
     const r = await this.joinAs(ctx, { session, known: byProcess || found, instance: its });
     const { host, sessionId } = session;
+    // So that it is not told to be named for its seat, where that does nothing.
+    if (host !== null && this.o.namesSeats?.(host) === false) r["by_name"] = false;
     if (host !== null && sessionId !== null && this.o.looking?.pending(host, sessionId)) {
       // Kept once its adapter has it; not known yet whether it does (4.14).
       if (r["recorded"] === false) return { ...r, recorded: null };
@@ -1420,7 +1440,27 @@ export class Callers {
   ): Promise<Record<string, unknown>> {
     const { session, known: byProcess, instance } = who;
     const caller = spokenFor ?? ctx.caller;
-    const { line, name, new_line: create } = ctx.request.frame;
+    const { line: given, name, new_line: create } = ctx.request.frame;
+    if (given === undefined) {
+      if (create !== undefined) {
+        throw new ProtocolError("bad_request", "a new line is named: <line>:<name>");
+      }
+      const its = this.itsOwn(caller, session);
+      if (its !== null) {
+        // Its seat stays: one it had by its name is from now on one it joined (4.2, 0057).
+        const frame = { ...ctx.request.frame, line: its.line, name: its.seat };
+        const r = await this.joinAs({ ...ctx, request: { ...ctx.request, frame } }, who, spokenFor);
+        return {
+          ...r,
+          line: its.line,
+          seat: its.seat,
+          kept: true,
+          to_describe: this.toDescribe(r),
+        };
+      }
+    }
+    const chosen = given === undefined ? this.chooses(name) : null;
+    const line = chosen?.line ?? given;
     for (const [what, value] of Object.entries({ line, name })) {
       if (!isName(value)) throw new ProtocolError("bad_request", notAName(what, line, name));
     }
@@ -1451,6 +1491,10 @@ export class Callers {
       const { r, from } = await this.locks().run(to, seat, async () => {
         const now = () =>
           this.registerSeatNow(asSession, to, seat, DEFAULT_SEAT_CAPABILITIES, "join", as);
+        if (chosen !== null) {
+          this.notAnothers(to, seat, session);
+          return { r: await now(), from: null };
+        }
         try {
           return { r: await now(), from: null };
         } catch (err) {
@@ -1465,8 +1509,16 @@ export class Callers {
         ...{ joined: true, line: to, seat, instance: r.instance, recorded: r.recorded },
         push: this.pushOf(to, seat),
         ...(from === null ? {} : { taken_from: from }),
+        ...(chosen === null
+          ? {}
+          : { line_by: chosen.by, to_describe: this.toDescribe({ joined: true, line: to, seat }) }),
       };
     } catch (err) {
+      // A name of its own choice is given up, not waited for: another does as well.
+      if (chosen !== null) {
+        const held = err instanceof ProtocolError && ["taken", "name_taken"].includes(err.code);
+        throw held ? anotherName(to, seat) : err;
+      }
       const its = this.requireIdentities().seat(to, seat);
       const held = its?.instance ?? null;
       if (!(err instanceof ProtocolError)) throw err;
@@ -1524,6 +1576,44 @@ export class Callers {
         held_by: { session_name: this.o.sessionName?.(to, seat) ?? null, since: now.created },
       };
     }
+  }
+
+  /** The seat a session is, or is to be again: what taking part, with nothing named, comes to. */
+  private itsOwn(caller: Caller, session: RecordedSession): { line: string; seat: string } | null {
+    if (caller.kind === "seat") return { line: caller.line, seat: caller.name };
+    return this.o.seatBefore?.(session) ?? null;
+  }
+
+  /**
+   * The line for a session that chooses its own seat (4.13 "加入"): the current one, or default. Not
+   * one with other users on it: seats there may be written to by them, which its user is to say.
+   */
+  private chooses(name: unknown): { line: string; by: "current" | "default" } {
+    const current = this.o.chosenLine?.() ?? null;
+    const line = current ?? DEFAULT_LINE;
+    if (this.o.othersOn?.(line) === true) {
+      const seat = isName(name) ? name : "<name>";
+      throw new ProtocolError(
+        "not_allowed",
+        `other people take part in line ${line}, or may: ask your user whether this session is to be on it, and if so join with the line named, ${line}:${seat}`,
+      );
+    }
+    return { line, by: current === null ? "default" : "current" };
+  }
+
+  /** Refuses a name some other session, or a person, has a seat by, open or not. */
+  private notAnothers(line: string, seat: string, { sessionId }: RecordedSession): void {
+    const its = this.requireIdentities().seat(line, seat);
+    const was = sessionId !== null && its?.instance?.sessionId === sessionId;
+    if ((its !== null && !was) || this.o.policy.isDeclared(line, seat)) {
+      throw anotherName(line, seat);
+    }
+  }
+
+  /** What the session is to write of its seat by itself: nothing before it is that seat. */
+  private toDescribe(r: Record<string, unknown>): ("title" | "about")[] {
+    if (r["joined"] !== true) return [];
+    return this.o.toDescribe?.(String(r["line"]), String(r["seat"])) ?? [];
   }
 
   /**
@@ -1864,6 +1954,10 @@ export class Callers {
         if (seat === null) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
         return seat;
       };
+      if (identities.seat(line, name) === null && !this.o.policy.isDeclared(line, name)) {
+        const there = await notHere(this.o.elsewhere, line, name, "unregister it");
+        if (there !== null) throw there;
+      }
       check();
       const cloud = this.o.cloudNames;
       if (cloud?.isJoined(line) && cloud.holds(line, "seat", name)) {
@@ -1881,6 +1975,8 @@ export class Callers {
       const instance = identities.seat(line, name)?.instance ?? null;
       const session = transaction(() => {
         identities.removeSeat(line, name);
+        // Not by the session itself: it could take its user's hours away so, and be that seat again.
+        if (caller.kind === "operator") this.o.takenAway?.(line, name);
         // Before what is kept of the sessions that joined it goes (seatUnregistered).
         const its = this.o.leftByUnregister?.(line, name, instance) ?? null;
         this.o.seatUnregistered?.(line, name);
@@ -2213,6 +2309,8 @@ export class Callers {
       throw new ProtocolError("bad_request", "create must be true or false");
     }
     if (existing === null && !declared) {
+      const there = await notHere(this.o.elsewhere, line, name, "give it to another session");
+      if (there !== null) throw there;
       if (!create) throw new ProtocolError("not_found", `no seat ${name} on line ${line}`);
       // As a seat registered for the moment (4.1): a name the rules allow.
       if (isReservedSeatName(name)) {

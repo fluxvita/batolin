@@ -192,7 +192,11 @@ export const en = {
     one: "{n} device registered in it",
     other: "{n} devices registered in it",
   },
-  hub_newer: "it runs version {its}, newer than this batolin ({ours}): update batolin here",
+  hub_newer:
+    "it runs version {its}, and its data is newer than this batolin ({ours}) knows: update batolin here",
+  hub_newer_opens:
+    "it runs the newer version {its}, and goes on working. To have this version ({ours}) run it: batolin hub stop, then {start}; the other computers are cut off for that while",
+  hub_newer_busy: "it runs the newer version {its}",
   hub_other:
     "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
   hub_older:
@@ -207,6 +211,8 @@ export const en = {
     "this computer's hub waits for your answer, and takes nothing until then: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
   hub_waits_works:
     "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
+  hub_knows_not:
+    "the hub at {hub} does not know this computer: an earlier backup was probably restored. If the hub is somebody else's, ask them first. To join it again, run batolin device reset-key --force, then batolin device join --lan {address}, and approve it on another computer of yours that is on this hub. If you have none there, ask the hub's owner for a pairing code before you run anything",
   hub_waits_there:
     "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
   // A device that is not with its hub and has found another made with its key (0052).
@@ -479,7 +485,15 @@ export const zh: Chinese<typeof en> = {
   ],
   left_ran: ["7f439a60", "上次运行 {date}，{devices}"],
   left_devices: ["284941a8", "里面登记了 {n} 台电脑"],
-  hub_newer: ["2cc1d5ff", "它是 {its} 版，比这里的 batolin（{ours}）新：把这里的 batolin 更新一下"],
+  hub_newer: [
+    "71501a05",
+    "它是 {its} 版，它的数据比这里的 batolin（{ours}）认得的新：把这里的 batolin 更新一下",
+  ],
+  hub_newer_opens: [
+    "26bf795f",
+    "它在用较新的 {its} 版运行，照常能用。想换成这个版本（{ours}）来运行：先 batolin hub stop，再 {start}；停的那一会儿，别的电脑连不上",
+  ],
+  hub_newer_busy: ["68ca3fcc", "它在用较新的 {its} 版运行"],
   hub_other: [
     "fa1d090d",
     "它是 {its} 版，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
@@ -500,6 +514,10 @@ export const zh: Chinese<typeof en> = {
   hub_waits_works: [
     "54c2806d",
     "这台电脑上的中枢在等你回答。这期间它照常工作，但是停了以后，回答之前不会再启动：有人用它的钥匙另做了一个中枢，可能是你，也可能是别人。在你自己的终端里执行：batolin hub superseded",
+  ],
+  hub_knows_not: [
+    "6ec01f3a",
+    "中枢 {hub} 不认识这台电脑，多半是恢复过以前的备份。中枢是别人的，先问 TA 一句。重新加入：先执行 batolin device reset-key --force，再执行 batolin device join --lan {address}，在你另一台连着这个中枢的电脑上批准。你在那里没有别的电脑的，先请中枢的主人给一个配对码，再动手",
   ],
   hub_waits_there: [
     "cc810891",

@@ -47,7 +47,7 @@ Renew the hub's certificate
   on the device named:
   │ "laptop"
   the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled
-  the devices connected follow at once, the others within 30 days; every backup made before is of no use then
+  the computers connected follow at once, the others within 30 days; with a backup made before, every computer would have to join again
   Id pppppppppppppppppppppp (hub.rekey)
 Renew the hub's certificate
 asked for on "laptop", open until 2026-01-15 08:15

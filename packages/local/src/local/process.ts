@@ -14,6 +14,7 @@ import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { dropOldCopies } from "../before-upgrade.ts";
+import { hookedAt } from "../cli/hook-check.ts";
 import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
 import type { Confirmable } from "../cloud/confirmable.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
@@ -23,6 +24,7 @@ import type { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames, NameLocks } from "../cloud/names.ts";
 import { helloNotices, type OpeningOf, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
+import { onOwnHub } from "../cloud/own-hub.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
@@ -53,7 +55,14 @@ import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/c
 import { perBatch } from "../protocol/hello.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
-import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
+import {
+  type AccountsOptions,
+  accountDir,
+  accountRequests,
+  configEditor,
+  type HelperSeat,
+  type SeatNow,
+} from "./accounts.ts";
 import { AdapterDeclarations, hostFacts } from "./adapter-declarations.ts";
 import { Adapters, type OpenSession } from "./adapters.ts";
 import {
@@ -101,6 +110,8 @@ import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
+import { LocalHours } from "./hours.ts";
+import { hoursHandlers } from "./hours-requests.ts";
 import { hubAcceptHandlers, keepSettled } from "./hub-accept.ts";
 import { hubParts, type LineRemovedSink } from "./hub-parts.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
@@ -156,11 +167,13 @@ import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
 import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import type { SeatElsewhere } from "./seat-elsewhere.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
 import { SeatHandoff } from "./seat-handoff.ts";
 import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { SessionModes } from "./session-modes.ts";
 import { setupHandlers } from "./setup.ts";
+import { SetupParts, type SetupPartsOptions } from "./setup-parts.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
 import { statsHandlers } from "./stats.ts";
@@ -224,6 +237,9 @@ export class LocalProcess {
   private readonly personNotices: PersonNotices | null;
   /** An invitation a session hands over, and its person's answer (0063); null without a store. */
   private readonly joining: JoinParts | null;
+  private readonly setup: SetupParts | null;
+  /** accounts.ts's, for the page after setup; null while the configuration cannot be changed. */
+  private helper: ReturnType<typeof accountRequests>["helper"] | null = null;
   /** How it is now with what an invitation that waited for the owner opens (4.14 `opening`). */
   private readonly openingOf: OpeningOf;
   private readonly seatDescribe: SeatDescribe | null;
@@ -232,6 +248,7 @@ export class LocalProcess {
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
   private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
+  readonly hours: LocalHours | null;
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
   readonly lineGone: LineGone | null;
@@ -495,6 +512,8 @@ export class LocalProcess {
             keep: (line, name, by) => store.identities.setRegisteredBy(line, name, by),
             retire: (line, name) => {
               this.callers.retireName(line, name, true);
+              store.hours.forget(line, name);
+              this.hours?.look();
               store.launcher.forgetSeat(line, name);
               // On the cloud its name goes too; here, who waited for it takes it (4.14).
               void extra.declaredSeats?.reconcile();
@@ -569,7 +588,18 @@ export class LocalProcess {
     if (this.states !== null && windows !== null) {
       this.states.listens = (line, seat) => windows.waits(line, seat);
     }
+    const { remote } = extra;
+    const elsewhere: SeatElsewhere | undefined =
+      store === null || remote === undefined
+        ? undefined
+        : {
+            isRemote: (line, seat) => remote.seats.isRemote(line, seat),
+            user: (line, seat) => store.cloudLines.userOf(line, seat),
+            self: (line) => store.cloudLines.selfUserOn(line),
+            device: async (line, seat) => (await remote.seats.get(line, seat)).device_name ?? null,
+          };
     this.callers = new Callers({
+      ...(elsewhere === undefined ? {} : { elsewhere }),
       ownEndpointOnly: (line, seat) => this.launcher?.ownEndpointOnly(line, seat) === true,
       lineGone: (session) => this.lineGone?.take(session) ?? null,
       ...(windows === null || store === null
@@ -605,6 +635,11 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      takenAway: (line, seat) => {
+        store?.hours.forget(line, seat);
+        // Once the transaction it goes in is committed.
+        setImmediate(() => this.isStopped || this.hours?.look());
+      },
       leftByUnregister: (line, seat, instance) =>
         this.adapters?.leftByUnregister(line, seat, instance) ?? null,
       takenFrom: (seat, instance, why, start) =>
@@ -626,7 +661,27 @@ export class LocalProcess {
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
-      ...(store === null ? {} : { knownLines: () => this.knownLines(store) }),
+      ...(store === null
+        ? {}
+        : {
+            knownLines: () => this.knownLines(store),
+            chosenLine: () => store.currentLine(),
+            namesSeats: (host) => this.adapters?.namesSeats(host) ?? true,
+            seatBefore: (session) => this.adapters?.seatBefore(session) ?? null,
+            // Not known yet counts as others.
+            othersOn: (line) => othersKnown(store, line) ?? true,
+            toDescribe: (line, seat) => {
+              // Not to a hub that may be somebody else's: it keeps what is written there.
+              const { cloudLines: on } = store;
+              if (on.isJoined(line) && !onOwnHub(this.paths.home, on.ownerDeviceOn(line)))
+                return [];
+              const { title, about } = store.descriptions.get(line, seat);
+              return [
+                ...(title === null ? (["title"] as const) : []),
+                ...(about === null ? (["about"] as const) : []),
+              ];
+            },
+          }),
       begun: (seq) => store?.begun.note(seq),
       recordJoin: (line, seat, by, pidStart) =>
         this.adapters?.recordJoin(line, seat, by, pidStart) ?? false,
@@ -685,7 +740,9 @@ export class LocalProcess {
             leftLine: (line) => this.endingLines?.leftOwner(line) ?? null,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
             policy,
+            goingOut: (id, seat) => this.delivery?.isReserved(id, seat) === true,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(extra.hours === undefined ? {} : { hours: extra.hours }),
             ...(extra.declaredSeats === undefined
               ? {}
               : {
@@ -849,6 +906,7 @@ export class LocalProcess {
             markers: messages.markers,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(extra.hours === undefined ? {} : { hours: extra.hours }),
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
             read: (line, seat, id) => this.delivery?.read(line, seat, id),
@@ -911,6 +969,7 @@ export class LocalProcess {
             home: paths.home,
             lines: () => this.knownLines(store),
             takesPart: (line) => store.cloudLines.isJoined(line),
+            knownNotBy: () => this.cloud?.knownNotBy() ?? null,
             sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
             openSessions: async () =>
               ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
@@ -946,6 +1005,28 @@ export class LocalProcess {
             log: (line) => log.write(line),
             ...(extra.joining ?? {}),
           });
+    this.setup =
+      store === null
+        ? null
+        : new SetupParts({
+            home: paths.home,
+            config: () => extra.config?.view().config ?? null,
+            currentLine: () => store.currentLine() ?? "default",
+            others: (line) => othersKnown(store, line),
+            declare: (seat: HelperSeat, sha256?: string) => {
+              if (this.helper === null) {
+                throw new ProtocolError("internal", "the configuration cannot be changed here");
+              }
+              return this.helper(seat, sha256);
+            },
+            append: (e) => store.appendEvent(e),
+            sessionOf: ({ conn }) => this.callers.origin(conn).session ?? null,
+            openSessions: async () =>
+              ((await this.openSessions()) as { sessions: OpenSession[] }).sessions,
+            envOf: (host, id) => this.adapters?.accountEnvOf(host, id) ?? null,
+            log: (line) => log.write(line),
+            ...(extra.setup ?? {}),
+          });
     this.delivery =
       store === null || messages === null
         ? null
@@ -955,6 +1036,7 @@ export class LocalProcess {
             takenOut: (line, seat, ids) => this.status?.takenOut(line, seat, ids),
             ...(extra.truncateBytes === undefined ? {} : { truncateBytes: extra.truncateBytes }),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(extra.hours === undefined ? {} : { hours: extra.hours }),
             ...(this.states === null
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
@@ -973,6 +1055,14 @@ export class LocalProcess {
             log: (line) => log.write(line),
           });
     const delivery = this.delivery;
+    this.hours = extra.hours ?? null;
+    // Taking work again, or no more: what waits goes, what batolin starts is looked at (0061).
+    this.hours?.onChange(() => {
+      delivery?.hoursChanged();
+      this.launcher?.poke();
+      this.status?.hoursChanged();
+      this.localFollow?.touch();
+    });
     // What can be pushed may change with a seat's state or its capabilities (4.14).
     if (delivery !== null) {
       this.states?.onChange((v) => {
@@ -1073,6 +1163,8 @@ export class LocalProcess {
             states,
             live: (seat) => this.callers.live(seat),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
+            ...(extra.hours === undefined ? {} : { hours: extra.hours }),
+            ownSeatsWait: () => store.hours.usual().hours.own_seats,
             batchesFull: (line, seat) => delivery?.batchesFull(line, seat) ?? null,
             connected: (kind, line, name) => this.callers.connected(kind, line, name),
             launcher: (line, seat) => this.launcher?.view(line, seat) ?? null,
@@ -1477,6 +1569,7 @@ export class LocalProcess {
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
               notices: this.personNotices?.waiting() ?? { waiting: 0, rev: 0 },
+              hours: this.hoursNow(),
               not_delivered: store?.notDelivered() ?? { count: 0, messages: [] },
               invites: extra.waitingInvites?.list() ?? [],
               openings: extra.waitingInvites?.openings() ?? [],
@@ -1497,10 +1590,11 @@ export class LocalProcess {
             last_failure: null,
             not_followed: null,
             hub_waiting: false,
+            not_known: false,
             other_hubs: [],
             hub_followed: null,
           }),
-          ...(caller.kind === "operator" ? {} : { last_failure: null }),
+          ...(caller.kind === "operator" ? {} : { last_failure: null, not_known: false }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.
           hub_went_back_at: (() => {
@@ -1755,6 +1849,7 @@ export class LocalProcess {
           ...(this.personInbox?.handlers() ?? []),
           ...(this.personNotices?.handlers() ?? []),
           ...(this.joining?.handlers() ?? []),
+          ...(this.setup?.handlers() ?? []),
           ...(store === null
             ? []
             : inviteNewHandlers({
@@ -1895,11 +1990,14 @@ export class LocalProcess {
                 append: (e) => store.appendEvent(e),
                 sessionOf: (conn) => this.callers.sessionIdOf(conn),
               })),
+          ...(store === null || extra.hours === undefined
+            ? []
+            : hoursHandlers({ store, clock: extra.hours })),
           // account.add and account.remove (4.14, 0021): config.json's scan (or a host with one
           // login's enabled), nothing else.
           ...(extra.config === undefined || this.rules === null
             ? []
-            : accountHandlers({
+            : this.withHelper({
                 home: this.paths.home,
                 config: extra.config,
                 adoption: this.rules.adoption,
@@ -1910,6 +2008,9 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
+                setUpBefore: () =>
+                  (this.store?.currentLine() ?? null) !== null ||
+                  hookedAt(accountDir("claude-code", {}), this.paths.home),
                 guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
@@ -1923,6 +2024,7 @@ export class LocalProcess {
                 },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 seatNow: (line, name) => this.seatNow(line, name),
+                ...(elsewhere === undefined ? {} : { elsewhere }),
                 seatReleased: (line, name) => this.undeclared?.release(line, name),
                 ...(this.accountRefs === null
                   ? {}
@@ -1995,6 +2097,15 @@ export class LocalProcess {
             identities: store?.identities ?? null,
             policy,
             clearError: (line, seat) => this.states?.clearHostError(line, seat),
+            ...(elsewhere === undefined ? {} : { elsewhere }),
+            refused: (line, seat) =>
+              cloudNames?.holds(line, "seat", seat) === true
+                ? null
+                : (extra.declaredSeats?.lastError(line, seat) ?? null),
+            unanswered: (line, seat) =>
+              extra.declaredSeats?.notRegistered(line, seat) === true &&
+              extra.declaredSeats.lastError(line, seat) === null,
+            tryNow: async (line, seat) => (await extra.declaredSeats?.tryNow(line, seat)) ?? true,
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
@@ -2238,6 +2349,7 @@ export class LocalProcess {
     // A line whose removal was cut short (4.13): from where it stopped.
     this.lineRemoval?.resume();
     this.endingLines?.start();
+    this.hours?.start();
     this.presence?.start();
     this.unasked?.start();
     // Expiry and history now, then every hour (4.10, 4.12).
@@ -2401,6 +2513,12 @@ export class LocalProcess {
     return { subject: personSubject(user), seats, parties };
   }
 
+  /** local.status's `hours` (0061), an operator's. */
+  private hoursNow(): { closed: boolean; until: string | null; why: string | null; rev: number } {
+    const is = this.hours?.view() ?? { closed: false, until: null, why: null, rev: 0 };
+    return { ...is, until: is.until === null ? null : new Date(is.until).toISOString() };
+  }
+
   /**
    * The lines a session is on without making one (4.13): those listed here, default, and the
    * current one, which a person chose though nothing may be on it yet.
@@ -2408,6 +2526,13 @@ export class LocalProcess {
   private knownLines(store: Store): string[] {
     const more = ["default", store.currentLine() ?? "default"];
     return [...new Set([...(this.status?.listedLines() ?? []), ...more])];
+  }
+
+  /** accounts.ts's requests; what it lets this process do itself is kept for the page after setup. */
+  private withHelper(o: AccountsOptions): [string, RequestHandler][] {
+    const { handlers, helper } = accountRequests(o);
+    this.helper = helper;
+    return handlers;
   }
 
   /** The way this process changes config.json for a line removed: as seat.add does. */
@@ -2592,6 +2717,8 @@ export class LocalProcess {
     const theirs = launch === undefined && instance !== null && instance.ended === null;
     const session = theirs ? (this.adapters?.sessionName(line, name) ?? null) : null;
     const stays = this.undeclared?.stays(line, name) === true;
+    // By its name alone, where names make seats (4.2); elsewhere nothing brings back a removed one.
+    const byName = instance?.host == null || this.adapters?.namesSeats(instance.host) !== false;
     return {
       running:
         launch === undefined
@@ -2603,7 +2730,7 @@ export class LocalProcess {
       stays,
       drops_at: this.undeclared?.dropsAt(line, name) ?? null,
       session: theirs
-        ? { name: session, comes_back: !stays && session === `${line}:${name}` }
+        ? { name: session, comes_back: byName && !stays && session === `${line}:${name}` }
         : null,
     };
   }
@@ -2627,11 +2754,13 @@ export class LocalProcess {
     void this.builtin?.stop();
     this.cloud?.stop();
     this.joining?.stop();
+    this.setup?.stop();
     this.launcher?.stop();
     this.presence?.stop();
     this.unasked?.stop();
     this.cleanup?.stop();
     this.wildcards?.stop();
+    this.hours?.stop();
     this.undeclared?.stop();
     this.clearValues?.stop();
     this.recorded?.stop();
@@ -2656,6 +2785,13 @@ export class LocalProcess {
     releaseLock(this.paths);
     this.log.write("local process stopped");
   }
+}
+
+/** Whether others are on `line`, or it is somebody else's; null: its people are not known yet. */
+function othersKnown(store: Store, line: string): boolean | null {
+  const its = store.cloudLines.get(line);
+  if (its === null) return store.cloudLines.isJoined(line) ? null : false;
+  return its.view === "collaborator" || (its.collaborators ?? []).length > 0;
 }
 
 /** What a local process is built from beyond its data directory (defaults when absent). */
@@ -2703,6 +2839,8 @@ export interface Registry {
    * WakeSource.
    */
   usage: UsageLimits;
+  /** The hours in which this computer, or a seat of it, takes no work (4.13, 0061). */
+  hours: LocalHours;
   /** What adapters declared in their hello (shared with the launcher's WakeSource). */
   declarations: AdapterDeclarations;
   /** Fired after each of the launcher's plans (its accounts of the seats may have changed). */
@@ -2760,6 +2898,7 @@ export interface Registry {
   waitingInvites: WaitingInvites;
   /** The hub and the browser an invitation is answered with, in place of real ones (tests). */
   joining: Pick<JoinPartsOptions, "hub" | "open">;
+  setup: Pick<SetupPartsOptions, "open">;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */
@@ -2934,6 +3073,7 @@ export function openLauncher(
   shared: {
     declarations: AdapterDeclarations;
     usage: UsageLimits;
+    hours?: LocalHours;
     states?: States;
     planned?: Signal;
     notRegistered?: (line: string, seat: string) => boolean;
@@ -2985,8 +3125,10 @@ export function openLauncher(
         return kind === undefined ? undefined : shared.declarations.defaultCapabilities(kind);
       },
       usage: shared.usage,
+      ...(shared.hours === undefined ? {} : { hours: shared.hours }),
     }),
     usage: shared.usage,
+    ...(shared.hours === undefined ? {} : { hours: shared.hours }),
     socket: paths.socket,
     env: process.env,
     sessionOnlyEnv: () => store.sessionOnlyEnv(),
@@ -3064,6 +3206,7 @@ export function localParts(
   | "launcher"
   | "declarations"
   | "usage"
+  | "hours"
   | "states"
   | "planned"
   | "adapters"
@@ -3109,10 +3252,21 @@ export function localParts(
         ?.permission_mode ?? null,
     signals,
     accountRefOf: refOf,
+    online: (host) => adapters.online(host),
   });
   // 4.10: the usage limits, counted, by the rules of each line.
   const usage = new CountedUsage({ store, rules: stores.rules });
-  const shared = { declarations, usage, states, accountRefs, signals, planned: new Signal() };
+  // 4.6 item 6, 0061: the hours without work, by this computer's own clock.
+  const hours = new LocalHours({
+    hours: () => store.hours.usual().hours,
+    kept: { get: () => store.hours.now(), set: (now) => store.hours.setNow(now) },
+    parties: (line) => stores.rules.rules(line).parties ?? NO_PARTIES,
+    self: (line) => store.cloudLines.selfUserOn(line),
+  });
+  const shared = {
+    ...{ declarations, usage, hours, states, accountRefs, signals },
+    planned: new Signal(),
+  };
   const adapters = new Adapters({
     upstream: () => upstreamIn(paths.home),
     store,
@@ -3123,6 +3277,10 @@ export function localParts(
     configInvalid: () => stores.config.configInvalid(),
     hostOff: hostOffWith(() => stores.config.view().config, declarations),
     launchedOnly: (host) => stores.config.view().config?.adapters.get(host)?.claim === "launched",
+    byName: (host) => {
+      const claim = stores.config.view().config?.adapters.get(host)?.claim;
+      return claim === undefined ? store.byName() : claim === "named";
+    },
     hintless: hintlessWith(declarations),
     // 4.14 adapter.quota: kept under the account of that environment, if it is one taken in.
     quota: (host, hostEnv, quota) => {

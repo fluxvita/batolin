@@ -31,7 +31,15 @@ describe("this version's start on the hub's computer, over a released one runnin
   // this version's, or is another network, address or certificate; if laptop, its batolin still
   // the earlier one, does not connect again by itself; or if a message taken from either computer
   // while all this went on is lost, arrives twice or out of order, or laptop's were refused.
-  for (const tag of [
+  // `stuck`: a third computer is gone just as the hub ends its connection, which keeps a hub before
+  // 0.7.2 for good (#1249). Then it fails too if the old hub is not ended, once it has had its time.
+  for (const [tag, stuck] of [
+    ["v0.7.1", true],
+    ["v0.6.1", true],
+    "v0.7.3",
+    "v0.7.2",
+    "v0.7.1",
+    "v0.7.0",
     "v0.6.0",
     "v0.6.1",
     "v0.5.1",
@@ -45,8 +53,9 @@ describe("this version's start on the hub's computer, over a released one runnin
     "v0.2.2",
     "v0.2.1",
     "v0.2.0",
-  ]) {
-    it(`over ${tag}: the hub replaced, the other computer back, no message lost`, {
+  ].map((o) => (typeof o === "string" ? [o, false] : o) as [string, boolean])) {
+    const kept = stuck ? ", which waits for a device that is gone" : "";
+    it(`over ${tag}${kept}: the hub replaced, the other computer back, no message lost`, {
       timeout: 240_000,
       skip: withoutTag(tag),
     }, async (t) => {
@@ -64,6 +73,13 @@ describe("this version's start on the hub's computer, over a released one runnin
       await hubUp(all, box, port);
       await joined(all, box, laptop, port);
       await teamShared(all, box, laptop);
+      if (stuck) {
+        const gone = all.device("gone");
+        gone.runs(old);
+        gone.also("./never-ends.ts");
+        await localsUp(all, [gone]);
+        await joined(all, box, gone, port);
+      }
       const dev = await seat(box, "dev");
       const ops = await seat(laptop, "ops");
       await all.wait("each shows the other's seat", async () =>
@@ -96,8 +112,12 @@ describe("this version's start on the hub's computer, over a released one runnin
       box.runs(null);
       box.also("./next-version.ts");
       await all.step("this version's start on box", async () => {
-        const r = await box.cli(["start", "--yes", "--line", "team"]);
+        const at = Date.now();
+        const r = await box.cli(["start", "--yes", "--line", "team"], { ms: 120_000 });
         started = true;
+        t.diagnostic(`start took ${Math.round((Date.now() - at) / 1000)} s`);
+        const ended = /^hub: the old one \(pid \d+\) did not stop by itself and was ended/m;
+        assert.equal(ended.test(r.all), stuck, r.all);
         await Promise.all([fromBox.done, fromLaptop.done]);
         assert.equal(r.code, 0, `start:\n${r.all}`);
         assert.doesNotMatch(r.all, /^(claude|agy|dsh): \//m, "no program of the user's hosts run");

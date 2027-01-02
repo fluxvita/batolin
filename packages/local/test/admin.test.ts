@@ -145,6 +145,7 @@ describe("local.status (4.14)", () => {
         ending_lines: [],
         left_lines: [],
         notices: { waiting: 0, rev: 0 },
+        hours: { closed: false, until: null, why: null, rev: 0 },
         not_delivered: { count: 0, messages: [] },
         undeclared_seats: [],
         old_values: null,
@@ -176,6 +177,7 @@ describe("local.status (4.14)", () => {
           last_failure: null,
           not_followed: null,
           hub_waiting: false,
+          not_known: false,
           other_hubs: [],
           hub_followed: null,
           user_reset_at: null,
@@ -262,6 +264,7 @@ describe("device.connect (4.14)", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
       user_reset_at: null,
@@ -277,6 +280,17 @@ describe("device.connect (4.14)", () => {
       joins_waiting: null,
       inbox_rev: null,
     });
+    // What its hub said of this device is its person's to know, not a session's (4.14).
+    const status = cloud.status.bind(cloud);
+    cloud.status = () => ({ ...status(), not_known: true });
+    const dev = await seat(t, joined.sb, jop, "dev");
+    for (const [who, said] of [
+      [jop, true],
+      [dev, false],
+    ] as const) {
+      const its = result(await who.request("local.status"))["cloud"] as { not_known: boolean };
+      assert.equal(its.not_known, said);
+    }
     assert.equal((await jop.request("device.connect"))["ok"], true);
     assert.equal(reconnects, 1);
 
@@ -309,6 +323,7 @@ describe("device.connect (4.14)", () => {
       last_failure: null,
       not_followed: null,
       hub_waiting: false,
+      not_known: false,
       other_hubs: [],
       hub_followed: null,
       user_reset_at: null,

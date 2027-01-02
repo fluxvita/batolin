@@ -13,6 +13,7 @@ import {
   seatsHeldHere,
 } from "../src/cloud/status-link.ts";
 import { cutBytes } from "../src/cut-bytes.ts";
+import { reportedSignals } from "../src/hub/control/signals-check.ts";
 import type { SeatStatus, SourceStatus } from "../src/local/status.ts";
 
 // This device's seats on lines on the cloud reported to the cloud (5.10 status.report): only
@@ -60,6 +61,7 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     unconfirmed: 0,
     usage: [],
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: [],
     name_mismatch: null,
@@ -134,6 +136,27 @@ describe("StatusReporter", () => {
     });
     assert.equal(cutBytes("aé", 2), "a", "not inside a character");
     assert.equal(r.report(seat("ops", "w-1", { instance: null })).instance, null);
+  });
+
+  // Fails if a hub that is not known to be one's own is told until when no work is taken (0061),
+  // for its owner would read it there; or one's own is not, or not that others may know.
+  it("until when it takes no work: to one's own hub only, or where it is for everybody", () => {
+    const until = "2026-12-30T00:00:00.000Z";
+    const closed = { until, others_only: true };
+    const report = (own: boolean, tell: boolean) =>
+      new StatusReporter({
+        ...{ lines: LINES, deviceId: () => ME, log: () => {} },
+        send: async () => ({ ok: true, result: {} }),
+        ...{ ownHub: () => own, tellOthers: () => tell },
+      }).report(seat("ops", "w-1", { closed }));
+    assert.deepEqual(report(false, false).closed, { until: null, others_only: true });
+    assert.ok(!JSON.stringify(report(false, false)).includes(until));
+    assert.deepEqual(report(true, false).closed, closed);
+    assert.deepEqual(report(false, true).closed, { ...closed, tell: true });
+    assert.deepEqual(reporter().r.report(seat("ops", "w-1", { closed })).closed, {
+      until: null,
+      others_only: true,
+    });
   });
 
   // Fails if anything is reported before the connection is ready or after it is gone, a seat
@@ -453,6 +476,7 @@ describe("seats on other devices", () => {
       unconfirmed: null,
       usage: [],
       waiting_for: "approval",
+      closed: null,
       attention: null,
       same_name: [],
       name_mismatch: null,
@@ -845,6 +869,100 @@ describe("signals, attach and accounts reported (5.10, 0033)", () => {
     assert.equal(odd.context.state, "unknown");
     assert.equal(odd.quota_level, "unknown");
     assert.equal(remoteSignals("nonsense").question, null);
+    // Numerator-only context (`state: "unknown"`, `reason: "no_window_size"`, `used_tokens`)
+    // and known context with `used_tokens` round-trip cleanly through hub validation and
+    // remote decoding (4.7, 5.10, 0033).
+    const hubNumOnly = reportedSignals({
+      question: null,
+      context: {
+        state: "unknown",
+        reason: "no_window_size",
+        used_tokens: 148_200,
+        source: "transcript",
+        observed_at: "2026-12-18T10:00:00.000Z",
+      },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "ok",
+    });
+    assert.deepEqual(remoteSignals(hubNumOnly).context, {
+      state: "unknown",
+      reason: "no_window_size",
+      used_tokens: 148_200,
+      source: "transcript",
+      observed_at: "2026-12-18T10:00:00.000Z",
+    });
+    const hubKnownTokens = reportedSignals({
+      question: null,
+      context: {
+        state: "known",
+        used_percent: 21.2,
+        window_tokens: 258_400,
+        used_tokens: 54_874,
+        source: "rollout",
+        observed_at: "2026-12-18T10:00:00.000Z",
+      },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "ok",
+    });
+    assert.deepEqual(remoteSignals(hubKnownTokens).context, {
+      state: "known",
+      used_percent: 21.2,
+      window_tokens: 258_400,
+      used_tokens: 54_874,
+      source: "rollout",
+      observed_at: "2026-12-18T10:00:00.000Z",
+    });
+    // Hub validation rejects invalid numerator-only unknown signals (wrong reason, bad tokens, bad source).
+    const badHubContexts: Record<string, unknown>[] = [
+      { state: "unknown", reason: "not_read", used_tokens: 100 },
+      { state: "unknown", reason: "no_window_size", used_tokens: -1 },
+      { state: "unknown", reason: "no_window_size", used_tokens: 12.5 },
+      { state: "unknown", reason: "no_window_size", used_tokens: 100, source: "x".repeat(65) },
+      { state: "unknown", reason: "no_window_size", used_tokens: 100, source: "bad\u0007src" },
+    ];
+    for (const ctx of badHubContexts) {
+      assert.throws(() =>
+        reportedSignals({
+          question: null,
+          context: ctx,
+          background: { state: "unknown", reason: "not_read" },
+          quota_level: "ok",
+        }),
+      );
+    }
+    // Remote decoding ignores used_tokens unless reason is no_window_size and caps source at 64 chars.
+    assert.deepEqual(
+      remoteSignals({
+        context: { state: "unknown", reason: "not_read", used_tokens: 500, source: "transcript" },
+      }).context,
+      { state: "unknown", reason: "not_reported" },
+    );
+    const longSrc = "s".repeat(100);
+    const longUnknown = remoteSignals({
+      context: {
+        state: "unknown",
+        reason: "no_window_size",
+        used_tokens: 500,
+        source: longSrc,
+        observed_at: "not-a-timestamp",
+      },
+    }).context;
+    assert.deepEqual(longUnknown, {
+      state: "unknown",
+      reason: "no_window_size",
+      used_tokens: 500,
+      source: "s".repeat(64),
+    });
+    const longKnown = remoteSignals({
+      context: {
+        state: "known",
+        used_percent: 40,
+        window_tokens: 200_000,
+        source: longSrc,
+        observed_at: "2026-12-18T10:00:00.000Z",
+      },
+    }).context;
+    assert.equal(longKnown.state === "known" ? longKnown.source.length : 0, 64);
     // Another device's attach command with characters not seen as they are: not taken.
     for (const argv of [
       ["claude", "a\u202eb"],

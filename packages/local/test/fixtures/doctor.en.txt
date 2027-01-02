@@ -67,6 +67,16 @@ waiting_external
 rules and config.json: ok
 # rules_problems
 rules and config.json: problems
+# rules_drafts
+rules and config.json: a draft is not as the rules in effect
+# draft_differs
+differs from the hub's rules of line team in limits, open. Those of the hub are in effect; this file is only a draft
+# draft_behind
+differs from the hub's rules of line team in limits, open. Those of the hub are in effect; this file is only a draft. It was not made from the rules there now, so it cannot be pushed: pull first, then make your changes again
+# draft_push
+To put a draft there: batolin rules push <line>
+# draft_pull
+To have the hub's here instead: batolin rules pull <line>. The draft is kept as rules.json.bak, in place of an earlier one
 # builtin_is
 built-in adapter: claude-code running
 # builtin_pid
@@ -231,6 +241,8 @@ seat dev on line team is a session you opened without batolin's plugin (or it ha
 # name_mismatch
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the hub do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the cloud do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
+# not_by_name
+The session “laptop” has a name like a seat's, but this computer does not take seats by a session's name. To have it take part, tell it: take part in batolin
 # open_unasked
 dev runs commands without asking, and it is open to Ann: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line team shows which rule opens it, and the rules file is where to change it
 dev runs commands without asking, and it is open to Ann, Bob: it may do at once what they write. Put it back to a mode that asks you. Or close it to them: batolin rules explain dev --line team shows which rule opens it, and the rules file is where to change it
@@ -310,6 +322,12 @@ device key: refused: permission denied
 # key_unusable
 cloud.json or the device key cannot be used: permission denied
 cloud.json or the device key cannot be used: unknown
+# setup_passkey
+A fingerprint was registered on 2026-12-26 01:00 on the page after setup: with it, accounts can be let run batolin's commands unasked. If that was not you: batolin setup passkey rm, and batolin account allow-batolin --undo
+# setup_passkey_unread
+/Users/alice/.batolin/setup-passkey.json cannot be read (permission denied), so no account can be allowed on the page after setup. To register a new fingerprint: batolin setup passkey rm
+# setup_answers
+/Users/alice/.batolin/setup-answers.json cannot be read (permission denied), so no session can have you asked whether you want a helper. Delete it, and they can again
 # leaving
 permission denied; no line on https://192.0.2.7:7443 is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)
 # not_asked
@@ -348,7 +366,7 @@ the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-2
 # hub_no_backup
 the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
 # hub_backup_of_no_use
-the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+the LAN hub has a new certificate since its last backup: should this computer be lost, that backup still brings back its accounts, lines and rules, and every computer has to join again. batolin hub backup <file>, kept on another computer
 # hub_backup_old
 the LAN hub was last backed up at 2026-12-26 01:00: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine
 # hub_offline_long

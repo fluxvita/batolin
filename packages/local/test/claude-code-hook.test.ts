@@ -591,7 +591,7 @@ test("SessionStart: a conversation cleared (4.2)", async () => {
   assert.equal(a.plans[0]?.hello.session_hint?.session_id, SESSION_START.session_id);
   for (const none of [moved(), { ok: false, code: "bad_request" } as Reply]) {
     const { said, ops } = await start(plain, [none]);
-    assert.match(said, /if this session's name has the form/);
+    assert.match(said, /says whether this session is a seat/);
     assert.deepEqual(ops, ["session.cleared"]);
   }
   const declared = { ...plain, BATOLIN_LINE: "team", BATOLIN_SEAT: "dev" };
@@ -684,7 +684,10 @@ test("SessionStart without a declaration: the generic hint, without connecting",
   for (const env of [{ CLAUDE_CODE_SESSION_ID: SESSION }, {}]) {
     const hint = await sessionContext({ env, exchange });
     assert.equal(hint, `${genericHint()}\n`, JSON.stringify(env));
-    assert.match(hint, /<line>:<seat>.*batolin status.*batolin join <line>:<name>.*batolin guide/);
+    assert.match(
+      hint,
+      /batolin status.*take part.*batolin join <name>.*batolin join <line>:<name>.*batolin guide/,
+    );
   }
   assert.equal(connected, false);
   for (const event of ["UserPromptSubmit", "Stop", "StopFailure"]) {

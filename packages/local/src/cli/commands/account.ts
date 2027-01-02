@@ -5,7 +5,9 @@
 // both. config.json is changed by the local process, only its scan. Operators only.
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { recordAllowed } from "../../allowed-record.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -17,8 +19,8 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { quoteWord } from "../../ui/shell.ts";
 import { VERSION } from "../../version.ts";
-import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
+import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sayProgramMissing } from "../program-missing.ts";
@@ -29,7 +31,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { codexAccount } from "./codex-account.ts";
 import { dshAccountAdd, dshAccountRm } from "./dsh-account.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
-import { undecline } from "./several.ts";
+import { decline, undecline } from "./several.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
@@ -490,6 +492,20 @@ export const accountAdd: Command = {
   },
 };
 
+/** The declared seats of `host` that name no account, by config.json; none when it cannot be read. */
+function seatsWithoutAccount(home: string, host: string, variable: string): string[] {
+  try {
+    const text = readOwnFile(join(home, "config.json"));
+    const config = text === null ? null : validateConfig(text).config;
+    return (config?.seats ?? [])
+      .filter((s) => s.kind === host && s.start !== null)
+      .filter((s) => !s.start?.env[variable] && !s.start?.env_pass.includes(variable))
+      .map((s) => `${s.line}:${s.name}`);
+  } catch {
+    return [];
+  }
+}
+
 export const accountRm: Command = {
   name: "account rm",
   summary: "stop batolin looking for sessions in this account, and take its hook out",
@@ -519,6 +535,19 @@ export const accountRm: Command = {
     if (session && values["yes"] !== true) {
       throw new UsageError("account rm needs --yes when a session runs it");
     }
+    // Seats that name no account run in the host's own directory, taken in or not (4.8).
+    if (dir === realDir(join(ctx.env["HOME"] || homedir(), ".claude"))) {
+      const names = seatsWithoutAccount(resolveHome(ctx.env), host, variable);
+      if (names.length > 0) {
+        const still = `These seats go on using ${seen(dir)}, and its quota: ${names.map(seen).join(", ")}. To have one use another account: batolin seat add <line>:<name> --replace --account <config directory>`;
+        ctx.stderr.write(`${still}\n`);
+        const asks = (ctx.stdin as { isTTY?: boolean }).isTTY === true && values["yes"] !== true;
+        if (asks && !(await yesNo(ctx, "Take the account out?"))) {
+          ctx.stderr.write("nothing was changed\n");
+          return EXIT.ok;
+        }
+      }
+    }
     const recorder = new SetupRecorder(ctx, client, session, "account rm");
     const config = join(resolveHome(ctx.env), "config.json");
     await recorder.before([config], [{ host, config_dir: dir, action: "remove" }]);
@@ -540,6 +569,8 @@ export const accountRm: Command = {
           : `${seen(dir)} is not an account batolin looks in\n`,
       );
     }
+    // Else the next start would take it in again for a session of it that runs.
+    if (r.changed) decline(resolveHome(ctx.env), [{ host, dir }]);
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
     // A directory that is not there has no hook to take out: only its record goes (4.13).
     if (!isDirectory(dir)) {

@@ -122,7 +122,7 @@ describe("user.reset", () => {
       .run(h.r.members.other.device.id);
     const none = await h.ask("maria");
     assert.equal(code(none), "not_allowed");
-    assert.match(message(none), /another name \(batolin hub user add\)/);
+    assert.match(message(none), /batolin hub user remove maria, then batolin hub user add/);
   });
 
   // Fails if the page does not say what the code is good for, or where it can be used; or another

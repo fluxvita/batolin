@@ -152,6 +152,11 @@ export interface SeatInput {
   wake: boolean;
   /** Its previous instance (ours), ended for a stale holder, still runs: not started yet. */
   stoppingPrevious?: boolean;
+  /**
+   * In its hours without work, held back from the owner's own as well (0061): not started by
+   * batolin itself. One that runs goes on, and one a person asked for is started.
+   */
+  notNow?: boolean;
 }
 
 export interface Limits {
@@ -234,6 +239,8 @@ export type Reason =
   | { code: "host_settings_invalid"; kind: string }
   | { code: "paused" }
   | { code: "waiting_for_message" }
+  /** Its hours without work (0061). */
+  | { code: "closed" }
   /** With its last launch's failure, when that is why. */
   | ({ code: "backoff"; until: number; restarts: number } & Partial<StartFailure>)
   /** The session it is to go on in is open elsewhere (4.8): waited for, no new one started. */
@@ -411,6 +418,7 @@ function wanted(seat: SeatInput): {
     };
   }
   // always
+  if (seat.notNow === true) return { want: false, restart: false, waiting: { code: "closed" } };
   if (exit === null) return { want: true, restart: false };
   if (spec.restart === "temporary") {
     return failed === undefined

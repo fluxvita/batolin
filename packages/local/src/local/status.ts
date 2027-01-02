@@ -17,13 +17,16 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
+import type { SeatClosed } from "../protocol/closed.ts";
 import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Asks, AsksOf } from "./asks.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { BatchesFull } from "./delivery.ts";
+import type { HoursGate } from "./hours.ts";
 import { resolveMessageId } from "./message-ids.ts";
+import { waitsFor } from "./messages.ts";
 import type { OpenedTo } from "./opened-to.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
@@ -103,11 +106,15 @@ export interface SeatStatus {
   title_by: DescribedBy | null;
   about_by: DescribedBy | null;
   waiting_for: string | null;
+  /** It takes no work for now (0061): until when, and whose messages wait; null while it does. */
+  closed: SeatClosed | null;
   /**
    * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
    * seats only: not sent to a cloud or a hub, and null for another device's seat.
    */
   attention: Attention | null;
+  /** 4.14 `waits_for`: messages wait here until somebody writes in the session; absent: none do. */
+  waits_for?: "first_words";
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
@@ -152,6 +159,11 @@ export interface SeatStatus {
    */
   asks?: Asks | null;
   mode?: string | null;
+  /**
+   * The same: why nothing is pushed to its session, which waits for a turn of its own then:
+   * `skips_confirmation` (4.11); null when that is not so.
+   */
+  push_off?: "skips_confirmation" | null;
   /** The same: which other users it is open to; null when that is not known. */
   opened_to?: OpenedTo[] | null;
   /**
@@ -303,6 +315,9 @@ export interface StatusOptions {
     /** The latest state of a remote seat followed now, or null. */
     latest?(line: string, seat: string): unknown;
   };
+  /** The hours without work (0061), and whether the owner's own seats wait then too. */
+  hours?: Pick<HoursGate, "of" | "holds">;
+  ownSeatsWait?: () => boolean;
   now?: () => number;
   /** Tests only: in place of SIGNALS_EVENT_MS. */
   signalsEventMs?: number;
@@ -347,6 +362,8 @@ export const SIGNALS_EVENT_MS = 10_000;
 /** The points of context use that count as a change, and from where on one does (4.14). */
 const CONTEXT_STEP = 5;
 const CONTEXT_FULL = 80;
+/** Token delta that counts as a change when only `used_tokens` is known (no window size). */
+const CONTEXT_TOKENS_STEP = 5_000;
 
 /**
  * Whether the signals `now` are to be told to one who was given `was` (4.14): `now`, a question
@@ -359,9 +376,19 @@ export function signalsMoved(was: SeatSignals, now: SeatSignals): "now" | "later
   const [c, d] = [was.context, now.context];
   if (c.state !== d.state) return "later";
   if (c.state === "known" && d.state === "known") {
+    if (c.window_tokens !== d.window_tokens) return "later";
     const step = Math.max(c.used_percent, d.used_percent) >= CONTEXT_FULL ? 1 : CONTEXT_STEP;
     // The percentages may be fractions: 47.1 - 42.1 is a little under 5.
     if (Math.abs(c.used_percent - d.used_percent) >= step - 1e-9) return "later";
+  } else if (c.state === "unknown" && d.state === "unknown") {
+    if ((c.used_tokens === undefined) !== (d.used_tokens === undefined)) return "later";
+    if (
+      c.used_tokens !== undefined &&
+      d.used_tokens !== undefined &&
+      Math.abs(c.used_tokens - d.used_tokens) >= CONTEXT_TOKENS_STEP
+    ) {
+      return "later";
+    }
   }
   const [b, e] = [was.background, now.background];
   if (b.state !== e.state) return "later";
@@ -440,6 +467,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     ...NOT_DESCRIBED,
     waiting_for: null,
+    closed: null,
     attention: null,
     same_name: null,
     name_mismatch: null,
@@ -862,10 +890,12 @@ export class Status {
       capabilities: instance?.capabilities ?? null,
       undelivered: counts.undelivered,
       unconfirmed: counts.unconfirmed,
+      ...(this.waitsForWords(line, seat, instance) ? { waits_for: "first_words" as const } : {}),
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       user: this.userOf(line, seat),
       ...store.descriptions.get(line, seat),
+      closed: this.closedOf(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
@@ -878,6 +908,39 @@ export class Status {
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
+  }
+
+  private closedOf(line: string, seat: string): SeatClosed | null {
+    const { closed, until } = this.o.hours?.of(line, seat) ?? { closed: false, until: null };
+    if (!closed) return null;
+    return {
+      until: until === null ? null : iso(until),
+      others_only: this.o.ownSeatsWait?.() !== true,
+    };
+  }
+
+  /** The hours without work are otherwise (0061): every seat's object is computed again. */
+  hoursChanged(): void {
+    if (this.stopped) return;
+    for (const line of this.lines()) {
+      for (const seat of this.seatNames(line)) this.touch("seat", line, seat);
+    }
+  }
+
+  /**
+   * Something waits that would wake the seat, until somebody writes in its session (#1154). Not what
+   * waits for the hours without work (0061): that does not go in with those words.
+   */
+  private waitsForWords(line: string, seat: string, instance: InstanceRecord | null): boolean {
+    const { store } = this.o;
+    if (instance === null || store.begun.has(line, seat)) return false;
+    return store.messaging
+      .queueOf(line, seat, ["queued"])
+      .some(
+        (d) =>
+          waitsFor(instance.capabilities, d.ceiling, false, 0) === "first_words" &&
+          this.o.hours?.holds(line, seat, d.sender) !== true,
+      );
   }
 
   /**
@@ -1148,6 +1211,7 @@ export class Status {
           attach: _e,
           asks: _q,
           mode: _m,
+          push_off: _p,
           opened_to: _o,
           account_ref: _r,
           account_label: _l,
@@ -1169,6 +1233,10 @@ export class Status {
       const here = this.seatNames(o.line).includes(o.seat);
       const asked = {
         ...((here ? this.o.asks?.(o.line, o.seat) : null) ?? { asks: null, mode: null }),
+        push_off:
+          here && this.o.states.view(o.line, o.seat)?.skipsConfirmation === true
+            ? ("skips_confirmation" as const)
+            : null,
         opened_to: here ? (this.o.openedTo?.(o.line, o.seat) ?? null) : null,
       };
       if (instance === null) {
@@ -1214,7 +1282,7 @@ export class Status {
   private asReported(object: StatusObject): StatusObject {
     const o = this.shownTo({ kind: "operator", line: object.line })(object);
     if (!("instance" in o)) return o;
-    const { asks: _q, mode: _m, opened_to: _o, ...rest } = o as SeatStatus;
+    const { asks: _q, mode: _m, push_off: _p, opened_to: _o, ...rest } = o as SeatStatus;
     return rest;
   }
 
@@ -1786,7 +1854,7 @@ function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
         ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
-        ...[o.title, o.title_by, o.about, o.about_by, o.user ?? null],
+        ...[o.title, o.title_by, o.about, o.about_by, o.user ?? null, o.closed],
       ])
     : JSON.stringify([o.state, o.since]);
 }

@@ -9,6 +9,7 @@ import type { Asset } from "./server.ts";
 const SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -26,6 +27,7 @@ const SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -46,6 +48,7 @@ const SCRIPTS = [
   "timeline-rail.js",
   "triage-dock.js",
   "wakes.js",
+  "work-hours.js",
 ] as const;
 
 const SHELL = `<!doctype html>
@@ -76,9 +79,11 @@ const SHELL = `<!doctype html>
 <button type="button" data-view="dev" title="Logs, rules, accounts, and doctor"><span class="nav-ic" data-icon="ops"></span><span>Ops</span></button>
 </nav>
 <div class="top-right">
+<button type="button" id="hub-notices-pill" class="needs-btn is-hub-notice-pill" title="Hub notices" aria-expanded="false" hidden></button>
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" aria-expanded="false" hidden></button>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
+<button type="button" id="hours-btn" class="hdr-btn is-icon-only hours-btn is-calm" title="Work hours" aria-label="Work hours" aria-expanded="false" hidden></button>
 <button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
 <button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
 <button type="button" id="quiet-toggle-btn" class="hdr-btn is-icon-only" title="Quiet mode (P0 alerts only)" aria-label="Quiet mode" aria-pressed="false"><span class="btn-ic" data-icon="sleep"></span></button>
@@ -91,7 +96,9 @@ const SHELL = `<!doctype html>
 <div id="bg-popover" class="bg-popover" role="dialog" aria-label="Background tasks" hidden></div>
 <div id="history-popover" class="history-popover" role="dialog" aria-label="Session activity" hidden></div>
 <div id="notify-popover" class="notify-popover" role="dialog" aria-label="Notification settings" hidden></div>
+<div id="hours-popover" class="hours-popover" role="dialog" aria-label="Work hours" hidden></div>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
+<div id="desktop-notify-hint" class="desktop-notify-hint" role="region" aria-label="Desktop notifications" hidden></div>
 
 <main>
 <div class="top-notes">
@@ -164,6 +171,12 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 
+<!-- Full-Height Borderless Left Line-Relation Rail -->
+<aside id="line-rail" class="line-rail" aria-label="Line relationships and quick switch" hidden></aside>
+<div id="line-rail-popover" class="line-rail-popover" role="tooltip" hidden></div>
+<div id="rail-scan-beam" class="rail-scan-beam" aria-hidden="true"></div>
+<div id="spatial-flight-layer" class="spatial-flight-layer" aria-hidden="true" hidden></div>
+
 <!-- Interactive Pan/Zoom Board Viewport -->
 <div id="territory-viewport" class="territory-viewport" aria-label="Board viewport: drag to pan, scroll to zoom" hidden>
 <div id="territory-world" class="territory-world">
@@ -198,6 +211,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
 <button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
+<p id="board-rest-note" class="board-rest-note" role="note" hidden></p>
 </div>
 
 <!-- Bottom-Center Quick Jump Trigger -->
@@ -284,6 +298,7 @@ const SHELL = `<!doctype html>
 <div id="view-dev" class="room dev" hidden>
 <section class="panel dev-prefs"><div class="dev-prefs-left"><h3>Session prefs</h3><span class="btn-ic dev-info-ic" data-icon="info" title="Stored in this tab session only; never modifies local config or rules"></span></div><button type="button" id="default-view-btn" class="btn-subtle sm">Default view: Board</button></section>
 <section id="stats-panel" class="screen stats-panel" aria-label="Message delivery statistics"><div class="screen-head stats-head"><div class="stats-head-left"><h2>Stats</h2><span id="stats-scope" class="hint stats-scope"></span></div><div class="stats-actions"><div id="stats-windows" class="stats-windows" role="tablist" aria-label="Stats time window"><button type="button" class="btn-subtle sm stats-win-btn" data-stats-win="1h" role="tab" aria-selected="false">1h</button><button type="button" class="btn-subtle sm stats-win-btn is-on" data-stats-win="24h" role="tab" aria-selected="true">24h</button><button type="button" class="btn-subtle sm stats-win-btn" data-stats-win="7d" role="tab" aria-selected="false">7d</button></div><button id="stats-again" type="button" class="ic-btn sm" title="Refresh stats (log.stats)" aria-label="Refresh stats"><span class="btn-ic" data-icon="refresh"></span></button></div></div><div id="stats-body" class="stats-body"></div></section>
+<section id="ops-hours-panel" class="screen hours-panel" aria-label="Work hours" hidden></section>
 <section class="screen log-panel"><div class="screen-head"><h2>Run log</h2>
 <form id="log-filter"><input name="seat" autocomplete="off" placeholder="seat" aria-label="seat"><input name="subject" autocomplete="off" placeholder="subject" aria-label="subject"><button type="submit" title="Filter logs" aria-label="Filter"><span class="btn-ic" data-icon="filter"></span></button></form></div>
 <ul id="log" class="log"></ul><div id="message" class="message"></div></section>
@@ -343,6 +358,7 @@ const SHELL = `<!doctype html>
 </div>
 <div class="drawer-split">
 <div id="drawer-overview-pane" class="drawer-pane drawer-pane-left">
+<section id="drawer-closed-sec" class="drawer-sec drawer-closed-sec" role="status" hidden></section>
 <section id="drawer-describe-sec" class="drawer-sec drawer-describe-sec" hidden></section>
 <section id="drawer-ephemeral-sec" class="drawer-ephemeral-sec" hidden></section>
 <section id="drawer-question-sec" class="drawer-sec is-gold-sec" hidden></section>

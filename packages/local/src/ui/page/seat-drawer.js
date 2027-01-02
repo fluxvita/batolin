@@ -75,8 +75,7 @@ import {
   validatePartsAndBody,
 } from "./drawer-compose.js";
 import {
-  context,
-  contextHealth,
+  contextReading,
   formatSeatHeading,
   formatTranscriptTime,
   groupTranscriptTurns,
@@ -118,6 +117,7 @@ import {
   visible,
 } from "./text.js";
 import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
+import { formatHoursUntil, formatSeatClosedBanner, parseSeatClosed } from "./work-hours.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -169,6 +169,9 @@ function hourMinute(ms) {
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
  *   openRebindSeatSheet?: (seat: string, line: string) => void,
  *   openSeatThreads?: (seat: string, line: string, threadId: string) => void,
+ *   openOpsHours?: () => void,
+ *   isHoursSupported?: () => boolean,
+ *   hoursSourcesHeld?: () => boolean | null,
  *   whyGone?: (seat: string) => string | null,
  *   onSubject?: () => void,
  *   draw: () => void,
@@ -866,8 +869,7 @@ export function createSeatDrawerController(deps) {
     if (targetSeat === seat) return;
     const targetObj = drawerObject(line, targetSeat);
     if (!isSeat(targetObj)) return;
-    const targetOwner = typeof targetObj?.["user"] === "string" ? targetObj["user"] : "";
-    if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) return;
+    if (isForeignSeat(targetObj, page.me, page.localDevice)) return;
     const set = extraRecipientsBySeat.get(key) ?? new Set();
     if (set.has(targetSeat)) {
       set.delete(targetSeat);
@@ -1340,7 +1342,7 @@ export function createSeatDrawerController(deps) {
     const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
@@ -1389,7 +1391,12 @@ export function createSeatDrawerController(deps) {
     const stagedParts = partsBySeat.get(key) ?? [];
     const pendingSecrets = pendingSecretsBySeat.get(key) ?? [];
     const cannotSet = cannotAnswerSetForLine(line);
-    const otherOwnSeats = countOtherOwnSeats(objectsForLine(line), seat, page.me ?? "");
+    const otherOwnSeats = countOtherOwnSeats(
+      objectsForLine(line),
+      seat,
+      page.me ?? "",
+      page.localDevice ?? null,
+    );
 
     attachBtn.hidden = disabled;
     attachBtn.disabled = disabled || sendingHere;
@@ -1850,7 +1857,7 @@ export function createSeatDrawerController(deps) {
     }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     if (isForeign) {
       const errText = formatForeignSeatNote(owner);
       if (stillHere()) {
@@ -1965,7 +1972,7 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
         const targetOwner = typeof targetObj["user"] === "string" ? targetObj["user"] : "";
-        if (targetOwner !== "" && page.me !== "" && targetOwner !== page.me) {
+        if (isForeignSeat(targetObj, page.me, page.localDevice)) {
           const msg = formatForeignSeatNote(targetOwner);
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
@@ -3235,7 +3242,7 @@ export function createSeatDrawerController(deps) {
     cnt.textContent = String(rows.length);
 
     const o = drawerObject(line, seat);
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const canDropOnSeat =
       !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
     const seatKeyStr = `${line}/${seat}`;
@@ -3343,17 +3350,38 @@ export function createSeatDrawerController(deps) {
           confirmingQueueDrop.id === msgId) ||
           inFlightIdForSeat === msgId);
 
+      const stageStr = String(entry["stage"] ?? "");
+      const isClosedStage = stageStr === "closed";
+      const closedUntilStr =
+        isClosedStage && typeof entry["until"] === "string" && entry["until"] !== ""
+          ? formatHoursUntil(entry["until"], nowMs)
+          : "";
+
       const li = document.createElement("li");
-      li.className = `q-row${isConfirming ? " is-confirming" : ""}`;
+      li.className = `q-row${isConfirming ? " is-confirming" : ""}${isClosedStage ? " is-closed-stage" : ""}`;
       if (msgId !== null) li.setAttribute("data-q-msg-id", msgId);
-      li.setAttribute("data-q-stage", String(entry["stage"] ?? ""));
+      li.setAttribute("data-q-stage", stageStr);
 
       const top = document.createElement("div");
       top.className = "q-row-top";
 
       const main = document.createElement("div");
       main.className = "q-main";
-      main.append(t("span", row.text, { className: "mono" }));
+      if (isClosedStage) {
+        const headRow = document.createElement("div");
+        headRow.className = "q-stage-row";
+        headRow.append(t("span", "Waiting (closed)", { className: "q-stage-pill is-closed" }));
+        if (closedUntilStr !== "") {
+          headRow.append(t("span", `until ${closedUntilStr}`, { className: "q-stage-until mono" }));
+        }
+        const idBit = `${String(msg["id"] ?? "")}${msg["subject"] === undefined ? "" : ` on ${String(msg["subject"])}`}`;
+        if (idBit.trim() !== "") {
+          headRow.append(t("span", idBit, { className: "mono q-stage-id" }));
+        }
+        main.append(headRow);
+      } else {
+        main.append(t("span", row.text, { className: "mono" }));
+      }
       if (hasMeta) {
         const previewBits = [
           ...(fromObj !== undefined ? [`from ${senderLabel}`] : []),
@@ -3603,7 +3631,7 @@ export function createSeatDrawerController(deps) {
       typeof o?.["device_name"] === "string" &&
       o["device_name"] !== "" &&
       o["device_name"] !== page.localDevice;
-    const isForeign = isForeignSeat(o, page.me);
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
     const usingLiveEntries = page.transcriptEntries.length > 0;
     const rawEntries = usingLiveEntries
@@ -4226,6 +4254,21 @@ export function createSeatDrawerController(deps) {
 
     /** @param {import("./graph.js").TranscriptFoldSegment} seg */
     const buildActivityFold = (seg) => {
+      if (seg.steps.length === 0) {
+        const indicator = document.createElement("div");
+        indicator.className = `tx-fold${seg.active ? " is-live" : ""} is-empty`;
+        indicator.setAttribute("data-fold-id", seg.id);
+        const sum = document.createElement("div");
+        sum.className = "tx-fold-sum";
+        if (seg.active) {
+          const dot = document.createElement("span");
+          dot.className = "tx-live-dot";
+          sum.append(dot);
+        }
+        sum.append(t("span", formatFoldLabel(seg), { className: "tx-fold-lbl" }));
+        indicator.append(sum);
+        return indicator;
+      }
       const det = document.createElement("details");
       det.className = `tx-fold${seg.active ? " is-live" : ""}`;
       det.setAttribute("data-fold-id", seg.id);
@@ -4547,12 +4590,28 @@ export function createSeatDrawerController(deps) {
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
     const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
-    const isForeign = isForeignSeat(o, page.me);
-    const hasExplicitForeignUser =
-      typeof o?.["user"] === "string" &&
-      o["user"] !== "" &&
-      page.me !== "" &&
-      o["user"] !== page.me;
+    const isForeign = isForeignSeat(o, page.me, page.localDevice);
+    const hasUserField = o !== undefined && "user" in o;
+    const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
+    const hideDescribeForOwner =
+      (explicitOwner !== null && page.me !== "" && explicitOwner !== page.me) ||
+      (o?.["user"] === null && isForeign);
+    const lineObjs = objectsForLine(line);
+    const lineHasForeignSeats =
+      isForeign ||
+      [...lineObjs.values()].some(
+        (cand) => isSeat(cand) && isForeignSeat(cand, page.me, page.localDevice),
+      );
+    const ownerPillText =
+      gone || !lineHasForeignSeats || (!hasUserField && !isForeign)
+        ? null
+        : explicitOwner !== null
+          ? isForeign
+            ? `Owner: ${explicitOwner}`
+            : `Owner: ${explicitOwner} (you)`
+          : isForeign
+            ? "Owner: unknown"
+            : `Owner: ${page.me && page.me !== "you" ? `${page.me} (you)` : "you"}`;
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4702,11 +4761,52 @@ export function createSeatDrawerController(deps) {
       }
     }
 
+    // 0061 Hours without work: calm honest status strip when this seat is not taking work
+    const closedSec = document.getElementById("drawer-closed-sec");
+    if (closedSec !== null) {
+      const closedInfo = !gone && o !== undefined ? parseSeatClosed(o["closed"]) : null;
+      if (closedInfo === null) {
+        closedSec.hidden = true;
+        closedSec.replaceChildren();
+      } else {
+        const copy = formatSeatClosedBanner(
+          closedInfo,
+          isForeign,
+          Date.now(),
+          elsewhere,
+          deps.hoursSourcesHeld?.() ?? null,
+        );
+        closedSec.hidden = false;
+        closedSec.className = `drawer-sec drawer-closed-sec${isForeign ? " is-foreign" : ""}`;
+        const head = document.createElement("div");
+        head.className = "drawer-closed-head";
+        head.append(
+          iconEl(document, "sleep", { size: 13, className: "drawer-closed-ic" }),
+          t("strong", copy.headline, { className: "drawer-closed-title" }),
+        );
+        const detail = t("p", copy.detail, { className: "drawer-closed-detail" });
+        /** @type {Node[]} */
+        const nodes = [head, detail];
+        if (!isForeign && !elsewhere && deps.isHoursSupported?.() === true && deps.openOpsHours) {
+          const manageBtn = document.createElement("button");
+          manageBtn.type = "button";
+          manageBtn.className = "btn-subtle sm drawer-closed-manage";
+          manageBtn.textContent = "Manage hours";
+          manageBtn.addEventListener("click", () => {
+            closeDrawer();
+            deps.openOpsHours?.();
+          });
+          nodes.push(manageBtn);
+        }
+        closedSec.replaceChildren(...nodes);
+      }
+    }
+
     // 0057 Seat name & description section (`seat.describe`)
     const descSec = document.getElementById("drawer-describe-sec");
     const curSeatKey = seatKey(line, seat);
     if (descSec !== null) {
-      if (gone || hasExplicitForeignUser || o === undefined) {
+      if (gone || hideDescribeForOwner || o === undefined) {
         if (describeEditKey === curSeatKey) {
           describeEditKey = null;
           describeError = null;
@@ -5035,19 +5135,29 @@ export function createSeatDrawerController(deps) {
     const openExp = !isForeign
       ? describeSeatOpenExposure(o, { localDevice: page.localDevice })
       : null;
-    const ctxVal = !isForeign && o !== undefined ? context(o) : null;
-    const health = ctxVal !== null ? contextHealth(ctxVal) : null;
+    const ctxRead = !isForeign && o !== undefined ? contextReading(o) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
     if (
+      ownerPillText !== null ||
       openExp !== null ||
-      health !== null ||
+      ctxRead !== null ||
       sandboxInfo !== null ||
       rb !== null ||
       refLinks.length > 0
     ) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (ownerPillText !== null) {
+        const ownerChip = document.createElement("div");
+        ownerChip.className = `ctx-health-pill${isForeign ? " is-warm" : ""}`;
+        ownerChip.setAttribute(
+          "data-seat-owner",
+          explicitOwner ?? (isForeign ? "unknown" : page.me),
+        );
+        ownerChip.append(iconEl(document, "person", { size: 10 }), t("span", ownerPillText));
+        healthSec.append(ownerChip);
+      }
       if (openExp !== null) {
         const expTone =
           openExp.asks === "never"
@@ -5088,10 +5198,19 @@ export function createSeatDrawerController(deps) {
         );
         healthSec.append(sbChip);
       }
-      if (health !== null) {
+      if (ctxRead?.kind === "known") {
         const bar = document.createElement("div");
-        bar.className = `ctx-health-pill is-${health.tier}`;
-        bar.append(t("span", `Context ${health.pct}% · ${health.label}`));
+        bar.className = `ctx-health-pill is-${ctxRead.tier}`;
+        bar.setAttribute("data-seat-context", "known");
+        bar.append(t("span", `Context ${ctxRead.detailLabel} · ${ctxRead.label}`));
+        healthSec.append(bar);
+      } else if (ctxRead?.kind === "tokens_only") {
+        const bar = document.createElement("div");
+        bar.className = "ctx-health-pill is-neutral";
+        bar.setAttribute("data-seat-context", "tokens_only");
+        bar.setAttribute("data-seat-context-tokens", String(ctxRead.usedTokens));
+        bar.title = "Context window size is not reported by this host";
+        bar.append(t("span", `Context ${ctxRead.shortLabel}`));
         healthSec.append(bar);
       }
       for (const lk of refLinks.slice(0, 4)) {
@@ -5180,6 +5299,8 @@ export function createSeatDrawerController(deps) {
         adapters,
         wildcardSeats: wildcardSeatsList(),
         replyBlockedCause: rbCause,
+        isForeign,
+        elsewhere,
       });
       for (const [k, v] of row.cells) {
         detailDl.append(t("dt", k), t("dd", v));

@@ -193,7 +193,7 @@
 4. `thread/inject_items` 能不能做 `passive`：注入的内容下一轮进不进上下文，在会话记录里是什么样子。
 5. Paginated 模式下，会话记录里还有没有 `user_message`，`client_id` 在不在。
 6. 终端界面 `codex resume <ID>` 一个常驻服务里正在跑的会话，是接入同一个，还是另开一份。
-7. `token_count` 事件里有没有窗口大小和额度。
+7. `token_count` 事件里有没有窗口大小和额度（既有 rollout 只读核对见 §15）。
 8. `turn.failed` 在额度用完、网络错误、登录过期时的 `error.message`，用来按 4.16 归类。
 9. 0.177.3 和 0.179.0 在 §8 这些点上有没有不同。
 10. 终端界面的会话交给常驻服务托管时，会话里执行的命令的父进程是不是 `codex app-server`（§8 读源码是）。
@@ -278,3 +278,26 @@ macOS，`codex-cli` 0.179.0，真的 `codex exec`，模型是回环地址上的�
 - 模式从 Codex 发给模型的请求里看：都和席位声明的一致，用户配置里的 `danger-full-access` 压不过它。
 - 不认的档案：退出码 1，标准错误是 ``Error: permissions profile `<名字>` cannot extend …``，会话没有开始。管理员策略不许时是什么样子，没有测。
 - **没有测**：这样起的会话里，命令够不够得着那个 socket、够不够得着别的。测试用的隔离外壳本身是 macOS 的沙箱，里面不能再起一层，Codex 执行不了沙箱里的命令。固定名字、不带其余几项的写法在 `codex exec` 里测过，够得着放行的那个，够不着平常的端点。
+
+## 15. rollout 里的 `token_count` 事件（只读查看，2027-01-01）
+
+macOS。只读扫描本机既有的 `~/.codex/sessions/**/*.jsonl`（共 27 份含 `token_count` 的 rollout 文件、8,754 条 `event_msg` `token_count` 事件）。只读字段名和数字，不读对话正文，不起新轮次、不耗额度。
+
+- **结构与窗口大小**：`payload.info` 里有 `model_context_window`、`last_token_usage`、`total_token_usage`、`last_usage_includes_reasoning`。`model_context_window` 在全部 **8,754 / 8,754** 条里都有（例如 `258,400`）。`token_count` 事件里没有限额或额度字段（回答 §10 第 7 项）。
+- **`last_token_usage` 是单轮、`total_token_usage` 是会话累计**：以同一 rollout 的连续 4 次事件为例：
+
+  | 事件 | `last_token_usage.total_tokens` | `total_token_usage.total_tokens` |
+  |---|---|---|
+  | 1 | 62,507 | 62,507 |
+  | 2 | 71,360 | 133,867 |
+  | 3 | 80,825 | 214,692 |
+  | 4 | 93,165 | 307,857 |
+
+  - 取上下文占用必须读 `last_token_usage`，不能读 `total_token_usage`。
+- **`input_tokens` 已经包含 `cached_input_tokens`**：
+  - `last_token_usage` 里有 `input_tokens`、`cached_input_tokens`、`cache_write_input_tokens`、`output_tokens`、`reasoning_output_tokens`、`total_tokens`。
+  - 全部 **8,754 / 8,754 条（100%）** 满足 `cached_input_tokens <= input_tokens`，不能再把 `cached_input_tokens` 加进 `input_tokens`。
+  - 其中 **8,699 / 8,754** 条满足 `total_tokens === input_tokens + output_tokens`。
+  - 其余 **55 / 8,754** 条是 `input_tokens = 0`、`output_tokens = 0` 而 `total_tokens > 0`（如 `61,093`、`87,839`，对应压缩后或仅写总量的估算事件）。
+- **对适配器的判断**：读 `payload.info.last_token_usage`；当 `total_tokens >= input_tokens` 时取 `total_tokens`（同时覆盖常规轮次和上面那 55 条事件），否则取 `input_tokens + output_tokens`；有正整数 `model_context_window` 时算出 `used_percentage` 并一并报 `context_window_size`、`used_tokens`，缺少窗口大小时只报 `used_tokens`，不估百分比。
+- **没有测的**：磁盘上冷归档成 `.jsonl.zst` 的真实文件（本次样本都是未压缩的 `.jsonl`）；别的版本或模型提供方会不会省掉 `model_context_window`。

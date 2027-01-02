@@ -9,6 +9,7 @@
 
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { sayWaits } from "../closed-seat.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { withCommand } from "../marker-for-id.ts";
@@ -80,7 +81,8 @@ export async function answeredBy(
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, or to the person who sent it, from standard input",
-  usage: "batolin reply <id> [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
+  usage:
+    "batolin reply <id> [-] [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
   options: {
     "as-person": { type: "boolean" },
     urgent: { type: "boolean" },
@@ -90,7 +92,8 @@ export const reply: Command = {
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined) throw new UsageError("give one message id");
-    if (rest.length > 0) throw asInput(ctx, "reply", id, values);
+    // A dash is what send takes for the same: standard input (#1239).
+    if (rest.length > 1 || (rest[0] ?? "-") !== "-") throw asInput(ctx, "reply", id, values);
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const mark = markOf(values);
     const client = await ctx.connect();
@@ -123,6 +126,7 @@ export const reply: Command = {
     }
     if (from.kind === "seat") await settled(ctx, client, result, from.name ?? "");
     emitSent(ctx, client, result);
+    if (from.kind === "seat") await sayWaits(ctx, client, result, from.name ?? "");
     sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;

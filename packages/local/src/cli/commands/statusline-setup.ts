@@ -13,6 +13,7 @@
 
 import { lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { backupName, realOrSame, writeDir } from "../../adapters/claude-code/settings-write.ts";
 import {
   planStatusLineInstall,
   planStatusLineUninstall,
@@ -29,17 +30,14 @@ import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
 import {
-  backupName,
   type ConfiguredAccounts,
   type DirPlan,
   distinct,
   entryNote,
   hookDirs,
   isDirectory,
-  realOrSame,
   setupCommandOf,
   uninstallDirs,
-  writeDir,
 } from "./hook-setup.ts";
 
 type Mode = "install" | "uninstall";

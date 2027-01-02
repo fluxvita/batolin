@@ -829,6 +829,8 @@ export type Notice =
       here?: boolean;
       /** Why, as this computer sees by the line's rules, which it has as its owner's (6.2). */
       unopened?: Unopened;
+      /** It tells of `count` refused alike, from `id` to `last` (4.6): their notices, in one. */
+      more?: { count: number; last: string };
     }
   /**
    * Not sent to the relay: this device left the cloud (cloud.json gone, or naming another) while
@@ -1126,6 +1128,21 @@ export function notice(
       if (n.reason === "dropped" && n.recipient !== undefined) {
         return { subject: inbox, body: `${FINISH_TEXT.dropped(n.id, n.recipient)}\n` };
       }
+      if (n.more !== undefined) {
+        checkCount(n.more.count);
+        checkId(n.more.last);
+        const full =
+          n.reason === "queue_full"
+            ? ". Do not send them again one by one: wait, then put what still matters into one message"
+            : "";
+        return {
+          subject: inbox,
+          body:
+            `${n.more.count} messages${by} were refused (${n.reason}), the first ${n.id}, ` +
+            `the last ${n.more.last}; they will not be delivered${where}, and are not sent again ` +
+            `by themselves. batolin log has each of them${full}\n`,
+        };
+      }
       return {
         subject: inbox,
         body: `message ${n.id} was refused${by} (${n.reason}); it will not be delivered${where}\n`,
@@ -1181,8 +1198,8 @@ export function notice(
         subject: inbox,
         body:
           `line ${n.line} is on ${upstream} now, which refused the name ${n.seat} (${n.code}${by}); ` +
-          `this session is no longer seat ${n.seat}. To take part under another name, rename the ` +
-          `session to ${n.line}:<name>, or run: batolin join ${n.line}:<name>\n`,
+          `this session is no longer seat ${n.seat}. To take part under another ` +
+          `name, run: batolin join ${n.line}:<name>\n`,
       };
     }
     case "claimed":
@@ -1233,6 +1250,27 @@ function launcherText(fields: Record<string, string | number>): string {
     return `${k} ${v}`;
   });
   return parts.length === 0 ? code : `${code}: ${parts.join(", ")}`;
+}
+
+const REFUSED =
+  /^(?:message (?<one>\S+) was refused|(?<count>\d+) messages(?: for seat (?<to>\S+))? were refused)(?: for seat (?<seat>\S+))? \((?<reason>[a-z_]+)\)(?:, the first (?<first>\S+), the last \S+)?;/;
+
+/**
+ * What a `message_rejected` notice in the words above tells, read back from them: how many, and the
+ * first. They are the local process's own, under a subject nobody else can send on, so the notice
+ * itself says what one that takes its place has to count. Null for any other, and for a refusal in
+ * words of its own.
+ */
+export function refusedIn(
+  body: string,
+): { count: number; first: string; reason: string; recipient: string | undefined } | null {
+  const g = REFUSED.exec(body)?.groups;
+  const first = g?.["one"] ?? g?.["first"];
+  if (g === undefined || first === undefined) return null;
+  return {
+    ...{ count: Number(g["count"] ?? 1), first, reason: String(g["reason"]) },
+    recipient: g["seat"] ?? g["to"],
+  };
 }
 
 function checkId(id: string): void {
