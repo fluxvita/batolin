@@ -704,7 +704,50 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (host === null || sessionId === null) return null;
     const r = this.joinOf(host, sessionId);
     if (r !== null) return { line: r.line, seat: r.seat };
-    return this.hasLeft(session) ? null : this.o.store.identities.startedAs(host, sessionId);
+    const as = this.o.store.identities.startedAs(host, sessionId);
+    if (as === null || this.hasDeparted(session, as.line, as.seat)) return null;
+    const latest = this.o.store.identities.seat(as.line, as.seat)?.instance ?? null;
+    if (latest === null || latest.host !== host || latest.sessionId !== sessionId) return null;
+    return as;
+  }
+
+  /**
+   * Whether `session` left `line:seat`, was displaced from it (rebound / unregistered), or was
+   * abandoned by `--new-session` / `startAfresh` (`launcher_seats.resume_failed`).
+   */
+  hasDeparted(session: RecordedSession, line: string, seat: string): boolean {
+    const { host, sessionId } = session;
+    if (host === null || sessionId === null) return false;
+    if (this.hasLeft(session)) return true;
+    if (this.o.store.launcher.seat(line, seat).resumeFailed === sessionId) return true;
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    const account = s === undefined ? null : this.accountOf(host, s);
+    return this.o.store.joins
+      .departuresOf(host)
+      .some(
+        (d) =>
+          d.sessionId === sessionId &&
+          (account === null || d.account === account) &&
+          d.line === line &&
+          d.seat === seat,
+      );
+  }
+
+  /**
+   * Whether `session`'s account is taken in for a host with `default_account: explicit` (4.14):
+   * true for any other host, or when its listed `host_env` matches an account taken in.
+   */
+  accountAllowed({ host, sessionId, hostPid }: RecordedSession): boolean {
+    if (host === null || !explicitDefault(host, this.o.declarations.get(host))) return true;
+    const s =
+      (hostPid === null ? undefined : this.listed.get(host)?.find((x) => x.pid === hostPid)) ??
+      (sessionId === null
+        ? undefined
+        : this.listed.get(host)?.find((x) => x.session_id === sessionId));
+    if (s === undefined) return false;
+    const account = this.o.declarations.get(host)?.account_env ?? [];
+    const asListed = canonical(accountOnly(s.host_env, account));
+    return this.configuredEnvs(host).some((e) => canonical(e) === asListed);
   }
 
   /** Whether the seat's live instance is a session by its record, and not one batolin started. */

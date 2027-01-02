@@ -657,6 +657,9 @@ export class LocalProcess {
       launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
       handOver: () => this.recorded?.check() ?? Promise.resolve(),
       hasLeft: (session) => this.adapters?.hasLeft(session) ?? false,
+      hasDeparted: (session, line, seat) =>
+        this.adapters?.hasDeparted(session, line, seat) ?? false,
+      accountAllowed: (session) => this.adapters?.accountAllowed(session) ?? true,
       cleared: (host, sessionId, above) => this.adapters?.cleared(host, sessionId, above) ?? [],
       judgeJoined: (host) => this.adapters?.joined.freed(host),
       ...(store === null
