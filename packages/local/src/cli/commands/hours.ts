@@ -59,7 +59,7 @@ export function hoursPage(
   else if (h.why === "now") out.push(say("now_open", { until }));
   if (h.spans.length > 0) {
     const spans = ours(say("one", { when: ours(spansText(h.spans, say)) }));
-    out.push(say(h.own_seats ? "own" : "others", { spans }));
+    out.push(say(h.own_seats ? "own" : h.sources ? "others_sources" : "others", { spans }));
   } else out.push(h.closed || h.seats.length > 0 ? say("no_usual") : say("none"));
   for (const s of h.seats) {
     const seat = `${s.line}:${s.seat}`;
@@ -71,7 +71,11 @@ export function hoursPage(
   const any = h.closed || h.spans.length > 0 || h.seats.length > 0;
   if (any && h.tell_others) out.push(say("told"));
   else if (any && hubAway) out.push(say("hub_away"));
-  if (any && !h.own_seats && sources) out.push(say("sources"));
+  // Said too where there are none, when they are not as the seats: somebody chose that.
+  const saidAbove = h.spans.length > 0 && h.sources && !h.own_seats;
+  if (any && !saidAbove && (sources || h.sources !== h.own_seats)) {
+    out.push(say(h.sources ? "sources_wait" : "sources"));
+  }
   return out.join("\n");
 }
 
@@ -184,13 +188,15 @@ export const hoursClosed: Command = {
   name: "hours closed",
   summary: "set the hours in which this computer, or a seat, takes no work",
   usage:
-    "batolin hours closed <from>-<to> [--days daily|weekdays|weekend|mon,wed,…] [--add] [--seat <line>:<seat>]… [--own-seats] [--tell-others]",
+    "batolin hours closed <from>-<to> [--days daily|weekdays|weekend|mon,wed,…] [--add] [--seat <line>:<seat>]… [--own-seats] [--sources|--no-sources] [--tell-others]",
   chinese: true,
   options: {
     days: { type: "string" },
     add: { type: "boolean" },
     seat: { type: "string", multiple: true },
     "own-seats": { type: "boolean" },
+    sources: { type: "boolean" },
+    "no-sources": { type: "boolean" },
     "tell-others": { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
@@ -198,11 +204,13 @@ export const hoursClosed: Command = {
     if (positionals.length !== 1) throw new UsageError(say("bad_span"));
     const span = spanOf(positionals[0] as string, values["days"] as string | undefined, say);
     const seats = seatsOf(values["seat"], say);
-    for (const option of ["own-seats", "tell-others"]) {
+    for (const option of ["own-seats", "sources", "no-sources", "tell-others"]) {
       if (seats.length > 0 && values[option] === true) {
         throw new UsageError(say("whole_only", { option: `--${option}` }));
       }
     }
+    const [held, through] = [values["sources"] === true, values["no-sources"] === true];
+    if (held && through) throw new UsageError(say("sources_both"));
     const add = values["add"] === true;
     const client = await ctx.connect();
     let h = await ask(ctx, "hours.get", {}, client);
@@ -214,6 +222,8 @@ export const hoursClosed: Command = {
         {
           spans: [...(add ? h.spans : []), span],
           own_seats: flag("own-seats", h.own_seats),
+          // Not said: as the seats; with --add, as it was.
+          ...(held || through ? { sources: held } : add ? {} : { sources: null }),
           tell_others: flag("tell-others", h.tell_others),
         },
         client,
@@ -245,7 +255,12 @@ export const hoursClear: Command = {
     const client = await ctx.connect();
     let h: HoursView | null = null;
     for (const of of seats) h = await ask(ctx, "hours.set", { ...of, spans: [] }, client);
-    h ??= await ask(ctx, "hours.set", { spans: [], own_seats: false, tell_others: false }, client);
+    h ??= await ask(
+      ctx,
+      "hours.set",
+      { spans: [], own_seats: false, sources: null, tell_others: false },
+      client,
+    );
     const done = h;
     const out = await ctx.language("stdout");
     const its = hoursWords(out);

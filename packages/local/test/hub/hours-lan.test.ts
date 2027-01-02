@@ -149,6 +149,27 @@ it("a seat's own, more than one span, and not by a session", { timeout: 60_000 }
   );
   const both = await c.cli(["hours", "closed", "1:00-2:00", "--own-seats", "--seat", "default:ci"]);
   assert.equal(both.code, EXIT.usage);
+  for (const wrong of [
+    ["--sources", "--no-sources"],
+    ["--sources", "--seat", "default:ci"],
+    ["--no-sources", "--seat", "default:ci"],
+  ]) {
+    assert.equal((await c.cli(["hours", "closed", "1:00-2:00", ...wrong])).code, EXIT.usage);
+  }
+  // The sources' switch: what is said stays with --add, and goes with hours set anew or cleared.
+  const held = async (...args: string[]) => {
+    const h = JSON.parse(await run(["hours", ...args, "--json"])) as Record<string, unknown>;
+    return [h["own_seats"], h["sources"]];
+  };
+  const [one, two] = ["1:00-2:00", "3:00-4:00"];
+  assert.deepEqual(await held("closed", one, "--sources"), [false, true]);
+  assert.deepEqual(await held("closed", two, "--add"), [false, true]);
+  assert.deepEqual(await held("closed", one), [false, false]);
+  assert.deepEqual(await held("closed", one, "--own-seats"), [true, true]);
+  assert.deepEqual(await held("closed", one, "--own-seats", "--no-sources"), [true, false]);
+  assert.deepEqual(await held("closed", two, "--add"), [true, false]);
+  assert.deepEqual(await held("closed", one, "--sources"), [false, true]);
+  assert.deepEqual(await held("clear"), [false, false]);
   const { credential } = (await c.request("seat.register", { name: "dev" })) as {
     credential: string;
   };

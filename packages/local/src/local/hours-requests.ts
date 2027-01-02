@@ -8,7 +8,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Span } from "../protocol/hours.ts";
 import { MAX_SPANS, spanOf } from "../protocol/hours-set.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
-import type { LocalHours } from "./hours.ts";
+import { holdsSources, type LocalHours } from "./hours.ts";
 import type { Store } from "./store/store.ts";
 
 /** The furthest ahead what is set for now may end. */
@@ -23,6 +23,8 @@ export interface HoursView {
   until: string | null;
   why: "spans" | "now" | null;
   own_seats: boolean;
+  /** Whether the owner's own sources are held back: as it is, said apart or not. */
+  sources: boolean;
   tell_others: boolean;
   spans: Span[];
   seats: { line: string; seat: string; closed: boolean; until: string | null; spans: Span[] }[];
@@ -62,7 +64,8 @@ export function hoursHandlers(o: HoursRequestsOptions): [string, RequestHandler]
     }
     return {
       ...{ closed, until: iso(until), why },
-      ...{ own_seats: hours.own_seats, tell_others: hours.tell_others, spans: hours.closed },
+      ...{ own_seats: hours.own_seats, sources: holdsSources(hours) },
+      ...{ tell_others: hours.tell_others, spans: hours.closed },
       seats: hours.seats.map(({ line, seat, closed: spans }) => {
         const its = o.clock.of(line, seat);
         return { line, seat, closed: its.closed, until: iso(its.until), spans };
@@ -82,18 +85,21 @@ export function hoursHandlers(o: HoursRequestsOptions): [string, RequestHandler]
 
   const set = (ctx: RequestContext) => {
     operatorOnly(ctx, "hours.set");
-    const f = only(ctx, "hours.set", ["spans", "line", "seat", "own_seats", "tell_others"]);
+    const FLAGS = ["own_seats", "sources", "tell_others"] as const;
+    const f = only(ctx, "hours.set", ["spans", "line", "seat", ...FLAGS]);
     const { spans, line, seat } = f;
     if (spans !== undefined && !Array.isArray(spans)) throw bad("spans must be an array");
     const ofSeat = line !== undefined || seat !== undefined;
     if (ofSeat && !(isName(line) && isName(seat))) throw bad("line and seat go together, as names");
-    const flags = (["own_seats", "tell_others"] as const).filter((k) => f[k] !== undefined);
-    if (flags.some((k) => typeof f[k] !== "boolean")) {
-      throw bad("own_seats and tell_others must be true or false");
+    const flags = FLAGS.filter((k) => f[k] !== undefined);
+    if (flags.some((k) => typeof f[k] !== "boolean" && !(k === "sources" && f[k] === null))) {
+      throw bad(
+        "own_seats, sources and tell_others must be true or false (sources: or null, as own_seats)",
+      );
     }
     if (ofSeat && spans === undefined) throw bad("a seat's hours need spans");
     if (spans === undefined && flags.length === 0) {
-      throw bad("give spans, own_seats or tell_others: what is left out stays as it is");
+      throw bad("give spans, own_seats, sources or tell_others: what is left out stays as it is");
     }
     if (ofSeat && flags.length > 0) throw bad(`${flags[0]} is the whole computer's, not a seat's`);
     if (spans !== undefined && spans.length > MAX_SPANS) throw bad(`at most ${MAX_SPANS} spans`);
