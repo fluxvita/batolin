@@ -298,6 +298,45 @@ describe("batolin start --account on a new computer (#1278)", () => {
     assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
   });
 
+  /** `start --yes`, as after an upgrade, while a Claude Code session of the account `dir` runs. */
+  const whileRuns = async (s: Awaited<ReturnType<typeof serve>>, dir: string) => {
+    const uid = process.getuid?.() ?? 0;
+    const claudeRuns = { ppid: 1, uid, start: null, exe: "claude", args: "claude" };
+    const commands = TEST_COMMANDS.map((c) =>
+      c.name === "start"
+        ? startCommand({
+            ...NO_PROCESSES,
+            processes: async () => new Map([[101, claudeRuns]]),
+            readEnv: async () => ({ env: { CLAUDE_CONFIG_DIR: dir }, certain: true }),
+          })
+        : c,
+    );
+    const stdout = new PassThrough();
+    const out: string[] = [];
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
+    await main(["start", "--yes", "--json"], io, commands);
+    return dirsOf(JSON.parse(out.join("")));
+  };
+
+  // Fails if the account left alone, or one taken out, comes in by itself at the next start, because
+  // a session of it happens to run; or if it cannot be had again once it is asked for.
+  it("left alone or taken out: not taken in for a session that runs", async (t) => {
+    const s = await serve(t);
+    const before = readdirSync(claude(s), { recursive: true });
+    const work = join(s.home, ".claude-accounts", "work");
+    await go(s, "--account", s.elsewhere);
+    assert.deepEqual(await whileRuns(s, work), [s.elsewhere, work], "one not decided about is");
+    assert.deepEqual(await whileRuns(s, claude(s)), [s.elsewhere, work]);
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
+    assert.equal((await cli(["account", "add", claude(s), "--yes"], s.env)).code, EXIT.ok);
+    assert.ok((await whileRuns(s, claude(s))).includes(claude(s)), "asked for, it is in");
+    for (const dir of [claude(s), work]) {
+      assert.equal((await cli(["account", "rm", dir, "--yes"], s.env)).code, EXIT.ok);
+      assert.deepEqual((await whileRuns(s, dir)).includes(dir), false, dir);
+    }
+  });
+
   // Fails if what was taken in before is told by its hooks alone: a settings.json kept elsewhere, and
   // linked, gets none, and the account would go at the next start; or if hooks a person took out do so.
   it("taken in before, and no hooks in it: it stays", async (t) => {

@@ -1545,6 +1545,8 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 6. What next.
       const last: string[] = [];
+      // Not wanted, as they named others: a session of it that runs does not bring it in later.
+      if (placed && ownDir !== null) decline(home, [{ host: HOST, dir: ownDir }]);
       // Said only as read back: it is not among the accounts, and nothing of it was written.
       const leftAlone =
         placed &&

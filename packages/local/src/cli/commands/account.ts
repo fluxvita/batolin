@@ -31,7 +31,7 @@ import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.
 import { codexAccount } from "./codex-account.ts";
 import { dshAccountAdd, dshAccountRm } from "./dsh-account.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
-import { undecline } from "./several.ts";
+import { decline, undecline } from "./several.ts";
 
 /** The variable naming an account's configuration directory, by host (4.11 `account_env`). */
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
@@ -569,6 +569,8 @@ export const accountRm: Command = {
           : `${seen(dir)} is not an account batolin looks in\n`,
       );
     }
+    // Else the next start would take it in again for a session of it that runs.
+    if (r.changed) decline(resolveHome(ctx.env), [{ host, dir }]);
     // The other half of taking it out: its hook (as hook uninstall --config-dir); no use left.
     // A directory that is not there has no hook to take out: only its record goes (4.13).
     if (!isDirectory(dir)) {
