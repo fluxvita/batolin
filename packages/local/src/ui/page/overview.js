@@ -46,6 +46,7 @@ import {
   clip,
   contextReading,
   formatSeatHeading,
+  isSeatOnThisComputer,
   seatBackground,
   seatDisplayInfo,
   shortUserHandle,
@@ -72,6 +73,7 @@ import {
   resolveSeatUser,
   rootOf,
 } from "./threads.js";
+import { formatSeatClosedTooltip, parseSeatClosed } from "./work-hours.js";
 
 /**
  * @type {WeakMap<HTMLElement, {
@@ -3257,6 +3259,8 @@ export function renderTerritoryCanvas(ctx) {
       // External Dream Cloud floating above the seat's top-right shoulder (100% decoupled from avatar!)
       // Pure lineless flat puffy silhouette (zero stroke/border) matching Batolin's flat shape critters.
       const seatBg = !n.isBlackbox ? seatBackground(n.obj) : null;
+      const seatClosed = parseSeatClosed(n.obj["closed"]);
+      const seatElsewhere = !isSeatOnThisComputer(n.obj, ctx.localDevice ?? null);
       if (seatBg !== null) {
         const allPaused = seatBg.count === 0 && seatBg.pausedCount > 0;
         const cloudRight = n.x + n.w - 6 - (isEphemeral ? 24 : 0);
@@ -3350,6 +3354,47 @@ export function renderTerritoryCanvas(ctx) {
           live().onSelectSeat(n.name);
         });
         ng.append(cg);
+      }
+
+      // 0061 Hours without work: lightweight shoulder badge preserving real seat state (never offline)
+      if (seatClosed !== null) {
+        const bgReserve = seatBg !== null ? (seatBg.count >= 10 ? 40 : 36) : 0;
+        const ephReserve = isEphemeral ? 24 : 0;
+        const badgeW = 46;
+        const badgeH = 15;
+        const badgeX = Math.max(n.x + 6, n.x + n.w - 6 - ephReserve - bgReserve - badgeW);
+        const badgeY = n.y - 10;
+        const closedG = svgEl(doc, "g", {
+          class: `t-closed-badge${n.isForeign ? " is-foreign" : ""}`,
+          "data-closed-seat": n.name,
+        });
+        const closedTitle = svgEl(doc, "title", {});
+        closedTitle.textContent = formatSeatClosedTooltip(
+          seatClosed,
+          n.isForeign,
+          Date.now(),
+          seatElsewhere,
+        );
+        closedG.append(
+          closedTitle,
+          svgEl(doc, "rect", {
+            x: badgeX,
+            y: badgeY,
+            width: badgeW,
+            height: badgeH,
+            rx: 4,
+            class: "t-closed-badge-bg",
+          }),
+        );
+        const cLbl = svgEl(doc, "text", {
+          x: badgeX + badgeW / 2,
+          y: badgeY + 10.5,
+          "text-anchor": "middle",
+          class: "t-closed-badge-txt",
+        });
+        cLbl.textContent = "Closed";
+        closedG.append(cLbl);
+        ng.append(closedG);
       }
 
       // 0034 primary.list visual anchor star on owned primary seats
@@ -3895,6 +3940,10 @@ export function renderTerritoryCanvas(ctx) {
           !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         const ownerPrefix = lay.team ? `${ownerTooltipTag} · ` : "";
+        const closedTip =
+          seatClosed !== null
+            ? `${formatSeatClosedTooltip(seatClosed, n.isForeign, Date.now(), seatElsewhere)} · `
+            : "";
         const ctxTail =
           !n.isBlackbox && ctxRead !== null ? ` · context: ${ctxRead.detailLabel}` : "";
         if (rb !== null) {
@@ -3903,16 +3952,16 @@ export function renderTerritoryCanvas(ctx) {
               ? `${headLabel} · ${rb.badge} · No ask`
               : `${headLabel} · ${rb.badge}`;
           const baseRb = waitTxt
-            ? `${ownerPrefix}${waitTxt} — ${rb.fullText}`
-            : `${ownerPrefix}${rb.fullText}`;
+            ? `${closedTip}${ownerPrefix}${waitTxt} — ${rb.fullText}`
+            : `${closedTip}${ownerPrefix}${rb.fullText}`;
           nodeTipSub =
             (unaskedOpen !== null ? `${baseRb} — ${unaskedOpen.fullText}` : baseRb) + ctxTail;
         } else if (unaskedOpen !== null) {
           nodeTipHead = `${headLabel} · Open, runs unasked`;
           nodeTipSub =
             (waitTxt
-              ? `${ownerPrefix}${waitTxt} — ${unaskedOpen.fullText}`
-              : `${ownerPrefix}${unaskedOpen.fullText}`) + ctxTail;
+              ? `${closedTip}${ownerPrefix}${waitTxt} — ${unaskedOpen.fullText}`
+              : `${closedTip}${ownerPrefix}${unaskedOpen.fullText}`) + ctxTail;
         } else {
           nodeTipHead = `${headLabel} · ${seatStateLabel(n.obj, st)}`;
           const openTail =
@@ -3929,8 +3978,8 @@ export function renderTerritoryCanvas(ctx) {
               : "";
           nodeTipSub =
             (waitTxt
-              ? `${ownerPrefix}${waitTxt}`
-              : `${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) +
+              ? `${closedTip}${ownerPrefix}${waitTxt}`
+              : `${closedTip}${ownerPrefix}${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`) +
             ctxTail +
             openTail;
         }

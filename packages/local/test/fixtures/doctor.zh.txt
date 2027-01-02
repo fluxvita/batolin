@@ -365,7 +365,7 @@ https://192.0.2.7:7443 上的局域网中枢从备份恢复过（2026-12-26 01:0
 # hub_no_backup
 局域网中枢从来没有备份过：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上
 # hub_backup_of_no_use
-局域网中枢上次备份之后换过证书，那份备份现在用不上了：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上
+局域网中枢上次备份之后换过证书：这台电脑要是没了，那份备份还能恢复出账号、line 和规则，但每台电脑都要重新加入。执行 batolin hub backup <file>，把文件放在另一台电脑上
 # hub_backup_old
 局域网中枢上次备份是 2026-12-26 01:00：这台电脑要是没了，那以后改的也就没了。执行 batolin hub backup <file>，把文件放在另一台电脑上
 # hub_offline_long

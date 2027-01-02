@@ -112,8 +112,29 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     rmSync(inside);
     writeLastBackup(dir, { at, fingerprint, path: inside });
     assert.match(goes(), back(), "moved away already");
-    writeLastBackup(dir, { at, fingerprint: "B".repeat(43), path: outside });
-    assert.match(goes(), /for good, as the backups of it were made before its certificate/);
+    // Made before its certificate changed: it brings less back, and only where the file still is.
+    const before = (path?: string) => {
+      const said = { at, fingerprint: "B".repeat(43), ...(path === undefined ? {} : { path }) };
+      writeLastBackup(dir, said);
+      return goes();
+    };
+    const less =
+      /is from before its certificate changed\. If you still have that file(.*) and its passphrase, it brings back accounts, lines and rules as they were then, and every computer has to join again\. To back it up now: batolin hub backup <file>/;
+    assert.equal(less.exec(before())?.[1], "");
+    assert.equal(less.exec(before(outside))?.[1], ` (${outside})`);
+    assert.doesNotMatch(goes(), /goes too/);
+    const gone = before(inside);
+    assert.doesNotMatch(gone, less);
+    assert.ok(
+      gone.includes(`that file is not at ${inside} now: unless you have it elsewhere, nothing`),
+    );
+    writeFileSync(inside, "");
+    assert.match(before(inside), less);
+    assert.ok(
+      goes().endsWith(
+        `\n     the backup at ${inside} is in it, and goes too: copy it elsewhere first`,
+      ),
+    );
   });
 
   // Fails if it does not say this computer is the hub (every other device losing its hub) and

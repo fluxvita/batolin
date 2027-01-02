@@ -27,6 +27,7 @@ import {
 import {
   asTakenIn,
   builtinSeatFacts,
+  ownTakenIn,
   type SeatHostFacts,
   sessionSeatProblem,
 } from "../../local/seat-session.ts";
@@ -226,7 +227,11 @@ export const seatAdd: Command = {
     let accountAs: string | null = null;
     if (account === undefined) {
       if (own !== null) {
-        accountAs = `its account: ${own} (the host's own; --account names another)`;
+        const out =
+          host === "claude-code" && facts !== undefined && !ownTakenIn(host, facts, accounts, own);
+        accountAs = out
+          ? `its account: ${own} (the host's own), which is not taken in here: the seat uses it and its quota all the same. To use another: --account <config directory>`
+          : `its account: ${own} (the host's own; --account names another)`;
       }
     } else if (variable !== undefined) {
       const { written } = asTakenIn(host, account, variable, accounts, own);

@@ -72,6 +72,8 @@ account_taken: ~/.claude: taken in; hook added; skill unchanged; batolin's comma
 allowed: ; batolin's commands allowed
 not_allowed: ; batolin's commands not allowed
 odd:  (does not look like an account directory)
+default_left: ~/.claude was left as it is. To take it in: batolin account add ~/.claude
+none_taken: None of the accounts named with --account was taken in, so batolin is not set up in any. Run batolin start again with one that can be
 not_used: ~/.claude is not used yet: open Claude Code once with this account, then run batolin start again
 not_taken: dsh: not taken in: EACCES
 no_hook: ~/.claude: hook not installed: EACCES
