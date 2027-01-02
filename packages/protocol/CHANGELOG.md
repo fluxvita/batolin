@@ -1,5 +1,9 @@
 # @fluxvita/batolin-protocol
 
+## 0.8.0
+
+No changes in this release.
+
 ## 0.7.3
 
 No changes in this release.
