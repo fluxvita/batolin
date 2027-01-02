@@ -28,7 +28,7 @@ it("read part by part: what is not understood is said, and the rest is in effect
   const seat = { line: "team", seat: "ci", closed: [span] };
   const all = { closed: [span], own_seats: true, tell_others: true, seats: [seat] };
   const hours = {
-    ...{ closed: [read], own_seats: true, tell_others: true },
+    ...{ closed: [read], own_seats: true, sources: null, tell_others: true },
     seats: [{ ...seat, closed: [read] }],
   };
   assert.deepEqual(readHours(all), { hours, ignored: [] });
@@ -41,7 +41,7 @@ it("read part by part: what is not understood is said, and the rest is in effect
     [{ closed: [span, { ...span, days: ["monday"] }] }, /monday/],
     [{ closed: [span, { ...span, every: 2 }] }, /"every":2/],
     [{ closed: [span, null] }, /^\{"closed":\[null\]\}$/],
-    [{ sources: true }, /^\{"sources":true\}$/],
+    [{ later: true }, /^\{"later":true\}$/],
     [{ seats: [seat, seat] }, /"seat":"ci"/],
     [{ seats: [seat, { ...seat, seat: "C I" }] }, /"C I"/],
     [{ seats: [{ ...seat, closed: [span, 1] }] }, /^\{"line":"team","seat":"ci","closed":\[1\]\}$/],
@@ -54,6 +54,10 @@ it("read part by part: what is not understood is said, and the rest is in effect
     assert.match(r.ignored[0] ?? "", says);
   }
   assert.deepEqual(readHours({ ...all, own_seats: "yes" }).ignored, ['{"own_seats":"yes"}']);
+  for (const sources of [true, false]) {
+    assert.deepEqual(readHours({ ...all, sources }), { hours: { ...hours, sources }, ignored: [] });
+  }
+  assert.deepEqual(readHours({ ...all, sources: 1 }), { hours, ignored: ['{"sources":1}'] });
   const many = readHours({ closed: Array.from({ length: 34 }, () => span) });
   assert.deepEqual([many.hours.closed.length, many.ignored.length], [32, 2]);
   for (const none of ["{", null, [], 3]) assert.equal(readHours(none).ignored.length, 1);
@@ -72,7 +76,7 @@ describe("the judgement", () => {
           kept = now;
         },
       },
-      parties: () => NO_PARTIES,
+      parties: () => ({ collaborators: [{ user: BOB, prefix: "b-" }] }),
       now: () => clock,
       zone: () => "UTC",
     });
@@ -157,6 +161,26 @@ describe("the judgement", () => {
     all.go("2026-12-30T12:00:00Z");
     assert.deepEqual(holds(all), []);
     assert.equal(all.local.startsNone("ops", "dev"), false);
+  });
+
+  // Fails if one's own sources are not held back alone, or not let through alone; if another's
+  // source is let through with them, or a seat is started, or not, by what is said of sources.
+  it("one's own sources, apart from one's own seats", () => {
+    const night = "2026-12-29T23:00:00Z";
+    const from = ["seat:orch", "source:gh", "source:b-gh", "person:corp:alice"] as const;
+    for (const [own_seats, sources, held] of [
+      [false, true, ["source:gh", "source:b-gh"]],
+      [true, false, ["seat:orch", "source:b-gh"]],
+      [false, false, ["source:b-gh"]],
+    ] as const) {
+      const r = rig({ own_seats, sources }, night);
+      assert.deepEqual(
+        from.filter((s) => r.local.holds("ops", "dev", s)),
+        held,
+        `own_seats ${own_seats}, sources ${sources}`,
+      );
+      assert.equal(r.local.startsNone("ops", "dev"), own_seats);
+    }
   });
 
   // Fails if another user's seat, source or person is taken for the owner's, or the other way.
@@ -539,6 +563,19 @@ describe("on the owner's computer", () => {
       assert.equal((refused["error"] as { code: string }).code, "bad_request");
     }
     assert.deepEqual(await now(), { own_seats: false, tell_others: true, spans: [night] });
+
+    // The sources: as the seats until they are said apart, and as the seats again with null.
+    const sources = async (p: Record<string, unknown>) => (await set(p))["sources"];
+    assert.equal(await sources({ own_seats: true }), true);
+    assert.equal(await sources({ sources: false }), false);
+    assert.equal(await sources({ spans: [night] }), false, "stays, though it is false");
+    assert.equal(await sources({ own_seats: false }), false);
+    assert.equal(await sources({ sources: true }), true);
+    assert.equal(await sources({ sources: null }), false);
+    for (const wrong of [{ sources: "no" }, { own_seats: null }, { sources: true, line: "ops" }]) {
+      const refused = await r.op.request("hours.set", wrong);
+      assert.equal((refused["error"] as { code: string }).code, "bad_request");
+    }
 
     type Shown = { closed: boolean; until: string | null; why: string | null; rev: number };
     const status = async (conn = r.op) => ok(await conn.request("local.status"))["hours"] as Shown;
