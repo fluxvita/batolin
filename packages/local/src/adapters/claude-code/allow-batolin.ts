@@ -6,7 +6,7 @@
 
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ALLOWED_FILE, recordAllowed } from "../../allowed-record.ts";
+import { ALLOWED_FILE, recordAllowedSoon } from "../../allowed-record.ts";
 import { backupName, type SettingsPlan, writeDir } from "./settings-write.ts";
 import { ALLOW_RULE, hasAllowRule, planAllowAdd, planAllowRemove } from "./user-settings.ts";
 
@@ -119,7 +119,7 @@ export async function applyAllow(
   const remember = async (dir: string, allowed: boolean): Promise<string | null> => {
     await recorder.before([allowedFile]);
     try {
-      recordAllowed(home, dir, allowed);
+      await recordAllowedSoon(home, dir, allowed);
       recorder.changed(allowedFile);
       return null;
     } catch (e) {
