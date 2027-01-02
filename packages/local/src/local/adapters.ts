@@ -711,11 +711,15 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return as;
   }
 
-  /** Whether `session` left `line:seat` or was displaced from it (rebound / unregistered). */
+  /**
+   * Whether `session` left `line:seat`, was displaced from it (rebound / unregistered), or was
+   * abandoned by `--new-session` / `startAfresh` (`launcher_seats.resume_failed`).
+   */
   hasDeparted(session: RecordedSession, line: string, seat: string): boolean {
     const { host, sessionId } = session;
     if (host === null || sessionId === null) return false;
     if (this.hasLeft(session)) return true;
+    if (this.o.store.launcher.seat(line, seat).resumeFailed === sessionId) return true;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
     const account = s === undefined ? null : this.accountOf(host, s);
     return this.o.store.joins

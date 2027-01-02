@@ -473,22 +473,30 @@ describe("reclaiming a declared seat started by batolin before adapter.claim (#1
     assert.equal(s.held("team:dev"), null);
   });
 
-  it("refuses admin declared seats, busy/pending launches, and sessions displaced by rebind", async (t) => {
-    // 1. Admin declared seat: never reclaimed by a session.
+  it("refuses admin declared seats, busy/pending launches, displaced sessions, and --new-session abandoned sessions", async (t) => {
+    // 1. Admin declared seat: never reclaimed by a session, and no `seat rebind` hint leaked.
     {
       const { s, policy } = await startedDeclaredRig(t);
       policy.hasAdmin = (line: string, seat: string) => line === "team" && seat === "dev";
-      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "not_allowed");
-      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      const adminSingle = await s.from("a", "session.join", { name: "shop" });
+      assert.equal(code(adminSingle), "not_allowed");
+      assert.doesNotMatch(message(adminSingle), /rebind/);
+      const adminExplicit = await s.join("a", "team:dev");
+      assert.equal(code(adminExplicit), "not_allowed");
+      assert.doesNotMatch(message(adminExplicit), /rebind/);
       assert.equal(s.held("team:dev"), null);
     }
 
-    // 2. Pending launch on the declared seat: refused as taken.
+    // 2. Pending launch on the declared seat: refused as taken without a `seat rebind` hint.
     {
       const { s } = await startedDeclaredRig(t);
       s.store.identities.issueLaunchCredential("team", "dev", null);
-      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "taken");
-      assert.equal(code(await s.join("a", "team:dev")), "taken");
+      const pendingSingle = await s.from("a", "session.join", { name: "shop" });
+      assert.equal(code(pendingSingle), "taken");
+      assert.doesNotMatch(message(pendingSingle), /rebind/);
+      const pendingExplicit = await s.join("a", "team:dev");
+      assert.equal(code(pendingExplicit), "taken");
+      assert.doesNotMatch(message(pendingExplicit), /rebind/);
       assert.equal(s.held("team:dev"), null);
     }
 
@@ -508,10 +516,75 @@ describe("reclaiming a declared seat started by batolin before adapter.claim (#1
       assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
       assert.equal(s.held("team:dev"), null);
     }
+
+    // 4. Abandoned by `--new-session` / `startAfresh` (`launcher_seats.resume_failed = 'a'`):
+    // neither explicit join nor single-name join may resurrect it on `team:dev`.
+    {
+      const { s } = await startedDeclaredRig(t);
+      s.store.launcher.updateSeat("team", "dev", { resumeFailed: "a" });
+      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      assert.equal(s.held("team:dev"), null);
+      const fresh = ok(await s.from("a", "session.join", { name: "shop" })) as Frame;
+      assert.deepEqual(
+        [fresh["line"], fresh["seat"], fresh["kept"]],
+        ["default", "shop", undefined],
+      );
+      assert.equal(s.held("team:dev"), null);
+    }
+
+    // 5. TOCTOU across `await this.live(initial)`: guardrails re-run synchronously after await.
+    {
+      const { s } = await startedDeclaredRig(t);
+      const adapters = s.adapters as unknown as {
+        hasDeparted: (session: unknown, line: string, seat: string) => boolean;
+      };
+      const origHasDeparted = adapters.hasDeparted.bind(adapters);
+      let flipped = false;
+      adapters.hasDeparted = (session, line, seat) => {
+        const res = origHasDeparted(session, line, seat);
+        if (!flipped && line === "team" && seat === "dev") {
+          flipped = true;
+          // Flip `resumeFailed` immediately after `isStartedDeclaredTarget` passes so the check
+          // after `await this.live()` must catch it synchronously before `newInstance()`.
+          s.store.launcher.updateSeat("team", "dev", { resumeFailed: "a" });
+        }
+        return res;
+      };
+      t.after(() => {
+        adapters.hasDeparted = origHasDeparted;
+      });
+      const res = await s.join("a", "team:dev");
+      assert.equal(code(res), "not_allowed");
+      assert.doesNotMatch(message(res), /rebind/);
+      assert.equal(s.held("team:dev"), null);
+    }
+  });
+
+  it("preserves prior hostEnv, hostId, and host default_capabilities when adapter has not listed the reopened session yet", async (t) => {
+    const { s } = await startedDeclaredRig(t);
+    const prevSeq = s.store.identities.seat("team", "dev")?.instance?.seq as number;
+    const prevEnv = { CLAUDE_CONFIG_DIR: "/acct-work" };
+    s.store.identities.setHost(prevSeq, { hostEnv: prevEnv, hostId: "hid-prev" });
+    // Open the connection while session `a` is process-verified, then drop `a` from the adapter's
+    // current session list so `listedUnclaimed` is null when `session.join` runs.
+    const c = await s.conn.open({ pid: 300 });
+    await s.only(s.sessions.b);
+    const r = ok(await c.request("session.join", { name: "shop" })) as Frame;
+    assert.deepEqual(
+      [r["joined"], r["line"], r["seat"], r["kept"], r["recorded"]],
+      [true, "team", "dev", true, false],
+    );
+    const inst = s.store.identities.seat("team", "dev")?.instance;
+    assert.ok(inst !== null && inst !== undefined);
+    assert.deepEqual(inst.hostEnv, prevEnv);
+    assert.equal(inst.hostId, "hid-prev");
+    assert.deepEqual(inst.capabilities.push, claude(null).default_capabilities.push);
+    assert.ok(inst.capabilities.push.length > 0);
+    assert.deepEqual(s.records(), []);
   });
 
   it("refuses when config.json is invalid, the account is not taken in, or the cloud name is not held", async (t) => {
-    // 1. Account not allowed (explicit default_account host).
+    // 1. Account not allowed (explicit default_account host): refused without `seat rebind` hint.
     {
       const { s } = await startedDeclaredRig(t);
       const adapters = s.adapters as unknown as {
@@ -522,17 +595,22 @@ describe("reclaiming a declared seat started by batolin before adapter.claim (#1
       t.after(() => {
         adapters.accountAllowed = orig;
       });
-      assert.equal(code(await s.from("a", "session.join", { name: "shop" })), "not_allowed");
-      assert.equal(code(await s.join("a", "team:dev")), "not_allowed");
+      const single = await s.from("a", "session.join", { name: "shop" });
+      assert.equal(code(single), "not_allowed");
+      assert.doesNotMatch(message(single), /rebind/);
+      const explicit = await s.join("a", "team:dev");
+      assert.equal(code(explicit), "not_allowed");
+      assert.doesNotMatch(message(explicit), /rebind/);
       assert.equal(s.held("team:dev"), null);
     }
 
-    // 2. Invalid config.json at startup: session reclaim refused.
+    // 2. Invalid config.json at startup: session reclaim refused without `seat rebind` hint.
     {
       const r = await customConfigRig(t, { version: 1, extra: 1 });
       const res = await r.join({ line: "team", name: "dev" });
       assert.equal(code(res), "not_allowed");
       assert.match(message(res), /config\.json/);
+      assert.doesNotMatch(message(res), /rebind/);
       assert.equal(r.held(), null);
     }
 
