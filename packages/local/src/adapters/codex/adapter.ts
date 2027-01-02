@@ -8,8 +8,8 @@
 // whose id Codex chooses, and sends start.prompt; a `deliver` (turn only) resumes it with the
 // batch's text, as the local process framed it. One batch at a time in a session.
 //
-// Not here yet: the sessions a person opens (through Codex's app server) and the signals.
-// Approvals never reach the adapter: exec refuses them itself.
+// Not here yet: the sessions a person opens (through Codex's app server) and signals beyond
+// context usage. Approvals never reach the adapter: exec refuses them itself.
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,13 @@ import {
   SOCKET_OPTION,
 } from "./declaration.ts";
 import { optionProblem, sandboxOption } from "./sandbox.ts";
-import { type CodexRecord, codexParser, findRecord } from "./transcript.ts";
+import {
+  type CodexRecord,
+  codexParser,
+  findRecord,
+  type RolloutStat,
+  readLatestContext,
+} from "./transcript.ts";
 
 export interface CodexOptions {
   connect: Connect;
@@ -49,6 +55,10 @@ export interface CodexOptions {
   runBatch?: (o: BatchOptions) => Promise<BatchResult>;
   /** The longest one batch may run before it is ended. */
   batchTimeoutMs?: number;
+  /** Finds a session's rollout record (transcript.ts findRecord); replaced in tests. */
+  findRecord?: (codexHome: string, sessionId: string) => Promise<CodexRecord | null>;
+  /** Reads the latest context from a rollout (transcript.ts readLatestContext); replaced in tests. */
+  readLatestContext?: typeof readLatestContext;
   /** How often a followed record is looked at for new lines. */
   transcriptPollMs?: number;
 }
@@ -96,6 +106,17 @@ export class CodexAdapter {
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** The state last reported for each instance, and when. */
   private readonly reported = new Map<string, { busy: boolean; at: number }>();
+  /** The highest seat.report seq sent per instance (shared by status and context reports). */
+  private readonly lastSeq = new Map<string, number>();
+  /** Cached rollout path, stat, and last reported context JSON per session id. */
+  private readonly contextCache = new Map<
+    string,
+    { instance: string; record: CodexRecord | null; stat?: RolloutStat; lastKey: string | null }
+  >();
+  /** Per-session serialization chain so batchDone and scanOnce never overlap context reads. */
+  private readonly contextInFlight = new Map<string, Promise<void>>();
+  /** True once an older local process refuses adapter context_window reports (reset on reconnect). */
+  private contextUnsupported = false;
 
   /** The records being followed for the local process (4.14 `transcript.open`). */
   private readonly transcripts: TranscriptStreams;
@@ -111,6 +132,8 @@ export class CodexAdapter {
       backoffMinMs: 1_000,
       backoffMaxMs: 30_000,
       now: Date.now,
+      findRecord,
+      readLatestContext,
       transcriptPollMs: 500,
       ...options,
     };
@@ -204,6 +227,7 @@ export class CodexAdapter {
       return;
     }
     this.link = link;
+    this.contextUnsupported = false;
     try {
       await link.attach((event) => this.onEvent(event));
       if (this.stopped) return;
@@ -227,6 +251,9 @@ export class CodexAdapter {
         // Reported anew after a reconnect (4.14); a session goes on as it was launched.
         this.owned.clear();
         this.reported.clear();
+        this.lastSeq.clear();
+        this.contextCache.clear();
+        this.contextUnsupported = false;
         for (const ref of event.instances) {
           this.own(ref);
           if (ref.launch === undefined) continue;
@@ -259,12 +286,22 @@ export class CodexAdapter {
   }
 
   private own(ref: InstanceRef): void {
-    this.owned.set(ref.session_id, {
+    this.setOwned({
       line: ref.line,
       seat: ref.seat,
       instance: ref.instance,
       session_id: ref.session_id,
     });
+  }
+
+  private setOwned(next: Instance): void {
+    const prev = this.owned.get(next.session_id);
+    this.owned.set(next.session_id, next);
+    if (prev === undefined || prev.instance !== next.instance) {
+      this.reported.delete(next.session_id);
+      this.lastSeq.delete(next.session_id);
+      this.contextCache.delete(next.session_id);
+    }
   }
 
   private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -364,7 +401,7 @@ export class CodexAdapter {
       capabilities: { push: [...PUSH], confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance !== "string") return;
-    this.owned.set(sessionId, {
+    this.setOwned({
       line: event.line,
       seat: event.seat,
       instance: r.instance,
@@ -388,7 +425,9 @@ export class CodexAdapter {
     // How its turn ended (4.14 `turn`); a batch that began none ended none. With no event for the
     // end it was interrupted: an error, which one is not known.
     const error = result.turn === "completed" ? null : (result.turnFailure ?? "unknown");
-    void this.reportState(id, result.read ? { error } : undefined);
+    void this.reportState(id, result.read ? { error } : undefined).then(() =>
+      this.reportContext(id),
+    );
     this.pump(id);
   }
 
@@ -487,6 +526,8 @@ export class CodexAdapter {
     this.owned.delete(ref.session_id);
     this.launched.delete(ref.session_id);
     this.reported.delete(ref.session_id);
+    this.lastSeq.delete(ref.session_id);
+    this.contextCache.delete(ref.session_id);
     await this.tryRequest("adapter.exited", {
       line: ref.line,
       seat: ref.seat,
@@ -527,7 +568,10 @@ export class CodexAdapter {
           })),
         listed: [],
       });
-      for (const id of [...this.owned.keys()]) await this.reportState(id);
+      for (const id of [...this.owned.keys()]) {
+        await this.reportState(id);
+        await this.reportContext(id);
+      }
     } catch (error) {
       this.o.log(`scan: ${(error as Error).message}`);
     }
@@ -548,7 +592,7 @@ export class CodexAdapter {
     if (env !== undefined && this.owned.get(e.session_id)?.instance === e.instance) {
       const home = env["CODEX_HOME"] || join(env["HOME"] || homedir(), ".codex");
       try {
-        record = await findRecord(home, e.session_id);
+        record = await this.o.findRecord(home, e.session_id);
       } catch (error) {
         if (!(error instanceof AmbiguousRecord)) throw error;
         await this.transcripts.fail(e.tid, "unreadable");
@@ -564,6 +608,115 @@ export class CodexAdapter {
     return home ? { CODEX_HOME: home } : {};
   }
 
+  private nextSeq(id: string): number {
+    const prev = this.lastSeq.get(id) ?? 0;
+    const next = Math.max(this.o.now(), prev + 1);
+    this.lastSeq.set(id, next);
+    return next;
+  }
+
+  /**
+   * Reads the session's newest `token_count` event from its rollout and reports it as a
+   * signal-only `seat.report` (`observed.context_window`, 4.7, 0033). Zero file reads when the
+   * rollout's `(mtimeMs, size)` is unchanged; backfills idle sessions immediately after restart.
+   * Serialized per session so `batchDone` and `scanOnce` never overlap reads or reports.
+   */
+  private reportContext(id: string): Promise<void> {
+    const prev = this.contextInFlight.get(id) ?? Promise.resolve();
+    const tracked = prev
+      .catch(() => {})
+      .then(() => this.runReportContext(id))
+      .finally(() => {
+        if (this.contextInFlight.get(id) === tracked) {
+          this.contextInFlight.delete(id);
+        }
+      });
+    this.contextInFlight.set(id, tracked);
+    return tracked;
+  }
+
+  private async runReportContext(id: string): Promise<void> {
+    if (this.contextUnsupported) return;
+    const i = this.owned.get(id);
+    const env = this.launched.get(id)?.env;
+    const link = this.link;
+    if (i === undefined || env === undefined || link === null) return;
+    const home = env["CODEX_HOME"] || join(env["HOME"] || homedir(), ".codex");
+    const rawCached = this.contextCache.get(id);
+    const cached = rawCached?.instance === i.instance ? rawCached : undefined;
+    let record = cached?.record ?? null;
+    let stat = cached?.stat;
+    if (record === null) {
+      try {
+        record = await this.o.findRecord(home, id);
+      } catch {
+        return;
+      }
+      if (record === null) return;
+      stat = undefined;
+    }
+    let read = await this.o.readLatestContext(record, stat);
+    if (read === null) {
+      // Rollout may have rotated (e.g. `.jsonl` -> `.jsonl.zst`); resolve once more.
+      try {
+        record = await this.o.findRecord(home, id);
+      } catch {
+        if (this.contextCache.get(id)?.instance === i.instance) this.contextCache.delete(id);
+        return;
+      }
+      if (record === null) {
+        if (this.contextCache.get(id)?.instance === i.instance) this.contextCache.delete(id);
+        return;
+      }
+      read = await this.o.readLatestContext(record);
+      if (read === null) return;
+    }
+    if (this.owned.get(id)?.instance !== i.instance || this.link !== link) return;
+    if (read.unchanged) return;
+    if (read.context === null) {
+      this.contextCache.set(id, {
+        instance: i.instance,
+        record,
+        stat: read.stat,
+        lastKey: cached?.lastKey ?? null,
+      });
+      return;
+    }
+    const key = JSON.stringify(read.context);
+    this.contextCache.set(id, { instance: i.instance, record, stat: read.stat, lastKey: key });
+    if (cached?.lastKey === key) return;
+    const seq = this.nextSeq(id);
+    try {
+      await link.request("seat.report", {
+        line: i.line,
+        seat: i.seat,
+        instance: i.instance,
+        seq,
+        observed: { context_window: read.context },
+      });
+    } catch (error) {
+      if (error instanceof RequestError && error.code === "not_found") {
+        if (this.owned.get(id)?.instance === i.instance) {
+          this.owned.delete(id);
+          this.reported.delete(id);
+          this.lastSeq.delete(id);
+          this.contextCache.delete(id);
+        }
+        return;
+      }
+      if (error instanceof RequestError && error.code === "not_allowed") {
+        if (!this.contextUnsupported) {
+          this.o.log(`seat.report context_window: ${error.message}`);
+        }
+        this.contextUnsupported = true;
+        return;
+      }
+      const cur = this.contextCache.get(id);
+      if (cur?.instance === i.instance && cur.lastKey === key) this.contextCache.delete(id);
+      this.o.log(`seat.report ${i.seat}: ${(error as Error).message}`);
+    }
+  }
+
   /**
    * An instance's state (4.7): working while a batch of ours runs, idle between batches; never
    * blocked, exec waiting on no one. Sent when it changes, and again every fullReportMs.
@@ -575,8 +728,9 @@ export class CodexAdapter {
     const last = this.reported.get(id);
     // Later than the one before, also within a millisecond: a turn that starts right after one
     // that failed is newer than the failure (4.16).
-    const seq = Math.max(this.o.now(), (last?.at ?? 0) + 1);
-    if (ended === undefined && last?.busy === busy && seq - last.at < this.o.fullReportMs) return;
+    const now = this.o.now();
+    if (ended === undefined && last?.busy === busy && now - last.at < this.o.fullReportMs) return;
+    const seq = this.nextSeq(id);
     // Kept before it is answered: the next change may come meanwhile, and is told by this one.
     this.reported.set(id, { busy, at: seq });
     try {
@@ -597,6 +751,8 @@ export class CodexAdapter {
       if (error instanceof RequestError && error.code === "not_found") {
         this.owned.delete(id);
         this.reported.delete(id);
+        this.lastSeq.delete(id);
+        this.contextCache.delete(id);
         return;
       }
       // Not taken: reported again at the next scan, whatever it was.

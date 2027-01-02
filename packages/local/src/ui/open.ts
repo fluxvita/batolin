@@ -129,7 +129,9 @@ export function uiDir(home: string, uid: number = process.getuid?.() ?? -1): str
 
 /** The launcher page: straight on to `url` (only URL characters: no escaping needed beyond JSON). */
 export function launcherHtml(url: string): string {
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+\/#token=[A-Za-z0-9_-]+$/.test(url)) {
+  if (
+    !/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/[A-Za-z0-9_-]+\/#token=[A-Za-z0-9_-]+$/.test(url)
+  ) {
     throw new Error("not a batolin ui address");
   }
   return `<!doctype html>

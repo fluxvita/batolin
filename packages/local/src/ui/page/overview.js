@@ -339,6 +339,7 @@ export function summarizeGroupPermission(rules, objects, me, actorSeats, toName,
  *   onPortConnect: (fromSeat: string, toSeat: string) => void,
  *   onPortClick?: (seat: string, triggerEl?: Element | null) => void,
  *   onTogglePool: (poolKey: string) => void,
+ *   onFoldPools?: (poolKeys: string[]) => void,
  *   onCollapseAllPools?: () => void,
  *   onToggleCollabVis: (user: string) => void,
  *   onHoverAccount: (acctId: string | null) => void,
@@ -595,8 +596,14 @@ export function renderTerritoryCanvas(ctx) {
       else if (st === "blocked") cBlock++;
       else if (st === "failed") cFail++;
     }
-    const canFold = ctx.expandedPools.size > 0 && typeof ctx.onCollapseAllPools === "function";
-    const metaSig = `${cWork}:${cIdle}:${cBlock}:${cFail}:${canFold ? ctx.expandedPools.size : 0}`;
+    // Single expanded pools fold directly from their local enclosure header chip; show the global
+    // "Fold all" pill only when 2+ pools are expanded on the current line (never leaks across lines).
+    const activeExpandedPools = curLay.enclosures.reduce(
+      (acc, e) => acc + (e.expandedPools?.length ?? 0),
+      0,
+    );
+    const canFold = activeExpandedPools >= 2 && typeof ctx.onCollapseAllPools === "function";
+    const metaSig = `${cWork}:${cIdle}:${cBlock}:${cFail}:${canFold ? activeExpandedPools : 0}`;
     if (metaEl.dataset["metaSig"] !== metaSig) {
       metaEl.dataset["metaSig"] = metaSig;
       metaEl.replaceChildren();
@@ -622,8 +629,8 @@ export function renderTerritoryCanvas(ctx) {
         const foldBtn = doc.createElement("button");
         foldBtn.type = "button";
         foldBtn.className = "pool-collapse-pill";
-        foldBtn.title = "Collapse expanded pools";
-        foldBtn.textContent = `Collapse pools (${ctx.expandedPools.size}) ×`;
+        foldBtn.title = "Fold all expanded pools on this line";
+        foldBtn.textContent = `Fold all (${activeExpandedPools})`;
         foldBtn.addEventListener("click", () => activeLive().onCollapseAllPools?.());
         metaEl.append(foldBtn);
       }
@@ -882,6 +889,8 @@ export function renderTerritoryCanvas(ctx) {
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const nodeGroupRefs = new Map();
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
+    const rescueBadgeRefs = new Map();
+    /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const poolGroupRefs = new Map();
     /** @type {Map<string, { el: SVGElement, x: number, y: number }>} */
     const srcGroupRefs = new Map();
@@ -962,6 +971,8 @@ export function renderTerritoryCanvas(ctx) {
       for (const n of nextLay.nodes) {
         const ref = nodeGroupRefs.get(n.name);
         if (ref !== undefined) setTranslate(ref.el, n.x - ref.x, n.y - ref.y);
+        const rRef = rescueBadgeRefs.get(n.name);
+        if (rRef !== undefined) setTranslate(rRef.el, n.x - rRef.x, n.y - rRef.y);
       }
       for (const p of nextLay.pools) {
         const ref = poolGroupRefs.get(`pool:${p.key}`);
@@ -1761,7 +1772,8 @@ export function renderTerritoryCanvas(ctx) {
         "t-encl-ic",
       );
       const dn = svgEl(doc, "text", { x: enc.x + 27, y: enc.y + 20, class: "t-encl-name" });
-      dn.textContent = visible(clip(enc.name, 18));
+      const rawShownName = clip(enc.name, 18);
+      dn.textContent = visible(rawShownName);
       headLeftG.append(dn);
       eg.append(headLeftG);
 
@@ -1788,6 +1800,126 @@ export function renderTerritoryCanvas(ctx) {
         ...(wcTip !== null ? { title: wcTip } : {}),
       });
       tag.textContent = hasWildcard ? `${baseTag} · *` : baseTag;
+
+      // Local one-click fold chip right inside the device enclosure header for expanded pool(s).
+      // Bounded against `.t-encl-name` so multiple pools or narrow single-column enclosures never overlap.
+      const expList = (enc.expandedPools ?? []).filter((p) => p !== undefined);
+      if (expList.length > 0) {
+        const foldRightX =
+          enc.x +
+          enc.w -
+          (canSpawnHere ? 32 : 11) -
+          (hasWildcard ? baseTag.length * 6.5 + 24 : baseTag.length * 6.5 + 10);
+        const fullNameRight = enc.x + 27 + Math.ceil(rawShownName.length * 7) + 8;
+        const minNameRight = enc.x + 27 + Math.ceil(Math.min(rawShownName.length, 4) * 7) + 8;
+        /** @param {string} text */
+        const measureChipW = (text) => Math.max(48, Math.round(text.length * 5.8 + 22));
+
+        let lbl = "Fold";
+        if (expList.length === 1 && expList[0] !== undefined) {
+          const cand = `Fold ${clip(expList[0].prefix, 10)}`;
+          if (foldRightX - measureChipW(cand) >= fullNameRight) {
+            lbl = cand;
+          }
+        } else {
+          const cand = `Fold (${expList.length})`;
+          if (foldRightX - measureChipW(cand) >= minNameRight) {
+            lbl = cand;
+          }
+        }
+
+        const chipW = measureChipW(lbl);
+        const chipX = Math.round(foldRightX - chipW);
+        if (chipX >= minNameRight) {
+          if (chipX < fullNameRight) {
+            const maxChars = Math.max(4, Math.floor((chipX - 8 - (enc.x + 27)) / 7));
+            dn.textContent = visible(clip(enc.name, maxChars));
+          }
+          const chipY = enc.y + 7;
+          const singlePool = expList.length === 1 ? expList[0] : undefined;
+          const foldKeys = expList.map((ep) => ep.key);
+          const totalCount = expList.reduce((acc, ep) => acc + ep.count, 0);
+          const tipHead =
+            singlePool !== undefined
+              ? `Fold ${singlePool.prefix}`
+              : `Fold ${expList.length} groups`;
+          const tipSub =
+            singlePool !== undefined
+              ? `Collapse ${singlePool.count} seats back into one group card`
+              : `Collapse ${totalCount} seats across ${expList.length} groups (${expList.map((ep) => ep.prefix).join(", ")})`;
+          const ariaLbl =
+            singlePool !== undefined
+              ? `Fold ${singlePool.prefix} (${singlePool.count} seats) back into group`
+              : `Fold ${expList.length} expanded groups (${totalCount} seats) on ${enc.name}`;
+
+          const fg = svgEl(doc, "g", {
+            class: "t-encl-fold-btn",
+            role: "button",
+            tabindex: "0",
+            "data-fold-pool": singlePool !== undefined ? singlePool.key : "all-encl",
+            "aria-label": ariaLbl,
+          });
+          fg.append(
+            svgEl(doc, "rect", {
+              x: chipX,
+              y: chipY,
+              width: chipW,
+              height: 18,
+              rx: 9,
+              class: "t-encl-fold-bg",
+            }),
+          );
+          const ft = svgEl(doc, "text", {
+            x: chipX + 8,
+            y: chipY + 12.2,
+            class: "t-encl-fold-txt",
+          });
+          ft.textContent = visible(lbl);
+          fg.append(ft);
+          appendSvgIcon(
+            doc,
+            fg,
+            "chevron-up",
+            chipX + chipW - 15,
+            chipY + 3.5,
+            11,
+            "t-encl-fold-ic",
+          );
+          const triggerFold = () => {
+            hideTip();
+            const handlers = live();
+            if (foldKeys.length === 1 && foldKeys[0] !== undefined) {
+              handlers.onTogglePool(foldKeys[0]);
+            } else if (typeof handlers.onFoldPools === "function") {
+              handlers.onFoldPools(foldKeys);
+            } else {
+              for (const k of foldKeys) handlers.onTogglePool(k);
+            }
+          };
+          fg.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+          fg.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            triggerFold();
+          });
+          fg.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              ev.stopPropagation();
+              triggerFold();
+            }
+          });
+          fg.addEventListener("mouseenter", (ev) => {
+            ev.stopPropagation();
+            showTip(ev, tipHead, tipSub);
+          });
+          fg.addEventListener("mousemove", (ev) => {
+            ev.stopPropagation();
+            showTip(ev, tipHead, tipSub);
+          });
+          fg.addEventListener("mouseleave", hideTip);
+          headRightG.append(fg);
+        }
+      }
       if (wcTip !== null) {
         const tagGroup = svgEl(doc, "g", { class: "t-encl-wc-tip" });
         const say = svgEl(doc, "title", {});
@@ -2328,9 +2460,15 @@ export function renderTerritoryCanvas(ctx) {
           pgEl.classList.remove("is-edge-hover");
           const relEl = /** @type {Element | null} */ (e.relatedTarget);
           if (hoveredSeatViaEdge !== null) {
+            const relNode = relEl?.closest?.(".t-node");
+            const relFlame = relEl?.closest?.(".t-rescue-flame");
             const backOnSeat =
-              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== null &&
-              relEl?.closest?.(`.t-node[data-seat="${hoveredSeatViaEdge}"]`) !== undefined;
+              (relNode !== null &&
+                relNode !== undefined &&
+                relNode.getAttribute("data-seat") === hoveredSeatViaEdge) ||
+              (relFlame !== null &&
+                relFlame !== undefined &&
+                relFlame.getAttribute("data-ephemeral-seat") === hoveredSeatViaEdge);
             if (!backOnSeat) {
               hoveredSeatViaEdge = null;
               setHoverSeatFocus(null);
@@ -2507,7 +2645,7 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(sg);
     }
 
-    // 9. Wildcard Pool Modules — Radial Swarm Cluster (circular hive, NOT stacked rectangle!)
+    // 9. Wildcard Pool Modules — Clean Stacked Card Deck (166×54, exact visual match to Seat Cards)
     for (const p of lay.pools) {
       const anyHi = hiSeats !== null && p.seats.some((s) => hiSeats.has(String(s["seat"])));
       const isDim = isPerm ? false : hiSeats !== null && !anyHi;
@@ -2519,52 +2657,81 @@ export function renderTerritoryCanvas(ctx) {
         "data-pool-key": p.key,
         "data-drag-key": poolKey,
       });
-      const rCx = p.x + 30;
-      const rCy = p.y + p.h / 2;
-      // Capsule backing + circular swarm ring on left
+      // Stepped stacked-card backing layers (clean deck metaphor, zero protruding circles)
       pg.append(
         svgEl(doc, "rect", {
-          x: p.x + 14,
-          y: p.y + 4,
-          width: p.w - 14,
-          height: p.h - 8,
-          rx: 24,
+          x: p.x + 8,
+          y: p.y + 5,
+          width: p.w - 16,
+          height: p.h,
+          rx: 7,
+          class: "t-pool-deck-2",
+        }),
+        svgEl(doc, "rect", {
+          x: p.x + 4,
+          y: p.y + 2.5,
+          width: p.w - 8,
+          height: p.h,
+          rx: 7,
+          class: "t-pool-deck-1",
+        }),
+        svgEl(doc, "rect", {
+          x: p.x,
+          y: p.y,
+          width: p.w,
+          height: p.h,
+          rx: 8,
           class: "t-pool-box",
         }),
       );
-      pg.append(svgEl(doc, "circle", { cx: rCx, cy: rCy, r: 24, class: "t-pool-ring-outer" }));
-      pg.append(svgEl(doc, "circle", { cx: rCx, cy: rCy, r: 19, class: "t-pool-ring" }));
 
-      // Live orbiting dots inside the radial swarm ring!
-      const dots = p.seats.slice(0, 8);
-      dots.forEach((s, i) => {
-        const a = (i / Math.max(1, dots.length)) * Math.PI * 2 - Math.PI / 2;
-        const dx = rCx + Math.cos(a) * 11.5;
-        const dy = rCy + Math.sin(a) * 11.5;
-        pg.append(
-          svgEl(doc, "circle", {
-            cx: dx,
-            cy: dy,
-            r: 2.6,
-            class: `t-dot-${stateClass(s["state"])}`,
-          }),
-        );
-      });
+      // Left count tile matching seat card avatar footprint (34×34)
+      const badgeX = p.x + 10;
+      const badgeY = p.y + 10;
+      const badgeSize = 34;
+      const leadState = p.working > 0 ? "working" : p.idle > 0 ? "idle" : "stopped";
+      pg.append(
+        svgEl(doc, "rect", {
+          x: badgeX,
+          y: badgeY,
+          width: badgeSize,
+          height: badgeSize,
+          rx: 7,
+          class: `t-pool-badge is-${leadState}`,
+        }),
+      );
       const cntTxt = svgEl(doc, "text", {
-        x: rCx,
-        y: rCy + 3.5,
+        x: badgeX + badgeSize / 2,
+        y: badgeY + 21.5,
         "text-anchor": "middle",
-        class: "t-pool-title",
+        class: "t-pool-count",
       });
       cntTxt.textContent = String(p.seats.length);
       pg.append(cntTxt);
+      pg.append(
+        svgEl(doc, "circle", {
+          cx: badgeX + badgeSize - 2,
+          cy: badgeY + badgeSize - 2,
+          r: 3,
+          class: `t-dot-${leadState}`,
+        }),
+      );
 
-      const pt = svgEl(doc, "text", { x: p.x + 58, y: p.y + 24, class: "t-pool-title" });
-      pt.textContent = visible(p.prefix);
+      const textX = badgeX + badgeSize + 9;
+      const pt = svgEl(doc, "text", { x: textX, y: p.y + 22, class: "t-pool-title" });
+      pt.textContent = visible(clip(p.prefix, 11));
       pg.append(pt);
 
-      const sub = svgEl(doc, "text", { x: p.x + 58, y: p.y + 40, class: "t-pool-cnt" });
-      sub.textContent = `${p.working} busy · ${p.idle} idle · expand`;
+      appendSvgIcon(doc, pg, "chevron-down", p.x + p.w - 20, p.y + 13, 12, "t-pool-chev");
+
+      /** @type {string[]} */
+      const sumParts = [];
+      if (p.working > 0) sumParts.push(`${p.working} busy`);
+      if (p.idle > 0) sumParts.push(`${p.idle} idle`);
+      if (sumParts.length === 0 && p.stopped > 0) sumParts.push(`${p.stopped} stopped`);
+      const sumText = sumParts.join(" · ") || `${p.seats.length} seats`;
+      const sub = svgEl(doc, "text", { x: textX, y: p.y + 39, class: "t-pool-cnt" });
+      sub.textContent = visible(clip(sumText, 16));
       pg.append(sub);
 
       bindDraggable(pg, {
@@ -2582,8 +2749,8 @@ export function renderTerritoryCanvas(ctx) {
           else live().onTogglePool(p.key);
         },
       });
-      const poolTipHead = `${p.prefix} pool (${p.seats.length} seats)`;
-      const poolTipSub = `${p.working} busy · ${p.idle} idle · ${p.stopped} stopped. Click to expand or drag to move.`;
+      const poolTipHead = `${p.prefix} group (${p.seats.length} seats)`;
+      const poolTipSub = `${p.working} busy · ${p.idle} idle · ${p.stopped} stopped · click to expand`;
       pg.addEventListener("mouseenter", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
         showTip(e, poolTipHead, poolTipSub);
@@ -2620,6 +2787,9 @@ export function renderTerritoryCanvas(ctx) {
       }
       for (const [s, nRef] of nodeGroupRefs) {
         nRef.el.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
+      }
+      for (const [s, rRef] of rescueBadgeRefs) {
+        rRef.el.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
       }
     };
 
@@ -3023,36 +3193,67 @@ export function renderTerritoryCanvas(ctx) {
         appendSvgIcon(doc, ng, "lock", n.x + n.w - 20, n.y + 13, 11, "t-node-ic");
       }
 
-      // D2 45° lineless flat rescue flame badge on top-right shoulder of ephemeral collaborative seats
+      // D2 45° lineless flat rescue flame badge on top-right shoulder of seats needing rescue.
+      // Mounted as a sibling overlay so the seat card keeps its true 166x54 bounding box.
+      /** @type {SVGElement | null} */
+      let rescueBadge = null;
       if (isEphemeral) {
         const fg = svgEl(doc, "g", {
-          class: "t-rescue-flame",
+          class: ["t-rescue-flame", isSel && !isPerm ? "is-selected" : "", isDim ? "is-dim" : ""]
+            .filter(Boolean)
+            .join(" "),
           "data-ephemeral-seat": n.name,
         });
         const fx = n.x + n.w - 22;
         const fy = n.y - 16;
         appendSvgRescueFlame(doc, fg, fx, fy, 26, "t-rescue-glyph");
         const ephTipSub = ephMeta?.taskTitle
-          ? `${ephMeta.taskTitle} · click to open`
-          : "Temporary seat context";
+          ? `${ephMeta.taskTitle} · click to inspect`
+          : "Needs rescue · click to inspect";
         fg.addEventListener("mouseenter", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(e, "Ephemeral seat", ephTipSub);
+          hoveredSeatViaEdge = null;
+          setHoverSeatFocus(n.name);
+          showTip(e, "Needs rescue", ephTipSub);
         });
         fg.addEventListener("mousemove", (e) => {
           e.stopPropagation();
           if (viewportEl.classList.contains("is-dragging-node")) return;
-          showTip(e, "Ephemeral seat", ephTipSub);
+          showTip(e, "Needs rescue", ephTipSub);
         });
-        fg.addEventListener("mouseleave", hideTip);
+        fg.addEventListener("mouseleave", (e) => {
+          const relEl = /** @type {Element | null} */ (e.relatedTarget);
+          const relNode = relEl?.closest?.(".t-node");
+          if (
+            relNode !== null &&
+            relNode !== undefined &&
+            relNode.getAttribute("data-seat") === n.name
+          ) {
+            return;
+          }
+          const relPair = relEl?.closest?.(".t-pair-group");
+          if (
+            relPair !== null &&
+            relPair !== undefined &&
+            (relPair.getAttribute("data-seat-a") === n.name ||
+              relPair.getAttribute("data-seat-b") === n.name ||
+              relPair.getAttribute("data-to") === n.name)
+          ) {
+            hoveredSeatViaEdge = n.name;
+            return;
+          }
+          hoveredSeatViaEdge = null;
+          setHoverSeatFocus(null);
+          hideTip();
+        });
         fg.addEventListener("pointerdown", (e) => e.stopPropagation());
         fg.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTip();
           live().onSelectSeat(n.name);
         });
-        ng.append(fg);
+        rescueBadge = fg;
       }
 
       // External Dream Cloud floating above the seat's top-right shoulder (100% decoupled from avatar!)
@@ -3729,7 +3930,16 @@ export function renderTerritoryCanvas(ctx) {
         showTip(e, nodeTipHead, nodeTipSub);
       });
       ng.addEventListener("mouseleave", (e) => {
-        const relPair = /** @type {Element | null} */ (e.relatedTarget)?.closest?.(".t-pair-group");
+        const relEl = /** @type {Element | null} */ (e.relatedTarget);
+        const relFlame = relEl?.closest?.(".t-rescue-flame");
+        if (
+          relFlame !== null &&
+          relFlame !== undefined &&
+          relFlame.getAttribute("data-ephemeral-seat") === n.name
+        ) {
+          return;
+        }
+        const relPair = relEl?.closest?.(".t-pair-group");
         if (
           relPair !== null &&
           relPair !== undefined &&
@@ -3746,6 +3956,10 @@ export function renderTerritoryCanvas(ctx) {
       });
       nodeGroupRefs.set(n.name, { el: ng, x: n.x, y: n.y });
       svg.append(ng);
+      if (rescueBadge !== null) {
+        rescueBadgeRefs.set(n.name, { el: rescueBadge, x: n.x, y: n.y });
+        svg.append(rescueBadge);
+      }
     }
 
     // Dashed multi-selection bounding box around selected board items.

@@ -22,10 +22,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { joinPageOf } from "../src/cli/join-page-text.ts";
+import { setupPageOf } from "../src/cli/setup-page-text.ts";
 import type { Ask } from "../src/cloud/admission-wait.ts";
 import { JoinAsks } from "../src/local/join-asks.ts";
+import { SETUP_AGAIN_MS, SetupAsks } from "../src/local/setup-asks.ts";
 import { readInvite, writeInvite } from "../src/protocol/admission.ts";
 import { joinAssets } from "../src/ui/join-page/assets.ts";
+import { setupAssets } from "../src/ui/setup-page/assets.ts";
 import { freePort } from "./hub/ports.ts";
 
 const CHROME_BIN = process.env["BATOLIN_E2E_CHROME"]?.trim() || null;
@@ -9000,6 +9003,97 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if the page after setup comes with a button under the keyboard, or one that can be clicked at
+  // once; if the box is not ticked at first, a box unticked is a yes, or a yes is not one; or if what
+  // the session wrote is taken for more than text.
+  it("after setup: read, clicked, and a helper (#1264)", async () => {
+    let url = "";
+    let clock = Date.now();
+    const given: string[] = [];
+    let config = "a";
+    const home = mkdtempSync(join(tmpdir(), "bl-setup-page-"));
+    const asks = new SetupAsks({
+      home,
+      now: () => clock,
+      ...{ lineOf: () => "default", others: () => null, trusted: () => null },
+      hasHelper: () => false,
+      declare: (seat, sha256) => {
+        if (sha256 !== undefined) given.push(seat.name);
+        return { sha256: config };
+      },
+      append: () => {},
+      assets: setupAssets,
+      render: (view) => setupPageOf(view, "zh"),
+      open: async (at) => {
+        url = at;
+        return () => {};
+      },
+      log: () => {},
+    });
+    const session = (n: number) => ({
+      ...{ key: `s${n}`, asked_by: { session_id: `s${n}` }, host: "claude-code", account: null },
+      ...{ name: "<b id=x>work</b>", directory: home },
+    });
+    const size = { width: 1360, height: 1000, deviceScaleFactor: 2, mobile: false };
+    const yes = ".join-buttons button:nth-child(1)";
+    const ready = `document.querySelector(${JSON.stringify(yes)})?.disabled === false`;
+    try {
+      await asks.ask(session(1), {});
+      const { cdp, targetId } = await openPage(url);
+      try {
+        await cdp.waitFor('document.querySelectorAll(".join-buttons button").length === 2');
+        assert.equal(await cdp.eval(ready), false, "not in the first second");
+        assert.equal(await cdp.eval("document.activeElement === document.body"), true);
+        assert.equal(await cdp.eval('document.querySelector(".join-sure input").checked'), true);
+        assert.equal(await cdp.eval('document.querySelector("#x")'), null);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.screenshot("setup-1-asked");
+        const phone = { width: 375, height: 812, deviceScaleFactor: 2, mobile: true };
+        await cdp.send("Emulation.setDeviceMetricsOverride", phone);
+        const fits = "document.documentElement.scrollWidth <= window.innerWidth";
+        assert.equal(await cdp.eval(fits), true);
+        await cdp.send("Emulation.setDeviceMetricsOverride", size);
+        await cdp.waitFor(ready);
+        assert.deepEqual(given, []);
+        clock += 60_000;
+        await cdp.clickReal(yes);
+        await cdp.waitFor('document.querySelector(".join-buttons") === null');
+        assert.equal(await cdp.eval("document.title"), "帮手配好了");
+        assert.deepEqual(given, ["helper"]);
+        await cdp.screenshot("setup-2-added");
+        assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+      clock += SETUP_AGAIN_MS;
+      await asks.ask(session(2), { name: "second" });
+      const next = await openPage(url);
+      try {
+        await next.cdp.waitFor(ready);
+        clock += 60_000;
+        await next.cdp.clickReal(".join-sure input");
+        // Looked at again, and drawn anew: what it says of that stays, and the tick stays away.
+        config = "b";
+        const note =
+          'document.querySelector(".setup-note")?.textContent.includes("内容变了") === true';
+        const ticked = 'document.querySelector(".join-sure input").checked';
+        await next.cdp.waitFor(note, 15_000);
+        assert.equal(await next.cdp.eval(ticked), false);
+        await new Promise((r) => setTimeout(r, 6000));
+        assert.deepEqual([await next.cdp.eval(note), await next.cdp.eval(ticked)], [true, false]);
+        await next.cdp.waitFor(ready);
+        await next.cdp.clickReal(yes);
+        await next.cdp.waitFor('document.title === "没有配帮手"');
+        assert.deepEqual(given, ["helper"]);
+      } finally {
+        await closePage(next.cdp, next.targetId);
+      }
+    } finally {
+      await asks.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("renders assistant Markdown transcripts with line_breaks: true, degrades to plain text on older processes and repeated lost-before-synced, guards code/file/image safety, and marks truncated entries", async () => {
     const { cdp, targetId } = await openPage("about:blank");
     try {
@@ -11203,6 +11297,95 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(matrix.crossLiveEnd, 0);
       assert.equal(matrix.condEnd, 0);
       assert.equal(matrix.carryingEnd, 0);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("renders 166x54 stacked pool decks on scale-fleet, expands with non-overlapping header fold chip, and folds all back cleanly (#1268)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("line-select").options.length > 0');
+      await cdp.chooseLine("scale-fleet");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-pool").length === 2 && document.querySelector(\'#territory-graph .t-rescue-flame[data-ephemeral-seat="indexer"]\') !== null',
+      );
+
+      const restMetrics = await cdp.eval<{
+        poolSizes: string[];
+        poolCircles: number;
+        indexerBox: string;
+        flameIsSibling: boolean;
+        foldAllHidden: boolean;
+      }>(`(() => {
+        const pools = [...document.querySelectorAll("#territory-graph .t-pool")];
+        const indexerNode = document.querySelector('#territory-graph .t-node[data-seat="indexer"]');
+        const indexerRect = indexerNode?.querySelector(".t-node-box");
+        const flame = document.querySelector('#territory-graph .t-rescue-flame[data-ephemeral-seat="indexer"]');
+        return {
+          poolSizes: pools.map((p) => {
+            const b = p.querySelector(".t-pool-box");
+            return (b?.getAttribute("width") ?? "") + "x" + (b?.getAttribute("height") ?? "");
+          }),
+          poolCircles: pools.reduce((n, p) => n + p.querySelectorAll(".t-pool-ring, .t-pool-ring-outer, circle:not([class^='t-dot-'])").length, 0),
+          indexerBox: (indexerRect?.getAttribute("width") ?? "") + "x" + (indexerRect?.getAttribute("height") ?? ""),
+          flameIsSibling: Boolean(flame && indexerNode && flame.parentElement === indexerNode.parentElement && !indexerNode.contains(flame)),
+          foldAllHidden: document.querySelector("#canvas-meta .pool-collapse-pill") === null,
+        };
+      })()`);
+      assert.deepEqual(restMetrics.poolSizes, ["166x54", "166x54"]);
+      assert.equal(restMetrics.poolCircles, 0);
+      assert.equal(restMetrics.indexerBox, "166x54");
+      assert.equal(restMetrics.flameIsSibling, true);
+      assert.equal(restMetrics.foldAllHidden, true);
+
+      // Expand first pool via real pointer click and verify local fold chip never overlaps device name or tag
+      await cdp.clickReal('#territory-graph .t-pool[data-pool-key*="worker-"]');
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-node[data-seat="worker-1"]\') !== null && document.querySelectorAll("#territory-graph .t-encl-fold-btn").length === 1',
+      );
+      const headerCheck = await cdp.eval<{
+        overlapsName: boolean;
+        overlapsTag: boolean;
+        foldLabel: string;
+        foldAllHiddenWithOne: boolean;
+      }>(`(() => {
+        const foldBtn = document.querySelector("#territory-graph .t-encl-fold-btn");
+        const encl = foldBtn?.closest(".t-encl-group");
+        const nameEl = encl?.querySelector(".t-encl-name");
+        const tagEl = encl?.querySelector(".t-encl-tag");
+        const fr = foldBtn.getBoundingClientRect();
+        const nr = nameEl.getBoundingClientRect();
+        const tr = tagEl.getBoundingClientRect();
+        const hit = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        return {
+          overlapsName: hit(fr, nr),
+          overlapsTag: hit(fr, tr),
+          foldLabel: foldBtn.querySelector(".t-encl-fold-txt")?.textContent?.trim() ?? "",
+          foldAllHiddenWithOne: document.querySelector("#canvas-meta .pool-collapse-pill") === null,
+        };
+      })()`);
+      assert.equal(
+        headerCheck.overlapsName,
+        false,
+        "header fold chip must not overlap .t-encl-name",
+      );
+      assert.equal(headerCheck.overlapsTag, false, "header fold chip must not overlap .t-encl-tag");
+      assert.equal(headerCheck.foldLabel, "Fold worker-*");
+      assert.equal(headerCheck.foldAllHiddenWithOne, true);
+
+      // Expand second pool so Fold all (2) appears, then fold all back into compact stacked decks
+      await cdp.clickReal('#territory-graph .t-pool[data-pool-key*="qa-"]');
+      await cdp.waitFor(
+        'document.querySelector("#canvas-meta .pool-collapse-pill") !== null && document.querySelectorAll("#territory-graph .t-pool").length === 0',
+      );
+      await cdp.clickReal("#canvas-meta .pool-collapse-pill");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-pool").length === 2 && document.querySelector("#canvas-meta .pool-collapse-pill") === null',
+      );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);

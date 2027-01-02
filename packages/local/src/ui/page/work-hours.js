@@ -74,13 +74,15 @@ function t(tag, text, o) {
 }
 
 /**
- * Returns `true` when an error code indicates the local process or server does not support Hours
- * (`0.6.x` daemon or older UI proxy).
+ * Returns `true` when an error code indicates the local process or server does not implement Hours
+ * (`0.6.x` daemon or older UI proxy). `not_allowed` is intentionally excluded because `hours.now`
+ * and `hours.set` can return `not_allowed` on a supported local process (for example while the
+ * process table cannot be read) and must keep the controls visible with the error message shown.
  * @param {unknown} code
  * @returns {boolean}
  */
 export function isHoursUnsupportedError(code) {
-  return code === "unknown_op" || code === "not_listed" || code === "not_allowed";
+  return code === "unknown_op" || code === "not_listed";
 }
 
 /**
@@ -389,9 +391,13 @@ export function stillClosedSeatsAfterOpen(view) {
  * Computes the header `#hours-btn` presentation from `local.status.hours` + `hours.get`.
  * Quiet icon-only when taking work normally; elevated compact pill when closed, overridden open,
  * holding waiting messages, or when per-seat hours keep a seat closed.
+ * When `viewRev` is supplied and differs from `summary.rev` (e.g. a newer `local.follow` summary
+ * arrived and its `hours.get` is in flight or failed), falls back to the newer `summary` rather
+ * than displaying an outdated `view`.
  * @param {LocalHoursSummary | null} summary
  * @param {HoursViewState | null} view
  * @param {number} [nowMs]
+ * @param {number | null | undefined} [viewRev]
  * @returns {{
  *   elevated: boolean,
  *   tone: "calm" | "closed" | "open-now" | "waiting",
@@ -401,13 +407,17 @@ export function stillClosedSeatsAfterOpen(view) {
  *   title: string,
  * }}
  */
-export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
-  const closed = view?.closed ?? summary?.closed ?? false;
-  const until = view !== null ? view.until : (summary?.until ?? null);
-  const why = view !== null ? view.why : (summary?.why ?? null);
-  const waiting = view?.waiting ?? 0;
-  const closedSeats = view !== null ? view.seats.filter((s) => s.closed) : [];
-  const ignoredCount = view?.ignored.length ?? 0;
+export function formatHoursHeaderState(summary, view, nowMs = Date.now(), viewRev = undefined) {
+  const freshView =
+    view !== null && (viewRev === undefined || summary === null || viewRev === summary.rev)
+      ? view
+      : null;
+  const closed = freshView?.closed ?? summary?.closed ?? false;
+  const until = freshView !== null ? freshView.until : (summary?.until ?? null);
+  const why = freshView !== null ? freshView.why : (summary?.why ?? null);
+  const waiting = freshView?.waiting ?? 0;
+  const closedSeats = freshView !== null ? freshView.seats.filter((s) => s.closed) : [];
+  const ignoredCount = freshView?.ignored.length ?? 0;
   const ignoredSuffix =
     ignoredCount > 0
       ? ` · ${ignoredCount} unrecognized ${ignoredCount === 1 ? "entry" : "entries"} not in effect`
@@ -469,8 +479,8 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
   }
 
   const schedSummary =
-    view !== null && view.spans.length > 0
-      ? `Work hours: taking work (closed ${view.spans.map(formatSpanShort).join("; ")})`
+    freshView !== null && freshView.spans.length > 0
+      ? `Work hours: taking work (closed ${freshView.spans.map(formatSpanShort).join("; ")})`
       : "Work hours: taking work";
   return {
     elevated: false,
@@ -492,9 +502,16 @@ export function formatHoursHeaderState(summary, view, nowMs = Date.now()) {
  * @param {boolean} isForeign
  * @param {number} [nowMs]
  * @param {boolean} [elsewhere]
+ * @param {boolean} [sourcesSplit]
  * @returns {{ headline: string, detail: string }}
  */
-export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now(), elsewhere = false) {
+export function formatSeatClosedBanner(
+  closed,
+  isForeign,
+  nowMs = Date.now(),
+  elsewhere = false,
+  sourcesSplit = false,
+) {
   const untilTxt = formatHoursUntil(closed.until, nowMs);
   if (isForeign) {
     if (untilTxt === "") {
@@ -516,7 +533,9 @@ export function formatSeatClosedBanner(closed, isForeign, nowMs = Date.now(), el
         : "Not taking work until changed back";
   const detail = closed.others_only
     ? "Other users' messages wait. What you write yourself goes through as usual."
-    : "Other users' and your own seats' messages wait. What you write yourself goes through as usual.";
+    : sourcesSplit
+      ? "Other users' and your own seats' messages wait. What you write yourself goes through as usual."
+      : "Other users', your own seats', and connected services' messages wait. What you write yourself goes through as usual.";
   return { headline, detail };
 }
 
@@ -706,6 +725,8 @@ export function createHoursController(deps) {
   let lastFetchedRev = null;
   /** @type {number | null} */
   let inFlightRev = null;
+  /** @type {number | null} */
+  let viewRev = null;
   /** @type {HoursViewState | null} */
   let view = null;
   /** @type {boolean} */
@@ -762,6 +783,7 @@ export function createHoursController(deps) {
     localSummary = null;
     lastFetchedRev = null;
     inFlightRev = null;
+    viewRev = null;
     view = null;
     loading = false;
     openNoticeActive = false;
@@ -831,6 +853,11 @@ export function createHoursController(deps) {
     renderPopover();
   }
 
+  /** @returns {boolean} */
+  function isViewStale() {
+    return localSummary !== null && viewRev !== localSummary.rev;
+  }
+
   /**
    * Synchronizes the `#hours-btn` header control.
    */
@@ -841,7 +868,7 @@ export function createHoursController(deps) {
       btn.hidden = true;
       return;
     }
-    const st = formatHoursHeaderState(localSummary, view, nowFn());
+    const st = formatHoursHeaderState(localSummary, view, nowFn(), viewRev);
     btn.hidden = false;
     // #1094: While `#hours-popover` is open or custom `#ui-tooltip` holds `data-ui-tip`, never
     // rewrite a native `title` attribute that could bleed through the open popover.
@@ -896,8 +923,8 @@ export function createHoursController(deps) {
   }
 
   /**
-   * Calls `hours.get` and updates state, hiding all Hours UI silently if the backend returns an
-   * unsupported error (`unknown_op`, `not_listed`, `not_allowed`).
+   * Calls `hours.get` and updates state, hiding all Hours UI silently only if the backend returns
+   * an unsupported error (`unknown_op` or `not_listed`).
    * @param {number | null} [targetRev]
    */
   async function refresh(targetRev = localSummary?.rev ?? null) {
@@ -925,6 +952,7 @@ export function createHoursController(deps) {
     }
     supported = true;
     if (targetRev !== null) lastFetchedRev = targetRev;
+    viewRev = targetRev ?? localSummary?.rev ?? viewRev;
     popoverError = null;
     opsError = null;
     applyView(parsed);
@@ -1005,6 +1033,7 @@ export function createHoursController(deps) {
         why: parsed.why,
         rev: localSummary?.rev ?? 0,
       };
+      viewRev = localSummary.rev;
       applyView(parsed, { fromOpenAction: state === "open" });
       if (state === "open") {
         const stillClosed = stillClosedSeatsAfterOpen(parsed);
@@ -1067,7 +1096,16 @@ export function createHoursController(deps) {
     loading = false;
     inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
-    if (parsed !== null) applyView(parsed);
+    if (parsed !== null) {
+      localSummary = {
+        closed: parsed.closed,
+        until: parsed.until,
+        why: parsed.why,
+        rev: localSummary?.rev ?? 0,
+      };
+      viewRev = localSummary.rev;
+      applyView(parsed);
+    }
     deps.showReceipt(nextSpans.length === 0 ? "Cleared work-hours schedule" : "Saved work hours");
   }
 
@@ -1102,20 +1140,40 @@ export function createHoursController(deps) {
     loading = false;
     inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
-    if (parsed !== null) applyView(parsed);
+    if (parsed !== null) {
+      localSummary = {
+        closed: parsed.closed,
+        until: parsed.until,
+        why: parsed.why,
+        rev: localSummary?.rev ?? 0,
+      };
+      viewRev = localSummary.rev;
+      applyView(parsed);
+    }
     deps.showReceipt("Updated work-hours setting");
   }
 
   /**
    * Saves or clears one per-seat override sending strictly `{ line, seat, spans }`.
+   * When `opts.isNew` is `true`, refuses to silently replace an existing override for `line:seat`.
    * @param {string} line
    * @param {string} seat
    * @param {HoursSpan[]} nextSpans
+   * @param {{ isNew?: boolean }} [opts]
    */
-  async function saveSeatSpans(line, seat, nextSpans) {
+  async function saveSeatSpans(line, seat, nextSpans, opts = {}) {
     if (savingSeat) return;
     if (!NAME_RE.test(line) || !NAME_RE.test(seat)) {
       seatError = "Line and seat names must use lowercase letters, digits, _ or -.";
+      renderOpsPanel();
+      return;
+    }
+    if (
+      opts.isNew === true &&
+      nextSpans.length > 0 &&
+      (view?.seats ?? []).some((s) => s.line === line && s.seat === seat)
+    ) {
+      seatError = `${line}:${seat} already has hours of its own. Use Edit on its card above to change them.`;
       renderOpsPanel();
       return;
     }
@@ -1156,7 +1214,16 @@ export function createHoursController(deps) {
     loading = false;
     inFlightRev = null;
     const parsed = normalizeHoursView(r.result);
-    if (parsed !== null) applyView(parsed);
+    if (parsed !== null) {
+      localSummary = {
+        closed: parsed.closed,
+        until: parsed.until,
+        why: parsed.why,
+        rev: localSummary?.rev ?? 0,
+      };
+      viewRev = localSummary.rev;
+      applyView(parsed);
+    }
     deps.showReceipt(
       nextSpans.length === 0
         ? `Cleared hours override for ${line}:${seat}`
@@ -1174,10 +1241,12 @@ export function createHoursController(deps) {
     pop.hidden = false;
 
     const nowMs = nowFn();
-    const closed = view?.closed ?? localSummary?.closed ?? false;
-    const until = view !== null ? view.until : (localSummary?.until ?? null);
-    const why = view !== null ? view.why : (localSummary?.why ?? null);
-    const waiting = view?.waiting ?? 0;
+    const stale = isViewStale();
+    const activeView = stale ? null : view;
+    const closed = activeView?.closed ?? localSummary?.closed ?? false;
+    const until = activeView !== null ? activeView.until : (localSummary?.until ?? null);
+    const why = activeView !== null ? activeView.why : (localSummary?.why ?? null);
+    const waiting = activeView?.waiting ?? 0;
     const untilTxt = formatHoursUntil(until, nowMs);
 
     const head = document.createElement("div");
@@ -1203,9 +1272,13 @@ export function createHoursController(deps) {
         ? untilTxt !== ""
           ? `Taking work by override until ${untilTxt}`
           : "Taking work by manual override"
-        : view !== null && view.spans.length > 0
-          ? `Following schedule (${view.spans.map(formatSpanShort).join("; ")})`
-          : "Taking work at all hours (no schedule set)";
+        : activeView === null
+          ? popoverError !== null
+            ? "Taking work (schedule details unavailable)"
+            : "Taking work"
+          : activeView.spans.length > 0
+            ? `Following schedule (${activeView.spans.map(formatSpanShort).join("; ")})`
+            : "Taking work at all hours (no schedule set)";
     body.append(t("p", statusLine, { className: "hrs-pop-summary" }));
 
     if (waiting > 0) {
@@ -1278,7 +1351,7 @@ export function createHoursController(deps) {
     body.append(durWrap);
 
     // Per-seat still-closed notice (explicitly names seats staying closed after Open)
-    const stillClosed = !closed ? stillClosedSeatsAfterOpen(view) : [];
+    const stillClosed = !closed ? stillClosedSeatsAfterOpen(activeView) : [];
     if (stillClosed.length > 0) {
       const box = document.createElement("div");
       box.className = `hrs-still-closed${openNoticeActive ? " is-emphasized" : ""}`;
@@ -1309,12 +1382,12 @@ export function createHoursController(deps) {
       body.append(box);
     }
 
-    if (view !== null && view.ignored.length > 0) {
+    if (activeView !== null && activeView.ignored.length > 0) {
       const igNote = document.createElement("div");
       igNote.className = "hrs-ignored-note";
       igNote.setAttribute("role", "status");
       igNote.setAttribute("data-hours-ignored-summary", "true");
-      const n = view.ignored.length;
+      const n = activeView.ignored.length;
       igNote.append(
         t(
           "div",
@@ -1326,7 +1399,7 @@ export function createHoursController(deps) {
       );
       const preview = document.createElement("code");
       preview.className = "hrs-ignored-preview mono";
-      preview.textContent = visible(view.ignored[0] ?? "");
+      preview.textContent = visible(activeView.ignored[0] ?? "");
       igNote.append(preview);
       if (n > 1) {
         igNote.append(t("div", `+${n - 1} more in Ops → Hours`, { className: "hrs-ignored-more" }));
@@ -1334,13 +1407,13 @@ export function createHoursController(deps) {
       body.append(igNote);
     }
 
-    if (view !== null && view.waiting_long.length > 0) {
+    if (activeView !== null && activeView.waiting_long.length > 0) {
       const wl = document.createElement("div");
       wl.className = "hrs-wait-long";
       wl.append(
         t(
           "span",
-          `Waiting >7d: ${view.waiting_long.map((w) => `${w.line}:${w.seat} (${w.count})`).join(", ")}`,
+          `Waiting >7d: ${activeView.waiting_long.map((w) => `${w.line}:${w.seat} (${w.count})`).join(", ")}`,
         ),
       );
       body.append(wl);
@@ -1385,7 +1458,7 @@ export function createHoursController(deps) {
     const headLeft = document.createElement("div");
     headLeft.className = "hours-ops-head-left";
     headLeft.append(t("h2", "Hours"));
-    const headerSt = formatHoursHeaderState(localSummary, view, nowMs);
+    const headerSt = formatHoursHeaderState(localSummary, view, nowMs, viewRev);
     headLeft.append(
       t("span", headerSt.elevated && headerSt.label !== "" ? headerSt.label : "Taking work", {
         className: `hrs-state-pill${headerSt.tone === "closed" ? " is-closed" : headerSt.tone === "open-now" ? " is-open-now" : " is-open"}`,
@@ -1411,9 +1484,18 @@ export function createHoursController(deps) {
     body.className = "hours-ops-body";
 
     if (view === null) {
-      body.append(
-        t("p", loading ? "Loading work hours…" : "Work hours unavailable.", { className: "hint" }),
-      );
+      if (opsError !== null) {
+        const err = t("p", opsError, { className: "hrs-err" });
+        err.setAttribute("role", "alert");
+        err.setAttribute("data-hours-ops-error", "true");
+        body.append(err);
+      } else {
+        body.append(
+          t("p", loading ? "Loading work hours…" : "Work hours unavailable.", {
+            className: "hint",
+          }),
+        );
+      }
       panel.replaceChildren(head, body);
       return;
     }
@@ -1719,6 +1801,22 @@ export function createHoursController(deps) {
     }
     seatsSec.append(seatsList);
 
+    const existingSeatKeys = new Set(view.seats.map((s) => `${s.line}:${s.seat}`));
+    const knownSeats = deps.listLocalSeats?.() ?? [];
+    const availableSeats = knownSeats.filter((k) => !existingSeatKeys.has(`${k.line}:${k.seat}`));
+    if (seatDraft !== null && seatDraft.isNew && knownSeats.length > 0) {
+      if (availableSeats.length === 0) {
+        seatDraft = null;
+      } else if (
+        !availableSeats.some((k) => k.line === seatDraft?.line && k.seat === seatDraft?.seat)
+      ) {
+        const nextSeat = availableSeats[0];
+        if (nextSeat !== undefined) {
+          seatDraft = { ...seatDraft, line: nextSeat.line, seat: nextSeat.seat };
+        }
+      }
+    }
+
     if (seatDraft !== null) {
       const draft = seatDraft;
       const editor = document.createElement("div");
@@ -1727,14 +1825,13 @@ export function createHoursController(deps) {
 
       const targetRow = document.createElement("div");
       targetRow.className = "hrs-seat-target-row";
-      const knownSeats = deps.listLocalSeats?.() ?? [];
-      if (draft.isNew && knownSeats.length > 0) {
+      if (draft.isNew && availableSeats.length > 0) {
         const pick = document.createElement("select");
         pick.id = "hours-seat-select";
         pick.className = "hrs-seat-select mono";
         pick.setAttribute("aria-label", "Choose seat");
         const curVal = `${draft.line}:${draft.seat}`;
-        for (const ks of knownSeats) {
+        for (const ks of availableSeats) {
           const opt = document.createElement("option");
           const val = `${ks.line}:${ks.seat}`;
           opt.value = val;
@@ -1807,7 +1904,7 @@ export function createHoursController(deps) {
       saveBtn.textContent = savingSeat ? "Saving…" : "Save seat hours";
       saveBtn.addEventListener("click", () => {
         const latest = seatDraft ?? draft;
-        void saveSeatSpans(latest.line, latest.seat, latest.spans);
+        void saveSeatSpans(latest.line, latest.seat, latest.spans, { isNew: latest.isNew });
       });
       const cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
@@ -1874,6 +1971,14 @@ export function createHoursController(deps) {
       }
       editor.append(foot);
       seatsSec.append(editor);
+    } else if (knownSeats.length > 0 && availableSeats.length === 0) {
+      const allDone = t(
+        "p",
+        "All seats on this computer already have hours of their own. Use Edit on a seat above to change them.",
+        { className: "hint hrs-empty" },
+      );
+      allDone.setAttribute("data-hours-all-seats-configured", "true");
+      seatsSec.append(allDone);
     } else {
       const addSeatBtn = document.createElement("button");
       addSeatBtn.type = "button";
@@ -1881,9 +1986,14 @@ export function createHoursController(deps) {
       addSeatBtn.className = "btn-subtle sm";
       addSeatBtn.append(iconEl(document, "plus", { size: 12 }), t("span", "Add seat override"));
       addSeatBtn.addEventListener("click", () => {
-        const known = deps.listLocalSeats?.() ?? [];
+        const freshKnown = deps.listLocalSeats?.() ?? [];
         const existing = new Set((view?.seats ?? []).map((s) => `${s.line}:${s.seat}`));
-        const first = known.find((k) => !existing.has(`${k.line}:${k.seat}`)) ?? known[0];
+        const avail = freshKnown.filter((k) => !existing.has(`${k.line}:${k.seat}`));
+        if (freshKnown.length > 0 && avail.length === 0) {
+          renderOpsPanel();
+          return;
+        }
+        const first = avail[0];
         seatDraft = {
           line: first?.line ?? String(page.line ?? ""),
           seat: first?.seat ?? "",

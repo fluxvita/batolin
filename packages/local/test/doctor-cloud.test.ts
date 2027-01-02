@@ -200,7 +200,7 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
       .check()
       .problems.filter((p) => /differs from the cloud's rules/.test(p.message));
     assert.deepEqual(
-      drift.map((p) => [p.file, p.severity, p.message.match(/ in ([^:]+):/)?.[1]]),
+      drift.map((p) => [p.file, p.severity, p.message.match(/ in ([^.]+)\./)?.[1]]),
       [["lines/ops/rules.json", "warning", "limits, seats"]],
     );
   });
@@ -240,7 +240,7 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
       s
         .check()
         .problems.filter((p) => /differs from the cloud's rules/.test(p.message))
-        .map((p) => [p.file, p.message.match(/ in ([^:]+):/)?.[1]]);
+        .map((p) => [p.file, p.message.match(/ in ([^.]+)\./)?.[1]]);
     // Broken after it was good: its own errors, no difference against what it kept.
     assert.deepEqual(drift(), [
       ["lines/added/rules.json", "sources"],

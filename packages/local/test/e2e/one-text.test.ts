@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { pidsWithEnv } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
-import { type Answer, type Device, type Devices, devices, PASS } from "./devices.ts";
+import { browser, page } from "./browser.ts";
+import { type Answer, type Device, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { type HostSession, host } from "./host.ts";
 import { E2E_ROOT_ENV } from "./root.ts";
@@ -24,24 +25,6 @@ const NEW_PASS = [
 ];
 const COMPARE = /Have mick read you the check code[^◇]*$/;
 
-/** What the browser would open: `open` and `plutil` of this device's own, which keep the file. */
-function browser(d: Device): () => string | null {
-  const bin = join(d.userHome, "bin");
-  const kept = join(d.userHome, "opened.html");
-  mkdirSync(bin, { recursive: true });
-  const program = (name: string, text: string) => {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
-    chmodSync(join(bin, name), 0o755);
-  };
-  const handler = { LSHandlers: [{ LSHandlerURLScheme: "http", LSHandlerRoleAll: "a.browser" }] };
-  program("plutil", `echo '${JSON.stringify(handler)}'`);
-  program("open", `cp "$3" "${kept}"`);
-  program("xdg-settings", "echo a-browser.desktop");
-  program("gtk-launch", `cp "$2" "${kept}"`);
-  return () =>
-    existsSync(kept) ? (/url=(http[^"]+)"/.exec(readFileSync(kept, "utf8"))?.[1] ?? null) : null;
-}
-
 interface Page {
   title: string;
   first: string[];
@@ -49,33 +32,6 @@ interface Page {
   buttons: { label: string; answer?: string }[];
   shown: string;
   oneMore: boolean;
-}
-type Asked = { ok: boolean; page: Page; error?: { code: string; reason?: string } };
-
-/** The page, as it runs in the browser: what it shows goes back with each answer. */
-async function page(all: Devices, opened: () => string | null) {
-  const url = new URL(await all.wait("a page opened", async () => opened()));
-  const base = `${url.origin}${url.pathname}`;
-  const post = async (name: string, value: object, headers: Record<string, string> = {}) =>
-    (await (
-      await fetch(`${base}${name}`, {
-        ...{ method: "POST", body: JSON.stringify(value) },
-        headers: { origin: url.origin, ...headers },
-      })
-    ).json()) as Record<string, unknown>;
-  const { credential } = await post("session", { token: url.hash.slice("#token=".length) });
-  const ask = async (value: object) =>
-    (await post("api", value, { authorization: `Bearer ${credential}` })) as unknown as Asked;
-  return {
-    look: async () => (await ask({ op: "look" })).page,
-    choose: async (label: RegExp) => {
-      const { page: now } = await ask({ op: "look" });
-      const button = now.buttons.find((b) => label.test(b.label));
-      assert.ok(button !== undefined, JSON.stringify(now));
-      const { label: _, ...answer } = button;
-      return ask({ op: "answer", ...answer, shown: now.shown });
-    },
-  };
 }
 
 /** Its check code, after the words that say so. */
@@ -106,7 +62,7 @@ async function rig(t: TestContext, names: string[]) {
     const h = await host(t, d);
     const session = await h.open(id, "work");
     const command = session.cli(["device", "join", "--invite", invite]);
-    const p = await page(all, opened[n] as () => string | null);
+    const p = await page<Page>(all, opened[n] as () => string | null);
     const said = await p.choose(/this session/i);
     return { d, h, session, command, page: p, said };
   };

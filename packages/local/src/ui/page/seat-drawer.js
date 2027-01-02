@@ -172,6 +172,7 @@ function hourMinute(ms) {
  *   openSeatThreads?: (seat: string, line: string, threadId: string) => void,
  *   openOpsHours?: () => void,
  *   isHoursSupported?: () => boolean,
+ *   isHoursSourcesSplit?: () => boolean,
  *   whyGone?: (seat: string) => string | null,
  *   onSubject?: () => void,
  *   draw: () => void,
@@ -4769,7 +4770,13 @@ export function createSeatDrawerController(deps) {
         closedSec.hidden = true;
         closedSec.replaceChildren();
       } else {
-        const copy = formatSeatClosedBanner(closedInfo, isForeign, Date.now(), elsewhere);
+        const copy = formatSeatClosedBanner(
+          closedInfo,
+          isForeign,
+          Date.now(),
+          elsewhere,
+          deps.isHoursSourcesSplit?.() === true,
+        );
         closedSec.hidden = false;
         closedSec.className = `drawer-sec drawer-closed-sec${isForeign ? " is-foreign" : ""}`;
         const head = document.createElement("div");

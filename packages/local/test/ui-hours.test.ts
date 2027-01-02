@@ -18,6 +18,7 @@ import {
   formatSeatClosedBanner,
   formatSeatClosedTooltip,
   HOURS_DAYS,
+  isHoursUnsupportedError,
   isOvernightSpan,
   MAX_HOURS_SPANS,
   normalizeHoursView,
@@ -1757,6 +1758,272 @@ describe("batolin ui: Hours without work (Decision 0061, #1151 & #1195)", () => 
       assert.equal(btn.dataset["uiTip"], undefined);
       assert.ok(btn.getAttribute("title") !== null && btn.getAttribute("title") !== "");
       assert.equal(dom.activeElement(), btn);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps controls visible and displays the error on not_allowed writes, while hiding only on unknown_op/not_listed", async () => {
+    assert.equal(isHoursUnsupportedError("unknown_op"), true);
+    assert.equal(isHoursUnsupportedError("not_listed"), true);
+    assert.equal(isHoursUnsupportedError("not_allowed"), false);
+
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const baseView = {
+        closed: false,
+        until: null,
+        why: null,
+        spans: [{ days: ["mon", "tue", "wed", "thu", "fri"], from: "22:00", to: "08:00" }],
+        own_seats: false,
+        tell_others: false,
+        seats: [],
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      };
+      let failCode = "not_allowed";
+      let failMsg = "cannot read the process table right now";
+      const page: Record<string, unknown> = { hoursPopoverOpen: true, line: "default" };
+      const ctrl = createHoursController({
+        page,
+        ask: async (op: string) => {
+          if (op === "hours.get") {
+            if (failCode === "not_listed") {
+              return { ok: false, error: { code: "not_listed", message: "not listed" } };
+            }
+            return { ok: true, result: baseView };
+          }
+          return { ok: false, error: { code: failCode, message: failMsg } };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(ctrl.isSupported(), true);
+
+      // 1. hours.now returns not_allowed -> controls stay visible and popover shows error
+      await ctrl.applyNow("closed", null);
+      assert.equal(ctrl.isSupported(), true);
+      assert.equal(dom.el("hours-btn").hidden, false);
+      assert.equal(dom.el("hours-popover").hidden, false);
+      assert.equal(dom.el("ops-hours-panel").hidden, false);
+      assert.match(dom.textOf(dom.el("hours-popover")), /cannot read the process table right now/);
+
+      // 2. hours.set (spans, flag, seat) returns not_allowed -> controls stay visible and Ops shows error
+      await ctrl.saveComputerSpans([{ days: ["mon"], from: "22:00", to: "08:00" }]);
+      assert.equal(ctrl.isSupported(), true);
+      assert.equal(dom.el("ops-hours-panel").hidden, false);
+      assert.match(
+        dom.textOf(dom.el("ops-hours-panel")),
+        /cannot read the process table right now/,
+      );
+
+      failMsg = "hours.set refused by local guard";
+      await ctrl.saveFlag("own_seats", true);
+      assert.equal(ctrl.isSupported(), true);
+      assert.match(dom.textOf(dom.el("ops-hours-panel")), /hours\.set refused by local guard/);
+
+      // 3. not_listed on hours.get hides all controls silently (0.6.x compat)
+      failCode = "not_listed";
+      await ctrl.refresh(2);
+      assert.equal(ctrl.isSupported(), false);
+      assert.equal(dom.el("hours-btn").hidden, true);
+      assert.equal(dom.el("hours-popover").hidden, true);
+      assert.equal(dom.el("ops-hours-panel").hidden, true);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("prefers the newer local.follow summary over a stale view when hours.get fails for a newer rev", async () => {
+    const nowMs = new Date(2026, 11, 30, 10, 0, 0).getTime();
+    const untilIso = new Date(2026, 11, 30, 18, 0, 0).toISOString();
+
+    const oldOpenView = normalizeHoursView({
+      closed: false,
+      until: null,
+      why: null,
+      spans: [],
+      own_seats: false,
+      tell_others: false,
+      seats: [],
+      waiting: 0,
+      waiting_long: [],
+      ignored: [],
+    });
+    assert.ok(oldOpenView !== null);
+
+    // Pure helper check: summary at rev 3 (closed) beats view from rev 2 (open)
+    const hdr = formatHoursHeaderState(
+      { closed: true, until: untilIso, why: "now", rev: 3 },
+      oldOpenView,
+      nowMs,
+      2,
+    );
+    assert.equal(hdr.elevated, true);
+    assert.equal(hdr.tone, "closed");
+    assert.match(hdr.label, /^Closed · until /);
+    assert.match(hdr.title, /^Not taking work until /);
+
+    // Controller check: rev 2 loads open, then rev 3 pushes closed and hours.get fails
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      let failGet = false;
+      const page: Record<string, unknown> = { hoursPopoverOpen: false, line: "default" };
+      const ctrl = createHoursController({
+        page,
+        now: () => nowMs,
+        ask: async (op: string) => {
+          if (op === "hours.get") {
+            if (failGet) {
+              return { ok: false, error: { code: "transient", message: "daemon busy" } };
+            }
+            return { ok: true, result: oldOpenView };
+          }
+          return { ok: true, result: oldOpenView };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 2 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("hours-btn").getAttribute("aria-label"), "Work hours: taking work");
+
+      // Advance local.follow to rev 3 (closed) while hours.get fails
+      failGet = true;
+      ctrl.applyLocalHours({ closed: true, until: untilIso, why: "now", rev: 3 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.match(
+        dom.el("hours-btn").getAttribute("aria-label") ?? "",
+        /^Not taking work until /,
+        "header button must reflect newer rev=3 summary rather than stale rev=2 view",
+      );
+      assert.equal(dom.el("hours-btn").className.includes("is-closed"), true);
+
+      // Opening popover must show Closed state from summary + error, never stale "Taking work"
+      ctrl.togglePopover();
+      await new Promise((r) => setTimeout(r, 0));
+      const popText = dom.textOf(dom.el("hours-popover"));
+      assert.match(popText, /Not taking work until /);
+      assert.match(popText, /daemon busy/);
+      assert.equal(popText.includes("Taking work at all hours"), false);
+
+      // Ops header badge also reflects newer Closed state
+      assert.match(dom.textOf(dom.el("ops-hours-panel")), /Closed · until /);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("excludes already-configured seats from Add seat override, hides Add when all seats have overrides, and mentions connected services for own others_only=false banner", async () => {
+    const nowMs = Date.parse("2026-12-30T10:00:00.000Z");
+    const preSplitBanner = formatSeatClosedBanner(
+      { until: null, others_only: false },
+      false,
+      nowMs,
+      false,
+      false,
+    );
+    assert.match(preSplitBanner.detail, /connected services/i);
+    const postSplitBanner = formatSeatClosedBanner(
+      { until: null, others_only: false },
+      false,
+      nowMs,
+      false,
+      true,
+    );
+    assert.equal(/connected services/i.test(postSplitBanner.detail), false);
+
+    const dom = installFakeDom(["hours-btn", "hours-popover", "ops-hours-panel"]);
+    try {
+      const calls: { op: string; params: Record<string, unknown> }[] = [];
+      let seats: Record<string, unknown>[] = [
+        {
+          line: "default",
+          seat: "alpha",
+          closed: false,
+          until: null,
+          spans: [{ days: ["mon"], from: "22:00", to: "08:00" }],
+        },
+      ];
+      const makeView = () => ({
+        closed: false,
+        until: null,
+        why: null,
+        spans: [],
+        own_seats: false,
+        tell_others: false,
+        seats,
+        waiting: 0,
+        waiting_long: [],
+        ignored: [],
+      });
+      const ctrl = createHoursController({
+        page: { hoursPopoverOpen: false, line: "default" },
+        ask: async (op: string, params?: Record<string, unknown>) => {
+          calls.push({ op, params: params ?? {} });
+          return { ok: true, result: makeView() };
+        },
+        showReceipt: () => {},
+        closeOtherTopPopovers: () => {},
+        openOpsHours: () => {},
+        listLocalSeats: () => [
+          { line: "default", seat: "alpha" },
+          { line: "default", seat: "beta" },
+        ],
+      });
+
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Clicking Add seat override offers ONLY default:beta (excludes existing default:alpha)
+      const addBtn = dom.el("hours-add-seat-btn");
+      addBtn.listeners["click"]?.[0]?.({});
+      const select = dom.el("hours-seat-select");
+      const optionValues = select.querySelectorAll("option").map((o) => o.value);
+      assert.deepEqual(optionValues, ["default:beta"]);
+
+      // Defense: saveSeatSpans with isNew=true refuses to silently replace existing default:alpha
+      const prevCalls = calls.length;
+      await ctrl.saveSeatSpans(
+        "default",
+        "alpha",
+        [{ days: ["tue"], from: "20:00", to: "06:00" }],
+        { isNew: true },
+      );
+      assert.equal(
+        calls.length,
+        prevCalls,
+        "must not send hours.set for an already-configured seat",
+      );
+      assert.match(dom.textOf(dom.el("ops-hours-panel")), /already has hours of its own/);
+
+      // When ALL local seats have overrides: Add button disappears and clear guidance is shown
+      seats = [
+        ...seats,
+        {
+          line: "default",
+          seat: "beta",
+          closed: false,
+          until: null,
+          spans: [{ days: ["sat", "sun"], from: "00:00", to: "23:59" }],
+        },
+      ];
+      ctrl.applyLocalHours({ closed: false, until: null, why: null, rev: 2 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("ops-hours-panel").querySelector("#hours-add-seat-btn"), null);
+      assert.equal(dom.el("ops-hours-panel").querySelector("#hours-seat-editor"), null);
+      assert.ok(
+        dom.el("ops-hours-panel").querySelector('[data-hours-all-seats-configured="true"]') !==
+          null,
+      );
     } finally {
       dom.restore();
     }

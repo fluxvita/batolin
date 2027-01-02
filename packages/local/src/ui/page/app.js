@@ -41,6 +41,7 @@ import {
   parseForYouCounts,
 } from "./for-you.js";
 import {
+  deriveRescueSeats,
   formatSeatHeading,
   hostCapabilities,
   isForeignSeat,
@@ -1176,8 +1177,8 @@ function startBrowserApp() {
     highlightAccount: null,
     /** @type {Set<string>} */
     selectedNodes: new Set(),
-    /** @type {Set<string>} */
-    expandedPools: new Set(),
+    /** Per-line expanded wildcard pool keys (`line -> Set<poolKey>`). @type {Map<string, Set<string>>} */
+    expandedPoolsByLine: new Map(),
     /** @type {Map<string, "blackbox" | "transparent">} */
     collabVisibility: new Map(),
     /** @type {Map<string, Map<string, { dx: number, dy: number }>>} */
@@ -1841,6 +1842,10 @@ function startBrowserApp() {
       hoursCtrl.focusPanel();
     },
     isHoursSupported: () => hoursCtrl.isSupported(),
+    isHoursSourcesSplit: () => {
+      const v = hoursCtrl.currentView();
+      return v !== null && v.sources !== null;
+    },
     draw,
   });
 
@@ -1923,6 +1928,21 @@ function startBrowserApp() {
     },
     draw,
   });
+
+  /**
+   * Returns the line-scoped set of expanded wildcard pool keys so pool state never leaks across lines.
+   * @param {string | null} line
+   * @returns {Set<string>}
+   */
+  function expandedPoolsForLine(line) {
+    const key = line ?? "";
+    let set = page.expandedPoolsByLine.get(key);
+    if (set === undefined) {
+      set = new Set();
+      page.expandedPoolsByLine.set(key, set);
+    }
+    return set;
+  }
 
   const lineDescribeCtrl = createLineDescribeController({
     page,
@@ -3863,7 +3883,8 @@ function startBrowserApp() {
           selectedNodes: page.selectedNodes,
           highlightedThread: page.highlightedThread,
           highlightAccount: page.highlightAccount,
-          expandedPools: page.expandedPools,
+          expandedPools: expandedPoolsForLine(page.line),
+          ephemeralSeats: deriveRescueSeats(page.status.objects, page.me, page.localDevice),
           collabVisibility: page.collabVisibility,
           nodeOffsets: currentNodeOffsets(),
           primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
@@ -3929,9 +3950,10 @@ function startBrowserApp() {
             const graphHost = document.getElementById("territory-graph");
             const camScale = panZoom?.getScale() ?? 1;
             const before = capturePoolFlipSnapshot(graphHost, camScale);
-            const isExpanding = !page.expandedPools.has(poolKey);
-            if (isExpanding) page.expandedPools.add(poolKey);
-            else page.expandedPools.delete(poolKey);
+            const set = expandedPoolsForLine(page.line);
+            const isExpanding = !set.has(poolKey);
+            if (isExpanding) set.add(poolKey);
+            else set.delete(poolKey);
             renderAll();
             syncFlights();
             playPoolFlipAnimation({
@@ -3944,11 +3966,30 @@ function startBrowserApp() {
               camScale: panZoom?.getScale() ?? camScale,
             });
           },
+          onFoldPools: (poolKeys) => {
+            if (poolKeys.length === 0) return;
+            const graphHost = document.getElementById("territory-graph");
+            const camScale = panZoom?.getScale() ?? 1;
+            const before = capturePoolFlipSnapshot(graphHost, camScale);
+            const set = expandedPoolsForLine(page.line);
+            for (const k of poolKeys) set.delete(k);
+            renderAll();
+            syncFlights();
+            playPoolFlipAnimation({
+              doc: document,
+              graphHost,
+              flightLayerEl: document.getElementById("spatial-flight-layer"),
+              before,
+              poolKey: poolKeys.length === 1 ? (poolKeys[0] ?? null) : null,
+              isExpanding: false,
+              camScale: panZoom?.getScale() ?? camScale,
+            });
+          },
           onCollapseAllPools: () => {
             const graphHost = document.getElementById("territory-graph");
             const camScale = panZoom?.getScale() ?? 1;
             const before = capturePoolFlipSnapshot(graphHost, camScale);
-            page.expandedPools.clear();
+            expandedPoolsForLine(page.line).clear();
             renderAll();
             syncFlights();
             playPoolFlipAnimation({
