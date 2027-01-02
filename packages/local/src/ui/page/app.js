@@ -6,7 +6,7 @@
 //     (`popovers.js`), and floating overlay (`overlay.js`).
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
-import { call, PROBLEM_TEXT, startSession } from "./boot.js";
+import { call, startSession } from "./boot.js";
 import {
   collectMarqueeContainedKeys,
   pruneStaleSelectedNodes,
@@ -21,8 +21,8 @@ import {
   hasVersionChanged,
   parseCannotAnswer,
   parseUiInfo,
+  parseUiLanguage,
   recordTurnEnded,
-  WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import {
   BOARD_THREADS_EXPANDED_PREF_KEY,
@@ -53,13 +53,13 @@ import {
   stateClass,
 } from "./graph.js";
 import { createHubNoticesController } from "./hub-notices.js";
+import { getLanguage, hydrateStaticDom, setLanguage } from "./i18n.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
   classifyLineRole,
   createLineDescribeController,
   formatLineHeading,
-  LINE_PENDING_NOTE,
   normalizeLineMeta,
   renderLineAboutBar,
 } from "./line-describe.js";
@@ -155,6 +155,7 @@ import {
   wildcardPrefixesByDevice,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
+import { t as uiText } from "./words-chrome.js";
 import { createHoursController } from "./work-hours.js";
 
 const MAX_LOG_ROWS = 500;
@@ -723,15 +724,15 @@ export function nextPaletteIndex(current, delta, total) {
  * @returns {{ text: string, disabled: boolean, title: string }}
  */
 export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
-  const title = "Commands without a line in your terminal act on this one";
+  const title = uiText("shell.titleDefaultLineHint");
   if (viewedLine === null || viewedLine === "") {
-    return { text: "Make default line", disabled: true, title };
+    return { text: uiText("shell.makeDefaultLine"), disabled: true, title };
   }
   const safeLine = visible(viewedLine);
   if (viewedLine === currentLine) {
-    return { text: `${safeLine} is the default line`, disabled: true, title };
+    return { text: uiText("app.isDefaultLine", { line: safeLine }), disabled: true, title };
   }
-  return { text: `Make ${safeLine} the default line`, disabled: false, title };
+  return { text: uiText("app.makeDefaultLineNamed", { line: safeLine }), disabled: false, title };
 }
 
 /**
@@ -745,11 +746,11 @@ export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
 export function formatRuleChangeGuidance(line, role, isShared) {
   const safeLine = visible(line);
   if (role === "collaborator") {
-    return `Only the line owner can change rules on ${safeLine}.`;
+    return uiText("app.onlyOwnerRules", { line: safeLine });
   }
   return isShared
-    ? `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check (and batolin rules push ${safeLine} to share it).`
-    : `Rules are read-only here. Edit the rules file for ${safeLine}, then run: batolin rules check.`;
+    ? uiText("app.rulesReadOnlyPush", { line: safeLine })
+    : uiText("app.rulesReadOnlyLocal", { line: safeLine });
 }
 
 /**
@@ -995,6 +996,7 @@ function startBrowserApp() {
     wsFailCount: 0,
     nextId: 1,
     capabilities: parseUiInfo(null),
+    uiInfoLoaded: false,
     initialUiVersion: "",
     versionRefreshNotified: false,
     /** @type {string | null} */
@@ -1326,11 +1328,36 @@ function startBrowserApp() {
     s.className = `conn${tone ? ` ${tone}` : ""}`;
   }
 
-  /** @param {string} text */
-  function end(text) {
+  /**
+   * Ends the page on a pre-auth or session-invalid problem (spec §4.13, decision 0054).
+   * Pre-auth failures render bilingually (English + `<span lang="zh-CN">`) so Chinese users can
+   * read expired/stopped/tampered notices without leaking local language on unauthenticated GET.
+   * @param {"service_worker" | "no_token" | "refused" | "unreachable" | "forbidden"} problem
+   * @param {{ bilingual?: boolean }} [opts]
+   */
+  function endProblem(problem, opts = {}) {
+    /** @type {Record<typeof problem, "boot.serviceWorker" | "boot.noToken" | "boot.refused" | "boot.unreachable" | "boot.forbidden">} */
+    const keys = {
+      service_worker: "boot.serviceWorker",
+      no_token: "boot.noToken",
+      refused: "boot.refused",
+      unreachable: "boot.unreachable",
+      forbidden: "boot.forbidden",
+    };
+    const key = keys[problem];
     page.over = true;
     page.ws?.close();
-    say(text, "off");
+    const s = el("status");
+    s.className = "conn off";
+    if (opts.bilingual === true) {
+      const enSpan = t("span", uiText(key, {}, "en"));
+      const sep = document.createTextNode(" / ");
+      const zhSpan = t("span", uiText(key, {}, "zh"));
+      zhSpan.lang = "zh-CN";
+      s.replaceChildren(enSpan, sep, zhSpan);
+    } else {
+      s.textContent = visible(uiText(key));
+    }
   }
 
   /**
@@ -1343,7 +1370,7 @@ function startBrowserApp() {
   async function ask(op, params = {}, line = null) {
     const r = await call((u, o) => fetch(u, o), page.credential, op, params, line);
     if (!r.ok && r.status === 403 && r.error.code === "session") {
-      end(PROBLEM_TEXT.forbidden);
+      endProblem("forbidden", { bilingual: !page.uiInfoLoaded });
     }
     return r;
   }
@@ -1385,9 +1412,10 @@ function startBrowserApp() {
     void navigator.clipboard?.writeText(text).catch(() => {});
     if (btn !== null) {
       const prev = btn.textContent;
-      btn.textContent = "Copied";
+      const copied = uiText("app.copied");
+      btn.textContent = copied;
       window.setTimeout(() => {
-        if (btn.textContent === "Copied") btn.textContent = prev;
+        if (btn.textContent === copied) btn.textContent = prev;
       }, 1100);
     }
   }
@@ -1503,7 +1531,7 @@ function startBrowserApp() {
       saveNotifyPrefs({ desktop: true, forYouDesktop: true });
       dismissDesktopNotifyHint();
       if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
-      showReceipt("Desktop notifications turned on");
+      showReceipt(uiText("app.notifyOn"));
       return;
     }
     page.desktopNotifyHintRequesting = true;
@@ -1514,15 +1542,12 @@ function startBrowserApp() {
       saveNotifyPrefs({ desktop: true, forYouDesktop: true });
       dismissDesktopNotifyHint();
       if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
-      showReceipt("Desktop notifications turned on");
+      showReceipt(uiText("app.notifyOn"));
     } else if (res === "denied") {
       saveNotifyPrefs({ desktop: false, forYouDesktop: false });
       dismissDesktopNotifyHint();
       if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
-      showReceipt(
-        "Browser blocked notifications for this site. Allow them in browser site settings.",
-        true,
-      );
+      showReceipt(uiText("app.notifyBlocked"), true);
     } else {
       dismissDesktopNotifyHint();
       if (page.notifyPopoverOpen) popoversCtrl.renderNotifyPopover();
@@ -2049,12 +2074,12 @@ function startBrowserApp() {
     const full = formatLineHeading(page.line, meta);
     const lbl = el("line-picker-label");
     if (page.constellationMode) {
-      lbl.textContent = "All lines";
-      el("line-picker-btn").title = "Switch active line (All lines)";
+      lbl.textContent = uiText("shell.allLines");
+      el("line-picker-btn").title = uiText("app.switchLineAll");
     } else {
       lbl.textContent = compact;
       el("line-picker-btn").title = visible(
-        meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+        meta?.about ? `${full} — ${quoted(meta.about)}` : uiText("app.switchLine", { line: full }),
       );
     }
     const palLbl = el("pal-line-label");
@@ -2587,24 +2612,39 @@ function startBrowserApp() {
     });
   }
 
-  const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
+  /** @param {string} state */
+  function stateText(state) {
+    if (state === "connected") return uiText("app.connLive");
+    if (state === "disconnected") return uiText("app.connReconnecting");
+    if (state === "disabled") return uiText("app.connOff");
+    return state;
+  }
 
   /** @param {string} state */
   async function onState(state) {
     const was = page.connected;
     page.connected = state === "connected";
     if (!page.connected) {
-      say(STATE_TEXT[/** @type {keyof typeof STATE_TEXT} */ (state)] ?? state, "off");
+      say(stateText(state), "off");
       hubNoticesCtrl.resetStream();
       drawerCtrl.disconnected();
       return;
     }
     if (was) return;
 
-    // Spec §4.13: ALWAYS query `ui.info` first; derive capabilities strictly from it.
+    // Spec §4.13 & decision 0054: ALWAYS query `ui.info` first; lock language and hydrate static
+    // shell DOM before the first authenticated draw.
     const infoRes = await ask("ui.info");
     if (infoRes.ok) {
       page.capabilities = parseUiInfo(infoRes.result);
+      const nextLang = parseUiLanguage(infoRes.result);
+      setLanguage(nextLang);
+      document.documentElement.lang = nextLang === "zh" ? "zh-CN" : "en";
+      hydrateStaticDom(document, uiText);
+      updateDefaultViewButton();
+      syncRulesEditChrome();
+      syncLinePickerButton();
+      page.uiInfoLoaded = true;
       if (page.initialUiVersion === "" && page.capabilities.version !== "") {
         page.initialUiVersion = page.capabilities.version;
       } else if (
@@ -2613,7 +2653,10 @@ function startBrowserApp() {
       ) {
         page.versionRefreshNotified = true;
         showReceipt(
-          `UI process updated (${page.initialUiVersion} -> ${page.capabilities.version}); please reload this page.`,
+          uiText("app.processUpdated", {
+            from: page.initialUiVersion,
+            to: page.capabilities.version,
+          }),
           true,
         );
       }
@@ -2626,7 +2669,7 @@ function startBrowserApp() {
       applyLocalStatus(/** @type {Record<string, unknown>} */ (localRes.result));
     }
 
-    say("live", "on");
+    say(uiText("app.connLive"), "on");
     await loadLines();
     followStreams();
     void wakesNote.refresh();
@@ -2662,7 +2705,7 @@ function startBrowserApp() {
         page.wsFailCount = 0;
         void onState(String(m["state"]));
       } else if (m["type"] === "revoked") {
-        end(PROBLEM_TEXT.forbidden);
+        endProblem("forbidden", { bilingual: !page.uiInfoLoaded });
       } else {
         onPush(m);
       }
@@ -2682,9 +2725,9 @@ function startBrowserApp() {
       if (isOverlaySurface && page.wsFailCount >= 2) {
         postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
       } else if (!isOverlaySurface && page.wsFailCount >= 2) {
-        showReceipt("Disconnected from local UI process; reconnecting…", true);
+        showReceipt(uiText("app.disconnected"), true);
       }
-      say("reconnecting", "off");
+      say(uiText("app.connReconnecting"), "off");
       setTimeout(() => connect(Math.min(delay * 2, 30_000)), delay);
     });
   }
@@ -2791,35 +2834,29 @@ function startBrowserApp() {
     const activeRole =
       page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
     pres.replaceChildren(
-      t("h2", `line: ${formatLineHeading(page.line ?? "—", lMeta)}`),
+      t("h2", uiText("app.linePrefix", { line: formatLineHeading(page.line ?? "—", lMeta) })),
       ...(lMeta?.about
         ? [
             t(
               "p",
               activeRole === "collaborator"
-                ? `${quoted(lMeta.about)} (from the line's owner)`
+                ? uiText("app.fromLineOwner", { text: quoted(lMeta.about) })
                 : quoted(lMeta.about),
               { className: "hint" },
             ),
           ]
         : []),
-      ...(lMeta?.pending ? [t("p", LINE_PENDING_NOTE, { className: "hint" })] : []),
-      t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
+      ...(lMeta?.pending ? [t("p", uiText("lineDesc.pendingNote"), { className: "hint" })] : []),
+      t("p", uiText("app.seatsWorking", { seats: allObjs.length, working }), { className: "hint" }),
     );
-    el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+    el("entry-note").replaceChildren(
+      t("span", uiText("shell.phWriteFromDetails"), { className: "hint" }),
+    );
 
     const zeroBar = el("entry-zero-bar");
     zeroBar.hidden = allObjs.length > 0;
     if (allObjs.length === 0) {
-      zeroBar.replaceChildren(
-        t(
-          "span",
-          "No active seats on this line yet. Run `batolin start` in a terminal or declare a seat and it will appear here.",
-          {
-            className: "hint",
-          },
-        ),
-      );
+      zeroBar.replaceChildren(t("span", uiText("app.emptyLineSeats"), { className: "hint" }));
     }
 
     const doors = el("entry-doorways");
@@ -2861,7 +2898,10 @@ function startBrowserApp() {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
           enterBtn.className = "btn-gold sm";
-          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
+          enterBtn.append(
+            iconEl(document, "terminal", { size: 11 }),
+            t("span", uiText("app.enter")),
+          );
           enterBtn.addEventListener("click", () => {
             void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
           });
@@ -3146,9 +3186,7 @@ function startBrowserApp() {
     const total = seats.length + threads.length + lines.length;
     if (total === 0) {
       page.paletteActiveIndex = -1;
-      host.replaceChildren(
-        t("p", "No matching seats, threads, or lines", { className: "pal-empty hint" }),
-      );
+      host.replaceChildren(t("p", uiText("app.noSearchMatches"), { className: "pal-empty hint" }));
       return;
     }
     const clampedActive =
@@ -3160,7 +3198,7 @@ function startBrowserApp() {
     let rowIdx = 0;
 
     if (seats.length > 0) {
-      nodes.push(t("div", "Seats", { className: "pal-sec-label" }));
+      nodes.push(t("div", uiText("app.seats"), { className: "pal-sec-label" }));
       for (const m of seats) {
         const myIdx = rowIdx++;
         const row = document.createElement("div");
@@ -3203,8 +3241,11 @@ function startBrowserApp() {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
           enterBtn.className = "btn-subtle sm pal-row-enter";
-          enterBtn.title = "Open host session in terminal";
-          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.title = uiText("app.openHostTerminal");
+          enterBtn.append(
+            iconEl(document, "terminal", { size: 11 }),
+            t("span", uiText("app.enterSession")),
+          );
           enterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
@@ -3218,8 +3259,8 @@ function startBrowserApp() {
           t(
             "div",
             moreSeatsOtherLinesOnly
-              ? `and ${moreSeatsCount} more on other lines — type to search`
-              : `and ${moreSeatsCount} more matching seats — refine search`,
+              ? uiText("app.moreOtherLines", { count: moreSeatsCount })
+              : uiText("app.moreMatchingSeats", { count: moreSeatsCount }),
             { className: "pal-more-note" },
           ),
         );
@@ -3227,7 +3268,7 @@ function startBrowserApp() {
     }
 
     if (threads.length > 0) {
-      nodes.push(t("div", "Threads", { className: "pal-sec-label" }));
+      nodes.push(t("div", uiText("app.threads"), { className: "pal-sec-label" }));
       for (const tm of threads) {
         const myIdx = rowIdx++;
         const row = document.createElement("div");
@@ -3266,7 +3307,7 @@ function startBrowserApp() {
       }
       if (moreThreadsCount > 0) {
         nodes.push(
-          t("div", `and ${moreThreadsCount} more threads — type to filter`, {
+          t("div", uiText("app.moreThreads", { count: moreThreadsCount }), {
             className: "pal-more-note",
           }),
         );
@@ -3274,7 +3315,7 @@ function startBrowserApp() {
     }
 
     if (lines.length > 0) {
-      nodes.push(t("div", "Lines", { className: "pal-sec-label" }));
+      nodes.push(t("div", uiText("app.lines"), { className: "pal-sec-label" }));
       for (const ln of lines) {
         const myIdx = rowIdx++;
         const row = document.createElement("div");
@@ -3292,13 +3333,17 @@ function startBrowserApp() {
         left.append(
           iconEl(document, "orbit", { size: 12, className: "pal-line-ic" }),
           t("span", ln.lineLabel, { className: "pal-row-title" }),
-          ...(ln.isCurrent ? [t("span", "current", { className: "pal-cur-badge" })] : []),
-          ...(ln.isViewing ? [t("span", "viewing", { className: "pal-view-badge" })] : []),
+          ...(ln.isCurrent
+            ? [t("span", uiText("app.current"), { className: "pal-cur-badge" })]
+            : []),
+          ...(ln.isViewing
+            ? [t("span", uiText("app.viewing"), { className: "pal-view-badge" })]
+            : []),
         );
         const meta = document.createElement("span");
         meta.className = "pal-row-meta";
         meta.append(
-          t("span", `${ln.seatCount} ${ln.seatCount === 1 ? "seat" : "seats"}`, {
+          t("span", uiText("app.seatCountUnit", { count: ln.seatCount }), {
             className: "pal-st-lbl",
           }),
         );
@@ -3488,7 +3533,7 @@ function startBrowserApp() {
           sub: it.detail || it.title,
           ...(openAlertSeat === undefined
             ? {}
-            : { actionLabel: "Open seat", onAction: openAlertSeat }),
+            : { actionLabel: uiText("app.openSeat"), onAction: openAlertSeat }),
         },
       });
       fireBackgroundDesktopNotification({
@@ -3521,7 +3566,7 @@ function startBrowserApp() {
             priority: "Done",
             seat: "",
             title: freshDone.title,
-            actionLabel: "Open thread",
+            actionLabel: uiText("app.openThread"),
             onAction: () => {
               showView("collab");
               collabCtrl.selectThread(freshDone.threadId, true);
@@ -3557,25 +3602,39 @@ function startBrowserApp() {
         }
       }
       const lineCount = Math.max(page.lineOrder.length, snaps.length);
-      const badgeSig = `constellation:${lineCount}:${totalWorking}`;
+      const badgeSig = `${getLanguage()}:constellation:${lineCount}:${totalWorking}`;
       if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
         badgesEl.dataset["badgeSig"] = badgeSig;
         badgesEl.replaceChildren(
-          ...(lineCount > 0 ? [t("span", `${lineCount} lines`, { className: "badge-muted" })] : []),
+          ...(lineCount > 0
+            ? [
+                t("span", uiText("app.linesCount", { count: lineCount }), {
+                  className: "badge-muted",
+                }),
+              ]
+            : []),
           ...(totalWorking > 0
-            ? [t("span", `${totalWorking} working`, { className: "badge-ok" })]
+            ? [
+                t("span", uiText("app.workingCount", { count: totalWorking }), {
+                  className: "badge-ok",
+                }),
+              ]
             : []),
         );
       }
     } else if (page.view !== "now" || page.entryMode) {
       const seatCount = [...page.status.objects.values()].filter(isSeat).length;
-      const badgeSig = `summary:${seatCount}:${workingCount}`;
+      const badgeSig = `${getLanguage()}:summary:${seatCount}:${workingCount}`;
       if (badgesEmpty || badgesEl.dataset["badgeSig"] !== badgeSig) {
         badgesEl.dataset["badgeSig"] = badgeSig;
         badgesEl.replaceChildren(
-          t("span", `${seatCount} seats`, { className: "badge-muted" }),
+          t("span", uiText("app.seatsCount", { count: seatCount }), { className: "badge-muted" }),
           ...(workingCount > 0
-            ? [t("span", `${workingCount} working`, { className: "badge-ok" })]
+            ? [
+                t("span", uiText("app.workingCount", { count: workingCount }), {
+                  className: "badge-ok",
+                }),
+              ]
             : []),
         );
       }
@@ -3934,7 +3993,11 @@ function startBrowserApp() {
           },
           onInspectAirlock: (gate) => {
             showReceipt(
-              `Cross-user gate: ${gate.fromUser} -> ${gate.toUser} (max ${gate.maxDeliver})`,
+              uiText("app.crossUserGate", {
+                from: gate.fromUser,
+                to: gate.toUser,
+                max: gate.maxDeliver,
+              }),
             );
           },
           onToggleNodeSelect: (key) => {
@@ -4169,10 +4232,10 @@ function startBrowserApp() {
       editBtn.classList.toggle("is-on", isPerm);
       editBtn.setAttribute("aria-pressed", String(isPerm));
       editBtn.title = isPerm
-        ? "Exit communication rules view (P / Esc)"
+        ? uiText("app.exitRulesView")
         : isCollaborator
-          ? "View communication rules (P · read-only)"
-          : "View communication rules (P)";
+          ? uiText("app.viewRulesReadOnly")
+          : uiText("shell.titleViewRules");
     }
   }
 
@@ -4229,7 +4292,7 @@ function startBrowserApp() {
     if (badge === null) return;
     const count = page.selectedNodes.size;
     badge.hidden = count === 0;
-    badge.textContent = count > 0 ? `${count} selected ×` : "";
+    badge.textContent = count > 0 ? uiText("app.selectedCount", { count }) : "";
   }
 
   /** @param {"pan" | "select"} tool */
@@ -4247,7 +4310,9 @@ function startBrowserApp() {
 
   function updateDefaultViewButton() {
     el("default-view-btn").textContent =
-      page.defaultView === "now" ? "Default view: Board" : "Default view: Threads";
+      page.defaultView === "now"
+        ? uiText("shell.defaultViewBoard")
+        : uiText("shell.defaultViewThreads");
   }
 
   let timelineResizeTimer = 0;
@@ -4346,7 +4411,7 @@ function startBrowserApp() {
     el("entry-open-board-btn").addEventListener("click", () => setEntryMode(false));
     el("entry-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      showReceipt(WRITE_FROM_DETAILS_MESSAGE);
+      showReceipt(uiText("shell.phWriteFromDetails"));
     });
 
     // Line selector menu (refresh line.list on open so newly created lines appear without reload)
@@ -4358,7 +4423,7 @@ function startBrowserApp() {
           ? [
               {
                 value: "__all_lines__",
-                label: "All lines",
+                label: uiText("shell.allLines"),
                 meta: page.lineOrder.length > 0 ? `${page.lineOrder.length}` : "",
                 selected: page.constellationMode,
                 onSelect: () => {
@@ -4371,8 +4436,8 @@ function startBrowserApp() {
         ...page.lineOrder.map((ln) => {
           const meta = page.lineMeta.get(ln) ?? null;
           const tags = [];
-          if (ln === page.current) tags.push("current");
-          if (meta?.pending) tags.push("not on the hub yet");
+          if (ln === page.current) tags.push(uiText("app.current"));
+          if (meta?.pending) tags.push(uiText("app.notOnHubYet"));
           return {
             value: ln,
             label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
@@ -4389,7 +4454,7 @@ function startBrowserApp() {
           ? [
               {
                 value: "__describe__",
-                label: `Name & description (${page.line})…`,
+                label: uiText("app.nameAndDescBtn", { line: page.line }),
                 meta: "",
                 selected: false,
                 onSelect: () => {
@@ -4526,10 +4591,10 @@ function startBrowserApp() {
         page.current = targetLine;
         syncPaletteDefaultLineButton();
         if (page.paletteOpen) renderPaletteResults();
-        showReceipt(`Made ${visible(targetLine)} the default line`);
+        showReceipt(uiText("app.madeDefaultLine", { line: visible(targetLine) }));
         void loadLines();
       } else {
-        showReceipt(`The default line was not changed (${r.error.code})`, true);
+        showReceipt(uiText("app.defaultLineFailed", { reason: r.error.code }), true);
       }
     });
 
@@ -5087,7 +5152,7 @@ function startBrowserApp() {
       fetch: (u, o) => fetch(u, o),
     });
     if ("problem" in s) {
-      end(PROBLEM_TEXT[s.problem]);
+      endProblem(s.problem, { bilingual: true });
       return;
     }
     page.credential = s.credential;

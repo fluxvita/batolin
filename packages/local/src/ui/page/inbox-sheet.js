@@ -280,7 +280,7 @@ export function parseProposalPageLines(lines) {
     if (trimmed === "") continue;
 
     const codeMatch =
-      /^(?:check code|verification[_ ]code)\s*:\s*([A-Z0-9]{4,6}-[A-Z0-9]{4,6})(?:\s*\(([^)]+)\))?/i.exec(
+      /^(?:check code|verification[_ ]code|核对码)\s*[:：]\s*([A-Z0-9]{4,6}-[A-Z0-9]{4,6})(?:\s*[（(]([^)）]+)[)）])?/i.exec(
         trimmed,
       );
     if (codeMatch !== null) {
@@ -292,18 +292,28 @@ export function parseProposalPageLines(lines) {
       continue;
     }
 
-    if (/^the name it gives itself\s*:?$/i.test(trimmed)) {
-      const next = String(lines[i + 1] ?? "").trim();
-      if (next.startsWith("|")) {
-        claimedName = next.replace(/^\|\s*/, "").trim();
-        i += 1;
+    if (/^(?:the name it gives itself|它给自己起的名字)\s*[:：]?$/i.test(trimmed)) {
+      /** @type {string[]} */
+      const parts = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const next = String(lines[j] ?? "").trim();
+        if (!next.startsWith("|") && !next.startsWith("\u2502")) break;
+        parts.push(next.replace(/^[|\u2502]\s*/, "").trim());
+        j += 1;
+      }
+      if (parts.length > 0) {
+        claimedName = parts.join("");
+        i = j - 1;
         continue;
       }
     }
 
     if (
-      /^(?:its key|its confirm key|key|confirm key|fingerprint)\s*:/i.test(trimmed) ||
-      /^Id\s+[A-Za-z0-9_-]{8,}(?:\s+\([^)]+\))?$/i.test(trimmed)
+      /^(?:its key|its confirm key|key|confirm key|fingerprint|它的密钥|它的确认密钥)\s*[:：]/i.test(
+        trimmed,
+      ) ||
+      /^(?:Id|编号)\s+[A-Za-z0-9_-]{8,}(?:\s*[（(][^)）]+[)）])?$/i.test(trimmed)
     ) {
       techLines.push(raw);
       continue;

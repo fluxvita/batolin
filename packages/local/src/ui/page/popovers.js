@@ -19,6 +19,7 @@ import {
   snoozeKey,
 } from "./notify.js";
 import { textElement, visible } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 function t(tag, text, o) {
@@ -401,7 +402,7 @@ export function createPopoversController(deps) {
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "avp-reset";
-    resetBtn.textContent = "Reset";
+    resetBtn.textContent = say("pop.reset");
     resetBtn.addEventListener("click", () => {
       resetSeatAvatarOverride(line, seat);
       renderAvatarPopoverBody();
@@ -430,7 +431,7 @@ export function createPopoversController(deps) {
       b.type = "button";
       b.className = `avp-skin${cur.skin === sk.id ? " is-on" : ""}`;
       b.title = sk.name;
-      b.setAttribute("aria-label", `Color: ${sk.name}`);
+      b.setAttribute("aria-label", say("pop.colorLabel", { name: sk.name }));
       b.setAttribute("aria-pressed", String(cur.skin === sk.id));
       b.style.background = sk.hex;
       if (sk.rim) b.style.borderColor = sk.rim;
@@ -442,7 +443,7 @@ export function createPopoversController(deps) {
       });
       skinRow.append(b);
     }
-    addSection("Color", activeSkin, skinRow);
+    addSection(say("pop.color"), activeSkin, skinRow);
 
     const hatRow = document.createElement("div");
     hatRow.className = "avp-chips";
@@ -460,7 +461,7 @@ export function createPopoversController(deps) {
       });
       hatRow.append(b);
     }
-    addSection("Hat", activeHat, hatRow);
+    addSection(say("pop.hat"), activeHat, hatRow);
 
     const eyeRow = document.createElement("div");
     eyeRow.className = "avp-chips";
@@ -478,7 +479,7 @@ export function createPopoversController(deps) {
       });
       eyeRow.append(b);
     }
-    addSection("Eyewear", activeEye, eyeRow);
+    addSection(say("pop.eyewear"), activeEye, eyeRow);
   }
 
   /** @param {string} seat @param {Element} trigger */
@@ -683,13 +684,13 @@ export function createPopoversController(deps) {
     pop.hidden = false;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
-    head.append(t("strong", "Session activity & snoozed"));
+    head.append(t("strong", say("pop.activityTitle")));
     const snoozed = activeSnoozeEntries(page.snoozedUntil);
     if (snoozed.length > 0) {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
       restoreBtn.className = "btn-subtle sm";
-      restoreBtn.textContent = `Restore snoozed (${snoozed.length})`;
+      restoreBtn.textContent = say("pop.restoreSnoozed", { count: snoozed.length });
       restoreBtn.addEventListener("click", () => {
         unsnoozeAllBlockers();
         renderHistoryPopover();
@@ -699,10 +700,14 @@ export function createPopoversController(deps) {
     const body = document.createElement("div");
     body.className = "rv-pop-list";
     if (page.decisionHistory.length === 0) {
-      body.append(t("div", "No actions in this session yet", { className: "rv-empty" }));
+      body.append(t("div", say("pop.noActions"), { className: "rv-empty" }));
     } else {
       /** @type {Record<import("./notify.js").HistoryKind, string>} */
-      const labels = { gov: "Gov", seat: "Seat", snooze: "Snooze" };
+      const labels = {
+        gov: say("pop.kindGov"),
+        seat: say("pop.kindSeat"),
+        snooze: say("pop.kindSnooze"),
+      };
       /** @type {import("./notify.js").DecisionHistoryEntry[]} */
       const latest = page.decisionHistory.slice(0, 20);
       for (const h of latest) {
@@ -734,7 +739,7 @@ export function createPopoversController(deps) {
     const desktopUnavailable = desktopDenied || desktopUnsupported;
     const head = document.createElement("div");
     head.className = "rv-pop-head";
-    head.append(t("strong", "Notifications"));
+    head.append(t("strong", say("pop.notifications")));
 
     /**
      * @param {string} label
@@ -799,17 +804,18 @@ export function createPopoversController(deps) {
     const body = document.createElement("div");
     body.className = "np-body";
     body.append(
-      mkToggle("Sound chime (Web Audio)", prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v }), {
+      mkToggle(say("pop.soundChime"), prefs.sound, (v) => deps.saveNotifyPrefs({ sound: v }), {
         dataKey: "sound",
       }),
       mkToggle(
-        "Desktop notifications (background only)",
+        say("pop.desktopNotifyBg"),
         !desktopUnavailable && perm === "granted" && Boolean(prefs.desktop),
         (v) => handleDesktopToggle("desktop", v),
         { disabled: desktopUnavailable || requestingDesktopPerm, dataKey: "desktop" },
       ),
+      // Decision 0055 wording ("Notify me when a session asks me something (without its text)") is localized via words-chrome.js.
       mkToggle(
-        "Notify me when a session asks me something (without its text)",
+        say("pop.notifyForYouQuestions"),
         !desktopUnavailable && perm === "granted" && Boolean(prefs.forYouDesktop),
         (v) => handleDesktopToggle("forYouDesktop", v),
         { disabled: desktopUnavailable || requestingDesktopPerm, dataKey: "forYouDesktop" },
@@ -822,10 +828,7 @@ export function createPopoversController(deps) {
       permNote.dataset["permState"] = "denied";
       permNote.append(
         iconEl(document, "alert", { size: 13, className: "np-perm-ic" }),
-        t(
-          "span",
-          "Browser blocked notifications for this site. Allow notifications in your browser's site settings to turn these on.",
-        ),
+        t("span", say("pop.notifyBlockedDetail")),
       );
       body.append(permNote);
     } else if (desktopUnsupported) {
@@ -833,11 +836,11 @@ export function createPopoversController(deps) {
       permNote.className = "np-perm-note is-unsupported";
       permNote.setAttribute("role", "status");
       permNote.dataset["permState"] = "unsupported";
-      permNote.append(t("span", "Desktop notifications are not supported in this browser."));
+      permNote.append(t("span", say("pop.notifyUnsupported")));
       body.append(permNote);
     }
     body.append(
-      mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v }), {
+      mkToggle(say("pop.overdueSla"), prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v }), {
         dataKey: "sla",
       }),
     );
@@ -852,22 +855,22 @@ export function createPopoversController(deps) {
       return b;
     };
     testRow.append(
-      mkTest("Test question ?", () => {
+      mkTest(say("pop.testQuestion"), () => {
         deps.playNotificationChime(false);
         deps.showLiveNudge({
           tone: "question",
           priority: "P1",
           seat: "seat",
-          title: "Preview: waiting for input",
+          title: say("pop.previewWaiting"),
         });
       }),
-      mkTest("Test alert !", () => {
+      mkTest(say("pop.testAlert"), () => {
         deps.playNotificationChime(true);
         deps.showLiveNudge({
           tone: "alert",
           priority: "P0",
           seat: "seat",
-          title: "Preview: urgent blocker",
+          title: say("pop.previewUrgent"),
           sticky: true,
         });
       }),
@@ -883,11 +886,11 @@ export function createPopoversController(deps) {
       kind: "snooze",
       line,
       seat,
-      summary: `Snoozed 15m: ${detail.slice(0, 48)}`,
+      summary: say("pop.snoozedSummary", { detail: detail.slice(0, 48) }),
       blockerKey: key,
     });
     syncHistoryDot();
-    deps.showReceipt(`Snoozed @${seat} for 15 minutes`);
+    deps.showReceipt(say("pop.snoozedReceipt", { seat }));
     el("triage-dock").removeAttribute("data-sig");
     deps.draw();
     if (deps.isOverlaySurface) deps.renderOverlay(true);

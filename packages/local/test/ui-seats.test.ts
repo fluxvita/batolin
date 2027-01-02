@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
+import type { Language } from "../src/cli/language.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { validateConfig } from "../src/protocol/config.ts";
@@ -26,7 +27,11 @@ assertNotRoot();
 const start = { argv: ["claude"], cwd: "/srv/app", prompt: "p" };
 const DEV = { line: "default", name: "dev", kind: "claude-code", run: "manual", start };
 
-async function serve(t: TestContext, seats: unknown[] = [DEV]) {
+async function serve(
+  t: TestContext,
+  seats: unknown[] = [DEV],
+  opts: { language?: Language; env?: Record<string, string> } = {},
+) {
   const sb = new Sandbox(t);
   const home = realpathSync(sb.home);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
@@ -41,7 +46,7 @@ async function serve(t: TestContext, seats: unknown[] = [DEV]) {
   const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
   await local.start(identity(sb.home));
   const ctx = {
-    env: { BATOLIN_HOME: sb.home, HOME: sb.home },
+    env: { BATOLIN_HOME: sb.home, HOME: sb.home, BATOLIN_LANG: "en", ...opts.env },
     stdin: Readable.from([]),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
@@ -49,7 +54,12 @@ async function serve(t: TestContext, seats: unknown[] = [DEV]) {
     json: true,
   } as unknown as CommandContext;
   const connect = connectorFor(ctx);
-  const b = new CliBackend({ ctx, home: sb.home, connect });
+  const b = new CliBackend({
+    ctx,
+    home: sb.home,
+    connect,
+    ...(opts.language === undefined ? {} : { language: opts.language }),
+  });
   b.begin(await connect(null));
   t.after(() => b.stop());
   const ask = async (op: string, params: Record<string, unknown> = {}) =>
@@ -258,13 +268,22 @@ describe("seatChoices", () => {
 });
 
 describe("doctor on the page (0054)", () => {
-  // Fails if what the page shows of doctor is in the language of the terminal it was started in:
-  // the page is English throughout, and would be half and half.
-  it("in English, though the terminal's is Chinese", async (t) => {
-    const s = await serve(t);
-    const checks = (await s.ask("doctor")) as unknown as { message: string }[];
-    assert.ok(checks.length > 0);
-    assert.doesNotMatch(JSON.stringify(checks), /\p{Script=Han}/u);
+  // Fails if doctor on the page diverges from ui.info.language: English stays Han-free when
+  // BATOLIN_LANG=en, and Chinese renders localized checks when BATOLIN_LANG=zh.
+  it("matches ui.info.language for both English and Chinese", async (t) => {
+    const enServer = await serve(t, [DEV], { env: { BATOLIN_LANG: "en" } });
+    const enInfo = (await enServer.ask("ui.info")) as { language: string };
+    assert.equal(enInfo.language, "en");
+    const enChecks = (await enServer.ask("doctor")) as unknown as { message: string }[];
+    assert.ok(enChecks.length > 0);
+    assert.doesNotMatch(JSON.stringify(enChecks), /\p{Script=Han}/u);
+
+    const zhServer = await serve(t, [DEV], { env: { BATOLIN_LANG: "zh" } });
+    const zhInfo = (await zhServer.ask("ui.info")) as { language: string };
+    assert.equal(zhInfo.language, "zh");
+    const zhChecks = (await zhServer.ask("doctor")) as unknown as { message: string }[];
+    assert.ok(zhChecks.length > 0);
+    assert.match(JSON.stringify(zhChecks), /\p{Script=Han}/u);
   });
 });
 

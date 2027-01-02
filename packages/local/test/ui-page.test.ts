@@ -337,6 +337,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "for-you.js",
   "graph.js",
   "hub-notices.js",
+  "i18n.js",
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
@@ -361,6 +362,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "timeline-rail.js",
   "triage-dock.js",
   "wakes.js",
+  "words-chrome.js",
   "work-hours.js",
 ];
 

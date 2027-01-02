@@ -648,6 +648,17 @@ export function parseUiInfo(raw) {
 }
 
 /**
+ * Extracts the UI language (`"en"` | `"zh"`) from a `ui.info` response (spec §4.13, decision 0054).
+ * Defaults to `"en"` when absent or unrecognized (older UI servers).
+ * @param {unknown} raw
+ * @returns {"en" | "zh"}
+ */
+export function parseUiLanguage(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return "en";
+  return /** @type {Record<string, unknown>} */ (raw)["language"] === "zh" ? "zh" : "en";
+}
+
+/**
  * Returns true when `ui.info`'s `version` changed compared to the initial version loaded by this
  * tab, signaling that the user should refresh (spec §4.13).
  * @param {string} initialVersion

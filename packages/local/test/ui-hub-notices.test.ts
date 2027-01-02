@@ -310,7 +310,12 @@ describe("CliBackend notices filtering via worthTelling and degradation (#1004)"
       signal: new AbortController().signal,
       json: true,
     } as unknown as CommandContext;
-    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    const b = new CliBackend({
+      ctx,
+      home: sb.home,
+      language: "en",
+      connect: async () => client,
+    });
     b.begin(client);
     t.after(() => b.stop());
     return {

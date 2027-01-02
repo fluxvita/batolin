@@ -31,6 +31,7 @@ import {
   refuseHandoverHere,
 } from "../cli/confirming.ts";
 import { oldHubWithin, onceConnected } from "../cli/hub-connection.ts";
+import type { Language } from "../cli/language.ts";
 import { visible } from "../cli/picker.ts";
 import { RequestError } from "../client.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -54,13 +55,6 @@ export const INBOX_OPS: ReadonlySet<string> = new Set([
 /** The proofs of presence taken (ui.info's `presence`). */
 export const PRESENCE: readonly string[] = ["passphrase"];
 
-/**
- * The page's other words are English only so far: this one's too, wherever batolin ui was started
- * from (decision 0054). One for all that is drawn of a proposal: what is listed apart is told from
- * the rest by its lines being the same.
- */
-const LANGUAGE = "en";
-
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 const HASH = /^[A-Za-z0-9_-]{43}$/;
 
@@ -83,6 +77,8 @@ export interface UiInboxOptions {
   interfaces?: () => Readonly<Record<string, readonly NetworkInterfaceInfo[] | undefined>>;
   /** Why an address and port cannot be listened on now, or null (listenProblemNow). */
   probe: (address: string, port: number) => Promise<string | null>;
+  /** Language for rendered proposal titles, confirmation pages, and challenge errors (0054). */
+  language?: Language;
 }
 
 /** Nobody is let in from the page: it has no place yet where their check code is compared. */
@@ -98,9 +94,11 @@ const isAdmission = (v: unknown): v is { name: unknown; line: unknown } =>
 
 export class UiInbox {
   private readonly o: UiInboxOptions;
+  private readonly language: Language;
 
   constructor(o: UiInboxOptions) {
     this.o = o;
+    this.language = o.language ?? "en";
   }
 
   async request(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -202,7 +200,7 @@ export class UiInbox {
     if (under === null) {
       const control: Control = (operation, p) =>
         onceConnected(this.o.local, () => this.o.control(operation, p));
-      const content = await pendingContent(control, id, "confirm", LANGUAGE);
+      const content = await pendingContent(control, id, "confirm", this.language);
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
       const refused =
         content["kind"] !== "hub.handover"
@@ -271,8 +269,8 @@ export class UiInbox {
       unknown.slice(0, LISTED_MAX).map(async (id) => {
         // A proposal's content does not change. What is signed is fetched again all the same. One
         // not to be had now is listed by its kind: the list is there without it.
-        const content = await listedContent(this.o.control, id, "show", LANGUAGE);
-        if (content !== null) titles.set(id, proposalWhat(content, LANGUAGE));
+        const content = await listedContent(this.o.control, id, "show", this.language);
+        if (content !== null) titles.set(id, proposalWhat(content, this.language));
       }),
     );
     return listed.map((p) => {
@@ -324,9 +322,9 @@ export class UiInbox {
    */
   private async show(params: Record<string, unknown>): Promise<unknown> {
     const id = proposalId(params);
-    const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
+    const content = await pendingContent(this.o.control, id, "show", this.language);
     const listed = await this.listed();
-    const widens = wideningLines(content, LANGUAGE);
+    const widens = wideningLines(content, this.language);
     const apart = new Set(widens);
     return {
       proposal_id: id,
@@ -337,10 +335,10 @@ export class UiInbox {
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
-        title: confirmSummary(content, LANGUAGE),
+        title: confirmSummary(content, this.language),
         widens,
         // Its first is what the title says.
-        lines: confirmPage(content, LANGUAGE)
+        lines: confirmPage(content, this.language)
           .slice(1)
           .filter((l) => !apart.has(l)),
       },
@@ -378,8 +376,10 @@ export class UiInbox {
     const id = proposalId(params);
     const given = hashOf(params);
     const passphrase = passphraseOf(params["proof"]);
-    const content = await pendingContent(this.o.control, id, kind, LANGUAGE);
-    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept", LANGUAGE);
+    const content = await pendingContent(this.o.control, id, kind, this.language);
+    if (kind === "confirm") {
+      refuseHandoverHere(content, this.deviceId(), "hub.accept", this.language);
+    }
     // Its code is in the answer alone (5.11), which the page has no place to show yet.
     if (
       kind === "confirm" &&
@@ -421,7 +421,10 @@ export class UiInbox {
       passphrase,
     );
     const hash = createHash("sha256").update(canonicalize(content)).digest();
-    return answerChallenge({ networkId, control }, { id, kind, hash, key, language: LANGUAGE });
+    return answerChallenge(
+      { networkId, control },
+      { id, kind, hash, key, language: this.language },
+    );
   }
 }
 

@@ -5,6 +5,8 @@
 //
 // Plain JavaScript, run by the browser as a module and imported by the tests in Node.
 
+import { t as say } from "./words-chrome.js";
+
 /** The characters that change the writing direction (marks, embeddings, overrides, isolates). */
 const BIDI = new Set([
   0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
@@ -110,9 +112,9 @@ export function formatRelativeShort(iso, nowMs = Date.now()) {
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
-  if (diffSec < 45) return "just now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86_400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 45) return say("text.justNow");
+  if (diffSec < 3600) return say("text.minutesAgo", { count: Math.floor(diffSec / 60) });
+  if (diffSec < 86_400) return say("text.hoursAgo", { count: Math.floor(diffSec / 3600) });
   const d = new Date(ts);
   const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -151,12 +153,9 @@ export function renderPlainText(doc, rawText, options = {}) {
   if (source === "") {
     if (options.truncated === true) {
       root.appendChild(
-        textElement(
-          doc,
-          "p",
-          options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
-          { className: "md-truncated-note" },
-        ),
+        textElement(doc, "p", options.truncatedNote ?? say("text.replyCutOff"), {
+          className: "md-truncated-note",
+        }),
       );
     }
     return root;
@@ -173,21 +172,21 @@ export function renderPlainText(doc, rawText, options = {}) {
     const expandLabel =
       options.truncated === true
         ? moreLines > 0
-          ? `Show ${moreLines} more received ${moreLines === 1 ? "line" : "lines"} (rest cut off)`
-          : "Show more received text (rest cut off)"
+          ? say("text.showMoreLinesCutOff", { count: moreLines })
+          : say("text.showMoreCutOff")
         : moreLines > 0
-          ? `Show ${moreLines} more ${moreLines === 1 ? "line" : "lines"} (${lines.length} total)`
-          : "Show more";
+          ? say("text.showMoreLinesTotal", { count: moreLines, total: lines.length })
+          : say("text.showMore");
     if (!startExpanded) content.classList.add("is-clamped");
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "md-expand-btn";
-    toggle.textContent = startExpanded ? "Collapse" : expandLabel;
+    toggle.textContent = startExpanded ? say("text.collapse") : expandLabel;
     toggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const nextExpanded = content.classList.contains("is-clamped");
       content.classList.toggle("is-clamped", !nextExpanded);
-      toggle.textContent = nextExpanded ? "Collapse" : expandLabel;
+      toggle.textContent = nextExpanded ? say("text.collapse") : expandLabel;
       options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
@@ -195,12 +194,9 @@ export function renderPlainText(doc, rawText, options = {}) {
 
   if (options.truncated === true) {
     root.appendChild(
-      textElement(
-        doc,
-        "p",
-        options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
-        { className: "md-truncated-note" },
-      ),
+      textElement(doc, "p", options.truncatedNote ?? say("text.replyCutOff"), {
+        className: "md-truncated-note",
+      }),
     );
   }
 
@@ -224,7 +220,7 @@ function copyWithFeedback(text, btn, onCopy) {
     // Ignore clipboard unavailability in restricted frames.
   }
   const prev = btn.textContent ?? "";
-  btn.textContent = "Copied";
+  btn.textContent = say("text.copied");
   btn.classList?.add("is-copied");
   globalThis.setTimeout?.(() => {
     btn.textContent = prev;
@@ -367,7 +363,7 @@ function appendInlineMarkdown(doc, parent, line, opts = {}, depth = 0) {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "md-file-chip";
-    btn.title = `Copy path: ${localPath}`;
+    btn.title = say("text.copyPath", { path: localPath });
     btn.setAttribute("data-copy-target", localPath);
     btn.textContent = localPath;
     btn.addEventListener("click", (ev) => {
@@ -387,7 +383,7 @@ function appendInlineMarkdown(doc, parent, line, opts = {}, depth = 0) {
     const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "md-file-chip is-conv";
-    btn.title = `Copy conversation link: ${decoded}`;
+    btn.title = say("text.copyConversationLink", { url: decoded });
     btn.setAttribute("data-copy-target", decoded);
     btn.textContent = decoded;
     btn.addEventListener("click", (ev) => {
@@ -407,7 +403,7 @@ function appendInlineMarkdown(doc, parent, line, opts = {}, depth = 0) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "md-link md-ext-link";
-      btn.title = `Open external link (requires confirmation): ${visible(resolved.url)}`;
+      btn.title = say("text.openExternalConfirm", { url: visible(resolved.url) });
       btn.setAttribute("data-ext-url", resolved.url);
       const cleanLabel = label.trim();
       btn.textContent =
@@ -538,7 +534,7 @@ export function renderMarkdown(doc, rawText, options = {}) {
         const cpBtn = doc.createElement("button");
         cpBtn.type = "button";
         cpBtn.className = "md-code-copy";
-        cpBtn.textContent = "Copy";
+        cpBtn.textContent = say("text.copy");
         cpBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           copyWithFeedback(displayedCode, cpBtn, options.onCopy);
@@ -770,11 +766,11 @@ export function renderMarkdown(doc, rawText, options = {}) {
     const expandLabel =
       options.truncated === true
         ? moreLines > 0
-          ? `Show ${moreLines} more received ${moreLines === 1 ? "line" : "lines"} (rest cut off)`
-          : "Show more received text (rest cut off)"
+          ? say("text.showMoreLinesCutOff", { count: moreLines })
+          : say("text.showMoreCutOff")
         : moreLines > 0
-          ? `Show ${moreLines} more ${moreLines === 1 ? "line" : "lines"} (${lines.length} total)`
-          : `Show full reply (${source.length} chars)`;
+          ? say("text.showMoreLinesTotal", { count: moreLines, total: lines.length })
+          : say("text.showFullReply", { chars: source.length });
     if (!startExpanded) {
       content.classList.add("is-clamped");
       if (options.compactClamp === true) content.classList.add("is-compact-clamp");
@@ -782,7 +778,7 @@ export function renderMarkdown(doc, rawText, options = {}) {
     const toggle = doc.createElement("button");
     toggle.type = "button";
     toggle.className = "md-expand-btn";
-    toggle.textContent = startExpanded ? "Collapse" : expandLabel;
+    toggle.textContent = startExpanded ? say("text.collapse") : expandLabel;
     toggle.addEventListener("click", (ev) => {
       ev.stopPropagation();
       const nextExpanded = content.classList.contains("is-clamped");
@@ -790,7 +786,7 @@ export function renderMarkdown(doc, rawText, options = {}) {
       if (options.compactClamp === true) {
         content.classList.toggle("is-compact-clamp", !nextExpanded);
       }
-      toggle.textContent = nextExpanded ? "Collapse" : expandLabel;
+      toggle.textContent = nextExpanded ? say("text.collapse") : expandLabel;
       options.onToggleExpand?.(nextExpanded);
     });
     root.appendChild(toggle);
@@ -798,12 +794,9 @@ export function renderMarkdown(doc, rawText, options = {}) {
 
   if (options.truncated === true) {
     root.appendChild(
-      textElement(
-        doc,
-        "p",
-        options.truncatedNote ?? "The rest of this reply was cut off before it reached the page.",
-        { className: "md-truncated-note" },
-      ),
+      textElement(doc, "p", options.truncatedNote ?? say("text.replyCutOff"), {
+        className: "md-truncated-note",
+      }),
     );
   }
 

@@ -8,7 +8,9 @@ import {
   resolveSeatSandbox,
 } from "./capabilities.js";
 import { contextReading } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { quoted } from "./text.js";
+import { t as say } from "./words-chrome.js";
 import { formatSeatClosedTooltip, parseSeatClosed } from "./work-hours.js";
 
 /**
@@ -63,18 +65,38 @@ export function queueStale(event, seat) {
  */
 export function lineRows(list, current) {
   const shown = current ?? "default";
+  const isZh = getLanguage() === "zh";
   return list.map((l) => {
     const title = typeof l.title === "string" && l.title.trim() !== "" ? l.title : null;
     const about = typeof l.about === "string" && l.about.trim() !== "" ? l.about : null;
     const pending = l.pending === true;
     const head = title !== null ? `${quoted(title)} (${l.line})` : l.line;
+    const extra = l.line === shown ? say("model.currentSuffix") : "";
+    const rules =
+      l.rules?.state !== undefined && l.rules.state !== "ok"
+        ? say("model.rulesPart", { status: l.rules.state })
+        : "";
+    const pendingText = pending
+      ? isZh
+        ? say("model.notOnHubYet")
+        : ` ${say("model.notOnHubYet")}`
+      : "";
     return {
       line: l.line,
       title,
       about,
       pending,
       current: l.line === shown,
-      text: `${head}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}${pending ? " (not on the hub yet)" : ""}`,
+      text: say("model.lineSummary", {
+        line: head,
+        extra: ours(extra),
+        seats: l.seats,
+        seatWord: ours(say("model.seatWord", { n: l.seats })),
+        sources: l.sources,
+        sourceWord: ours(say("model.sourceWord", { n: l.sources })),
+        rules: ours(rules),
+        pending: ours(pendingText),
+      }),
     };
   });
 }
@@ -288,16 +310,19 @@ export function evictRemovedSeat(page, line, seat, stays = false) {
  * @param {{ limit: string, left: number, max?: number }} u
  */
 function usageLeft(u) {
-  if (typeof u.max !== "number") return `${u.limit} ${u.left} left`;
-  const step =
+  if (typeof u.max !== "number")
+    return say("model.quotaLeftNoMax", { name: u.limit, left: u.left });
+  const isZh = getLanguage() === "zh";
+  const rawStep =
     u.max === 0 || (u.limit !== "line_day" && u.limit !== "seat_hour")
       ? ""
       : u.left <= 0
-        ? " (used up)"
+        ? say("model.usedUp")
         : u.max - u.left >= u.max * 0.8
-          ? " (nearly used up)"
+          ? say("model.nearlyUsedUp")
           : "";
-  return `${u.limit} ${u.left} of ${u.max} left${step}`;
+  const tag = rawStep === "" ? "" : isZh ? rawStep : ` ${rawStep}`;
+  return say("model.quotaLeft", { name: u.limit, left: u.left, max: u.max, tag: ours(tag) });
 }
 
 /**
@@ -368,13 +393,13 @@ export function seatRow(o, opts = {}) {
     rawTitle === null
       ? "-"
       : o["title_by"] === "session"
-        ? `${quoted(rawTitle)} (written by session)`
+        ? say("model.writtenBySession", { value: quoted(rawTitle) })
         : quoted(rawTitle);
   const aboutCell =
     rawAbout === null
       ? "-"
       : o["about_by"] === "session"
-        ? `${quoted(rawAbout)} (written by session)`
+        ? say("model.writtenBySession", { value: quoted(rawAbout) })
         : quoted(rawAbout);
   /** @type {[string, string][]} */
   const titleRows = rawTitle === null ? [] : [["title", titleCell]];
@@ -400,7 +425,7 @@ export function seatRow(o, opts = {}) {
     ...(sandbox !== null
       ? [
           /** @type {[string, string]} */ ([
-            sandbox.isSandbox ? "sandbox" : "permission mode",
+            sandbox.isSandbox ? say("model.sandbox") : say("model.permissionMode"),
             sandbox.mode,
           ]),
         ]
@@ -408,7 +433,7 @@ export function seatRow(o, opts = {}) {
     ["session", text(o["session_name"] ?? o["session_id"])],
     ["account", text(o["account"])],
     ["running", o["instance"] === null ? "no" : "yes"],
-    ["waiting for", text(o["waiting_for"])],
+    [say("model.waitingFor"), text(o["waiting_for"])],
     ...(() => {
       const ctxRead = contextReading(o);
       return ctxRead !== null
@@ -416,20 +441,23 @@ export function seatRow(o, opts = {}) {
         : [];
     })(),
     ...(openExp?.opensUnasked === true
-      ? [
-          /** @type {[string, string]} */ ([
-            "exposure",
-            "open to others, and runs commands without asking",
-          ]),
-        ]
+      ? [/** @type {[string, string]} */ (["exposure", say("model.openNoAsk")])]
       : []),
     ...(rb !== null ? [/** @type {[string, string]} */ (["reply", rb.fullText])] : []),
     ["usage", usageText],
     [
       "queued",
-      `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
+      say("model.undeliveredUnconfirmed", {
+        undelivered: Number(o["undelivered"] ?? 0),
+        unconfirmed: Number(o["unconfirmed"] ?? 0),
+      }),
     ],
-    ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
+    [
+      "name",
+      typeof mismatch === "string"
+        ? say("model.sessionNamedOther", { actual: mismatch, expected: name })
+        : "-",
+    ],
     ["launcher", launcher?.code ?? "-"],
     ...(openLine !== null ? [/** @type {[string, string]} */ (["open", openLine])] : []),
   ];
@@ -481,7 +509,7 @@ export function logParams(f) {
  */
 export function queueRows(list) {
   return list.map((q) => {
-    const stageLabel = q.stage === "closed" ? "Waiting (closed)" : q.stage;
+    const stageLabel = q.stage === "closed" ? say("model.waitingClosed") : q.stage;
     return {
       messageId: typeof q.message["id"] === "string" ? q.message["id"] : null,
       stage: q.stage,
@@ -515,7 +543,12 @@ export function accountGroups(rows) {
   for (const a of rows) {
     const list = groups.get(a.host) ?? [];
     list.push(
-      `${a.config_dir || "-"}${a.default ? " (default)" : ""}: hook ${a.hook}, sessions ${a.sessions}`,
+      say("model.hostSummary", {
+        host: a.config_dir || "-",
+        account: ours(a.default ? say("model.defaultSuffix") : ""),
+        hook: a.hook,
+        sessions: a.sessions,
+      }),
     );
     groups.set(a.host, list);
   }
@@ -532,8 +565,8 @@ export function rulesView(r) {
   const unwritten = r.defaulted.filter((d) => !d.written).map((d) => d.path);
   return {
     heading: `${r.line}: ${r.source}`,
-    json: r.rules === null ? "no usable rules" : markDefaults(r.rules, new Set(written)),
-    unwritten: unwritten.map((p) => `${p}: not written (its default)`),
+    json: r.rules === null ? say("model.noUsableRules") : markDefaults(r.rules, new Set(written)),
+    unwritten: unwritten.map((p) => say("model.notWrittenDefault", { key: p })),
   };
 }
 

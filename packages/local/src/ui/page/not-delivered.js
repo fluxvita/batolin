@@ -5,7 +5,9 @@
 
 import { formatRejectedReason } from "./capabilities.js";
 import { clip, formatTranscriptTime } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { quoted, textElement, visible } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 const DAY_MS = 24 * 3_600_000;
 /** The rows shown; of more, how many. */
@@ -45,7 +47,7 @@ function recipientOf(r) {
 /** Who a message is from, in words. @param {Rec} from */
 function senderText(from) {
   const name = str(from["name"]);
-  if (from["kind"] === "person") return "you";
+  if (from["kind"] === "person") return say("lost.you");
   return from["kind"] === "seat" ? `@${name}` : name;
 }
 
@@ -89,9 +91,7 @@ export function lostRows(o) {
       other: isTo ? senderText(from) : to === "" ? str(r["subject"]) : `@${to}`,
       body: str(m?.["body"]).trim().split("\n", 1)[0] ?? "",
       reason:
-        type === "failed"
-          ? "It could not be put into the session, and is not tried again."
-          : formatRejectedReason(why, { type, hasParts }),
+        type === "failed" ? say("lost.couldNotPut") : formatRejectedReason(why, { type, hasParts }),
       ...(isDropped ? { dropped: true } : {}),
     });
   }
@@ -103,7 +103,8 @@ export function lostRows(o) {
  * @param {HTMLElement} box @param {string} seat @param {LostRow[]} rows
  */
 function renderLost(box, seat, rows) {
-  const said = JSON.stringify([seat, rows]);
+  const lang = getLanguage();
+  const said = JSON.stringify([lang, seat, rows]);
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;
   box.hidden = rows.length === 0;
@@ -122,12 +123,16 @@ function renderLost(box, seat, rows) {
       for (const side of /** @type {const} */ (["to", "from"])) {
         const of = shown.filter((r) => r.side === side);
         if (of.length === 0) continue;
-        const head = side === "to" ? "To this seat" : "From this seat";
+        const head = side === "to" ? say("lost.toThisSeat") : say("lost.fromThisSeat");
         out.push(textElement(document, "div", head, { className: "hint" }));
         const list = document.createElement("ul");
         list.className = "lost-list";
         for (const r of of) {
-          const who = r.other === "" ? "" : ` · ${side === "to" ? "from" : "to"} ${r.other}`;
+          const whoVal = r.other === say("lost.you") ? ours(r.other) : r.other;
+          const who =
+            r.other === ""
+              ? ""
+              : ` · ${say(side === "to" ? "lost.fromWho" : "lost.toWho", { who: whoVal })}`;
           const what = r.body === "" ? "" : ` · ${quoted(clip(r.body, 72))}`;
           const whyPart = omitReason ? "" : ` · ${r.reason}`;
           const text = `${formatTranscriptTime(r.ts)}${who}${what}${whyPart}`;
@@ -136,16 +141,19 @@ function renderLost(box, seat, rows) {
         out.push(list);
       }
       if (group.length > SHOWN) {
-        const log = NAME.test(seat) ? `: batolin log --seat ${seat}` : "";
-        out.push(textElement(document, "p", `and ${group.length - SHOWN} more${log}`));
+        const count = group.length - SHOWN;
+        const moreText = NAME.test(seat)
+          ? say("lost.andMoreWithLog", { count, seat })
+          : say("lost.andMore", { count });
+        out.push(textElement(document, "p", moreText));
       }
     };
 
     // Messages taken out of a queue by the person (#966) are never grouped under "Not delivered".
     const notDelivered = rows.filter((r) => !r.dropped);
     const takenOut = rows.filter((r) => r.dropped === true);
-    appendGroup("Not delivered, last 24 hours", notDelivered, false);
-    appendGroup("Taken out by you, last 24 hours", takenOut, true);
+    appendGroup(say("lost.headingNotDelivered"), notDelivered, false);
+    appendGroup(say("lost.headingTakenOut"), takenOut, true);
   }
   box.replaceChildren(...out);
 }
@@ -302,6 +310,11 @@ export function isSeatHere(o, localDevice) {
 /** Where a seat is that is not on this computer, when it is not said which computer has it. */
 export const ANOTHER_COMPUTER = "another computer";
 
+/** Localized label for an unnamed remote computer. */
+export function anotherComputerLabel() {
+  return say("lost.anotherComputer");
+}
+
 /**
  * Whether a seat is on a computer that is not named: another person's (6.2), or one of one's own
  * that cannot be said now. What changes a seat is not offered there: it is refused (#1100).
@@ -314,9 +327,9 @@ export const isElsewhereUnnamed = (o) =>
 export function refusedText(r) {
   const why =
     r.device !== ""
-      ? `your computer ${quoted(r.device)} has that name`
-      : `the hub did not give it the name (${visible(r.code)})`;
-  return `@${r.seat} is no longer a seat of this line here: ${why}. Its session goes on. For another name, run in it: batolin join ${r.line}:<name>`;
+      ? say("lost.refusedYourComputer", { device: quoted(r.device) })
+      : say("lost.refusedHubCode", { code: visible(r.code) });
+  return say("lost.refusedSeat", { seat: r.seat, why: ours(why), line: r.line });
 }
 
 /**

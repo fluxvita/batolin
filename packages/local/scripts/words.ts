@@ -9,25 +9,43 @@ import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { type English, hashOf } from "../src/cli/words/catalogue.ts";
 
 const dir = new URL("../src/cli/words/", import.meta.url);
+const uiDir = new URL("../src/ui/page/", import.meta.url);
 const wanted = process.argv.slice(2);
 if (wanted.length === 0) throw new Error("name the keys, as <catalogue>.<key>, or new");
-for (const file of readdirSync(dir).filter((f) => f !== "catalogue.ts")) {
-  const { en } = (await import(new URL(file, dir).href)) as { en: Record<string, English> };
-  const path = new URL(file, dir);
-  const text = readFileSync(path, "utf8");
-  const at = text.indexOf("export const zh");
-  let chinese = text.slice(at);
-  for (const [key, english] of Object.entries(en)) {
-    const name = `${file.replace(/\.ts$/, "")}.${key}`;
-    const old = wanted.includes("new") ? '""' : wanted.includes(name) ? '"[0-9a-f]*"' : null;
-    if (old === null) continue;
-    chinese = chinese.replace(
-      new RegExp(`(\\n {2}${key}: \\[\\s*)${old}`),
-      (_, before: string) => `${before}"${hashOf(english)}"`,
-    );
+
+async function stampDir(base: URL, files: string[], ext: string) {
+  for (const file of files) {
+    const { en } = (await import(new URL(file, base).href)) as { en: Record<string, English> };
+    const path = new URL(file, base);
+    const text = readFileSync(path, "utf8");
+    const at = text.indexOf("export const zh");
+    if (at === -1) continue;
+    let chinese = text.slice(at);
+    const stem = file.slice(0, -ext.length);
+    for (const [key, english] of Object.entries(en)) {
+      const name = `${stem}.${key}`;
+      const old = wanted.includes("new") ? '""' : wanted.includes(name) ? '"[0-9a-f]*"' : null;
+      if (old === null) continue;
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      chinese = chinese.replace(
+        new RegExp(`(\\n {2}(?:"${escapedKey}"|${escapedKey}): \\[\\s*)${old}`),
+        (_, before: string) => `${before}"${hashOf(english)}"`,
+      );
+    }
+    writeFileSync(path, text.slice(0, at) + chinese);
   }
-  writeFileSync(path, text.slice(0, at) + chinese);
 }
+
+await stampDir(
+  dir,
+  readdirSync(dir).filter((f) => f.endsWith(".ts") && f !== "catalogue.ts"),
+  ".ts",
+);
+await stampDir(
+  uiDir,
+  readdirSync(uiDir).filter((f) => /^words-[a-z0-9-]+\.js$/.test(f)),
+  ".js",
+);
 for (const [host, { person }] of Object.entries(GUIDE_PARTS)) {
   const due = wanted.includes("new") ? person.zh[0] === "" : wanted.includes(`guide-host.${host}`);
   if (!due) continue;

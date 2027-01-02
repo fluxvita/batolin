@@ -50,6 +50,7 @@ function backend(t: TestContext, answer: Answer, opened: { argv: string[]; env: 
   const b = new CliBackend({
     ctx,
     home: sb.home,
+    language: "en",
     connect: async () => fakeClient(answer, asked),
     terminals: {
       open: async (argv, env) => {
@@ -72,12 +73,13 @@ const code = (p: Promise<unknown>) =>
 describe("ui.info and primary.list", () => {
   // Fails if ui.info does not give the api, this version, and the proofs of presence the decision
   // inbox takes (the passphrase).
-  it("ui.info: api, version, presence", async (t) => {
+  it("ui.info: api, version, presence, language", async (t) => {
     const { b, asked } = backend(t, () => ({}));
     assert.deepEqual(await b.request("ui.info", {}, null), {
       api: UI_API,
       version: VERSION,
       presence: ["passphrase"],
+      language: "en",
     });
     assert.deepEqual(asked, [], "answered here");
   });
@@ -423,6 +425,7 @@ describe("local.follow for the page (4.13)", () => {
     const b = new CliBackend({
       ctx,
       home: sb.home,
+      language: "en",
       connect: async () => client,
       timers: {
         setTimeout: (fn) => {
@@ -514,7 +517,12 @@ describe("board.follow's inbox (4.13)", () => {
       signal: new AbortController().signal,
       json: true,
     } as unknown as CommandContext;
-    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    const b = new CliBackend({
+      ctx,
+      home: sb.home,
+      language: "en",
+      connect: async () => client,
+    });
     b.begin(client);
     t.after(() => b.stop());
     return { b, asked };
@@ -598,7 +606,12 @@ describe("board.follow's all: the line events (4.13)", () => {
       signal: new AbortController().signal,
       json: true,
     } as unknown as CommandContext;
-    const b = new CliBackend({ ctx, home: sb.home, connect: async () => client });
+    const b = new CliBackend({
+      ctx,
+      home: sb.home,
+      language: "en",
+      connect: async () => client,
+    });
     b.begin(client);
     t.after(() => b.stop());
     const events: Record<string, unknown>[] = [];

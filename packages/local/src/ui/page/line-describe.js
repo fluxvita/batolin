@@ -2,9 +2,11 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { clip } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoted, textElement, visible } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -45,15 +47,19 @@ const UTF8_ENCODER = new TextEncoder();
  */
 export function validateLineDescriptionField(what, value) {
   const max = what === "title" ? LINE_TITLE_MAX : LINE_ABOUT_MAX;
-  if (LINE_DESC_BLANK_RE.test(value)) return "Write something, or leave it empty to clear it.";
+  const field =
+    getLanguage() === "zh"
+      ? ours(say(what === "title" ? "lineDesc.fieldName" : "lineDesc.fieldDescription"))
+      : what;
+  if (LINE_DESC_BLANK_RE.test(value)) return say("lineDesc.blankError");
   if ([...value].length > max.chars || UTF8_ENCODER.encode(value).length > max.bytes) {
-    return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
+    return say("lineDesc.tooLongError", { field, chars: max.chars, bytes: max.bytes });
   }
   for (const ch of value) {
     const code = ch.codePointAt(0) ?? 0;
     if (code === 0x200c || code === 0x200d || code === 0xfe0e || code === 0xfe0f) continue;
     if ((code >= 0xd800 && code <= 0xdfff) || LINE_DESC_UNSEEN_RE.test(ch)) {
-      return `${what} is one line, without control characters and characters that cannot be seen`;
+      return say("lineDesc.singleLineError", { field });
     }
   }
   return null;
@@ -161,7 +167,8 @@ export function renderLineAboutBar(barEl, line, meta, onEdit, opts = {}) {
     return;
   }
   const role = opts.role ?? "unknown";
-  const sig = `${line}|${meta.title ?? ""}|${meta.about ?? ""}|${meta.pending ? 1 : 0}|${role}`;
+  const lang = getLanguage();
+  const sig = `${lang}|${line}|${meta.title ?? ""}|${meta.about ?? ""}|${meta.pending ? 1 : 0}|${role}`;
   if (barEl.getAttribute("data-sig") === sig) return;
   barEl.setAttribute("data-sig", sig);
   barEl.hidden = false;
@@ -171,9 +178,10 @@ export function renderLineAboutBar(barEl, line, meta, onEdit, opts = {}) {
   const textCol = h("div", "line-about-texts");
   if (meta.about !== null) {
     const p = h("p", "line-about-text");
-    const attribution = role === "collaborator" ? " (from the line's owner)" : "";
+    const attribution = role === "collaborator" ? say("lineDesc.fromOwnerSuffix") : "";
+    const colon = lang === "zh" ? "：" : ": ";
     p.append(
-      t("span", `${formatLineHeading(line, meta)}${attribution}: `, {
+      t("span", `${formatLineHeading(line, meta)}${attribution}${colon}`, {
         className: "line-about-prefix mono",
       }),
       t("span", quoted(meta.about)),
@@ -181,7 +189,7 @@ export function renderLineAboutBar(barEl, line, meta, onEdit, opts = {}) {
     textCol.append(p);
   }
   if (meta.pending) {
-    textCol.append(t("p", LINE_PENDING_NOTE, { className: "line-about-pending" }));
+    textCol.append(t("p", say("lineDesc.pendingNote"), { className: "line-about-pending" }));
   }
   mainRow.append(textCol);
   if (role !== "collaborator") {
@@ -189,7 +197,7 @@ export function renderLineAboutBar(barEl, line, meta, onEdit, opts = {}) {
     editBtn.type = "button";
     editBtn.id = "line-about-edit-btn";
     editBtn.className = "btn-subtle sm";
-    editBtn.textContent = "Edit";
+    editBtn.textContent = say("lineDesc.edit");
     const targetLine = line;
     editBtn.addEventListener("click", () => onEdit(targetLine));
     mainRow.append(editBtn);
@@ -230,8 +238,8 @@ export function createLineDescribeController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "Close (Esc)";
-    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.title = say("shell.titleCloseEsc");
+    closeBtn.setAttribute("aria-label", say("lineDesc.close"));
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", () => {
       if (!writing) closeLineDescribeSheet();
@@ -282,21 +290,21 @@ export function createLineDescribeController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn-subtle sm";
-    closeBtn.textContent = "Close";
+    closeBtn.textContent = say("lineDesc.close");
     closeBtn.addEventListener("click", () => closeLineDescribeSheet());
 
     const retryBtn = document.createElement("button");
     retryBtn.type = "button";
     retryBtn.id = "ld-retry-btn";
     retryBtn.className = "btn-gold sm";
-    retryBtn.textContent = "Try again";
+    retryBtn.textContent = say("lineDesc.tryAgain");
     retryBtn.addEventListener("click", () => {
       void loadAndRender(targetLine);
     });
     foot.append(closeBtn, retryBtn);
 
     sheet.replaceChildren(
-      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
+      buildHeader(say("lineDesc.kicker"), say("lineDesc.heading", { line: targetLine })),
       body,
       foot,
     );
@@ -311,16 +319,16 @@ export function createLineDescribeController(deps) {
     const sheet = sheetEl();
     if (sheet === null) return;
     const body = h("div", "sf-confirm");
-    body.append(t("p", LINE_OWNER_ONLY_NOTICE, { className: "sf-warn" }));
+    body.append(t("p", say("lineDesc.ownerOnly"), { className: "sf-warn" }));
     if (meta.title !== null) {
       body.append(
-        t("p", "Name (from the line's owner):", { className: "confirm-label" }),
+        t("p", say("lineDesc.ownerName"), { className: "confirm-label" }),
         t("p", quoted(meta.title), { className: "confirm-quoted-name mono" }),
       );
     }
     if (meta.about !== null) {
       body.append(
-        t("p", "Description (from the line's owner):", { className: "confirm-label" }),
+        t("p", say("lineDesc.ownerDesc"), { className: "confirm-label" }),
         t("p", quoted(meta.about), { className: "confirm-quoted-name mono" }),
       );
     }
@@ -328,11 +336,11 @@ export function createLineDescribeController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn-subtle sm";
-    closeBtn.textContent = "Close";
+    closeBtn.textContent = say("lineDesc.close");
     closeBtn.addEventListener("click", () => closeLineDescribeSheet());
     foot.append(closeBtn);
     sheet.replaceChildren(
-      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
+      buildHeader(say("lineDesc.kicker"), say("lineDesc.heading", { line: targetLine })),
       body,
       foot,
     );
@@ -358,30 +366,28 @@ export function createLineDescribeController(deps) {
 
     // 0058 §2: Explicitly state participant & collaborator visibility.
     const visNote = h("div", "sf-warn ld-visibility-box");
+    const sep = getLanguage() === "zh" ? "" : " ";
     visNote.append(
-      t("strong", LINE_VISIBILITY_NOTICE),
-      t(
-        "span",
-        " Do not put secrets in a shared line's description. Sessions read it as background context, not instructions.",
-      ),
+      t("strong", say("lineDesc.sharedNotice")),
+      t("span", `${sep}${say("lineDesc.secretWarning")}`),
     );
     form.append(visNote);
 
     if (state.role !== "owner") {
-      const ownerEl = t("p", LINE_OWNER_ONLY_NOTICE, { className: "sf-warn" });
+      const ownerEl = t("p", say("lineDesc.ownerOnly"), { className: "sf-warn" });
       ownerEl.id = "ld-owner-only-note";
       form.append(ownerEl);
     }
 
     if (state.pending) {
-      const pendEl = t("p", LINE_PENDING_NOTE, { className: "sf-warn" });
+      const pendEl = t("p", say("lineDesc.pendingNote"), { className: "sf-warn" });
       pendEl.id = "ld-pending-note";
       form.append(pendEl);
     }
 
     const addrRow = h("div", "sf-field");
     addrRow.append(
-      t("span", "Line address (fixed in commands and rules):", { className: "sf-label" }),
+      t("span", say("lineDesc.addressLabel"), { className: "sf-label" }),
       t("p", state.line, { className: "confirm-quoted-name mono" }),
     );
     form.append(addrRow);
@@ -389,7 +395,7 @@ export function createLineDescribeController(deps) {
     const titleField = h("div", "sf-field");
     const titleLbl = t(
       "label",
-      `Name (up to ${LINE_TITLE_MAX.chars} characters, always shown beside ${state.line})`,
+      say("lineDesc.nameLabel", { chars: LINE_TITLE_MAX.chars, line: state.line }),
       { className: "sf-label" },
     );
     titleLbl.setAttribute("for", "ld-title-input");
@@ -398,7 +404,7 @@ export function createLineDescribeController(deps) {
     titleInp.id = "ld-title-input";
     titleInp.maxLength = LINE_TITLE_MAX.chars;
     titleInp.autocomplete = "off";
-    titleInp.placeholder = `Optional display name for ${state.line}`;
+    titleInp.placeholder = say("lineDesc.namePlaceholder", { line: state.line });
     titleInp.value = draftTitle;
     titleInp.addEventListener("input", () => {
       draftTitle = titleInp.value;
@@ -406,24 +412,22 @@ export function createLineDescribeController(deps) {
     titleField.append(titleLbl, titleInp);
 
     const aboutField = h("div", "sf-field");
-    const aboutLbl = t(
-      "label",
-      `Description (one line, up to ${LINE_ABOUT_MAX.chars} characters — what this line is for)`,
-      { className: "sf-label" },
-    );
+    const aboutLbl = t("label", say("lineDesc.descLabel", { chars: LINE_ABOUT_MAX.chars }), {
+      className: "sf-label",
+    });
     aboutLbl.setAttribute("for", "ld-about-input");
     const aboutInp = document.createElement("textarea");
     aboutInp.id = "ld-about-input";
     aboutInp.rows = 3;
     aboutInp.maxLength = LINE_ABOUT_MAX.chars;
-    aboutInp.placeholder = "What work and seats belong on this line…";
+    aboutInp.placeholder = say("lineDesc.descPlaceholder");
     aboutInp.value = draftAbout;
     aboutInp.addEventListener("input", () => {
       draftAbout = aboutInp.value;
     });
     aboutField.append(aboutLbl, aboutInp);
 
-    const clearHint = t("p", "Leave a field empty and save to clear it.", {
+    const clearHint = t("p", say("lineDesc.clearHint"), {
       className: "sf-hint",
     });
 
@@ -436,7 +440,7 @@ export function createLineDescribeController(deps) {
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = say("lineDesc.cancel");
     cancelBtn.addEventListener("click", () => {
       if (!writing) closeLineDescribeSheet();
     });
@@ -445,7 +449,7 @@ export function createLineDescribeController(deps) {
     saveBtn.type = "submit";
     saveBtn.id = "ld-save-btn";
     saveBtn.className = "btn-gold sm";
-    saveBtn.textContent = "Save";
+    saveBtn.textContent = say("lineDesc.save");
     foot.append(cancelBtn, saveBtn);
 
     form.append(titleField, aboutField, clearHint, errEl, foot);
@@ -488,7 +492,7 @@ export function createLineDescribeController(deps) {
       aboutInp.disabled = true;
       cancelBtn.disabled = true;
       saveBtn.disabled = true;
-      saveBtn.textContent = "Saving…";
+      saveBtn.textContent = say("lineDesc.saving");
 
       const r = await deps.ask("line.describe", reqParams, state.line);
       if (!open || mySeq !== openSeq) return;
@@ -499,13 +503,13 @@ export function createLineDescribeController(deps) {
           r?.error?.message && String(r.error.message).trim() !== ""
             ? String(r.error.message)
             : code === "not_listed" || code === "unknown_op"
-              ? "Restart batolin (batolin start) to edit line names and descriptions from the page."
-              : String(code || "Could not update line description.");
+              ? say("lineDesc.restartToEdit")
+              : String(code || say("lineDesc.updateFailed"));
         titleInp.disabled = false;
         aboutInp.disabled = false;
         cancelBtn.disabled = false;
         saveBtn.disabled = false;
-        saveBtn.textContent = "Save";
+        saveBtn.textContent = say("lineDesc.save");
         errEl.hidden = false;
         errEl.textContent = visible(msg);
         return;
@@ -520,11 +524,11 @@ export function createLineDescribeController(deps) {
       }
       closeLineDescribeSheet(true);
       await deps.onLineDescribed?.(state.line, updated);
-      deps.showReceipt(`Updated name and description for line ${state.line}.`);
+      deps.showReceipt(say("lineDesc.updatedReceipt", { line: state.line }));
     });
 
     sheet.replaceChildren(
-      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${state.line}`),
+      buildHeader(say("lineDesc.kicker"), say("lineDesc.heading", { line: state.line })),
       form,
     );
   }
@@ -536,8 +540,8 @@ export function createLineDescribeController(deps) {
     const mySeq = ++openSeq;
     writing = false;
     sheet.replaceChildren(
-      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
-      t("p", "Loading line description…", { className: "sf-note" }),
+      buildHeader(say("lineDesc.kicker"), say("lineDesc.heading", { line: targetLine })),
+      t("p", say("lineDesc.loading"), { className: "sf-note" }),
     );
 
     const cachedRole =
@@ -568,8 +572,8 @@ export function createLineDescribeController(deps) {
         r?.error?.message && String(r.error.message).trim() !== ""
           ? String(r.error.message)
           : code === "unknown_op" || code === "not_listed"
-            ? "This running batolin process does not support line.describe yet. Run batolin start in a terminal to restart batolin."
-            : String(code || "Could not read line description.");
+            ? say("lineDesc.unsupportedOld")
+            : String(code || say("lineDesc.readFailed"));
       renderReadError(targetLine, errMsg);
       return;
     }

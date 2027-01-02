@@ -5,7 +5,9 @@
 //
 // Kept and cleared on the command line only: the page gives the command and does not run it.
 
+import { getLanguage, ours } from "./i18n.js";
 import { quoted, textElement } from "./text.js";
+import { t as say } from "./words-chrome.js";
 
 /** A line's name on the wire (4.3): what is not one is never put in a command. */
 const NAME = /^[a-z0-9_-]{1,64}$/;
@@ -55,10 +57,10 @@ export function endingNotes(raw, now) {
         at: Number.POSITIVE_INFINITY,
         note: {
           line,
-          text: `The line ${quoted(line)} was removed by its owner. What is on this computer stays, as a line of its own.`,
+          text: say("ending.removedByOwner", { line: quoted(line) }),
           commands: [
-            { does: "Keep it, and stop showing this", command: keep },
-            { does: "Clear it", command: remove },
+            { does: say("ending.keepStopShowing"), command: keep },
+            { does: say("ending.clearIt"), command: remove },
           ],
           warns: false,
         },
@@ -73,15 +75,20 @@ export function endingNotes(raw, now) {
     const by = e["by"];
     const where =
       typeof by === "string" && by !== ""
-        ? `on your computer ${quoted(by)}`
-        : "on another of your computers";
-    const when = at <= now ? "are about to be cleared" : `are cleared on ${dayAndTime(at)}`;
+        ? say("ending.onYourComputer", { device: quoted(by) })
+        : say("ending.onAnotherComputer");
+    const when =
+      at <= now ? say("ending.aboutToClear") : say("ending.clearedOn", { time: dayAndTime(at) });
     out.push({
       at,
       note: {
         line,
-        text: `The line ${quoted(line)} was removed ${where}. Its seats and messages on this computer ${when}.`,
-        commands: [{ does: "To keep it, on this computer only", command: keep }],
+        text: say("ending.removedWhere", {
+          line: quoted(line),
+          where: ours(where),
+          when: ours(when),
+        }),
+        commands: [{ does: say("ending.keepLocalOnly"), command: keep }],
         warns: true,
       },
     });
@@ -131,10 +138,14 @@ export function leftNotes(raw, cloud) {
       at: ms,
       note: {
         line,
-        text: `You take part in the line ${quoted(line)} of ${quoted(owner)} no more, since ${dayAndTime(ms)}. What is on this computer stays, as a line of its own.`,
+        text: say("ending.leftLine", {
+          line: quoted(line),
+          owner: quoted(owner),
+          time: dayAndTime(ms),
+        }),
         commands: [
-          { does: "Keep it, and stop showing this", command: keep },
-          { does: "Clear it", command: remove },
+          { does: say("ending.keepStopShowing"), command: keep },
+          { does: say("ending.clearIt"), command: remove },
         ],
         warns: false,
         left: true,
@@ -156,21 +167,19 @@ export function foldedText(rest) {
   const left = rest.filter((note) => note.left === true).length;
   if (left === 0) {
     if (!rest.every((note) => note.warns)) {
-      return `${n} more removed ${n === 1 ? "line" : "lines"}`;
+      return say("ending.foldRemoved", { count: n });
     }
-    return n === 1
-      ? "1 more line is about to be cleared"
-      : `${n} more lines are about to be cleared`;
+    return say("ending.foldClearing", { count: n });
   }
   if (left === n) {
-    return n === 1 ? "1 more line you are no longer on" : `${n} more lines you are no longer on`;
+    return say("ending.foldLeft", { count: n });
   }
   const ending = rest.filter((note) => note.left !== true);
   const m = ending.length;
   const endingPart = ending.every((note) => note.warns)
-    ? `${m} more ${m === 1 ? "line" : "lines"} about to be cleared`
-    : `${m} more removed ${m === 1 ? "line" : "lines"}`;
-  return `${endingPart}, ${left} you are no longer on`;
+    ? say("ending.foldClearingPart", { count: m })
+    : say("ending.foldRemoved", { count: m });
+  return say("ending.foldMixed", { ending: ours(endingPart), left });
 }
 
 /**
@@ -181,10 +190,12 @@ export function foldedText(rest) {
  */
 export function renderEndingLines(box, raw, o) {
   const notes = [...endingNotes(raw, o.now), ...leftNotes(o.left, o.cloud)];
-  const said = JSON.stringify(notes);
+  const lang = getLanguage();
+  const said = JSON.stringify([lang, notes]);
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;
   box.hidden = notes.length === 0;
+  const colon = lang === "zh" ? "：" : ": ";
   /** @type {HTMLElement[]} */
   const rows = notes.map((note) => {
     const row = document.createElement("div");
@@ -192,12 +203,17 @@ export function renderEndingLines(box, raw, o) {
     row.append(textElement(document, "p", note.text));
     for (const { does, command } of note.commands) {
       const p = document.createElement("p");
-      const copy = /** @type {HTMLButtonElement} */ (textElement(document, "button", "Copy"));
+      const copy = /** @type {HTMLButtonElement} */ (
+        textElement(document, "button", say("ending.copy"))
+      );
       copy.type = "button";
       copy.className = "btn-subtle sm";
-      copy.title = `Copy: ${command}`;
+      copy.title = say("ending.copyCmd", { command });
       copy.addEventListener("click", () => o.copyText(command, copy));
-      p.append(textElement(document, "span", `${does}: `), textElement(document, "code", command));
+      p.append(
+        textElement(document, "span", `${does}${colon}`),
+        textElement(document, "code", command),
+      );
       p.append(copy);
       row.append(p);
     }
