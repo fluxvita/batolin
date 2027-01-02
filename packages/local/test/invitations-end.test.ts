@@ -13,7 +13,8 @@ import { result } from "./hub/lan-rig.ts";
 // commands that say so are run in test/e2e/hub-restored.test.ts.
 
 describe("the invitations that end with a hub's certificate", () => {
-  // Fails if one that is good is left out, or one that is over is told of as if somebody waited.
+  // Fails if one that is good is left out, or one that is over, or is for a computer of one's own,
+  // is told of as if somebody waited.
   it("those that are good, asked of the hub and read from its directory alike", async (t) => {
     const h = await hub(t);
     const ask = async (op: string) => result(await h.ch.ask(op));
@@ -22,6 +23,7 @@ describe("the invitations that end with a hub's certificate", () => {
     const gone = await idOf(h, { name: "cora" });
     result(await h.ch.ask("admission.cancel", { invite: gone }));
     await idOf(h, { name: "ann" });
+    result(await h.ch.ask("admission.create", { kind: "own", line: "team" }));
     const good = ["bob", "ann"].map((name) => ({ name, line: "team" }));
     assert.deepEqual(await endingOn(ask), good);
     assert.deepEqual(endingIn(h.r.dir, h.now()), good);

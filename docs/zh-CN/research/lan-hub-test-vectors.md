@@ -66,6 +66,8 @@
 - `SHA-256("batolin-lan-admit-v1" ‖ 0x00 ‖ 设备指纹 ‖ 0x00 ‖ 邀请编号 ‖ 中枢证书指纹 ‖ n_d ‖ n_h)`：`76c4f327cd575cff0e84d7e0559be85af14fc83eddd9fe92ca50ae5a76acb38a`
 - 核对码：`EV2F6-9YDAX`
 
+自己的另一台电脑，只换域串 `batolin-lan-own-v1`，别的都一样：`79a289a1062b4db87d2032b50f25b34c365c82616b5f4453881690cbace6b5df`，核对码 `F6H8K-8865D`。
+
 ## `hub.moved`（`batolin-hub-moved-v1`）
 
 旧中枢的证书私钥就是上面「确认密钥」那一把（同一个 JWK，这里只是借来作向量，实际两者毫无关系）。设备钉住的是旧中枢的证书，用它的公钥验签。

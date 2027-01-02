@@ -27,6 +27,7 @@ import {
   ADMISSION_JOINS_MAX,
   ADMISSION_POLL_S,
   type AdmissionEnd,
+  type AdmissionKind,
   admitCheckCode,
   isAdmissionEnd,
   JOINS_PER_ADMISSION,
@@ -54,11 +55,17 @@ import {
 import { AfterReply, type DeviceConnection, type LanOps } from "../device/server.ts";
 import { readForm, sendJson } from "../http.ts";
 import { b64url, JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
-import { type DeviceApproveParams, type Proposals, SUPERSEDED } from "../proposals/proposals.ts";
-import { admission, tellAdmission } from "./admissions.ts";
+import {
+  type DeviceApproveParams,
+  type ProposalRequest,
+  type Proposals,
+  SUPERSEDED,
+} from "../proposals/proposals.ts";
+import { admission, OWN, tellAdmission, turnedAway } from "./admissions.ts";
 import { admitAsked, admittedBy, type WaitingJoin } from "./admitting.ts";
 import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
 import { joinCheckCode } from "./join-check-code.ts";
+import { ownAsked } from "./own-computers.ts";
 import { ownerOf, rejoinMarked } from "./rejoins.ts";
 
 /** The LAN chain's third step: joins in progress, their confirm keys and committed values. */
@@ -512,10 +519,11 @@ export class Joining implements LanOps {
     const checkCode =
       its === null
         ? joinCheckCode({ ...both, confirmKey: row.confirm_key })
-        : admitCheckCode({ ...both, invite: its.id });
+        : admitCheckCode({ ...both, invite: its.id }, its.kind);
     // As long as the invitation is good: nobody has to be there to let them in at once.
     const lifetime = its === null ? JOIN_S : Math.floor((its.expires - now) / 1000);
-    const interval = its === null ? POLL_INTERVAL_S : ADMISSION_POLL_S;
+    // Of one's own both computers are at hand: the person waits for it.
+    const interval = its?.kind === "person" ? ADMISSION_POLL_S : POLL_INTERVAL_S;
     const deviceCode = randomBytes(32).toString("base64url");
     let userCode: string;
     db.exec("BEGIN IMMEDIATE");
@@ -592,17 +600,21 @@ export class Joining implements LanOps {
     device: string;
     check_code: string;
     admission: string | null;
+    kind: AdmissionKind | null;
     name: string | null;
     line: string | null;
   }[] {
     return this.o.db
       .prepare(
         `SELECT j.id AS "index", j.device_name, j.source, j.created, j.rejoin, j.expires,
-           j.device, j.check_code, j.admission, i.name, i.line
+           j.device, j.check_code, j.admission, i.line,
+           CASE WHEN i.id IS NULL THEN NULL WHEN i.name = '${OWN}' THEN 'own' ELSE 'person' END AS kind,
+           CASE i.name WHEN '${OWN}' THEN u.name ELSE i.name END AS name
          FROM lan_joins j
          JOIN device_authorizations a ON a.device_code_hash = j.device_code_hash
          LEFT JOIN proposals p ON p.id = a.proposal_id
          LEFT JOIN lan_admissions i ON i.id = j.admission
+         LEFT JOIN lan_accounts u ON u.user_id = i.user_id
          WHERE j.expires > ? AND j.voided IS NULL AND a.consumed IS NULL
            AND (p.id IS NULL OR ${WAITS})
          ORDER BY j.id`,
@@ -627,7 +639,10 @@ export class Joining implements LanOps {
         ...(w.admission === null
           ? {}
           : {
-              admission: { id: w.admission, name: String(w.name), line: String(w.line) },
+              admission: {
+                ...(w.kind === "own" ? { kind: "own" as const } : {}),
+                ...{ id: w.admission, name: String(w.name), line: String(w.line) },
+              },
               check_code: w.check_code,
             }),
       }));
@@ -642,20 +657,19 @@ export class Joining implements LanOps {
     if (its === undefined || (its.admission !== null && !admin)) {
       throw new ProtocolError("not_found", "no join is waiting with this index");
     }
-    this.voidJoin(its.index, now, "join_rejected", its.admission === null ? null : "not_them");
+    this.voidJoin(its.index, now, "join_rejected", its.admission);
     return {};
   }
 
-  /** The join voided and an approval made for it cancelled, at once: not left to be confirmed. */
-  private voidJoin(
-    index: number,
-    now: number,
-    why: string,
-    ended: AdmissionEnd | null = null,
-  ): void {
+  /**
+   * The join voided and an approval made for it cancelled, at once: not left to be confirmed.
+   * `away`: the invitation it came with, if the administrator turned it away: counted with it.
+   */
+  private voidJoin(index: number, now: number, why: string, away: string | null = null): void {
     const db = this.o.db;
     db.exec("BEGIN IMMEDIATE");
     try {
+      const ended: AdmissionEnd | null = away === null ? null : "not_them";
       db.prepare("UPDATE lan_joins SET voided = ?, ended = ? WHERE id = ?").run(now, ended, index);
       const claimed = db
         .prepare(
@@ -665,6 +679,9 @@ export class Joining implements LanOps {
         )
         .get(index) as { proposal_id: string } | undefined;
       if (claimed !== undefined) this.o.proposals.cancel(claimed.proposal_id, why);
+      for (const p of away === null ? [] : turnedAway(db, away, now)) {
+        this.o.proposals.cancel(p, why);
+      }
       db.exec("COMMIT");
     } catch (err) {
       if (db.isTransaction) db.exec("ROLLBACK");
@@ -732,8 +749,9 @@ export class Joining implements LanOps {
     now: number,
   ): { proposal_id: string } {
     const { db } = this.o;
-    const waits = this.waiting(now).filter((w) => w.admission !== null) as WaitingJoin[];
-    const its = waits.find((w) => w.index === index) as WaitingJoin;
+    type Invited = WaitingJoin & { kind: AdmissionKind | null };
+    const waits = this.waiting(now).filter((w) => w.admission !== null) as Invited[];
+    const its = waits.find((w) => w.index === index) as Invited;
     const others = waits.filter((w) => w.admission === its.admission && w.index !== index);
     const of = db
       .prepare(
@@ -743,13 +761,9 @@ export class Joining implements LanOps {
       .get(index) as { hash: string; proposal_id: string | null; expires: number };
     db.exec("BEGIN IMMEDIATE");
     try {
-      const params = admitAsked(db, c.user, its, others, given, now);
+      const request = this.admitting(c.user, its, others, given, now);
       if (of.proposal_id !== null) this.o.proposals.cancel(of.proposal_id, SUPERSEDED);
-      const made = this.o.proposals.create(
-        { kind: "user.admit", params },
-        { user: c.user, device: null },
-        of.expires,
-      );
+      const made = this.o.proposals.create(request, { user: c.user, device: null }, of.expires);
       db.prepare("UPDATE device_authorizations SET proposal_id = ? WHERE device_code_hash = ?").run(
         ...[made.proposal_id, of.hash],
       );
@@ -759,6 +773,24 @@ export class Joining implements LanOps {
       if (db.isTransaction) db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  /** What is asked of the administrator for `its`: by what its invitation is for, and by nothing else. */
+  private admitting(
+    user: string,
+    its: WaitingJoin & { kind: AdmissionKind | null },
+    others: readonly WaitingJoin[],
+    given: { name?: unknown; open?: unknown },
+    now: number,
+  ): ProposalRequest {
+    const { db } = this.o;
+    if (its.kind !== "own") {
+      return { kind: "user.admit", params: admitAsked(db, user, its, others, given, now) };
+    }
+    if (given.name !== undefined || given.open !== undefined) {
+      throw new ProtocolError("bad_request", "name and open are for somebody else's computer");
+    }
+    return { kind: "device.admit", params: ownAsked(db, user, its, others, now) };
   }
 
   /**

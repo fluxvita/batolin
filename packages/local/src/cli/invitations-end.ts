@@ -13,9 +13,12 @@ import { endingWords } from "./words/invitations-end.ts";
 
 export type Ending = Pick<AdmissionListed, "name" | "line">;
 
+/** None for a computer of one's own (0069): nobody else holds one. */
 const each = (v: unknown): Ending[] =>
-  (Array.isArray(v) ? (v as Partial<Ending>[]) : []).flatMap(({ name, line }) =>
-    typeof name === "string" && typeof line === "string" ? [{ name, line }] : [],
+  (Array.isArray(v) ? (v as Partial<AdmissionListed>[]) : []).flatMap(({ kind, name, line }) =>
+    kind === undefined && typeof name === "string" && typeof line === "string"
+      ? [{ name, line }]
+      : [],
   );
 
 /**
@@ -45,7 +48,9 @@ export function endingIn(dir: string, now: number): Ending[] | null {
     return each(
       db
         .prepare(
-          "SELECT name, line FROM lan_admissions WHERE ended IS NULL AND expires > ? ORDER BY created",
+          // ':own': OWN (hub/lan/admissions.ts).
+          `SELECT name, line FROM lan_admissions
+           WHERE name != ':own' AND ended IS NULL AND expires > ? ORDER BY created`,
         )
         .all(now),
     );
