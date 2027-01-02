@@ -11766,4 +11766,211 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("hides Confirm and confirm passphrase for unknown proposal kinds and user.admit while keeping Reject working (#1304)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    const PID_UNKNOWN = "propUnknownKind0123456";
+    const PID_ADMIT = "propUserAdmit012345678";
+    const SHA_UNKNOWN = "U".repeat(43);
+    const SHA_ADMIT = "V".repeat(43);
+    const nowIso = new Date().toISOString();
+    const expSec = Math.floor((Date.now() + 900_000) / 1000);
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__rpcOps = [];
+          const proposals = new Map([
+            [${JSON.stringify(PID_UNKNOWN)}, {
+              proposal_id: ${JSON.stringify(PID_UNKNOWN)},
+              kind: "line.paint",
+              may_confirm: true,
+              target_here: null,
+              rejoin: null,
+              expires_at: ${expSec},
+              content_sha256: ${JSON.stringify(SHA_UNKNOWN)},
+              page: {
+                title: "Something this version of batolin does not know (line.paint) — do not confirm; upgrade batolin first",
+                widens: [],
+                lines: ['  colour: "blue"', "  Id ${PID_UNKNOWN} (line.paint)"],
+              },
+            }],
+            [${JSON.stringify(PID_ADMIT)}, {
+              proposal_id: ${JSON.stringify(PID_ADMIT)},
+              kind: "user.admit",
+              may_confirm: true,
+              target_here: null,
+              rejoin: null,
+              expires_at: ${expSec},
+              content_sha256: ${JSON.stringify(SHA_ADMIT)},
+              page: {
+                title: 'Let "bob" join line "team-line"',
+                widens: [],
+                lines: ["  check code: 4481-9920"],
+              },
+            }],
+          ]);
+          const realFetch = window.fetch.bind(window);
+          const RealWS = window.WebSocket;
+          window.WebSocket = class extends RealWS {
+            addEventListener(type, listener, opts) {
+              if (type === "message" && typeof listener === "function") {
+                const wrapped = function (ev) {
+                  try {
+                    const m = JSON.parse(String(ev.data));
+                    if (m?.type === "following" && m?.result?.inbox) {
+                      m.result.inbox = {
+                        rev: 99,
+                        joins: [],
+                        proposals: [...proposals.values()].map((p) => ({
+                          proposal_id: p.proposal_id,
+                          kind: p.kind,
+                          created: ${JSON.stringify(nowIso)},
+                          expires_at: ${expSec} * 1000,
+                          may_confirm: true,
+                          title: p.page.title,
+                        })),
+                      };
+                      listener.call(this, new MessageEvent("message", { data: JSON.stringify(m) }));
+                      return;
+                    }
+                  } catch {}
+                  listener.call(this, ev);
+                };
+                return super.addEventListener(type, wrapped, opts);
+              }
+              return super.addEventListener(type, listener, opts);
+            }
+          };
+          window.fetch = async (input, init) => {
+            const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+            if ((url === "api" || url.endsWith("/api")) && init?.body) {
+              try {
+                const body = JSON.parse(String(init.body));
+                window.__rpcOps.push({ op: body.op, params: body.params });
+                const ok = (result) => new Response(JSON.stringify({ ok: true, result }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                });
+                if (body.op === "joins.list") return ok([]);
+                if (body.op === "proposals.list") return ok([...proposals.values()].map((p) => ({
+                  proposal_id: p.proposal_id,
+                  kind: p.kind,
+                  created: ${JSON.stringify(nowIso)},
+                  expires_at: ${expSec} * 1000,
+                  may_confirm: true,
+                  title: p.page.title,
+                })));
+                if (body.op === "proposal.show") {
+                  const p = proposals.get(String(body.params?.proposal_id ?? ""));
+                  if (p) return ok(p);
+                }
+                if (body.op === "proposal.reject") {
+                  proposals.delete(String(body.params?.proposal_id ?? ""));
+                  return ok({ state: "rejected" });
+                }
+              } catch {}
+            }
+            return realFetch(input, init);
+          };
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.click("#needs-pill");
+      await cdp.waitFor(
+        `document.querySelector('#triage-dock [data-triage-proposal="${PID_UNKNOWN}"]') !== null && document.querySelector('#triage-dock [data-triage-proposal="${PID_ADMIT}"]') !== null`,
+      );
+
+      // 1. Unknown proposal kind: shows details + upgrade notice, no Confirm, no password input on open; Reject works
+      await cdp.click(`#triage-dock [data-triage-proposal="${PID_UNKNOWN}"]`);
+      await cdp.waitFor(
+        '!document.getElementById("proposal-sheet").hidden && document.querySelector(\'#proposal-sheet [data-prop-confirm-guard="unknown_kind"]\') !== null',
+      );
+      const unknownAudit = await cdp.eval<{
+        confirmCount: number;
+        passCount: number;
+        guardText: string;
+        hasDetails: boolean;
+        overflowX: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        return {
+          confirmCount: sheet.querySelectorAll('[data-prop-confirm="1"]').length,
+          passCount: sheet.querySelectorAll('input[type="password"]').length,
+          guardText: sheet.querySelector('[data-prop-confirm-guard="unknown_kind"]')?.textContent ?? "",
+          hasDetails: (sheet.textContent ?? "").includes('colour: "blue"'),
+          overflowX: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.equal(unknownAudit.confirmCount, 0);
+      assert.equal(unknownAudit.passCount, 0);
+      assert.match(unknownAudit.guardText, /Upgrade batolin on this computer first/i);
+      assert.equal(unknownAudit.hasDetails, true);
+      assert.ok(unknownAudit.overflowX <= 1);
+
+      // Click Reject -> passphrase appears -> submit calls proposal.reject (never proposal.confirm)
+      await cdp.click("#proposal-sheet .prop-foot button.danger");
+      await cdp.waitFor('document.getElementById("prop-passphrase") !== null');
+      await cdp.eval(`(() => {
+        const p = document.getElementById("prop-passphrase");
+        p.value = "reject-unknown-secret";
+      })()`);
+      await cdp.click("#proposal-sheet .prop-foot button.danger");
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+      const rejectedUnknown = await cdp.eval<{ confirmCalls: number; rejectId: string }>(`(() => ({
+        confirmCalls: window.__rpcOps.filter((x) => x.op === "proposal.confirm").length,
+        rejectId: window.__rpcOps.find((x) => x.op === "proposal.reject")?.params?.proposal_id ?? "",
+      }))()`);
+      assert.deepEqual(rejectedUnknown, { confirmCalls: 0, rejectId: PID_UNKNOWN });
+
+      // 2. user.admit: shows terminal guidance, no Confirm, no password input on open; Reject works
+      await cdp.click(`#triage-dock [data-triage-proposal="${PID_ADMIT}"]`);
+      await cdp.waitFor(
+        '!document.getElementById("proposal-sheet").hidden && document.querySelector(\'#proposal-sheet [data-prop-confirm-guard="terminal_only"]\') !== null',
+      );
+      const admitAudit = await cdp.eval<{
+        confirmCount: number;
+        passCount: number;
+        guardText: string;
+        overflowX: number;
+      }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        return {
+          confirmCount: sheet.querySelectorAll('[data-prop-confirm="1"]').length,
+          passCount: sheet.querySelectorAll('input[type="password"]').length,
+          guardText: sheet.querySelector('[data-prop-confirm-guard="terminal_only"]')?.textContent ?? "",
+          overflowX: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.equal(admitAudit.confirmCount, 0);
+      assert.equal(admitAudit.passCount, 0);
+      assert.match(admitAudit.guardText, /batolin invite admit/);
+      assert.ok(admitAudit.overflowX <= 1);
+
+      await cdp.click("#proposal-sheet .prop-foot button.danger");
+      await cdp.waitFor('document.getElementById("prop-passphrase") !== null');
+      await cdp.eval('document.getElementById("prop-passphrase").value = "reject-admit-secret"');
+      await cdp.click("#proposal-sheet .prop-foot button.danger");
+      await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
+      const finalOps = await cdp.eval<{ confirmCalls: number; rejectIds: string[] }>(`(() => ({
+        confirmCalls: window.__rpcOps.filter((x) => x.op === "proposal.confirm").length,
+        rejectIds: window.__rpcOps.filter((x) => x.op === "proposal.reject").map((x) => x.params?.proposal_id),
+      }))()`);
+      assert.deepEqual(finalOps, { confirmCalls: 0, rejectIds: [PID_UNKNOWN, PID_ADMIT] });
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
