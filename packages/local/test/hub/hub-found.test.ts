@@ -266,16 +266,26 @@ describe("the observing connection: bounded, one request (5.11)", () => {
     // Hold setTimeout so only advancing the 200 ms handshake timer can reject the connection.
     t.mock.timers.enable({ apis: ["setTimeout"] });
     try {
-      const rejected = assert.rejects(
-        observeHub(
-          `https://127.0.0.1:${(silent.address() as { port: number }).port}`,
-          undefined,
-          200,
-        ),
-        /no TLS handshake in time/,
+      let settled = false;
+      const pending = observeHub(
+        `https://127.0.0.1:${(silent.address() as { port: number }).port}`,
+        undefined,
+        200,
       );
+      pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      const rejected = assert.rejects(pending, /no TLS handshake in time/);
       await connected;
-      t.mock.timers.tick(200);
+      t.mock.timers.tick(199);
+      await new Promise<void>((r) => setImmediate(r));
+      assert.equal(settled, false, "not before 200 ms");
+      t.mock.timers.tick(1);
       await rejected;
     } finally {
       t.mock.timers.reset();

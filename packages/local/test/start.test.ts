@@ -561,11 +561,20 @@ describe("batolin start: a local process of another version", () => {
       },
     };
     // Hold setTimeout so localProcess cannot sleep through stopWaitMs; it must take the new version at once.
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
     t.mock.timers.enable({ apis: ["setTimeout"] });
+    let guard: ReturnType<typeof setTimeout> | undefined;
     let r: Awaited<ReturnType<typeof localProcess>>;
     try {
-      r = await localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS);
+      r = await Promise.race([
+        localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS),
+        new Promise<never>((_, reject) => {
+          guard = realSetTimeout(() => reject(new Error("not waited out")), 5_000);
+        }),
+      ]);
     } finally {
+      if (guard !== undefined) realClearTimeout(guard);
       t.mock.timers.reset();
     }
     assert.equal(r.replaced, true);
