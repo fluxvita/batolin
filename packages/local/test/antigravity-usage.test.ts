@@ -3,7 +3,7 @@
 // `agy` (a Node script), never the real one.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -84,16 +84,20 @@ test("parseUsage: anything not shaped so is unknown as a whole", () => {
   assert.equal(parseUsage("", NOW).state, "unknown");
 });
 
-/** A fake agy: prints `out` for `usage`, then exits with `code` after `delayMs`. */
-function fake(t: TestContext, out: string, code = 0, delayMs = 0) {
+/** A fake agy: prints `out` for `usage`, optionally writes its pid, then exits after `delayMs`. */
+function fake(t: TestContext, out: string, code = 0, delayMs = 0, pidFile?: string) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyusage-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = join(dir, "agy");
+  const recordPid =
+    pidFile === undefined
+      ? ""
+      : `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + "\\n");\n`;
   writeFileSync(
     script,
     `#!${process.execPath}
 if (process.argv[2] !== "usage" || process.argv.length !== 3) process.exit(9);
-process.stdout.write(${JSON.stringify(out)});
+${recordPid}process.stdout.write(${JSON.stringify(out)});
 setTimeout(() => process.exit(${code}), ${delayMs});
 `,
     { mode: 0o755 },
@@ -106,8 +110,41 @@ setTimeout(() => process.exit(${code}), ${delayMs});
 test("runUsage: the output; null when it fails or takes too long", async (t) => {
   assert.equal(await runUsage(fake(t, OUTPUT), { PATH: process.env["PATH"] ?? "" }), OUTPUT);
   assert.equal(await runUsage(fake(t, OUTPUT, 1), {}), null);
-  const t0 = Date.now();
-  assert.equal(await runUsage(fake(t, OUTPUT, 0, 5_000), {}, 300), null);
-  assert.ok(Date.now() - t0 < 2_000);
+  const pidDir = realpathSync(mkdtempSync(join(tmpdir(), "bl-agyusage-pid-")));
+  t.after(() => rmSync(pidDir, { recursive: true, force: true }));
+  const pidFile = join(pidDir, "agy.pid");
+  const realSetTimeout = globalThis.setTimeout;
+  let childPid: number | null = null;
+  t.after(() => {
+    if (childPid === null) return;
+    try {
+      process.kill(childPid, "SIGKILL");
+    } catch {}
+  });
+  // Hold setTimeout so only advancing the timeout timer can end the slow child.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pending = runUsage(fake(t, OUTPUT, 0, 60_000, pidFile), {}, 300);
+    while (childPid === null) {
+      try {
+        const raw = readFileSync(pidFile, "utf8");
+        if (raw.endsWith("\n")) childPid = Number(raw.trim());
+      } catch {}
+      if (childPid === null) await new Promise((r) => realSetTimeout(r, 10));
+    }
+    t.mock.timers.tick(300);
+    assert.equal(await pending, null);
+    for (;;) {
+      try {
+        process.kill(childPid, 0);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ESRCH") break;
+        throw err;
+      }
+      await new Promise((r) => realSetTimeout(r, 10));
+    }
+  } finally {
+    t.mock.timers.reset();
+  }
   assert.equal(await runUsage("/nonexistent/agy", {}), null);
 });

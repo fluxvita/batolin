@@ -568,16 +568,38 @@ describe("batolin device join", () => {
       m.deviceKey(prepareHome(c.home, undefined, { socket: false }).path),
     );
     cloud.replies["/oauth/token"]?.push(token(made.thumbprint));
-    setTimeout(() => c.stop.abort(new Error("SIGINT")), 100);
-    const started = Date.now();
-    await assert.rejects(
-      deviceJoinCommand({ fetch: cloud.fetch, statusPollMs: 60_000 }).run(c.ctx, {
-        values: { "join-key": "-", timeout: "3600" },
-        positionals: [ORIGIN],
-      }),
-      AbortedError,
-    );
-    assert.ok(Date.now() - started < 5_000, "not at the timeout, nor at the next poll");
+    // Hold setTimeout so the 60 s poll can never fire; only the abort can end the wait.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let polled: () => void = () => {};
+    const firstPoll = new Promise<void>((r) => {
+      polled = r;
+    });
+    const baseConnect = c.ctx.connect;
+    c.ctx.connect = async () => {
+      const client = await baseConnect();
+      return {
+        request: async (op, params, opts) => {
+          const reply = await client.request(op, params, opts);
+          polled();
+          return reply;
+        },
+      } as Client;
+    };
+    try {
+      const rejected = assert.rejects(
+        deviceJoinCommand({ fetch: cloud.fetch, statusPollMs: 60_000 }).run(c.ctx, {
+          values: { "join-key": "-", timeout: "3600" },
+          positionals: [ORIGIN],
+        }),
+        AbortedError,
+      );
+      await firstPoll;
+      await new Promise<void>((r) => setImmediate(r));
+      c.stop.abort(new Error("SIGINT"));
+      await rejected;
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 
   // Fails if the text and --json outputs lack what 4.13 lists (the pending line, the check code
@@ -741,13 +763,18 @@ describe("joinCloud, after review", () => {
   });
 
   // Fails if the real wait cannot be interrupted (every other case gives its own sleep).
-  it("the real wait is interrupted at once", async () => {
+  it("the real wait is interrupted at once", async (t) => {
     const { abortableSleep } = await import("../src/cloud/join.ts");
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(new Error("SIGINT")), 20);
-    const started = Date.now();
-    await assert.rejects(abortableSleep(60_000, stop.signal), AbortedError);
-    assert.ok(Date.now() - started < 5_000);
-    await assert.rejects(abortableSleep(10, stop.signal), AbortedError, "already aborted");
+    // Hold setTimeout so the 60 s wait can never finish unless abort interrupts it.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const stop = new AbortController();
+      const rejected = assert.rejects(abortableSleep(60_000, stop.signal), AbortedError);
+      stop.abort(new Error("SIGINT"));
+      await rejected;
+      await assert.rejects(abortableSleep(10, stop.signal), AbortedError, "already aborted");
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 });

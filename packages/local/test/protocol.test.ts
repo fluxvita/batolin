@@ -980,12 +980,12 @@ describe("client: cancelling with an AbortSignal", () => {
   // left open on the other side after the abort.
   it("aborts a connect waiting for hello and closes the socket", async (t) => {
     const server = await silent(t);
-    const started = Date.now();
-    await assert.rejects(
-      connect(server.dir, { autospawn: false, signal: AbortSignal.timeout(200) }),
-      isAbort,
-    );
-    assert.ok(Date.now() - started < 2000, "rejected soon after the abort");
+    const ac = new AbortController();
+    const connecting = connect(server.dir, { autospawn: false, signal: ac.signal });
+    const rejected = assert.rejects(connecting, isAbort);
+    await until(() => server.accepted() === 1, 3000);
+    ac.abort();
+    await rejected;
     await until(() => server.closed() === 1, 3000);
   });
 
