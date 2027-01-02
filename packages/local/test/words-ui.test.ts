@@ -21,6 +21,7 @@ import { lostRows, refusedText } from "../src/ui/page/not-delivered.js";
 import { formatRelativeShort } from "../src/ui/page/text.js";
 import { wakesUsedUp } from "../src/ui/page/wakes.js";
 import * as wordsChrome from "../src/ui/page/words-chrome.js";
+import * as wordsOps from "../src/ui/page/words-ops.js";
 import { all, COMMAND, textsOf } from "./words-list.ts";
 
 // Decision 0054 drift gate for `batolin ui` browser catalogues (`src/ui/page/words-*.js`).
@@ -43,6 +44,12 @@ const UI_WORDS: Record<string, UiCatalogue> = {
     en: wordsChrome.en,
     zh: wordsChrome.zh,
     asTheyAre: wordsChrome.asTheyAre,
+  },
+  "words-ops": {
+    en: wordsOps.en,
+    zh: wordsOps.zh,
+    asTheyAre: wordsOps.asTheyAre,
+    inWords: wordsOps.inWords,
   },
 };
 
@@ -69,6 +76,25 @@ const CONVERTED_UI_FILES: Record<string, readonly RegExp[]> = {
     /^Everyone who takes part in this line sees its name and description\.$/,
     /^Not on the hub yet: other computers do not see them\.$/,
     /^Only the line's owner can change these\.$/,
+  ],
+  "ops-view.js": [],
+  "stats-view.js": [
+    // Exported English constant kept for backwards-compatible callers/tests; UI renders via `words-ops.js`.
+    /^Restart batolin \(batolin start\) to view message delivery statistics on this page\.$/,
+  ],
+  "work-hours.js": [],
+  "inbox-sheet.js": [
+    // Exported English constants kept for backwards-compatible tests (`ui-device-approve.test.ts`); UI renders via `words-ops.js`.
+    /^The same, and it is mine$/,
+    /^It is somebody else's$/,
+    /^It is not the same, or I am not adding a computer$/,
+    /^Not approved\. To let somebody else in, the hub's administrator \(you, it may be\) runs: batolin hub user add <name>, and gives them the pairing code$/,
+  ],
+  "hub-notices.js": [],
+  "overlay.js": [
+    // CSS selector & class name strings (not user-visible prose).
+    /^#ov-list \.ov-row\.is-kb-focus button$/,
+    /^hint mono$/,
   ],
 };
 
@@ -240,7 +266,7 @@ describe("what a person reads in batolin ui, in both languages (0054)", () => {
     }
   });
 
-  it("converted Domain 1 UI files write no raw multi-word English sentences past the catalogue", () => {
+  it("converted UI files write no raw multi-word English sentences past the catalogue", () => {
     for (const [file, stays] of Object.entries(CONVERTED_UI_FILES)) {
       const whole = readFileSync(new URL(file, PAGE_DIR), "utf8");
       const source = whole

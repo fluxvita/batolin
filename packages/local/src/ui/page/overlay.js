@@ -5,7 +5,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
-import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked } from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -17,6 +17,7 @@ import {
   seatTitle,
   stateClass,
 } from "./graph.js";
+import { getLanguage } from "./i18n.js";
 import { hostIconName, iconEl } from "./icons.js";
 import {
   drawImageThumb,
@@ -24,22 +25,17 @@ import {
   prefersReducedMotion,
   updateSegmentedSlider,
 } from "./motion.js";
-import { ANOTHER_COMPUTER, isElsewhereUnnamed } from "./not-delivered.js";
+import { isElsewhereUnnamed } from "./not-delivered.js";
 import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
-import {
-  formatDurationShort,
-  formatRelativeShort,
-  quoted,
-  renderPlainText,
-  textElement,
-  visible,
-} from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 import {
   attentionItems,
   deriveDecisionPriority,
   priorityRank,
   shouldNudgeInQuietMode,
 } from "./threads.js";
+import { t as chromeSay } from "./words-chrome.js";
+import { t as say } from "./words-ops.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -124,12 +120,12 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
 export function joinBlocker(j, priority) {
   return {
     key: `join|${j.index}`,
-    line: "LAN Hub",
+    line: say("overlay.lanHub"),
     seat: `join #${j.index}`,
     seatTitle: quoted(j.device_name),
     kind: "join",
     priority,
-    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    detail: say(j.rejoin ? "overlay.rejoinRequest" : "overlay.joinRequest", { index: j.index }),
     bad: false,
     join: j,
   };
@@ -440,10 +436,10 @@ export function createOverlayController(deps) {
       blockers.push({
         key,
         line: p.kind,
-        seat: "Proposal",
+        seat: say("overlay.proposalLabel"),
         kind: "proposal",
         priority,
-        detail: `${p.may_confirm ? "" : "[withdraw only] "}${p.title}`,
+        detail: p.may_confirm ? p.title : say("overlay.withdrawOnlyPrefix", { title: p.title }),
         bad: p.kind === "hub.handover",
         proposal: p,
       });
@@ -536,7 +532,7 @@ export function createOverlayController(deps) {
           typeof o["device_name"] === "string" && o["device_name"] !== ""
             ? o["device_name"]
             : isElsewhereUnnamed(o)
-              ? ANOTHER_COMPUTER
+              ? chromeSay("lost.anotherComputer")
               : page.localDevice;
         const entry = {
           key: `${s.line}|${seatName}`,
@@ -718,7 +714,7 @@ export function createOverlayController(deps) {
       h = 74;
     }
 
-    const nativeSig = `${state.mode}|${w}|${h}|${surfaceW}|${surfaceH}|${extraBottom}|${sheetVisible ? 1 : 0}|${hasUndo ? 1 : 0}|${hasOvToast ? 1 : 0}|${pendingCount}|${workingCount}|${hasAlert ? 1 : 0}|${topBlocker}`;
+    const nativeSig = `${getLanguage()}|${state.mode}|${w}|${h}|${surfaceW}|${surfaceH}|${extraBottom}|${sheetVisible ? 1 : 0}|${hasUndo ? 1 : 0}|${hasOvToast ? 1 : 0}|${pendingCount}|${workingCount}|${hasAlert ? 1 : 0}|${topBlocker}`;
     if (nativeSig === state.lastNativeSig) return;
     state.lastNativeSig = nativeSig;
     postNativeOverlay({
@@ -1013,7 +1009,7 @@ export function createOverlayController(deps) {
       rm.type = "button";
       rm.className = "ov-att-rm";
       rm.textContent = "×";
-      rm.title = "Remove attachment";
+      rm.title = say("overlay.removeAttachment");
       rm.addEventListener("click", (e) => {
         e.stopPropagation();
         onRemove(att.id);
@@ -1079,7 +1075,7 @@ export function createOverlayController(deps) {
     }
     state.inspAttachmentsBySeat.set(seatKey, cur);
     renderInspectorAttachTray(seatKey);
-    showToast(`Attached ${list.length} items to the composer`);
+    showToast(say("overlay.attachedToComposer", { count: list.length }));
   }
 
   /** @param {FileList | File[]} files */
@@ -1099,7 +1095,7 @@ export function createOverlayController(deps) {
     syncQuickSendButton();
     const inp = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
     inp?.focus();
-    showToast(`Attached ${list.length} items to the overlay`);
+    showToast(say("overlay.attachedToOverlay", { count: list.length }));
   }
 
   /** Handles native macOS Drop-to-Dispatch payloads from `BatolinOverlay.swift`.
@@ -1113,7 +1109,7 @@ export function createOverlayController(deps) {
       for (const f of files) {
         cur.push({
           id: `ov-att-${state.attSeq++}`,
-          name: String(f.name || "file"),
+          name: String(f.name || say("overlay.fallbackFileName")),
           size: 0,
           isImage: f.isImage === true || /\.(png|jpe?g|webp|gif)$/i.test(String(f.name || "")),
           ...(typeof f.path === "string" ? { path: f.path } : {}),
@@ -1138,14 +1134,16 @@ export function createOverlayController(deps) {
       }
       inspInp?.focus();
       showToast(
-        files.length > 0 ? `Captured ${files.length} dropped files` : "Captured dropped content",
+        files.length > 0
+          ? say("overlay.capturedDroppedFiles", { count: files.length })
+          : say("overlay.capturedDroppedContent"),
       );
       return;
     }
     for (const f of files) {
       state.attachments.push({
         id: `ov-att-${state.attSeq++}`,
-        name: String(f.name || "file"),
+        name: String(f.name || say("overlay.fallbackFileName")),
         size: 0,
         isImage: f.isImage === true || /\.(png|jpe?g|webp|gif)$/i.test(String(f.name || "")),
         ...(typeof f.path === "string" ? { path: f.path } : {}),
@@ -1167,7 +1165,9 @@ export function createOverlayController(deps) {
     syncQuickSendButton();
     inp?.focus();
     showToast(
-      files.length > 0 ? `Captured ${files.length} dropped files` : "Captured dropped content",
+      files.length > 0
+        ? say("overlay.capturedDroppedFiles", { count: files.length })
+        : say("overlay.capturedDroppedContent"),
     );
   }
 
@@ -1320,7 +1320,7 @@ export function createOverlayController(deps) {
     const signalBar = document.createElement("div");
     signalBar.id = "ov-signal-bar";
     signalBar.className = "ov-signal-bar";
-    signalBar.title = "Hover preview · click for inbox · right-click to tuck away";
+    signalBar.title = say("overlay.signalBarTitle");
     const morphBadge = document.createElement("div");
     morphBadge.className = "ov-morph-badge";
     morphBadge.append(createMorphSvg());
@@ -1373,12 +1373,11 @@ export function createOverlayController(deps) {
     dropZone.id = "ov-drop-zone";
     dropZone.className = "ov-drop-zone";
     dropZone.hidden = true;
-    dropZone.append(
-      iconEl(document, "paperclip", { size: 14 }),
-      t("span", "Drop to stage file info (web sending not supported yet)", {
-        className: "ov-drop-label",
-      }),
-    );
+    const dropLabel = t("span", say("overlay.dropZoneLabel"), {
+      className: "ov-drop-label",
+    });
+    dropLabel.id = "ov-drop-label";
+    dropZone.append(iconEl(document, "paperclip", { size: 14 }), dropLabel);
 
     // 3. Expanded Card Body
     const cardBody = document.createElement("div");
@@ -1404,14 +1403,14 @@ export function createOverlayController(deps) {
     searchInput.id = "ov-search";
     searchInput.type = "text";
     searchInput.className = "ov-search-input";
-    searchInput.placeholder = "Filter seats, lines, or items…";
+    searchInput.placeholder = say("overlay.searchPlaceholder");
     searchInput.autocomplete = "off";
     const quickSendBtn = document.createElement("button");
     quickSendBtn.id = "ov-quick-send";
     quickSendBtn.type = "button";
     quickSendBtn.className = "btn-gold sm";
     quickSendBtn.hidden = true;
-    const kbdChip = t("kbd", "⌥B / Esc", { className: "ov-kbd-chip" });
+    const kbdChip = t("kbd", say("overlay.kbdHint"), { className: "ov-kbd-chip" });
     kbdChip.id = "ov-kbd-chip";
     searchRow.append(searchBeacon, fileInput, searchInput, quickSendBtn, kbdChip);
 
@@ -1471,19 +1470,20 @@ export function createOverlayController(deps) {
     tabSlider.id = "ov-tab-slider";
     tabSlider.className = "seg-slider";
     tabs.append(tabSlider);
-    /** @type {{ id: "needs" | "active" | "all", icon: string, label: string }[]} */
+    /** @type {{ id: "needs" | "active" | "all", icon: string, labelKey: "overlay.tabNeeds" | "overlay.tabActive" | "overlay.tabAll" }[]} */
     const tabDefs = [
-      { id: "needs", icon: "bell", label: "Needs" },
-      { id: "active", icon: "bolt", label: "Active" },
-      { id: "all", icon: "orbit", label: "All" },
+      { id: "needs", icon: "bell", labelKey: "overlay.tabNeeds" },
+      { id: "active", icon: "bolt", labelKey: "overlay.tabActive" },
+      { id: "all", icon: "orbit", labelKey: "overlay.tabAll" },
     ];
     for (const def of tabDefs) {
       const b = document.createElement("button");
+      const label = say(def.labelKey);
       b.type = "button";
       b.id = `ov-tab-${def.id}`;
       b.className = "ov-tab";
-      b.title = def.label;
-      b.setAttribute("aria-label", def.label);
+      b.title = label;
+      b.setAttribute("aria-label", label);
       b.append(
         iconEl(document, def.icon, { size: 11 }),
         t("span", "0", { className: "ov-tab-cnt" }),
@@ -1502,7 +1502,7 @@ export function createOverlayController(deps) {
     const connPill = document.createElement("span");
     connPill.id = "ov-conn-pill";
     connPill.className = "ov-conn-pill";
-    connPill.append(document.createElement("i"), t("span", "live"));
+    connPill.append(document.createElement("i"), t("span", say("overlay.connLive")));
     barRow.append(tabs, connPill);
 
     const list = document.createElement("div");
@@ -1518,20 +1518,20 @@ export function createOverlayController(deps) {
     quietBtn.id = "ov-quiet-btn";
     quietBtn.type = "button";
     quietBtn.className = `ov-foot-btn${page.quietMode ? " is-quiet-on" : ""}`;
-    quietBtn.title = "Quiet mode (suppress P1/P2 popups, keep P0)";
-    quietBtn.setAttribute("aria-label", "Quiet mode");
+    quietBtn.title = say("overlay.quietModeTitle");
+    quietBtn.setAttribute("aria-label", say("overlay.quietModeAria"));
     quietBtn.setAttribute("aria-pressed", String(page.quietMode));
     quietBtn.append(iconEl(document, "sleep", { size: 12 }));
     quietBtn.addEventListener("click", () => {
       deps.setQuietMode(!page.quietMode);
-      showToast(page.quietMode ? "Quiet mode on (P0 only)" : "All alerts restored");
+      showToast(say(page.quietMode ? "overlay.toastQuietOn" : "overlay.toastAlertsRestored"));
     });
     const histBtn = document.createElement("button");
     histBtn.id = "ov-history-btn";
     histBtn.type = "button";
     histBtn.className = "ov-foot-btn";
-    histBtn.title = "Session activity history";
-    histBtn.setAttribute("aria-label", "History");
+    histBtn.title = say("overlay.historyTitle");
+    histBtn.setAttribute("aria-label", say("overlay.historyAria"));
     histBtn.append(iconEl(document, "clock", { size: 12 }));
     histBtn.addEventListener("click", () => {
       state.showHistory = !state.showHistory;
@@ -1546,7 +1546,7 @@ export function createOverlayController(deps) {
     snoozeRestoreBtn.hidden = true;
     snoozeRestoreBtn.addEventListener("click", () => {
       deps.unsnoozeAllBlockers();
-      showToast("Restored all snoozed items");
+      showToast(say("overlay.toastSnoozedRestored"));
     });
     const summaryTxt = t("span", "", { className: "hint mono" });
     summaryTxt.id = "ov-summary";
@@ -1556,7 +1556,7 @@ export function createOverlayController(deps) {
     openFullBtn.id = "ov-open-full";
     openFullBtn.type = "button";
     openFullBtn.className = "ov-foot-btn is-primary";
-    openFullBtn.title = "Open full batolin board";
+    openFullBtn.title = say("overlay.openFullBoard");
     openFullBtn.append(
       iconEl(document, "canvas", { size: 12 }),
       iconEl(document, "external-arrow", { size: 11 }),
@@ -1706,7 +1706,37 @@ export function createOverlayController(deps) {
     ensureDom();
     const ovSearch = /** @type {HTMLInputElement | null} */ (document.getElementById("ov-search"));
     if (ovSearch !== null) {
-      ovSearch.placeholder = "Filter seats, lines, or items…";
+      ovSearch.placeholder = say("overlay.searchPlaceholder");
+    }
+    const signalBarRef = document.getElementById("ov-signal-bar");
+    if (signalBarRef !== null) signalBarRef.title = say("overlay.signalBarTitle");
+    const dropLabelRef = document.getElementById("ov-drop-label");
+    if (dropLabelRef !== null) dropLabelRef.textContent = say("overlay.dropZoneLabel");
+    const kbdChipRef = document.getElementById("ov-kbd-chip");
+    if (kbdChipRef !== null) kbdChipRef.textContent = say("overlay.kbdHint");
+    const quietBtnRef = document.getElementById("ov-quiet-btn");
+    if (quietBtnRef !== null) {
+      quietBtnRef.title = say("overlay.quietModeTitle");
+      quietBtnRef.setAttribute("aria-label", say("overlay.quietModeAria"));
+    }
+    const histBtnRef = document.getElementById("ov-history-btn");
+    if (histBtnRef !== null) {
+      histBtnRef.title = say("overlay.historyTitle");
+      histBtnRef.setAttribute("aria-label", say("overlay.historyAria"));
+    }
+    const openFullRef = document.getElementById("ov-open-full");
+    if (openFullRef !== null) openFullRef.title = say("overlay.openFullBoard");
+    for (const [tid, lk] of /** @type {const} */ ([
+      ["needs", "overlay.tabNeeds"],
+      ["active", "overlay.tabActive"],
+      ["all", "overlay.tabAll"],
+    ])) {
+      const tbRef = document.getElementById(`ov-tab-${tid}`);
+      if (tbRef !== null) {
+        const label = say(lk);
+        tbRef.title = label;
+        tbRef.setAttribute("aria-label", label);
+      }
     }
 
     const { blockers, rawBlockerKeys, seats, lineCount, snaps } = collectData();
@@ -1726,7 +1756,7 @@ export function createOverlayController(deps) {
             line: s.line,
             seat: dSeat,
             seatTitle: seatTitle(s.objects.get(dSeat), dSeat),
-            title: th.title || "Task done",
+            title: th.title || say("overlay.taskDone"),
             kind: "delivered",
           });
         }
@@ -1904,12 +1934,13 @@ export function createOverlayController(deps) {
     // 1. Render Unified L0.5 Bead + L1 Flow Summary Content
     if (state.mode === "bead" || state.mode === "pill") {
       const done = state.doneBanner;
+      const lang = getLanguage();
       const pillSig =
         done !== null
-          ? `done|${done.seat}|${done.seatTitle ?? ""}|${done.title}`
+          ? `${lang}|done|${done.seat}|${done.seatTitle ?? ""}|${done.title}`
           : topB !== null
-            ? `b|${topB.key}|${topB.seatTitle ?? ""}|${topB.priority}|${topB.detail}|${blockers.length}`
-            : `ok|${lineCount}|${workingSeats.length}`;
+            ? `${lang}|b|${topB.key}|${topB.seatTitle ?? ""}|${topB.priority}|${topB.detail}|${blockers.length}`
+            : `${lang}|ok|${lineCount}|${workingSeats.length}`;
       if (force || pillSig !== state.lastPillSig) {
         state.lastPillSig = pillSig;
         const pillContent = el("ov-pill-content");
@@ -1919,7 +1950,7 @@ export function createOverlayController(deps) {
           const viewBtn = document.createElement("button");
           viewBtn.type = "button";
           viewBtn.className = "ov-pill-act is-ok";
-          viewBtn.textContent = isAsk ? "Reply" : "View";
+          viewBtn.textContent = say(isAsk ? "overlay.pillReply" : "overlay.pillView");
           viewBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             const targetLine = done.line ?? page.line ?? page.current ?? page.lineOrder[0] ?? "";
@@ -1934,13 +1965,13 @@ export function createOverlayController(deps) {
           laterBtn.type = "button";
           laterBtn.className = "ov-pill-later";
           laterBtn.textContent = "×";
-          laterBtn.title = "Dismiss";
+          laterBtn.title = say("overlay.pillDismiss");
           laterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             absorbToHidden();
           });
           pillContent.append(
-            t("span", isAsk ? "Waiting" : "Done", {
+            t("span", say(isAsk ? "overlay.pillWaiting" : "overlay.pillDone"), {
               className: `ov-pill-prio ${isAsk ? "is-p1" : "is-ok"}`,
             }),
             t("span", done.seatTitle ?? `@${done.seat}`, {
@@ -1961,18 +1992,16 @@ export function createOverlayController(deps) {
           act.className = `ov-pill-act ${isAlertTop ? "is-red" : "is-gold"}`;
           const isIdeAskTop = topB.question?.tool === "ask_question";
           act.textContent = isGovTop
-            ? topB.kind === "proposal"
-              ? "Review"
-              : "Claim"
+            ? say(topB.kind === "proposal" ? "overlay.pillReview" : "overlay.pillClaim")
             : topOpts > 0
               ? blockers.length > 1
-                ? `Triage (${blockers.length})`
-                : `Decide (${topOpts})`
+                ? say("overlay.pillTriage", { count: blockers.length })
+                : say("overlay.pillDecide", { count: topOpts })
               : isIdeAskTop
-                ? "View"
+                ? say("overlay.pillView")
                 : isQ
-                  ? "Reply"
-                  : "Open";
+                  ? say("overlay.pillReply")
+                  : say("overlay.open");
           act.addEventListener("click", (e) => {
             e.stopPropagation();
             if (isGovTop || (topOpts > 0 && topB.question !== undefined) || isQ) {
@@ -1985,7 +2014,7 @@ export function createOverlayController(deps) {
           laterBtn.type = "button";
           laterBtn.className = "ov-pill-later";
           laterBtn.textContent = "×";
-          laterBtn.title = "Collapse to indicator (right-click to tuck away)";
+          laterBtn.title = say("overlay.pillCollapseTitle");
           laterBtn.addEventListener("click", (e) => {
             e.stopPropagation();
             state.pillSticky = false;
@@ -2010,9 +2039,13 @@ export function createOverlayController(deps) {
         } else {
           pillContent.append(
             t("span", "batolin", { className: "ov-pill-seat" }),
-            t("span", `${lineCount} lines steady · ${workingSeats.length} working`, {
-              className: "ov-pill-msg",
-            }),
+            t(
+              "span",
+              say("overlay.pillSteadySummary", { lines: lineCount, working: workingSeats.length }),
+              {
+                className: "ov-pill-msg",
+              },
+            ),
           );
         }
       }
@@ -2047,7 +2080,9 @@ export function createOverlayController(deps) {
       const sBeacon = el("ov-search-beacon");
       sBeacon.className = `ov-beacon${blockers.length === 0 ? " is-ok" : ""}`;
       const connLbl = el("ov-conn-pill").lastElementChild;
-      if (connLbl !== null) connLbl.textContent = page.connected ? "live" : "offline";
+      if (connLbl !== null) {
+        connLbl.textContent = say(page.connected ? "overlay.connLive" : "overlay.connOffline");
+      }
       el("ov-summary").replaceChildren(
         iconEl(document, "orbit", { size: 11 }),
         t("span", ` ${lineCount} · `),
@@ -2059,7 +2094,7 @@ export function createOverlayController(deps) {
       const snoozeBtn = el("ov-snooze-restore");
       snoozeBtn.hidden = snoozed.length === 0;
       if (snoozed.length > 0) {
-        snoozeBtn.textContent = `Snoozed ${snoozed.length} · restore`;
+        snoozeBtn.textContent = say("overlay.snoozedRestore", { count: snoozed.length });
       }
 
       /** @type {Record<"needs" | "active" | "all", number>} */
@@ -2138,8 +2173,9 @@ export function createOverlayController(deps) {
             })
           : "";
       const listSig = isInsp
-        ? `insp|${inspSig}`
+        ? `insp|${getLanguage()}|${inspSig}`
         : JSON.stringify({
+            lang: getLanguage(),
             tab: state.tab,
             showHistory: state.showHistory,
             histLen: page.decisionHistory.length,
@@ -2192,8 +2228,11 @@ export function createOverlayController(deps) {
           const backBtn = document.createElement("button");
           backBtn.type = "button";
           backBtn.className = "ov-foot-btn";
-          backBtn.title = "Back to seat list (Esc)";
-          backBtn.append(iconEl(document, "chevron-left", { size: 12 }), t("span", "Back"));
+          backBtn.title = say("overlay.inspBackTitle");
+          backBtn.append(
+            iconEl(document, "chevron-left", { size: 12 }),
+            t("span", say("overlay.inspBack")),
+          );
           backBtn.addEventListener("click", () => {
             state.inspectedSeat = null;
             render(true);
@@ -2215,8 +2254,11 @@ export function createOverlayController(deps) {
             const enterBtn = document.createElement("button");
             enterBtn.type = "button";
             enterBtn.className = "ov-foot-btn";
-            enterBtn.title = "Enter host terminal (seat.enter)";
-            enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
+            enterBtn.title = say("overlay.inspEnterTitle");
+            enterBtn.append(
+              iconEl(document, "terminal", { size: 11 }),
+              t("span", say("overlay.inspEnter")),
+            );
             enterBtn.addEventListener("click", () => {
               void deps.enterSeatAction(s.seat, s.line, enterBtn);
             });
@@ -2227,7 +2269,7 @@ export function createOverlayController(deps) {
             const stopBtn = document.createElement("button");
             stopBtn.type = "button";
             stopBtn.className = "ov-foot-btn";
-            stopBtn.title = "Stop seat (seat.stop)";
+            stopBtn.title = say("overlay.inspStopTitle");
             stopBtn.append(iconEl(document, "stop", { size: 11 }));
             stopBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.stop", s.seat, s.line, stopBtn);
@@ -2237,7 +2279,7 @@ export function createOverlayController(deps) {
             const clrBtn = document.createElement("button");
             clrBtn.type = "button";
             clrBtn.className = "ov-foot-btn";
-            clrBtn.title = "Clear failure (seat.clear)";
+            clrBtn.title = say("overlay.inspClearTitle");
             clrBtn.append(iconEl(document, "refresh", { size: 11 }));
             clrBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.clear", s.seat, s.line, clrBtn);
@@ -2253,12 +2295,17 @@ export function createOverlayController(deps) {
             const clearBtn = document.createElement("button");
             clearBtn.type = "button";
             clearBtn.className = "ov-pill-act is-red";
-            clearBtn.textContent = "Clear & retry";
+            clearBtn.textContent = say("overlay.inspClearRetry");
             clearBtn.addEventListener("click", () => {
               void deps.lifecycleSeatAction("seat.clear", s.seat, s.line, clearBtn);
             });
             abortBar.append(
-              t("span", `⚠ Seat stopped with error: ${abortObj.summary ?? "execution aborted"}`),
+              t(
+                "span",
+                say("overlay.inspAborted", {
+                  summary: abortObj.summary ?? say("overlay.inspExecAborted"),
+                }),
+              ),
               ...(here ? [clearBtn] : []),
             );
             wrap.append(abortBar);
@@ -2270,7 +2317,7 @@ export function createOverlayController(deps) {
             const openBtn = document.createElement("button");
             openBtn.type = "button";
             openBtn.className = "btn-gold sm";
-            openBtn.textContent = "Open";
+            openBtn.textContent = say("overlay.open");
             openBtn.addEventListener("click", () => {
               void deps.enterSeatAction(s.seat, s.line, openBtn);
             });
@@ -2290,7 +2337,9 @@ export function createOverlayController(deps) {
 
           const leftCol = document.createElement("div");
           leftCol.className = "ov-insp-col";
-          leftCol.append(t("span", "Progress & state", { className: "ov-insp-sec-lbl" }));
+          leftCol.append(
+            t("span", say("overlay.inspProgressState"), { className: "ov-insp-sec-lbl" }),
+          );
           if (stepsObj?.items && stepsObj.items.length > 0) {
             for (const item of stepsObj.items) {
               const sRow = document.createElement("div");
@@ -2305,7 +2354,7 @@ export function createOverlayController(deps) {
             }
           } else {
             leftCol.append(
-              t("span", "No structured steps; see the read-only transcript.", {
+              t("span", say("overlay.inspNoSteps"), {
                 className: "hint",
               }),
             );
@@ -2322,11 +2371,11 @@ export function createOverlayController(deps) {
               card.className = `ov-insp-tx-item${item.kind === "user" ? " is-user" : isAb ? " is-abort" : isTool ? " is-tool" : ""}`;
               const roleLabel =
                 item.kind === "user"
-                  ? "you"
+                  ? say("overlay.inspRoleYou")
                   : item.kind === "assistant"
                     ? (s.title ?? `@${s.seat}`)
                     : isAb
-                      ? "system error"
+                      ? say("overlay.inspRoleSystemError")
                       : item.tool || item.kind.toUpperCase();
               card.append(t("span", roleLabel, { className: "ov-insp-tx-meta" }));
               if (item.kind === "assistant") {
@@ -2344,11 +2393,13 @@ export function createOverlayController(deps) {
           };
 
           rightCol.append(
-            t("span", `Read-only transcript (${txItems.length})`, { className: "ov-insp-sec-lbl" }),
+            t("span", say("overlay.inspTranscriptHeading", { count: txItems.length }), {
+              className: "ov-insp-sec-lbl",
+            }),
           );
           if (txItems.length === 0) {
             rightCol.append(
-              t("span", "No local transcript entries for this seat.", {
+              t("span", say("overlay.inspNoTranscript"), {
                 className: "hint",
               }),
             );
@@ -2368,7 +2419,7 @@ export function createOverlayController(deps) {
           composeWrap.className = "ov-insp-compose-wrap";
           const noteRow = document.createElement("div");
           noteRow.className = "ov-insp-compose";
-          noteRow.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+          noteRow.append(t("span", chromeSay("shell.phWriteFromDetails"), { className: "hint" }));
           composeWrap.append(noteRow);
           wrap.append(composeWrap);
 
@@ -2383,12 +2434,12 @@ export function createOverlayController(deps) {
         } else if (state.showHistory) {
           /** @type {Record<import("./notify.js").HistoryKind, string>} */
           const labels = {
-            gov: "Gov",
-            seat: "Seat",
-            snooze: "Snooze",
+            gov: say("overlay.histKindGov"),
+            seat: say("overlay.histKindSeat"),
+            snooze: say("overlay.histKindSnooze"),
           };
           if (page.decisionHistory.length === 0) {
-            listEl.append(t("div", "No actions in this session yet", { className: "ov-empty" }));
+            listEl.append(t("div", say("overlay.histEmpty"), { className: "ov-empty" }));
           } else {
             /** @type {import("./notify.js").DecisionHistoryEntry[]} */
             const latest = page.decisionHistory.slice(0, 12);
@@ -2414,7 +2465,7 @@ export function createOverlayController(deps) {
           );
           if (filtered.length === 0) {
             listEl.append(
-              t("div", q ? "No matching items" : "All clear — no blocked seats", {
+              t("div", say(q ? "overlay.needsEmptyFiltered" : "overlay.needsEmptyClear"), {
                 className: "ov-empty",
               }),
             );
@@ -2441,8 +2492,8 @@ export function createOverlayController(deps) {
               const snoozeBtnRow = document.createElement("button");
               snoozeBtnRow.type = "button";
               snoozeBtnRow.className = "ov-foot-btn";
-              snoozeBtnRow.title = "Snooze 15m";
-              snoozeBtnRow.setAttribute("aria-label", "Snooze 15m");
+              snoozeBtnRow.title = say("overlay.snooze15m");
+              snoozeBtnRow.setAttribute("aria-label", say("overlay.snooze15m"));
               snoozeBtnRow.append(iconEl(document, "clock", { size: 11 }));
               snoozeBtnRow.addEventListener("click", (ev) => {
                 ev.stopPropagation();
@@ -2461,7 +2512,9 @@ export function createOverlayController(deps) {
                 gBtn.type = "button";
                 gBtn.className = "btn-gold sm";
                 gBtn.dataset["ovPrimary"] = "1";
-                gBtn.title = b.kind === "proposal" ? "Review proposal" : "Claim device join";
+                gBtn.title = say(
+                  b.kind === "proposal" ? "overlay.reviewProposal" : "overlay.claimDeviceJoin",
+                );
                 gBtn.append(
                   iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 12 }),
                 );
@@ -2488,7 +2541,7 @@ export function createOverlayController(deps) {
                 dBtn.type = "button";
                 dBtn.className = "btn-gold sm";
                 dBtn.dataset["ovPrimary"] = "1";
-                dBtn.title = `View question (${optCount} options)`;
+                dBtn.title = say("overlay.viewQuestionOptions", { count: optCount });
                 dBtn.append(iconEl(document, "layers", { size: 12 }), t("span", String(optCount)));
                 dBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2507,7 +2560,9 @@ export function createOverlayController(deps) {
                 rBtn.dataset["ovPrimary"] = "1";
                 rBtn.dataset["ovReplyBtn"] = "1";
                 rBtn.title = visible(
-                  state.replyKey === b.key ? "Hide details" : `View @${b.seat} question`,
+                  state.replyKey === b.key
+                    ? say("overlay.hideDetails")
+                    : say("overlay.viewSeatQuestion", { seat: b.seat }),
                 );
                 rBtn.append(
                   iconEl(document, state.replyKey === b.key ? "close" : "question", { size: 12 }),
@@ -2522,8 +2577,13 @@ export function createOverlayController(deps) {
                 inspBtn.type = "button";
                 inspBtn.className = "btn-gold sm";
                 inspBtn.dataset["ovPrimary"] = "1";
-                inspBtn.title = visible(`Inspect ${b.seatTitle ?? `@${b.seat}`}`);
-                inspBtn.append(iconEl(document, "transcript", { size: 12 }), t("span", "Details"));
+                inspBtn.title = visible(
+                  say("overlay.inspectSeat", { name: b.seatTitle ?? `@${b.seat}` }),
+                );
+                inspBtn.append(
+                  iconEl(document, "transcript", { size: 12 }),
+                  t("span", say("overlay.details")),
+                );
                 runPrimary = () => {
                   state.inspectedSeat = { line: b.line, seat: b.seat };
                   render(true);
@@ -2541,16 +2601,14 @@ export function createOverlayController(deps) {
                 eBtn.dataset["ovPrimary"] = "1";
                 eBtn.title =
                   b.canAttach === false
-                    ? "Read-only transcript only"
-                    : `Enter @${b.seat} (seat.enter)`;
+                    ? say("overlay.readOnlyTranscriptOnly")
+                    : say("overlay.enterSeatTitle", { seat: b.seat });
                 eBtn.append(
                   iconEl(document, b.canAttach === false ? "transcript" : "terminal", { size: 12 }),
                 );
                 runPrimary = () => {
                   if (b.canAttach === false) {
-                    showToast(
-                      `${b.seat} does not support terminal attach; open the board to inspect its transcript.`,
-                    );
+                    showToast(say("overlay.noTerminalAttachToast", { seat: b.seat }));
                     return;
                   }
                   void deps.enterSeatAction(b.seat, b.line, eBtn);
@@ -2601,15 +2659,19 @@ export function createOverlayController(deps) {
                 const dHead = document.createElement("div");
                 dHead.className = "ov-inline-detail-head";
                 dHead.append(
-                  t("span", `${b.seatTitle ?? `@${b.seat}`} · Question`, {
-                    className: "ov-inline-detail-lbl",
-                  }),
+                  t(
+                    "span",
+                    say("overlay.inlineQuestionHeading", { name: b.seatTitle ?? `@${b.seat}` }),
+                    {
+                      className: "ov-inline-detail-lbl",
+                    },
+                  ),
                 );
                 if (bSeatObj !== undefined) {
                   const openSeatBtn = document.createElement("button");
                   openSeatBtn.type = "button";
                   openSeatBtn.className = "ov-foot-btn";
-                  openSeatBtn.textContent = "Full transcript";
+                  openSeatBtn.textContent = say("overlay.fullTranscript");
                   openSeatBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     state.replyKey = null;
@@ -2638,12 +2700,17 @@ export function createOverlayController(deps) {
 
                 const unavail = document.createElement("div");
                 unavail.className = "ov-inline-actions";
-                unavail.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+                unavail.append(
+                  t("span", chromeSay("shell.phWriteFromDetails"), { className: "hint" }),
+                );
                 if (b.canAttach !== false) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";
                   enterBtn.className = "btn-gold sm";
-                  enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Open"));
+                  enterBtn.append(
+                    iconEl(document, "terminal", { size: 11 }),
+                    t("span", say("overlay.open")),
+                  );
                   enterBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     void deps.enterSeatAction(b.seat, b.line, enterBtn);
@@ -2667,7 +2734,7 @@ export function createOverlayController(deps) {
               s.device.toLowerCase().includes(q),
           );
           if (filtered.length === 0) {
-            listEl.append(t("div", "No matching seats", { className: "ov-empty" }));
+            listEl.append(t("div", say("overlay.noMatchingSeats"), { className: "ov-empty" }));
           } else {
             const shown = filtered;
             state.kbIdx = Math.min(state.kbIdx, shown.length - 1);
@@ -2694,7 +2761,9 @@ export function createOverlayController(deps) {
                 const stopBtn = document.createElement("button");
                 stopBtn.type = "button";
                 stopBtn.className = "ov-foot-btn";
-                stopBtn.title = visible(`Stop ${s.title ?? `@${s.seat}`} (seat.stop)`);
+                stopBtn.title = visible(
+                  say("overlay.stopSeatTitle", { name: s.title ?? `@${s.seat}` }),
+                );
                 stopBtn.append(iconEl(document, "stop", { size: 11 }));
                 stopBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2705,7 +2774,9 @@ export function createOverlayController(deps) {
                 const recBtn = document.createElement("button");
                 recBtn.type = "button";
                 recBtn.className = "ov-foot-btn";
-                recBtn.title = visible(`Clear ${s.title ?? `@${s.seat}`} (seat.clear)`);
+                recBtn.title = visible(
+                  say("overlay.clearSeatTitle", { name: s.title ?? `@${s.seat}` }),
+                );
                 recBtn.append(iconEl(document, "refresh", { size: 11 }));
                 recBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2717,7 +2788,7 @@ export function createOverlayController(deps) {
                 const enterBtn = document.createElement("button");
                 enterBtn.type = "button";
                 enterBtn.className = "ov-foot-btn";
-                enterBtn.title = visible(`Enter @${s.seat} (seat.enter)`);
+                enterBtn.title = visible(say("overlay.enterSeatTitle", { seat: s.seat }));
                 enterBtn.append(iconEl(document, "terminal", { size: 11 }));
                 enterBtn.addEventListener("click", (ev) => {
                   ev.stopPropagation();
@@ -2730,7 +2801,9 @@ export function createOverlayController(deps) {
               dispBtn.type = "button";
               dispBtn.className = "ov-foot-btn is-primary";
               dispBtn.dataset["ovPrimary"] = "1";
-              dispBtn.title = visible(`Inspect ${s.title ?? `@${s.seat}`}`);
+              dispBtn.title = visible(
+                say("overlay.inspectSeat", { name: s.title ?? `@${s.seat}` }),
+              );
               dispBtn.append(iconEl(document, "transcript", { size: 11 }));
               dispBtn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
@@ -2783,10 +2856,10 @@ export function createOverlayController(deps) {
                       (() => {
                         const bp = document.createElement("span");
                         bp.className = `ov-bg-pill${sBg.count === 0 && sBg.pausedCount > 0 ? " is-paused" : ""}`;
-                        bp.title = visible(`Background: ${sBg.summary}`);
+                        bp.title = visible(say("overlay.bgTitle", { summary: sBg.summary }));
                         bp.append(
                           iconEl(document, "cloud", { size: 10 }),
-                          t("span", sBg.count > 0 ? String(sBg.count) : "paused"),
+                          t("span", sBg.count > 0 ? String(sBg.count) : say("overlay.bgPaused")),
                         );
                         return bp;
                       })(),

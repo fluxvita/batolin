@@ -13,8 +13,10 @@
 //     figures (`null`) shown as missing, never as zero.
 
 import { isSeat } from "./graph.js";
+import { getLanguage } from "./i18n.js";
 import { isSeatHere } from "./not-delivered.js";
 import { textElement, visible } from "./text.js";
+import { t as say } from "./words-ops.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MINUTE_MS = 60_000;
@@ -364,25 +366,33 @@ function localDateKey(ms) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
-const MONTH_SHORT = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
+const MONTH_KEYS = /** @type {const} */ ([
+  "stats.monthJan",
+  "stats.monthFeb",
+  "stats.monthMar",
+  "stats.monthApr",
+  "stats.monthMay",
+  "stats.monthJun",
+  "stats.monthJul",
+  "stats.monthAug",
+  "stats.monthSep",
+  "stats.monthOct",
+  "stats.monthNov",
+  "stats.monthDec",
+]);
 
 /** @param {number} ms */
 function formatLocalDayLabel(ms) {
   const d = new Date(ms);
-  return `${MONTH_SHORT[d.getMonth()] ?? ""} ${d.getDate()}`;
+  const key = MONTH_KEYS[d.getMonth()];
+  return say("stats.localDayLabel", { month: key !== undefined ? say(key) : "", day: d.getDate() });
+}
+
+/** @param {"1h" | "24h" | "7d"} windowId */
+function statsSpanLabel(windowId) {
+  if (windowId === "1h") return say("stats.span1h");
+  if (windowId === "7d") return say("stats.span7d");
+  return say("stats.span24h");
 }
 
 /** @param {number} ms */
@@ -533,11 +543,11 @@ export function formatStatsTook(ms) {
   if (ms === null || ms === undefined || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
     return "-";
   }
-  if (ms < 9_950) return `${Math.round(ms / 100) / 10} s`;
-  if (ms < 59_500) return `${Math.round(ms / 1000)} s`;
-  if (ms < 59.5 * MINUTE_MS) return `${Math.round(ms / MINUTE_MS)} min`;
-  if (ms < 47.5 * HOUR_MS) return `${Math.round(ms / HOUR_MS)} h`;
-  return `${Math.round(ms / DAY_MS)} d`;
+  if (ms < 9_950) return say("stats.unitSec", { n: Math.round(ms / 100) / 10 });
+  if (ms < 59_500) return say("stats.unitSec", { n: Math.round(ms / 1000) });
+  if (ms < 59.5 * MINUTE_MS) return say("stats.unitMin", { n: Math.round(ms / MINUTE_MS) });
+  if (ms < 47.5 * HOUR_MS) return say("stats.unitHour", { n: Math.round(ms / HOUR_MS) });
+  return say("stats.unitDay", { n: Math.round(ms / DAY_MS) });
 }
 
 /**
@@ -573,9 +583,10 @@ export function isStatsLogClamped(stats, spanMs) {
  * @returns {string}
  */
 export function formatStatsParty(party) {
-  if (party.kind === "others") return "other people's seats";
-  if (party.kind === "person") return "you";
-  if (party.kind === "source") return `${visible(party.name ?? "?")} (a source)`;
+  if (party.kind === "others") return say("stats.partyOthers");
+  if (party.kind === "person") return say("stats.partyYou");
+  if (party.kind === "source")
+    return say("stats.partySource", { name: visible(party.name ?? "?") });
   if (party.kind === "subject") return visible(party.name ?? "?");
   return `@${visible(party.name ?? "?")}`;
 }
@@ -590,17 +601,17 @@ export function formatSeatUntimedNote(s) {
   /** @type {string[]} */
   const reasons = [];
   if (s.otherwise.not_open > 0) {
-    reasons.push(`${s.otherwise.not_open} waited for its session to be open`);
+    reasons.push(say("stats.untimedNotOpen", { count: s.otherwise.not_open }));
   }
   if (s.otherwise.failed > 0) {
-    reasons.push(`${s.otherwise.failed} could not be put into its session at first`);
+    reasons.push(say("stats.untimedFailed", { count: s.otherwise.failed }));
   }
   if (s.otherwise.limited > 0) {
-    reasons.push(`${s.otherwise.limited} waited for a usage limit`);
+    reasons.push(say("stats.untimedLimited", { count: s.otherwise.limited }));
   }
-  if (s.urgent > 0) reasons.push(`${s.urgent} urgent`);
-  if (s.along > 0) reasons.push(`${s.along} went along with others`);
-  if (s.unclear > 0) reasons.push(`${s.unclear} no longer known`);
+  if (s.urgent > 0) reasons.push(say("stats.untimedUrgent", { count: s.urgent }));
+  if (s.along > 0) reasons.push(say("stats.untimedAlong", { count: s.along }));
+  if (s.unclear > 0) reasons.push(say("stats.untimedUnclear", { count: s.unclear }));
   const total =
     s.otherwise.not_open +
     s.otherwise.failed +
@@ -609,7 +620,12 @@ export function formatSeatUntimedNote(s) {
     s.along +
     s.unclear;
   if (total <= 0) return null;
-  return `@${visible(s.seat)}: ${total} more ${total === 1 ? "was" : "were"} not timed: ${reasons.join(", ")}.`;
+  const sep = getLanguage() === "zh" ? "、" : ", ";
+  return say("stats.untimedLine", {
+    seat: visible(s.seat),
+    count: total,
+    reasons: reasons.join(sep),
+  });
 }
 
 /**
@@ -621,16 +637,17 @@ export function formatSeatUntimedNote(s) {
 export function formatNotDeliveredSummary(nd) {
   /** @type {string[]} */
   const parts = [];
-  if (nd.rejected > 0) parts.push(`${nd.rejected} refused`);
-  if (nd.expired > 0) parts.push(`${nd.expired} expired`);
-  if (nd.not_sent > 0) parts.push(`${nd.not_sent} not sent to the hub`);
-  if (nd.failed > 0) parts.push(`${nd.failed} could not be put into the session`);
-  if (nd.dropped > 0) parts.push(`${nd.dropped} taken out by you`);
+  if (nd.rejected > 0) parts.push(say("stats.lostRejected", { count: nd.rejected }));
+  if (nd.expired > 0) parts.push(say("stats.lostExpired", { count: nd.expired }));
+  if (nd.not_sent > 0) parts.push(say("stats.lostNotSent", { count: nd.not_sent }));
+  if (nd.failed > 0) parts.push(say("stats.lostFailed", { count: nd.failed }));
+  if (nd.dropped > 0) parts.push(say("stats.lostDropped", { count: nd.dropped }));
   const total = nd.rejected + nd.expired + nd.dropped + nd.not_sent + nd.failed;
   if (total <= 0) return null;
+  const sep = getLanguage() === "zh" ? "、" : ", ";
   return {
     total,
-    text: `not delivered: ${total} (${parts.join(", ")})`,
+    text: say("stats.lostLine", { count: total, reasons: parts.join(sep) }),
   };
 }
 
@@ -650,16 +667,24 @@ export function formatDrawerSeatStatsSummary(stats, seat, spanMs = DAY_MS) {
     row.free.half === null
       ? "-"
       : row.free.most !== null
-        ? `${formatStatsTook(row.free.half)} (9 in 10: ${formatStatsTook(row.free.most)})`
+        ? say("stats.halfWithMost", {
+            half: formatStatsTook(row.free.half),
+            most: formatStatsTook(row.free.most),
+          })
         : formatStatsTook(row.free.half);
   const turnText = row.turn.half !== null ? formatStatsTook(row.turn.half) : null;
   const answeredBase =
     row.answered.half === null
       ? "-"
       : row.answered.most !== null
-        ? `${formatStatsTook(row.answered.half)} (9 in 10: ${formatStatsTook(row.answered.most)})`
+        ? say("stats.halfWithMost", {
+            half: formatStatsTook(row.answered.half),
+            most: formatStatsTook(row.answered.most),
+          })
         : formatStatsTook(row.answered.half);
-  const answeredText = stats.answered_partial ? `${answeredBase} (partial)` : answeredBase;
+  const answeredText = stats.answered_partial
+    ? say("stats.answeredPartialValue", { value: answeredBase })
+    : answeredBase;
   return {
     seat: row.seat,
     received: row.received,
@@ -897,7 +922,9 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
         const isUnknown = isUnknownStatsBucket(d);
         return {
           label: d.label,
-          tipTitle: `${d.label} (local day)${d.isPartialBoundary ? " · partial day" : ""}`,
+          tipTitle: d.isPartialBoundary
+            ? say("stats.localDayTipPartial", { label: d.label })
+            : say("stats.localDayTip", { label: d.label }),
           received: d.received,
           sent: d.sent,
           not_delivered: d.not_delivered,
@@ -921,7 +948,9 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
             : 0;
         return {
           label: start,
-          tipTitle: `${start}–${end}${b.isPartialBoundary ? " · partial step" : ""}`,
+          tipTitle: b.isPartialBoundary
+            ? say("stats.stepTipPartial", { start, end })
+            : `${start}–${end}`,
           received: b.received,
           sent: b.sent,
           not_delivered: b.not_delivered,
@@ -954,7 +983,7 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
     svgEl(doc, "svg", {
       viewBox: `0 0 ${W} ${H}`,
       role: "img",
-      "aria-label": isDaily ? "Daily message volume by local midnight" : "Message volume over time",
+      "aria-label": isDaily ? say("stats.ariaActivityDaily") : say("stats.ariaActivityStep"),
       class: "stats-chart-svg stats-activity-svg",
       "data-chart-mode": isDaily ? "local-daily" : "step",
     })
@@ -1010,8 +1039,10 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
     const tip = doc.createElementNS(SVG_NS, "title");
     if (isUnknown) {
       const offNote =
-        s.offMs !== null && s.offMs > 0 ? ` · batolin away ${formatStatsTook(s.offMs)}` : "";
-      tip.textContent = `${s.tipTitle}: unknown (no data${offNote})`;
+        s.offMs !== null && s.offMs > 0
+          ? say("stats.tipAwayDuration", { duration: formatStatsTook(s.offMs) })
+          : "";
+      tip.textContent = say("stats.tipUnknownNoData", { label: s.tipTitle, away: offNote });
       g.append(
         svgEl(doc, "rect", {
           x: x0.toFixed(1),
@@ -1035,17 +1066,23 @@ function createActivityChartSvg(doc, buckets, stepMs, windowId) {
       const sVal = s.sent ?? 0;
       const ndVal = s.not_delivered ?? 0;
       const offNote = s.isFullAwayWithCounts
-        ? " · batolin marked away for this step (counts recorded just before leaving)"
+        ? say("stats.tipAwayFullWithCounts")
         : s.offMs !== null && s.offMs > 0
-          ? ` · batolin away ${formatStatsTook(s.offMs)}`
+          ? say("stats.tipAwayDuration", { duration: formatStatsTook(s.offMs) })
           : s.offNotRecorded
-            ? " · away time not recorded"
+            ? say("stats.tipAwayNotRecorded")
             : "";
-      const ndNote = ndVal > 0 ? ` · ${ndVal} not delivered` : "";
+      const ndNote = ndVal > 0 ? say("stats.tipNotDelivered", { count: ndVal }) : "";
       tip.textContent =
         rVal === 0 && sVal === 0 && ndVal === 0
-          ? `${s.tipTitle}: 0 received, 0 sent (no messages${offNote})`
-          : `${s.tipTitle}: ${rVal} received, ${sVal} sent${ndNote}${offNote}`;
+          ? say("stats.tipZeroMessages", { label: s.tipTitle, away: offNote })
+          : say("stats.tipCounts", {
+              label: s.tipTitle,
+              received: rVal,
+              sent: sVal,
+              lost: ndNote,
+              away: offNote,
+            });
 
       // Partial downtime band behind active bars when part of the step/day was off
       if (s.partialOffRatio > 0.04) {
@@ -1191,7 +1228,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
     svgEl(doc, "svg", {
       viewBox: `0 0 ${W} ${H}`,
       role: "img",
-      "aria-label": "Delivery speed while free versus intentional wait for a turn",
+      "aria-label": say("stats.ariaLatencyChart"),
       class: "stats-chart-svg stats-latency-svg",
     })
   );
@@ -1227,7 +1264,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       const rw = Math.max(2, Number(slotW.toFixed(1)));
       const g = svgEl(doc, "g", { class: "stats-lat-unknown-col", "data-bucket-kind": "unknown" });
       const tip = doc.createElementNS(SVG_NS, "title");
-      tip.textContent = `${formatLocalClock(b.atMs)}: unknown (batolin off / no data)`;
+      tip.textContent = say("stats.tipLatencyUnknown", { time: formatLocalClock(b.atMs) });
       g.append(
         svgEl(doc, "rect", {
           x: rx,
@@ -1286,7 +1323,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
     svg.append(maxLbl, zeroLbl, tLbl);
   };
 
-  drawTrackChrome(freeTop, freeBot, "While free (delivery speed)", "is-free", maxFreeMs);
+  drawTrackChrome(freeTop, freeBot, say("stats.trackWhileFree"), "is-free", maxFreeMs);
   svg.append(
     svgEl(doc, "line", {
       x1: padL,
@@ -1296,7 +1333,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       class: "stats-track-sep",
     }),
   );
-  drawTrackChrome(turnTop, turnBot, "Waited for a turn (kept on purpose)", "is-turn", maxTurnMs);
+  drawTrackChrome(turnTop, turnBot, say("stats.trackWaitedTurn"), "is-turn", maxTurnMs);
 
   // `gather_ms` reference line inside While Free track (label pinned to top-right header so it never collides with points)
   if (gatherMs > 0 && gatherMs <= maxFreeMs) {
@@ -1316,7 +1353,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       "text-anchor": "end",
       class: "stats-gather-lbl",
     });
-    gLbl.textContent = `— — ${formatStatsTook(gatherMs)} gather floor`;
+    gLbl.textContent = say("stats.gatherFloor", { duration: formatStatsTook(gatherMs) });
     svg.append(gLbl);
   }
 
@@ -1383,8 +1420,14 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
           class: `stats-lat-pt is-${kind}`,
         });
         const tip = doc.createElementNS(SVG_NS, "title");
-        const mostTxt = tm.most !== null ? ` · 9 in 10: ${formatStatsTook(tm.most)}` : "";
-        tip.textContent = `${formatLocalClock(b.atMs)} · ${kind === "free" ? "while free" : "waited for a turn"}: half ${formatStatsTook(tm.half)}${mostTxt} (n=${tm.n})`;
+        const mostTxt =
+          tm.most !== null ? say("stats.tipLatencyMost", { most: formatStatsTook(tm.most) }) : "";
+        tip.textContent = say(kind === "free" ? "stats.tipLatencyFree" : "stats.tipLatencyTurn", {
+          time: formatLocalClock(b.atMs),
+          half: formatStatsTook(tm.half),
+          most: mostTxt,
+          count: tm.n,
+        });
         pt.append(tip);
         svg.append(pt);
       }
@@ -1422,7 +1465,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       "text-anchor": "middle",
       class: "stats-track-empty",
     });
-    emptyFree.textContent = "No free deliveries in this window";
+    emptyFree.textContent = say("stats.noFreeDeliveries");
     svg.append(emptyFree);
   }
   if (hasTurnData) {
@@ -1434,7 +1477,7 @@ function createLatencyChartSvg(doc, buckets, stepMs, gatherMs, windowId) {
       "text-anchor": "middle",
       class: "stats-track-empty",
     });
-    emptyTurn.textContent = "No turn waits in this window";
+    emptyTurn.textContent = say("stats.noTurnWaitsWindow");
     svg.append(emptyTurn);
   }
 
@@ -1609,7 +1652,7 @@ function createSeatSpentSvg(doc, spent, idx) {
       viewBox: `0 0 ${W} ${H}`,
       preserveAspectRatio: "none",
       role: "img",
-      "aria-label": "Seat time allocation across span",
+      "aria-label": say("stats.ariaSeatTime"),
       class: "stats-spent-svg",
     })
   );
@@ -1637,20 +1680,25 @@ function createSeatSpentSvg(doc, spent, idx) {
 
   /** @type {readonly { key: string, label: string, ms: number, cls: string, hatch?: boolean }[]} */
   const parts = [
-    { key: "turn", label: "In a turn", ms: spent.turn_ms, cls: "is-turn" },
-    { key: "blocked", label: "Waiting for you", ms: spent.blocked_ms, cls: "is-blocked" },
-    { key: "idle", label: "Idle", ms: spent.idle_ms, cls: "is-idle" },
-    { key: "closed", label: "Closed (no session)", ms: spent.closed_ms, cls: "is-closed" },
+    { key: "turn", label: say("stats.spentInTurn"), ms: spent.turn_ms, cls: "is-turn" },
+    {
+      key: "blocked",
+      label: say("stats.spentWaitingForYou"),
+      ms: spent.blocked_ms,
+      cls: "is-blocked",
+    },
+    { key: "idle", label: say("stats.spentIdle"), ms: spent.idle_ms, cls: "is-idle" },
+    { key: "closed", label: say("stats.spentClosedFull"), ms: spent.closed_ms, cls: "is-closed" },
     {
       key: "off",
-      label: "Batolin away / computer asleep",
+      label: say("stats.spentOffFull"),
       ms: spent.off_ms,
       cls: "is-off",
       hatch: true,
     },
     {
       key: "unknown",
-      label: "Unknown (before tracking or after restart before host reported)",
+      label: say("stats.spentUnknownFull"),
       ms: spent.unknown_ms,
       cls: "is-unknown",
     },
@@ -1752,25 +1800,25 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
   ) => textElement(doc, tag, text, o);
 
   const win = STATS_WINDOWS.find((w) => w.id === state.windowId) ?? STATS_WINDOWS[1];
-  const spanLabel = win?.spanLabel ?? "24 hours";
+  const spanLabel = statsSpanLabel(win?.id ?? "24h");
   const spanMs = win?.ms ?? DAY_MS;
 
   if (state.unsupported) {
-    if (els.scopeEl !== null) els.scopeEl.textContent = "seats on this computer";
-    els.bodyEl.replaceChildren(t("p", STATS_UNSUPPORTED_NOTE, { className: "hint stats-empty" }));
+    if (els.scopeEl !== null) els.scopeEl.textContent = say("stats.scopeDefault");
+    els.bodyEl.replaceChildren(t("p", say("stats.unsupported"), { className: "hint stats-empty" }));
     return;
   }
 
   if (state.errorText !== null) {
-    if (els.scopeEl !== null) els.scopeEl.textContent = "seats on this computer";
+    if (els.scopeEl !== null) els.scopeEl.textContent = say("stats.scopeDefault");
     els.bodyEl.replaceChildren(t("p", state.errorText, { className: "error stats-empty" }));
     return;
   }
 
   if (state.stats === null) {
-    if (els.scopeEl !== null) els.scopeEl.textContent = "seats on this computer";
+    if (els.scopeEl !== null) els.scopeEl.textContent = say("stats.scopeDefault");
     els.bodyEl.replaceChildren(
-      t("p", state.loading ? "Loading statistics…" : "No statistics loaded yet.", {
+      t("p", state.loading ? say("stats.loading") : say("stats.notLoaded"), {
         className: "hint stats-empty",
       }),
     );
@@ -1782,14 +1830,16 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
   const clamped = isStatsLogClamped(stats, spanMs);
   if (els.scopeEl !== null) {
     els.scopeEl.textContent = visible(
-      `line ${stats.line}, the last ${spanLabel}, seats on this computer${fromText ? ` · from ${fromText}` : ""}`,
+      fromText
+        ? say("stats.scopeLineFrom", { line: stats.line, span: spanLabel, from: fromText })
+        : say("stats.scopeLine", { line: stats.line, span: spanLabel }),
     );
   }
 
   /** @type {HTMLElement[]} */
   const children = [];
   if (clamped && fromText !== "") {
-    const keptEl = t("p", `The log goes back to ${fromText} only: no more is counted.`, {
+    const keptEl = t("p", say("stats.keptBanner", { time: fromText }), {
       className: "stats-kept-banner",
     });
     keptEl.setAttribute("role", "status");
@@ -1820,11 +1870,9 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     seatsWithSpent.length === 0
   ) {
     children.push(
-      t(
-        "p",
-        `line ${stats.line}, the last ${spanLabel}: no messages to or from seats on this computer.`,
-        { className: "hint stats-empty" },
-      ),
+      t("p", say("stats.emptyLine", { line: stats.line, span: spanLabel }), {
+        className: "hint stats-empty",
+      }),
     );
     els.bodyEl.replaceChildren(...children);
     return;
@@ -1872,40 +1920,46 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
   kpiGrid.append(
     mkKpiCard({
       cls: "is-vol",
-      label: "Messages",
-      badge: lostSummary !== null ? `${lostSummary.total} undelivered` : undefined,
+      label: say("stats.kpiMessages"),
+      badge:
+        lostSummary !== null
+          ? say("stats.kpiUndelivered", { count: lostSummary.total })
+          : undefined,
       badgeCls: "is-warn",
       value: `${totalRecv + totalSent}`,
-      sub: `${totalRecv} received · ${totalSent} sent`,
+      sub: say("stats.recvSent", { received: totalRecv, sent: totalSent }),
     }),
     mkKpiCard({
       cls: "is-free",
-      label: "While free",
+      label: say("stats.whileFree"),
       value: freeSum.value,
-      sub: `batolin delivery · ${formatStatsTook(stats.gather_ms)} gather`,
-      title: "batolin's own delivery speed when the recipient seat was idle",
+      sub: say("stats.kpiFreeSub", { gather: formatStatsTook(stats.gather_ms) }),
+      title: say("stats.kpiFreeTitle"),
     }),
     mkKpiCard({
       cls: "is-turn",
-      label: "Waited for a turn",
+      label: say("stats.waitedForTurn"),
       value: turnSum.value,
-      sub: turnSum.count > 0 ? `${turnSum.count} waited on purpose` : "no turn waits",
-      title: "Kept on purpose until an active turn ended (not slowness)",
+      sub:
+        turnSum.count > 0
+          ? say("stats.kpiTurnSub", { count: turnSum.count })
+          : say("stats.kpiNoTurnWaits"),
+      title: say("stats.kpiTurnTitle"),
     }),
     mkKpiCard({
       cls: "is-work",
-      label: "Answered in",
-      badge: stats.answered_partial ? "partial" : undefined,
+      label: say("stats.answeredIn"),
+      badge: stats.answered_partial ? say("stats.partial") : undefined,
       badgeCls: "is-partial",
       value: workSum.value,
       sub: stats.answered_partial
-        ? "older messages pruned · more answers than counted"
+        ? say("stats.kpiAnsweredPartialSub")
         : workSum.count > 0
-          ? `${workSum.count} first replies timed`
-          : "too few replies to say",
+          ? say("stats.kpiAnsweredTimedSub", { count: workSum.count })
+          : say("stats.kpiAnsweredTooFew"),
       title: stats.answered_partial
-        ? "Some older messages in this span are no longer kept, so more answers occurred than are counted."
-        : "Work time from delivery to the seat's first reply_to answer",
+        ? say("stats.kpiAnsweredPartialTitle")
+        : say("stats.kpiAnsweredTitle"),
     }),
   );
   children.push(kpiGrid);
@@ -1924,10 +1978,10 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     volTitleWrap.className = "stats-chart-title-wrap";
     const volStepNote =
       state.windowId === "7d" && stats.step_ms >= HOUR_MS && stats.buckets.length > 26
-        ? "daily totals · local midnight"
-        : `${formatStatsTook(stats.step_ms)} steps`;
+        ? say("stats.dailyTotalsSub")
+        : say("stats.stepsSub", { step: formatStatsTook(stats.step_ms) });
     volTitleWrap.append(
-      t("h3", "Activity over time", { className: "stats-sub-title" }),
+      t("h3", say("stats.activityTitle"), { className: "stats-sub-title" }),
       t("span", volStepNote, { className: "stats-chart-sub mono" }),
     );
     const volLeg = doc.createElement("div");
@@ -1941,11 +1995,11 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       return item;
     };
     volLeg.append(
-      mkLeg("is-recv", "Received"),
-      mkLeg("is-sent", "Sent"),
-      mkLeg("is-lost", "Not delivered"),
-      mkLeg("is-zero", "0 (none)"),
-      mkLeg("is-unknown", "Unknown / off"),
+      mkLeg("is-recv", say("stats.legReceived")),
+      mkLeg("is-sent", say("stats.legSent")),
+      mkLeg("is-lost", say("stats.notDelivered")),
+      mkLeg("is-zero", say("stats.legZero")),
+      mkLeg("is-unknown", say("stats.legUnknownOff")),
     );
     volHead.append(volTitleWrap, volLeg);
     volCard.append(
@@ -1957,9 +2011,7 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       const allNullOff = stats.buckets.every((b) => b.off_ms === null);
       const awayNote = t(
         "p",
-        allNullOff
-          ? "Away periods were not recorded before this version ran; message counts are still from the run log."
-          : "Away periods were not recorded for earlier steps before this version ran; message counts are still from the run log.",
+        allNullOff ? say("stats.awayUntrackedAll") : say("stats.awayUntrackedPartial"),
         { className: "hint stats-chart-note" },
       );
       awayNote.setAttribute("data-stats-away-untracked", allNullOff ? "all" : "partial");
@@ -1975,15 +2027,15 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     const latTitleWrap = doc.createElement("div");
     latTitleWrap.className = "stats-chart-title-wrap";
     latTitleWrap.append(
-      t("h3", "Delivery vs turn wait", { className: "stats-sub-title" }),
-      t("span", "kept apart · turn wait is intentional", { className: "stats-chart-sub" }),
+      t("h3", say("stats.latencyTitle"), { className: "stats-sub-title" }),
+      t("span", say("stats.latencySub"), { className: "stats-chart-sub" }),
     );
     const latLeg = doc.createElement("div");
     latLeg.className = "stats-legend";
     latLeg.append(
-      mkLeg("is-free-line", "While free"),
-      mkLeg("is-turn-line", "Waited for a turn"),
-      mkLeg("is-unknown", "Unknown / off"),
+      mkLeg("is-free-line", say("stats.whileFree")),
+      mkLeg("is-turn-line", say("stats.waitedForTurn")),
+      mkLeg("is-unknown", say("stats.legUnknownOff")),
     );
     latHead.append(latTitleWrap, latLeg);
     latCard.append(
@@ -2017,10 +2069,10 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     const spentTitleWrap = doc.createElement("div");
     spentTitleWrap.className = "stats-chart-title-wrap";
     spentTitleWrap.append(
-      t("h3", "Seat time breakdown", { className: "stats-sub-title" }),
+      t("h3", say("stats.spentHeading"), { className: "stats-sub-title" }),
       t(
         "span",
-        allSpentUnknown ? "not recorded yet for this span" : "busy share is of open time only",
+        allSpentUnknown ? say("stats.spentSubNotRecorded") : say("stats.spentSubOpenOnly"),
         {
           className: "stats-chart-sub",
         },
@@ -2034,20 +2086,13 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       const sw = doc.createElement("i");
       sw.className = "stats-leg-sw is-spent-unknown";
       sw.setAttribute("aria-hidden", "true");
-      const seatWord = seatsWithSpent.length === 1 ? "seat" : "seats";
       const copyWrap = doc.createElement("div");
       copyWrap.className = "stats-spent-unknown-copy";
       copyWrap.append(
-        t(
-          "p",
-          `Seat state time was not recorded before this version ran (${seatsWithSpent.length} ${seatWord}, 100% unknown in this span). It fills in automatically as batolin runs — message counts and timings below are already from your run log.`,
-          { className: "stats-spent-unknown-lead" },
-        ),
-        t(
-          "p",
-          "After batolin restarts, a seat also stays unknown until its host reports state (seats with no session stay closed).",
-          { className: "hint stats-spent-note" },
-        ),
+        t("p", say("stats.spentAllUnknownLead", { count: seatsWithSpent.length }), {
+          className: "stats-spent-unknown-lead",
+        }),
+        t("p", say("stats.spentRestartNote"), { className: "hint stats-spent-note" }),
       );
       banner.append(sw, copyWrap);
       spentCard.append(spentHead, banner);
@@ -2064,12 +2109,12 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
         return item;
       };
       spentLeg.append(
-        mkSpentLeg("is-spent-turn", "In a turn"),
-        mkSpentLeg("is-spent-blocked", "Waiting for you"),
-        mkSpentLeg("is-spent-idle", "Idle"),
-        mkSpentLeg("is-spent-closed", "Closed"),
-        mkSpentLeg("is-unknown", "Off / sleep"),
-        mkSpentLeg("is-spent-unknown", "Unknown"),
+        mkSpentLeg("is-spent-turn", say("stats.spentInTurn")),
+        mkSpentLeg("is-spent-blocked", say("stats.spentWaitingForYou")),
+        mkSpentLeg("is-spent-idle", say("stats.spentIdle")),
+        mkSpentLeg("is-spent-closed", say("stats.spentClosed")),
+        mkSpentLeg("is-unknown", say("stats.spentOffSleep")),
+        mkSpentLeg("is-spent-unknown", say("stats.spentUnknown")),
       );
       spentHead.append(spentTitleWrap, spentLeg);
 
@@ -2097,18 +2142,37 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
 
         const bar = createSeatSpentSvg(doc, s.spent, idx);
 
-        const busyEl = t("span", busy.pct !== null ? `${busy.label} busy` : "—", {
-          className: `stats-spent-busy mono${busy.pct === null ? " is-empty" : ""}`,
-        });
+        const busyEl = t(
+          "span",
+          busy.pct !== null ? say("stats.spentBusyLabel", { pct: busy.label }) : "—",
+          {
+            className: `stats-spent-busy mono${busy.pct === null ? " is-empty" : ""}`,
+          },
+        );
         busyEl.setAttribute("data-busy-share", busy.pct === null ? "" : String(busy.pct));
         if (busy.pct !== null) {
-          busyEl.title = `Busy ${busy.label} of ${formatStatsTook(busy.openMs)} open time (in a turn ${formatStatsTook(s.spent.turn_ms)}, waiting for you ${formatStatsTook(s.spent.blocked_ms)}, idle ${formatStatsTook(s.spent.idle_ms)})`;
+          busyEl.title = say("stats.spentBusyTitle", {
+            pct: busy.label,
+            open: formatStatsTook(busy.openMs),
+            turn: formatStatsTook(s.spent.turn_ms),
+            blocked: formatStatsTook(s.spent.blocked_ms),
+            idle: formatStatsTook(s.spent.idle_ms),
+          });
         } else if (s.spent.closed_ms === 0 && s.spent.off_ms === 0 && s.spent.unknown_ms > 0) {
-          busyEl.title = `State time not known for this span (unknown ${formatStatsTook(s.spent.unknown_ms)})`;
+          busyEl.title = say("stats.spentUnknownTitle", {
+            unknown: formatStatsTook(s.spent.unknown_ms),
+          });
         } else if (s.spent.unknown_ms > 0) {
-          busyEl.title = `No open time recorded in this span (closed ${formatStatsTook(s.spent.closed_ms)}, off ${formatStatsTook(s.spent.off_ms)}, unknown ${formatStatsTook(s.spent.unknown_ms)})`;
+          busyEl.title = say("stats.spentNoOpenWithUnknownTitle", {
+            closed: formatStatsTook(s.spent.closed_ms),
+            off: formatStatsTook(s.spent.off_ms),
+            unknown: formatStatsTook(s.spent.unknown_ms),
+          });
         } else {
-          busyEl.title = `Not open during this span (closed ${formatStatsTook(s.spent.closed_ms)}, off ${formatStatsTook(s.spent.off_ms)})`;
+          busyEl.title = say("stats.spentNotOpenTitle", {
+            closed: formatStatsTook(s.spent.closed_ms),
+            off: formatStatsTook(s.spent.off_ms),
+          });
         }
 
         row.append(seatHost, bar, busyEl);
@@ -2116,8 +2180,8 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       });
 
       const spentNoteText = anySeatHasUnknown
-        ? "Busy share is of open time (in a turn + waiting for you + idle), not the whole span. For hosts that cannot tell working from waiting for a person, in a turn includes both. Unknown covers time before this version began recording state and time after batolin restarts until a seat's host reports state (seats with no session stay closed)."
-        : "Busy share is of open time (in a turn + waiting for you + idle), not the whole span. For hosts that cannot tell working from waiting for a person, in a turn includes both.";
+        ? say("stats.spentFootnoteWithUnknown")
+        : say("stats.spentFootnote");
       const spentNote = t("p", spentNoteText, { className: "hint stats-spent-note" });
       spentCard.append(spentHead, spentList, spentNote);
       children.push(spentCard);
@@ -2145,39 +2209,39 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
 
     const thead = doc.createElement("thead");
     const hr1 = doc.createElement("tr");
-    const thSeat = t("th", "Seat", { className: "stats-th-seat" });
+    const thSeat = t("th", say("stats.thSeat"), { className: "stats-th-seat" });
     thSeat.setAttribute("rowspan", "2");
-    const thVol = t("th", "Messages", { className: "stats-th-vol" });
+    const thVol = t("th", say("stats.kpiMessages"), { className: "stats-th-vol" });
     thVol.setAttribute("colspan", "2");
-    const thFree = t("th", "While free", { className: "stats-th-group is-free-col" });
+    const thFree = t("th", say("stats.whileFree"), { className: "stats-th-group is-free-col" });
     thFree.setAttribute("colspan", "2");
-    thFree.title = "batolin's own delivery speed when the recipient seat was idle";
-    const thTurn = t("th", "Waited for a turn", { className: "stats-th-group is-turn-col" });
+    thFree.title = say("stats.kpiFreeTitle");
+    const thTurn = t("th", say("stats.waitedForTurn"), { className: "stats-th-group is-turn-col" });
     thTurn.setAttribute("colspan", "2");
-    thTurn.title = "Kept on purpose until an active turn ended (not slowness)";
+    thTurn.title = say("stats.kpiTurnTitle");
     const thWork = doc.createElement("th");
     thWork.className = "stats-th-group is-work-col";
     thWork.setAttribute("colspan", "2");
     thWork.title = stats.answered_partial
-      ? "Work time from delivery to first reply_to answer (some older messages in this span are no longer kept, so more answers occurred than are counted)"
-      : "Work time from delivery to the seat's first reply_to answer";
-    thWork.append(t("span", "Answered in"));
+      ? say("stats.thWorkPartialTitle")
+      : say("stats.kpiAnsweredTitle");
+    thWork.append(t("span", say("stats.answeredIn")));
     if (stats.answered_partial) {
-      thWork.append(t("span", "partial", { className: "stats-partial-pill" }));
+      thWork.append(t("span", say("stats.partial"), { className: "stats-partial-pill" }));
     }
     hr1.append(thSeat, thVol, thFree, thTurn, thWork);
 
     const hr2 = doc.createElement("tr");
     hr2.className = "stats-subhead-row";
     hr2.append(
-      t("th", "received", { className: "stats-th-num" }),
-      t("th", "sent", { className: "stats-th-num" }),
-      t("th", "half within", { className: "stats-th-num is-free-col" }),
-      t("th", "9 in 10", { className: "stats-th-num is-free-col" }),
-      t("th", "half within", { className: "stats-th-num is-turn-col" }),
-      t("th", "9 in 10", { className: "stats-th-num is-turn-col" }),
-      t("th", "half within", { className: "stats-th-num is-work-col" }),
-      t("th", "9 in 10", { className: "stats-th-num is-work-col" }),
+      t("th", say("stats.thReceived"), { className: "stats-th-num" }),
+      t("th", say("stats.thSent"), { className: "stats-th-num" }),
+      t("th", say("stats.thHalfWithin"), { className: "stats-th-num is-free-col" }),
+      t("th", say("stats.thNineInTen"), { className: "stats-th-num is-free-col" }),
+      t("th", say("stats.thHalfWithin"), { className: "stats-th-num is-turn-col" }),
+      t("th", say("stats.thNineInTen"), { className: "stats-th-num is-turn-col" }),
+      t("th", say("stats.thHalfWithin"), { className: "stats-th-num is-work-col" }),
+      t("th", say("stats.thNineInTen"), { className: "stats-th-num is-work-col" }),
     );
     thead.append(hr1, hr2);
 
@@ -2278,23 +2342,19 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     const notes = doc.createElement("div");
     notes.className = "stats-notes";
     notes.append(
-      t(
-        "p",
-        `while free: how fast batolin is; ${formatStatsTook(stats.gather_ms)} of it is kept on purpose, for more to go along.`,
-        { className: "stats-note-speed" },
-      ),
+      t("p", say("stats.noteSpeed", { gather: formatStatsTook(stats.gather_ms) }), {
+        className: "stats-note-speed",
+      }),
     );
     if (stats.answered_partial) {
       notes.append(
-        t(
-          "p",
-          "answered in (partial): some older messages in this span are no longer kept, so there were more answers than are counted.",
-          { className: "stats-note-partial" },
-        ),
+        t("p", say("stats.noteAnsweredPartial"), {
+          className: "stats-note-partial",
+        }),
       );
     }
     if (anyDash) {
-      notes.append(t("p", "-: too few messages to say.", { className: "hint stats-note-few" }));
+      notes.append(t("p", say("stats.noteFew"), { className: "hint stats-note-few" }));
     }
     for (const s of activeSeats) {
       const untimed = formatSeatUntimedNote(s);
@@ -2305,7 +2365,7 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
     children.push(notes);
   } else if (!hasBuckets && seatsWithSpent.length === 0) {
     children.push(
-      t("p", "No messages to or from seats on this computer in this window.", {
+      t("p", say("stats.emptyWindow"), {
         className: "hint stats-empty",
       }),
     );
@@ -2321,9 +2381,13 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       pairsBox.className = "stats-pairs-box";
       const head = doc.createElement("div");
       head.className = "stats-sub-head";
-      head.append(t("h3", "Who wrote to whom", { className: "stats-sub-title" }));
+      head.append(t("h3", say("stats.whoWroteToWhom"), { className: "stats-sub-title" }));
       if (stats.pairs_more > 0) {
-        head.append(t("span", `and ${stats.pairs_more} more`, { className: "badge-muted mono" }));
+        head.append(
+          t("span", say("stats.pairsMore", { count: stats.pairs_more }), {
+            className: "badge-muted mono",
+          }),
+        );
       }
       pairsBox.append(head);
 
@@ -2352,7 +2416,7 @@ export function renderOpsStatsView(doc, els, state, handlers = {}) {
       const lostBox = doc.createElement("div");
       lostBox.className = "stats-lost-box";
       lostBox.append(
-        t("h3", "Not delivered", { className: "stats-sub-title" }),
+        t("h3", say("stats.notDelivered"), { className: "stats-sub-title" }),
         createNotDeliveredBarSvg(doc, stats.not_delivered),
         t("p", lostSummary.text, { className: "stats-lost-text" }),
       );
@@ -2412,9 +2476,13 @@ export function createOpsStatsController(deps) {
     const host = deps.el("stats-windows");
     if (host === null || typeof host.querySelectorAll !== "function") return;
     for (const btn of host.querySelectorAll("button[data-stats-win]")) {
-      const active = btn.getAttribute("data-stats-win") === windowId;
+      const winKey = btn.getAttribute("data-stats-win");
+      const active = winKey === windowId;
       btn.classList.toggle("is-on", active);
       btn.setAttribute("aria-selected", String(active));
+      if (winKey === "1h") btn.textContent = say("stats.win1h");
+      else if (winKey === "24h") btn.textContent = say("stats.win24h");
+      else if (winKey === "7d") btn.textContent = say("stats.win7d");
     }
   }
 
@@ -2504,7 +2572,7 @@ export function createOpsStatsController(deps) {
     const parsed = normalizeLogStats(r.result);
     if (parsed === null) {
       currentStats = null;
-      errorText = "Unrecognized log.stats response.";
+      errorText = say("stats.unrecognizedResponse");
     } else {
       currentStats = parsed;
       loadedLine = line;
@@ -2603,7 +2671,7 @@ export function createDrawerStatsBlock(deps) {
    */
   function renderSummary(line, summary) {
     if (deps.box === null) return;
-    const sig = JSON.stringify([line, summary]);
+    const sig = JSON.stringify([getLanguage(), line, summary]);
     if (deps.box.dataset["said"] === sig && !deps.box.hidden) return;
     deps.box.dataset["said"] = sig;
     deps.box.hidden = false;
@@ -2621,18 +2689,19 @@ export function createDrawerStatsBlock(deps) {
     copy.className = "drawer-stats-copy";
     const spanTag =
       summary.clamped && summary.fromMoment !== ""
-        ? `Last 24h (from ${summary.fromMoment})`
-        : "Last 24h";
+        ? say("stats.drawerLast24hFrom", { from: summary.fromMoment })
+        : say("stats.drawerLast24h");
     const parts = [
-      `${summary.received} received · ${summary.sent} sent`,
-      `while free ${summary.freeText}`,
-      ...(summary.turnText !== null ? [`waited for a turn ${summary.turnText}`] : []),
-      `answered in ${summary.answeredText}`,
+      say("stats.recvSent", { received: summary.received, sent: summary.sent }),
+      say("stats.drawerWhileFree", { value: summary.freeText }),
+      ...(summary.turnText !== null
+        ? [say("stats.drawerWaitedTurn", { value: summary.turnText })]
+        : []),
+      say("stats.drawerAnsweredIn", { value: summary.answeredText }),
     ];
     const figsEl = t("span", parts.join(" · "), { className: "drawer-stats-figures mono" });
     if (summary.answeredPartial) {
-      figsEl.title =
-        "Some older messages in this span are no longer kept, so there were more answers than are counted.";
+      figsEl.title = say("stats.drawerAnsweredPartialTitle");
     }
     copy.append(t("span", spanTag, { className: "drawer-subhead drawer-stats-window" }), figsEl);
 
@@ -2640,7 +2709,7 @@ export function createDrawerStatsBlock(deps) {
     jumpBtn.type = "button";
     jumpBtn.id = "drawer-open-stats-btn";
     jumpBtn.className = "btn-subtle sm drawer-stats-jump";
-    jumpBtn.textContent = "Stats in Ops";
+    jumpBtn.textContent = say("stats.drawerOpenOpsStats");
     jumpBtn.addEventListener("click", () => {
       deps.onOpenOpsStats(line);
     });
