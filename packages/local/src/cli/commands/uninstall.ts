@@ -273,15 +273,16 @@ export function hubGoes(home: string, s: HubStatus | null, language: Language = 
   const last = readLastBackup(dir);
   if (last === null) return say("delete_hub_no_backup", { dir: home });
   // Its files do not agree when nothing is known of it: the last backup may be all there is.
-  if (s !== null && s.fingerprint !== last.fingerprint) {
-    return say("delete_hub_old_backup", { dir: home });
-  }
+  const old = s !== null && s.fingerprint !== last.fingerprint;
   const its = { dir: home, time: localTime(last.at) };
-  const { path } = last;
-  const there = path !== undefined && existsSync(path);
-  if (!there) return say("delete_hub_backup", its);
-  if (!isWithin(home, path)) return say("delete_hub_backup_at", { ...its, path: visible(path) });
-  return `${say("delete_hub_backup", its)}\n     ${say("backup_inside", { path: visible(path) })}`;
+  const made = say(old ? "delete_hub_old_backup" : "delete_hub_backup", its);
+  if (last.path === undefined) return made;
+  const path = visible(last.path);
+  if (!existsSync(last.path)) {
+    return old ? say("delete_hub_old_backup_gone", { ...its, path }) : made;
+  }
+  if (isWithin(home, last.path)) return `${made}\n     ${say("backup_inside", { path })}`;
+  return say(old ? "delete_hub_old_backup_at" : "delete_hub_backup_at", { ...its, path });
 }
 
 /** What the hooks' step did in each account's directory, as a person reads it. */

@@ -16,7 +16,7 @@ export const en = {
   led_away:
     "One led away: batolin device connect --back on it, within 30 days. If it does not find the hub then: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
   backup_again:
-    "Backups made before are of no use any more. Make a new one now, with another passphrase, on the hub's computer: batolin hub backup <file>",
+    "Your computers would not follow a hub restored from an earlier backup. Make a new one now, with another passphrase, on the hub's computer: batolin hub backup <file>",
 } as const satisfies Record<string, English>;
 
 export const zh: Chinese<typeof en> = {
@@ -39,8 +39,8 @@ export const zh: Chinese<typeof en> = {
     "被带走的：30 天内，在那台上执行 batolin device connect --back。还是找不到中枢的：先在这里执行 batolin device rejoin <device>，再在那台上执行 batolin device join --lan <address> --rejoin。",
   ],
   backup_again: [
-    "1d7cbea4",
-    "以前的备份都没有用了。现在就在中枢那台电脑上再备份一次，用另一个口令：batolin hub backup <file>",
+    "194e331c",
+    "从以前的备份恢复出来的中枢，你的电脑都不认了。现在就在中枢那台电脑上再备份一次，用另一个口令：batolin hub backup <file>",
   ],
 };
 
