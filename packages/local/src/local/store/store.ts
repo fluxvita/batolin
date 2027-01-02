@@ -765,22 +765,53 @@ export class Store {
 
   /**
    * Recent non-system messages involving `seat` on `line`, newest first (seat.brief): sent by
-   * `seat`, addressed directly to `seat.<seat>`, or delivered to `seat`.
+   * `seat`, addressed directly to `seat.<seat>`, or delivered to `seat`. Uses bounded per-index
+   * subqueries (`messages_by_subject`, `deliveries_by_seat`, `messages_by_from`) materialized into
+   * a small candidate set before PK lookup so large line histories never fall back to a full scan.
    */
   recentSeatMessages(line: string, seat: string, limit: number): StoredMessage[] {
     if (limit <= 0) return [];
     const rows = this.db
       .prepare(
-        `SELECT m.* FROM messages m
-         WHERE m.line = ? AND m.from_kind != 'system'
-           AND (
-             (m.from_kind = 'seat' AND m.from_name = ?)
-             OR m.subject = ?
-             OR EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.seat = ?)
+        `WITH cand(id) AS MATERIALIZED (
+           SELECT id FROM (
+             SELECT id FROM messages
+             WHERE line = ? AND subject = ? AND from_kind != 'system'
+             ORDER BY ts DESC, id DESC LIMIT ?
            )
+           UNION
+           SELECT id FROM (
+             SELECT d.message_id AS id FROM deliveries d
+             CROSS JOIN messages m ON m.id = d.message_id
+             WHERE d.line = ? AND d.seat = ? AND m.line = ? AND m.from_kind != 'system'
+             ORDER BY m.ts DESC, m.id DESC LIMIT ?
+           )
+           UNION
+           SELECT id FROM (
+             SELECT id FROM messages
+             WHERE line = ? AND from_kind = 'seat' AND from_name = ?
+             ORDER BY ts DESC, id DESC LIMIT ?
+           )
+         )
+         SELECT m.* FROM cand
+         CROSS JOIN messages m ON m.id = cand.id
+         WHERE m.line = ? AND m.from_kind != 'system'
          ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
       )
-      .all(line, seat, `seat.${seat}`, seat, limit) as Row[];
+      .all(
+        line,
+        `seat.${seat}`,
+        limit,
+        line,
+        seat,
+        line,
+        limit,
+        line,
+        seat,
+        limit,
+        line,
+        limit,
+      ) as Row[];
     return rows.map(toMessage);
   }
 

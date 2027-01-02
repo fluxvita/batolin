@@ -177,6 +177,13 @@ const MESSAGES_BY_TIME = `
 `;
 
 /**
+ * Handoff briefs (4.14 seat.brief): recent messages sent by a seat on a line, newest first.
+ */
+const MESSAGES_BY_FROM = `
+  CREATE INDEX messages_by_from ON messages (line, from_kind, from_name, ts, id);
+`;
+
+/**
  * Delivery (4.6, 4.14 "收件的各步"): per delivery, the mode actually used when it was handed
  * over, when, whether the host could confirm then (awaits_ack: an inbox.ack decides it), and
  * whether the start of a turn was seen after it (turn_seen: on a host that cannot confirm, a
@@ -1087,6 +1094,7 @@ export const MIGRATIONS: readonly string[] = [
   HUBS,
   NOTICE_IDS,
   HUB_SETTINGS,
+  MESSAGES_BY_FROM,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

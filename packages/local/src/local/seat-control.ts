@@ -37,10 +37,16 @@ export interface SeatControlOptions {
   tryNow?: (line: string, seat: string) => Promise<boolean>;
 }
 
-interface Refused {
+export interface Refused {
   code: string;
   device: string | null;
 }
+
+/** Shared hub-name-refusal check options for seat.start and seat.handoff (#1103). */
+export type SeatNameCheckOptions = Pick<
+  SeatControlOptions,
+  "elsewhere" | "refused" | "unanswered" | "tryNow"
+>;
 
 /** The hub's word that the name is not this device's to have: trying again changes nothing. */
 const FOR_GOOD: ReadonlySet<string> = new Set(["name_taken", "not_allowed"]);
@@ -50,8 +56,8 @@ const FOR_GOOD: ReadonlySet<string> = new Set(["name_taken", "not_allowed"]);
  * null when it may. The hub is asked again first: the name may have been let go since, or it has not
  * been asked yet. One it cannot be asked for now starts once it has said yes.
  */
-async function noName(
-  o: SeatControlOptions,
+export async function noName(
+  o: SeatNameCheckOptions,
   line: string,
   seat: string,
   derived: boolean,
