@@ -350,17 +350,22 @@ describe("batolin start --account on a new computer (#1278)", () => {
   });
 
   // Fails if none could be taken in, and it is said that the default account was left, as if the rest
-  // had gone well.
+  // had gone well; or the next start, which it asks for, takes the default account in.
   it("none taken in: said so", async (t) => {
     const s = await serve(t);
     const term = terminal();
+    const before = readdirSync(claude(s), { recursive: true });
     const run = startIn(s, term, ["--line", "p", "--account", s.elsewhere], undefined, false);
     await term.type("Add a path", KEY.space + KEY.enter);
-    await term.type("Several computers used together?", KEY.enter);
     await run;
     assert.match(term.out(), /None of the accounts named with --account was taken in/);
-    assert.doesNotMatch(term.out(), /was left as it is/);
-    assert.ok(!existsSync(join(claude(s), "settings.json")));
+    assert.doesNotMatch(term.out(), /was left as it is|take part in batolin/);
+    // Once more, as it says: it is the first time still.
+    const again = await go(s, "--account", s.elsewhere);
+    assert.deepEqual(dirsOf(again.json), [s.elsewhere]);
+    assert.equal(again.json["default_left"], claude(s));
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: s.elsewhere } });
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
   });
 
   // Fails if naming the default account beside another leaves it out.

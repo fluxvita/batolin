@@ -1445,7 +1445,14 @@ export function startCommand(deps: StartDeps = {}): Command {
       // From here on an open dsh has its new plugin and the local process to come back to.
       const setUpAt = Date.now();
       const line = lineGiven ?? current ?? answers?.line ?? "default";
-      if (lineGiven !== undefined || current === null) {
+      // None of --account taken in: this was not the first time yet, which a current line would say it
+      // was, and the next start would take the default account in (4.13).
+      const none =
+        withoutDefault &&
+        !accounts.some((a) => a.selected && (a.scan === "added" || a.scan === "unchanged"));
+      if (none) {
+        say(w("none_taken"));
+      } else if (lineGiven !== undefined || current === null) {
         let rulesFile: string | null = null;
         const path = join(home, rulesFileOf(line));
         // A session leaves the file to the line's first seat, which gets the same one written.
@@ -1511,7 +1518,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       let accepted: string[] = [];
       // Stopped before it was done: what goes on is said there, and nothing is next here.
       let stopped: string[] | null = null;
-      if (interactive && !yes && !ctx.json) {
+      if (interactive && !yes && !ctx.json && !none) {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
@@ -1548,7 +1555,6 @@ export function startCommand(deps: StartDeps = {}): Command {
           ? ownDir
           : null;
       if (leftAlone !== null) last.push(w("default_left", { dir: tilde(leftAlone, homeDir) }));
-      else if (withoutDefault && !placed) last.push(w("none_taken"));
       const unasked = accounts.filter((a) => a.allowed === "added").length;
       // What was asked in this run, with how to change it, is not said again.
       const asked = answers?.allow != null;
@@ -1586,7 +1592,7 @@ export function startCommand(deps: StartDeps = {}): Command {
           ready: well ? w("ready") : null,
           after,
           next:
-            stopped !== null || accepted.length > 0
+            none || stopped !== null || accepted.length > 0
               ? null
               : {
                   how: w("next"),
@@ -1595,7 +1601,7 @@ export function startCommand(deps: StartDeps = {}): Command {
                 },
         });
       } else {
-        if (stopped === null && accepted.length === 0) {
+        if (!none && stopped === null && accepted.length === 0) {
           last.push(w("next_plain"));
         }
         for (const text of last) say(text);
@@ -1627,7 +1633,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         ],
         // The default account, left alone (4.13 step 2); null where it was not.
         default_left: leftAlone,
-        line,
+        line: none ? current : line,
         doctor: check.result,
       };
       if (ctx.json) ctx.emit(json, () => "");
