@@ -509,11 +509,42 @@ test("the shared hook settings file of earlier versions is removed: ours only", 
 test("`claude --version` gives up after its own short timeout", async (t) => {
   const dir = tempHome(t);
   const slow = join(dir, "slow-claude");
-  writeFileSync(slow, "#!/bin/sh\nexec sleep 10\n", { mode: 0o755 });
+  const pidFile = join(dir, "slow-claude.pid");
+  // Node directly (NODE_ONLY_PATH has no sleep, so `exec sleep` exited 127 at once).
+  writeFileSync(
+    slow,
+    `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, process.pid + "\\n");
+setTimeout(() => {}, 60_000);
+`,
+    { mode: 0o755 },
+  );
+  const realSetTimeout = globalThis.setTimeout;
   const host = execHost({ exe: slow, versionTimeoutMs: 100 });
-  const t0 = Date.now();
-  await assert.rejects(host.version({ PATH: NODE_ONLY_PATH }));
-  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  let childPid: number | null = null;
+  t.after(() => {
+    if (childPid === null) return;
+    try {
+      process.kill(childPid, "SIGKILL");
+    } catch {}
+  });
+  // Hold setTimeout so only advancing the timeout timer can stop the child.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const pending = host.version({ PATH: NODE_ONLY_PATH });
+    const rejected = assert.rejects(pending, /timed out after 100 ms/);
+    while (childPid === null) {
+      try {
+        const raw = readFileSync(pidFile, "utf8");
+        if (raw.endsWith("\n")) childPid = Number(raw.trim());
+      } catch {}
+      if (childPid === null) await new Promise((r) => realSetTimeout(r, 10));
+    }
+    t.mock.timers.tick(100);
+    await rejected;
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 // ---- entry points ----
