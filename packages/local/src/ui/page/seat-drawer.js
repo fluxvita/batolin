@@ -12,10 +12,8 @@
 import { seatStateLabel } from "./canvas-shared.js";
 import {
   buildPersonPublishParams,
-  CANNOT_ANSWER_WARNING,
   canDropQueueStage,
   canShowSeatConversation,
-  DELIVER_NOW_NOTE,
   describeQueueDropReply,
   describeReplyBlocked,
   describeSeatOpenExposure,
@@ -34,25 +32,17 @@ import {
   isCanonicalMessageUlid,
   isDroppedByPersonRecord,
   isSendingUnavailableError,
-  PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseMsgSentResult,
   parseSeatEnterResult,
-  QUEUE_DROP_UNSUPPORTED_NOTE,
-  RELAYED_SENT_MESSAGE,
-  RELAYED_TAKEN_MESSAGE,
-  RELAYED_WAITING_MESSAGE,
   recordTurnEnded,
   rememberSeatDeviceName,
   resolveSeatSandbox,
-  SENDING_UNAVAILABLE_MESSAGE,
-  TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
 import { syncMessageJumpRail } from "./collab.js";
 import {
   applyInlineMentionCompletion,
   buildDrawerReferenceItems,
-  COMPOSE_SEND_SHORTCUT_HINT,
   countOtherOwnSeats,
   createTranscriptQuotePart,
   detectReferenceTrigger,
@@ -95,6 +85,7 @@ import {
   stateClass,
   validateDescriptionField,
 } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { queueRows, seatRow } from "./model.js";
 import {
@@ -104,9 +95,8 @@ import {
   triggerShake,
   updateSegmentedSlider,
 } from "./motion.js";
-import { ANOTHER_COMPUTER, isElsewhereUnnamed, isSeatHere } from "./not-delivered.js";
+import { anotherComputerLabel, isElsewhereUnnamed, isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
-import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import {
   hasUnseenChar,
   quoted,
@@ -117,6 +107,7 @@ import {
   visible,
 } from "./text.js";
 import { isSystemNoticeThread, parseLinks, parseSafeLinkUrl, rootOf } from "./threads.js";
+import { t as say } from "./words-seat.js";
 import { formatHoursUntil, formatSeatClosedBanner, parseSeatClosed } from "./work-hours.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
@@ -136,17 +127,22 @@ export const NO_TRANSCRIPT_HOST_NOTE =
 /** The first and the longest wait before a conversation is followed again (ms). */
 const TX_RETRY_MIN_MS = 1_000;
 const TX_RETRY_MAX_MS = 30_000;
-/** Why a conversation is not live, in the drawer's words. */
-const TX_BROKEN = {
-  connection: "the connection to batolin was lost. Connecting again…",
-  reading: "the conversation cannot be read right now. Trying again…",
-  // Not a fault: said as it is, without a since.
-  noSession:
-    "This seat has no session now. This is its last one; a new one appears here by itself.",
-  gone: "This is the last of its conversation.",
-};
-/** What is said without a since and not as a fault. */
-const TX_PLAIN = new Set([TX_BROKEN.noSession, TX_BROKEN.gone]);
+/**
+ * @typedef {"connection" | "reading" | "noSession" | "gone"} TxBrokenKind
+ */
+/** @param {TxBrokenKind} kind */
+function txBrokenText(kind) {
+  switch (kind) {
+    case "connection":
+      return say("drawer.txBrokenConnection");
+    case "reading":
+      return say("drawer.txBrokenReading");
+    case "noSession":
+      return say("drawer.txBrokenNoSession");
+    case "gone":
+      return say("drawer.txBrokenGone");
+  }
+}
 
 /** A time of this computer's day, HH:MM. @param {number} ms */
 function hourMinute(ms) {
@@ -214,7 +210,7 @@ export function createSeatDrawerController(deps) {
    */
   const nonTranscriptHosts = new Set();
   /** Why the conversation shown is not live now (null: it is, or none is followed). */
-  /** @type {string | null} */
+  /** @type {TxBrokenKind | null} */
   let txBroken = null;
   /** Since when (ms); kept while it is not, whatever the reason has become. */
   let txBrokenAt = 0;
@@ -760,7 +756,7 @@ export function createSeatDrawerController(deps) {
       stageMessageQuotePart(line, seat, {
         messageId: item.messageId,
         shortId: item.shortId ?? item.messageId.slice(-4),
-        senderLabel: item.senderLabel ?? "message",
+        senderLabel: item.senderLabel ?? say("compose.senderMessageFallback"),
         snippet: item.snippet ?? "",
         sizeBytes: item.estimatedBytes ?? 0,
       });
@@ -805,7 +801,7 @@ export function createSeatDrawerController(deps) {
       return true;
     }
     if (existing.length + pending.length >= MAX_PARTS) {
-      const msg = `At most ${MAX_PARTS} quotes and files can be attached per message.`;
+      const msg = say("drawer.maxPartsError", { max: MAX_PARTS });
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -814,7 +810,7 @@ export function createSeatDrawerController(deps) {
     const usedBytes =
       existing.reduce((s, p) => s + p.sizeBytes, 0) + pending.reduce((s, p) => s + p.sizeBytes, 0);
     if (usedBytes + info.sizeBytes > MAX_PARTS_BYTES) {
-      const msg = `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`;
+      const msg = say("drawer.maxPartsBytesError", { limit: formatByteSizeShort(MAX_PARTS_BYTES) });
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -875,7 +871,7 @@ export function createSeatDrawerController(deps) {
       set.delete(targetSeat);
     } else {
       if (composeDeliverNow) {
-        const msg = 'Switch delivery to "When this turn ends" to send to several seats.';
+        const msg = say("drawer.switchToTurnForMulti");
         composeStatus = { kind: "error", text: msg };
         deps.showReceipt(msg, true);
         syncComposer();
@@ -884,13 +880,13 @@ export function createSeatDrawerController(deps) {
       if (isCannotAnswerSeat(line, targetSeat)) {
         composeStatus = {
           kind: "error",
-          text: `@${targetSeat} cannot reply to you under current rules.`,
+          text: say("drawer.cannotReplySeat", { seat: targetSeat }),
         };
         syncComposer();
         return;
       }
       if (1 + set.size >= MAX_RECIPIENTS) {
-        const msg = `At most ${MAX_RECIPIENTS} seats can be addressed in one message.`;
+        const msg = say("drawer.maxRecipientsError", { max: MAX_RECIPIENTS });
         composeStatus = { kind: "error", text: msg };
         deps.showReceipt(msg, true);
         syncComposer();
@@ -909,7 +905,7 @@ export function createSeatDrawerController(deps) {
     const line = drawerLine();
     if (seat === null || line === null) return;
     if (composeDeliverNow) {
-      const msg = 'Switch delivery to "When this turn ends" to send to several seats.';
+      const msg = say("drawer.switchToTurnForMulti");
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -959,7 +955,7 @@ export function createSeatDrawerController(deps) {
     if (cleanSeat === "" || cleanSeat.toLowerCase() === "you") return false;
     const whoObj = drawerObject(line, cleanSeat);
     if (!isSeatHere(whoObj, page.localDevice ?? null)) {
-      const msg = `Transcript quotes can only come from seats on this computer (@${cleanSeat} is on another computer).`;
+      const msg = say("drawer.txQuoteLocalOnly", { seat: cleanSeat });
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -972,7 +968,7 @@ export function createSeatDrawerController(deps) {
     const existing = [...(partsBySeat.get(key) ?? [])];
     const pending = pendingSecretsBySeat.get(key) ?? [];
     if (existing.length + pending.length >= MAX_PARTS) {
-      const msg = `At most ${MAX_PARTS} quotes and files can be attached per message.`;
+      const msg = say("drawer.maxPartsError", { max: MAX_PARTS });
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -983,7 +979,7 @@ export function createSeatDrawerController(deps) {
     const usedBytes =
       existing.reduce((s, p) => s + p.sizeBytes, 0) + pending.reduce((s, p) => s + p.sizeBytes, 0);
     if (usedBytes + part.sizeBytes > MAX_PARTS_BYTES) {
-      const msg = `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`;
+      const msg = say("drawer.maxPartsBytesError", { limit: formatByteSizeShort(MAX_PARTS_BYTES) });
       composeStatus = { kind: "error", text: msg };
       deps.showReceipt(msg, true);
       syncComposer();
@@ -1349,11 +1345,13 @@ export function createSeatDrawerController(deps) {
       deviceName !== null && deviceName !== "" && deviceName !== page.localDevice;
     const draft = draftsBySeat.get(key) ?? "";
     const unavailable = isGone(line, seat)
-      ? `This seat is gone.${draft.trim() === "" ? "" : " What you have written stays here, not sent."}`
+      ? draft.trim() === ""
+        ? say("drawer.seatGone")
+        : say("drawer.seatGoneDraftKept")
       : page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
         : page.capabilities?.supportsApiV1 === false
-          ? SENDING_UNAVAILABLE_MESSAGE
+          ? say("cap.sendingUnavailable")
           : null;
     const disabled = isForeign || unavailable !== null;
     const sendingHere = inFlightSeats.has(key);
@@ -1400,13 +1398,13 @@ export function createSeatDrawerController(deps) {
 
     attachBtn.hidden = disabled;
     attachBtn.disabled = disabled || sendingHere;
-    attachBtn.title = "Attach or paste UTF-8 plain-text files";
+    attachBtn.title = say("drawer.attachTitle");
     if (atBtn !== null) {
       atBtn.hidden = disabled || otherOwnSeats === 0;
       atBtn.disabled = disabled || sendingHere || composeDeliverNow;
       atBtn.title = composeDeliverNow
-        ? 'Switch delivery to "When this turn ends" to send to several seats'
-        : "Also send to other own seats on this line (up to 5 total)";
+        ? say("drawer.switchToTurnForMultiTitle")
+        : say("drawer.alsoToTitle");
     }
     if (fanoutBarEl !== null) {
       renderDrawerFanoutBar(document, fanoutBarEl, {
@@ -1434,16 +1432,16 @@ export function createSeatDrawerController(deps) {
       : unavailable !== null
         ? unavailable
         : activeTargets.length > 1
-          ? `Message ${activeTargets.map((s) => `@${s}`).join(", ")} (@ to mention, # to quote)…`
-          : `Message @${activeTargets[0] ?? seat}…`;
+          ? say("drawer.phMessageMulti", {
+              targets: activeTargets.map((s) => `@${s}`).join(", "),
+            })
+          : say("drawer.phMessageSingle", { seat: activeTargets[0] ?? seat });
 
     const effectiveNow = !disabled && !multiRecipient && composeDeliverNow;
     nowRadio.disabled = disabled || sendingHere || multiRecipient;
     nowRadio.checked = effectiveNow;
     if (nowRadio.parentElement instanceof HTMLElement) {
-      nowRadio.parentElement.title = multiRecipient
-        ? '"Now" cannot be used when sending to several seats'
-        : "";
+      nowRadio.parentElement.title = multiRecipient ? say("drawer.nowMultiTitle") : "";
     }
     if (turnRadio !== null) {
       turnRadio.disabled = disabled || sendingHere;
@@ -1456,25 +1454,25 @@ export function createSeatDrawerController(deps) {
       pendingSecrets.length === 0 &&
       (draft.trim() !== "" || stagedParts.length > 0);
     sendBtn.disabled = !canSend;
-    sendBtn.title = COMPOSE_SEND_SHORTCUT_HINT;
+    sendBtn.title = say("compose.sendShortcutHint");
     const sendLabel = sendBtn.querySelector("span:last-child");
     const nextBtnText =
       unavailable !== null
-        ? "Send unavailable"
+        ? say("drawer.sendUnavailable")
         : sendingHere
-          ? "Sending…"
+          ? say("drawer.sending")
           : formatSendButtonLabel(activeTargets, seat);
     if (sendLabel !== null) sendLabel.textContent = nextBtnText;
     else sendBtn.textContent = nextBtnText;
 
     if (nowNoteEl !== null) {
       nowNoteEl.hidden = !effectiveNow;
-      nowNoteEl.textContent = effectiveNow ? DELIVER_NOW_NOTE : "";
+      nowNoteEl.textContent = effectiveNow ? say("cap.deliverNowNote") : "";
     }
 
     if (permNoteEl !== null) {
       permNoteEl.hidden = !waitingPermission;
-      permNoteEl.textContent = waitingPermission ? PERMISSION_WAIT_NOTE : "";
+      permNoteEl.textContent = waitingPermission ? say("cap.permissionWaitNote") : "";
     }
 
     if (warnEl !== null) {
@@ -1485,7 +1483,7 @@ export function createSeatDrawerController(deps) {
         : null;
       const warnings = [
         ...(rb !== null ? [rb.fullText] : []),
-        ...(!disabled && isCannotAnswerSeat(line, seat) ? [CANNOT_ANSWER_WARNING] : []),
+        ...(!disabled && isCannotAnswerSeat(line, seat) ? [say("cap.cannotAnswerWarning")] : []),
       ];
       if (warnings.length > 0) {
         warnEl.hidden = false;
@@ -1517,7 +1515,7 @@ export function createSeatDrawerController(deps) {
             composeStatus = null;
             composeStatusMsgId = null;
           } else if (tSent?.state === "waiting") {
-            composeStatus = { kind: "ok", text: RELAYED_WAITING_MESSAGE };
+            composeStatus = { kind: "ok", text: say("cap.relayedWaiting") };
           }
         }
       }
@@ -1569,14 +1567,10 @@ export function createSeatDrawerController(deps) {
           const snippet = item.body.replace(/\s+/g, " ").trim();
           const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
           const hasParts = Boolean(item.hasParts);
-          const rejPrefix = /hub_unsupported/i.test(rej?.reason ?? "")
-            ? "Not sent"
-            : "Not delivered";
-          const sentPrefix = /hub_unsupported/i.test(
+          const isRejHubOld = /hub_unsupported/i.test(rej?.reason ?? "");
+          const isSentHubOld = /hub_unsupported/i.test(
             sentStatus?.state === "refused" ? sentStatus.reason : "",
-          )
-            ? "Not sent"
-            : "Not delivered";
+          );
           const rejReasonText =
             rej !== null
               ? formatRejectedReason(rej.reason, {
@@ -1587,28 +1581,36 @@ export function createSeatDrawerController(deps) {
                 })
               : "";
           const metaText = hasReply
-            ? "Answered"
+            ? say("drawer.answered")
             : rej !== null
               ? isDroppedByPersonRecord(rej)
                 ? rejReasonText
-                : `${rejPrefix}: ${rejReasonText}`
+                : isRejHubOld
+                  ? say("drawer.notSentReason", { reason: rejReasonText })
+                  : say("drawer.notDeliveredReason", { reason: rejReasonText })
               : sentStatus?.state === "refused"
-                ? `${sentPrefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`
+                ? isSentHubOld
+                  ? say("drawer.notSentReason", {
+                      reason: formatRejectedReason(sentStatus.reason, { deviceName, hasParts }),
+                    })
+                  : say("drawer.notDeliveredReason", {
+                      reason: formatRejectedReason(sentStatus.reason, { deviceName, hasParts }),
+                    })
                 : isHanded
-                  ? "Delivered"
+                  ? say("drawer.delivered")
                   : item.limitNotice !== null
                     ? item.limitNotice
                     : sentStatus?.state === "taken"
-                      ? RELAYED_TAKEN_MESSAGE
+                      ? say("cap.relayedTaken")
                       : sentStatus?.state === "waiting"
-                        ? RELAYED_WAITING_MESSAGE
+                        ? say("cap.relayedWaiting")
                         : item.relayed || isRemoteSeat
-                          ? RELAYED_SENT_MESSAGE
+                          ? say("cap.relayedSent")
                           : item.fromHistory
                             ? ""
                             : item.deliver === "now"
-                              ? "Now · queued"
-                              : "Queued";
+                              ? say("drawer.nowQueued")
+                              : say("drawer.queued");
           const head = document.createElement("div");
           head.className = "drawer-sent-head";
           const headCopy = document.createElement("div");
@@ -1620,8 +1622,8 @@ export function createSeatDrawerController(deps) {
           const dismissBtn = document.createElement("button");
           dismissBtn.type = "button";
           dismissBtn.className = "drawer-sent-dismiss";
-          dismissBtn.setAttribute("aria-label", "Dismiss receipt");
-          dismissBtn.title = "Hide from this bar (message stays in history)";
+          dismissBtn.setAttribute("aria-label", say("drawer.dismissReceiptAria"));
+          dismissBtn.title = say("drawer.dismissReceiptTitle");
           dismissBtn.setAttribute("data-dismiss-sent-id", item.id);
           dismissBtn.append(iconEl(document, "close", { size: 11 }));
           dismissBtn.addEventListener("click", (e) => {
@@ -1652,7 +1654,7 @@ export function createSeatDrawerController(deps) {
             turnBtn.setAttribute("data-turn-ended-seat", item.seat);
             turnBtn.append(
               iconEl(document, "transcript", { size: 11 }),
-              t("span", TURN_ENDED_NO_ANSWER_MESSAGE),
+              t("span", say("cap.turnEndedNoAnswer")),
             );
             turnBtn.addEventListener("click", () => {
               openSeatConversation(item.seat, line);
@@ -1669,9 +1671,15 @@ export function createSeatDrawerController(deps) {
               repRow.setAttribute("data-reply-id", rep.id);
               const when = rep.ts !== "" ? formatTranscriptTime(rep.ts) : "";
               repRow.append(
-                t("span", when !== "" ? `Reply · ${when}` : "Reply", {
-                  className: "drawer-sent-reply-meta",
-                }),
+                t(
+                  "span",
+                  when !== ""
+                    ? say("drawer.replyWithTime", { time: when })
+                    : say("drawer.replyLabel"),
+                  {
+                    className: "drawer-sent-reply-meta",
+                  },
+                ),
                 renderPlainText(document, rep.body, { className: "drawer-sent-reply-body" }),
               );
               repWrap.append(repRow);
@@ -1760,33 +1768,36 @@ export function createSeatDrawerController(deps) {
       if (isDroppedByPersonRecord(rej)) {
         return { state: "refused", text: reasonText };
       }
-      const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
       return {
         state: "refused",
-        text: `${prefix}: ${reasonText}`,
+        text: /hub_unsupported/i.test(rej.reason)
+          ? say("drawer.notSentReason", { reason: reasonText })
+          : say("drawer.notDeliveredReason", { reason: reasonText }),
       };
     }
     const sentStatus = sentCheckState.get(messageId) ?? null;
     if (sentStatus?.state === "refused") {
-      const prefix = /hub_unsupported/i.test(sentStatus.reason) ? "Not sent" : "Not delivered";
+      const reasonText = formatRejectedReason(sentStatus.reason, { deviceName, hasParts });
       return {
         state: "refused",
-        text: `${prefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`,
+        text: /hub_unsupported/i.test(sentStatus.reason)
+          ? say("drawer.notSentReason", { reason: reasonText })
+          : say("drawer.notDeliveredReason", { reason: reasonText }),
       };
     }
     const handed = page.handedMessages?.get(messageId) ?? null;
     if (handed !== null && (handed.seat === null || handed.seat === seat)) {
-      return { state: "handed", text: "Delivered" };
+      return { state: "handed", text: say("drawer.delivered") };
     }
     if (sentStatus?.state === "taken") {
-      return { state: "taken", text: RELAYED_TAKEN_MESSAGE };
+      return { state: "taken", text: say("cap.relayedTaken") };
     }
     if (sentStatus?.state === "waiting") {
-      return { state: "waiting", text: RELAYED_WAITING_MESSAGE };
+      return { state: "waiting", text: say("cap.relayedWaiting") };
     }
     return {
       state: "sent",
-      text: relayed ? RELAYED_SENT_MESSAGE : "Queued",
+      text: relayed ? say("cap.relayedSent") : say("drawer.queued"),
     };
   }
 
@@ -1806,7 +1817,7 @@ export function createSeatDrawerController(deps) {
       const targets = activeTargetsForKey(key, seat);
       const retry = retryBySeat.get(key);
       if (targets.length > 1 || (retry !== undefined && retry.allRecipients.length > 1)) {
-        const msg = '"Now" cannot be used when sending to several seats.';
+        const msg = say("drawer.nowMultiError");
         composeStatus = { kind: "error", text: msg };
         deps.showReceipt(msg, true);
         composeDeliverNow = false;
@@ -1852,7 +1863,7 @@ export function createSeatDrawerController(deps) {
         messageId: null,
         relayed: false,
         limitNotice: null,
-        errorText: "This seat is gone.",
+        errorText: say("drawer.seatGone"),
       };
     }
     const o = drawerObject(sentLine, sentSeat);
@@ -1870,7 +1881,7 @@ export function createSeatDrawerController(deps) {
       (page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined) ||
       page.capabilities?.supportsApiV1 === false
     ) {
-      const msg = String(page.sendingUnavailableReason ?? SENDING_UNAVAILABLE_MESSAGE);
+      const msg = String(page.sendingUnavailableReason ?? say("cap.sendingUnavailable"));
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
         syncComposer();
@@ -1884,7 +1895,9 @@ export function createSeatDrawerController(deps) {
     const body = typeof opts.body === "string" ? opts.body : (draftsBySeat.get(sendKey) ?? "");
     const pendingSecrets = fromDrawer ? (pendingSecretsBySeat.get(sendKey) ?? []) : [];
     if (pendingSecrets.length > 0) {
-      const msg = `Confirm or cancel attaching "${pendingSecrets[0]?.name ?? "file"}" before sending.`;
+      const msg = say("drawer.pendingSecretBeforeSend", {
+        name: pendingSecrets[0]?.name ?? say("drawer.fileFallback"),
+      });
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
         syncComposer();
@@ -1909,7 +1922,7 @@ export function createSeatDrawerController(deps) {
       targets.length > MAX_RECIPIENTS ||
       allRecipients.length > MAX_RECIPIENTS
     ) {
-      const msg = `At most ${MAX_RECIPIENTS} seats can be addressed in one message.`;
+      const msg = say("drawer.maxRecipientsError", { max: MAX_RECIPIENTS });
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
         syncComposer();
@@ -1920,7 +1933,7 @@ export function createSeatDrawerController(deps) {
 
     const deliverNow = Boolean(opts.deliverNow);
     if ((targets.length > 1 || allRecipients.length > 1) && deliverNow) {
-      const msg = '"Now" cannot be used when sending to several seats.';
+      const msg = say("drawer.nowMultiError");
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
         syncComposer();
@@ -1932,7 +1945,7 @@ export function createSeatDrawerController(deps) {
     if (stagedParts.length > 0) {
       for (const p of stagedParts) {
         if ((p.kind === "quote_msg" || p.kind === "quote_tx") && p.line !== sentLine) {
-          const msg = `Only messages on "${sentLine}" can be quoted to @${sentSeat}.`;
+          const msg = say("drawer.quoteSameLineOnly", { line: sentLine, seat: sentSeat });
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
             syncComposer();
@@ -1963,7 +1976,7 @@ export function createSeatDrawerController(deps) {
         if (targetSeat === sentSeat && targets.length === 1) continue;
         const targetObj = drawerObject(sentLine, targetSeat);
         if (!isSeat(targetObj)) {
-          const msg = `@${targetSeat} is no longer an active seat on this line.`;
+          const msg = say("drawer.seatNotActiveOnLine", { seat: targetSeat });
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
             syncComposer();
@@ -1982,7 +1995,7 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
         if (targetSeat !== sentSeat && isCannotAnswerSeat(sentLine, targetSeat)) {
-          const msg = `@${targetSeat} cannot reply to you under current rules; remove it before sending.`;
+          const msg = say("drawer.cannotReplyRemove", { seat: targetSeat });
           if (stillHere()) {
             composeStatus = { kind: "error", text: msg };
             syncComposer();
@@ -1998,7 +2011,9 @@ export function createSeatDrawerController(deps) {
 
     const askedParts = stagedParts.length > 0 ? toAskedParts(stagedParts) : null;
     const historyBody =
-      body.trim() !== "" ? body : summarizeStagedParts(stagedParts) || "(attachment)";
+      body.trim() !== ""
+        ? body
+        : summarizeStagedParts(stagedParts) || say("drawer.attachmentFallback");
     const targetKeys = [...new Set([sendKey, ...targets.map((s) => seatKey(sentLine, s))])];
     const sendOpenGen = drawerOpenGen;
     if (fromDrawer) closeRefPopover();
@@ -2027,7 +2042,7 @@ export function createSeatDrawerController(deps) {
         const r = await deps.ask("msg.publish", params, sentLine);
         if (!r.ok) {
           if (isSendingUnavailableError(r.error)) {
-            page.sendingUnavailableReason = SENDING_UNAVAILABLE_MESSAGE;
+            page.sendingUnavailableReason = say("cap.sendingUnavailable");
           }
           failed.push({ seat: targetSeat, errorText: formatPersonPublishError(r.error) });
           if (targets.length === 1) break;
@@ -2107,7 +2122,7 @@ export function createSeatDrawerController(deps) {
       }
 
       if (succeeded.length === 0) {
-        const errText = failed[0]?.errorText ?? SENDING_UNAVAILABLE_MESSAGE;
+        const errText = failed[0]?.errorText ?? say("cap.sendingUnavailable");
         if (stillHere()) composeStatus = { kind: "error", text: errText };
         deps.showReceipt(errText, true);
         return {
@@ -2135,7 +2150,10 @@ export function createSeatDrawerController(deps) {
         else extraRecipientsBySeat.delete(sendKey);
         const okList = succeeded.map((x) => `@${x.seat}`).join(", ");
         const failDesc = failed.map((f) => `@${f.seat} (${f.errorText})`).join("; ");
-        const summary = `Not sent to ${failDesc}. Sent to ${okList}; draft kept for remaining ${failedSeats.length === 1 ? "seat" : "seats"}.`;
+        const summary =
+          failedSeats.length === 1
+            ? say("drawer.partialSendFailOne", { failed: failDesc, sent: okList })
+            : say("drawer.partialSendFailMany", { failed: failDesc, sent: okList });
         if (stillHere()) composeStatus = { kind: "error", text: summary };
         deps.showReceipt(summary, true);
         return {
@@ -2172,10 +2190,10 @@ export function createSeatDrawerController(deps) {
             composeStatus = {
               kind: "ok",
               text: relayed
-                ? RELAYED_SENT_MESSAGE
+                ? say("cap.relayedSent")
                 : deliverNow
-                  ? "Queued for delivery now."
-                  : "Queued for when this turn ends.",
+                  ? say("drawer.queuedNow")
+                  : say("drawer.queuedTurn"),
             };
           }
         }
@@ -2183,10 +2201,10 @@ export function createSeatDrawerController(deps) {
           limitNotice !== null
             ? limitNotice
             : relayed
-              ? `Passed on to the hub for @${onlySeat}. If it is refused, this says so.`
+              ? say("drawer.relayedForSeat", { seat: onlySeat })
               : deliverNow
-                ? `Sent to @${onlySeat} (now)`
-                : `Sent to @${onlySeat}`,
+                ? say("drawer.sentNow", { seat: onlySeat })
+                : say("drawer.sentSingle", { seat: onlySeat }),
         );
         if (relayed && msgId !== "") {
           sentPollDelayMs = SENT_POLL_MIN_MS;
@@ -2211,10 +2229,10 @@ export function createSeatDrawerController(deps) {
         composeStatusMsgId = msgId !== "" ? msgId : null;
         composeStatus = {
           kind: "ok",
-          text: `Queued for ${targetNames} when each turn ends.`,
+          text: say("drawer.queuedMultiTurn", { targets: targetNames }),
         };
       }
-      deps.showReceipt(`Sent to ${targetNames}`);
+      deps.showReceipt(say("drawer.sentMulti", { targets: targetNames }));
       if (relayed && msgId !== "" && stillHere()) {
         sentPollDelayMs = SENT_POLL_MIN_MS;
         void checkRelayedStatuses(sentLine, sentSeat, true);
@@ -2273,14 +2291,14 @@ export function createSeatDrawerController(deps) {
     head.className = "prop-head";
     const headInfo = document.createElement("div");
     headInfo.append(
-      t("p", "EXTERNAL LINK", { className: "eyebrow" }),
-      t("h2", "Open external link?", { className: "prop-title" }),
+      t("p", say("drawer.linkEyebrow"), { className: "eyebrow" }),
+      t("h2", say("drawer.linkTitle"), { className: "prop-title" }),
     );
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "Close (Esc)";
-    closeBtn.setAttribute("aria-label", "Close external link confirmation");
+    closeBtn.title = say("drawer.linkCloseTitle");
+    closeBtn.setAttribute("aria-label", say("drawer.linkCloseAria"));
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", () => closeLinkConfirm());
     head.append(headInfo, closeBtn);
@@ -2289,27 +2307,23 @@ export function createSeatDrawerController(deps) {
     const meta = document.createElement("dl");
     meta.className = "link-confirm-meta";
     const seatIdentity = src.line ? `@${src.seat} · ${src.line}` : `@${src.seat}`;
-    meta.append(t("dt", "From seat"), t("dd", seatIdentity, { className: "mono" }));
+    meta.append(t("dt", say("drawer.linkFromSeat")), t("dd", seatIdentity, { className: "mono" }));
     if (src.title !== null && src.title !== "") {
       meta.append(
-        t("dt", "Session title"),
+        t("dt", say("drawer.linkSessionTitle")),
         t("dd", src.title, { className: "link-confirm-session-title" }),
       );
     }
-    meta.append(t("dt", "Host"), t("dd", safe.host, { className: "mono" }));
+    meta.append(t("dt", say("drawer.linkHost")), t("dd", safe.host, { className: "mono" }));
 
     const urlBox = document.createElement("div");
     urlBox.className = "link-confirm-url-box";
     urlBox.append(
-      t("span", "Full address", { className: "link-confirm-url-lbl" }),
+      t("span", say("drawer.linkFullAddress"), { className: "link-confirm-url-lbl" }),
       t("div", safe.url, { className: "link-confirm-url mono" }),
     );
 
-    const note = t(
-      "p",
-      "A session wrote this address. Opening it uses your signed-in browser, and the address itself can carry what the session has read. Verify the host and full address before continuing.",
-      { className: "link-confirm-note" },
-    );
+    const note = t("p", say("drawer.linkSecurityNote"), { className: "link-confirm-note" });
 
     const foot = document.createElement("div");
     foot.className = "prop-foot";
@@ -2317,17 +2331,17 @@ export function createSeatDrawerController(deps) {
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
     cancelBtn.setAttribute("data-link-cancel", "1");
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = say("drawer.linkCancel");
     cancelBtn.addEventListener("click", () => closeLinkConfirm());
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.className = "btn-subtle sm";
     copyBtn.setAttribute("data-link-copy", "1");
-    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy"));
+    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", say("drawer.linkCopy")));
     copyBtn.addEventListener("click", () => {
       deps.copyText(safe.url, copyBtn);
-      deps.showReceipt("Copied link address");
+      deps.showReceipt(say("drawer.linkCopiedReceipt"));
     });
 
     const armMs =
@@ -2351,7 +2365,10 @@ export function createSeatDrawerController(deps) {
         openLink.classList.remove("is-arming");
       }, armMs);
     }
-    openLink.append(iconEl(document, "external-arrow", { size: 11 }), t("span", "Open in new tab"));
+    openLink.append(
+      iconEl(document, "external-arrow", { size: 11 }),
+      t("span", say("drawer.linkOpenNewTab")),
+    );
     openLink.addEventListener("click", (ev) => {
       if (!openArmed) {
         ev.preventDefault();
@@ -2536,11 +2553,9 @@ export function createSeatDrawerController(deps) {
         }
       }
       noTxNote.hidden = false;
-      if (noTxNote.childNodes.length === 0) {
-        noTxNote.replaceChildren(
-          iconEl(document, "transcript", { size: 12 }),
-          t("span", NO_TRANSCRIPT_HOST_NOTE),
-        );
+      const noteText = say("drawer.noTranscriptHostNote");
+      if (noTxNote.childNodes.length === 0 || noTxNote.textContent !== noteText) {
+        noTxNote.replaceChildren(iconEl(document, "transcript", { size: 12 }), t("span", noteText));
       }
     } else if (noTxNote !== null) {
       noTxNote.hidden = true;
@@ -2612,12 +2627,8 @@ export function createSeatDrawerController(deps) {
               .map((ch) => String(ch.textContent ?? "").trim())
               .filter((s) => s !== "")
               .join(" ");
-      if (
-        showingSentInChat &&
-        !txHasItems &&
-        !notice.hidden &&
-        noticeText === "No transcript entries yet."
-      ) {
+      const emptyTxText = say("drawer.txEmpty");
+      if (showingSentInChat && !txHasItems && !notice.hidden && noticeText === emptyTxText) {
         notice.hidden = true;
         notice.setAttribute?.("data-suppressed-empty", "1");
       } else if (
@@ -2632,7 +2643,7 @@ export function createSeatDrawerController(deps) {
           page.transcriptError === null &&
           supportsTx &&
           !isForeign &&
-          noticeText === "No transcript entries yet."
+          noticeText === emptyTxText
         ) {
           notice.hidden = false;
         }
@@ -2681,17 +2692,23 @@ export function createSeatDrawerController(deps) {
   }
 
   /** Says above the conversation that it is not live, and why (null: it is again). */
-  /** @param {string | null} why */
+  /** @param {TxBrokenKind | null} why */
   function sayTranscriptBroken(why) {
     if (why !== null && txBroken === null) txBrokenAt = Date.now();
     txBroken = why;
     const box = document.getElementById("drawer-tx-broken");
     if (box === null) return;
+    const isPlain = why === null || why === "noSession" || why === "gone";
     const text =
-      why === null || TX_PLAIN.has(why)
-        ? (why ?? backNote)
-        : `Not live since ${hourMinute(txBrokenAt)}: ${why}`;
-    box.className = why === null || TX_PLAIN.has(why) ? "tx-notice" : "tx-notice is-warn";
+      why === null
+        ? backNote
+        : isPlain
+          ? txBrokenText(why)
+          : say("drawer.txNotLiveSince", {
+              time: hourMinute(txBrokenAt),
+              reason: ours(txBrokenText(why)),
+            });
+    box.className = isPlain ? "tx-notice" : "tx-notice is-warn";
     if (box.textContent !== text) box.textContent = text;
     box.hidden = text === "";
   }
@@ -2699,7 +2716,7 @@ export function createSeatDrawerController(deps) {
   /**
    * The stream of the conversation shown broke off: said, what is shown stays, and it is followed
    * again: once the page is (connected), or after a while when it is.
-   * @param {string} why
+   * @param {TxBrokenKind} why
    */
   function transcriptBroke(why) {
     page.transcriptId = null;
@@ -2724,7 +2741,7 @@ export function createSeatDrawerController(deps) {
     const pane = document.getElementById("drawer-overview-pane");
     const state = document.getElementById("drawer-seat-state");
     if (pane === null || state === null) return;
-    const text = lostAt === null ? "" : `As of ${hourMinute(lostAt)}: not live`;
+    const text = lostAt === null ? "" : say("drawer.staleAsOf", { time: hourMinute(lostAt) });
     for (const node of [pane, state]) {
       if (lostAt === null) node.removeAttribute("data-stale");
       else node.setAttribute("data-stale", text);
@@ -2741,7 +2758,7 @@ export function createSeatDrawerController(deps) {
     else cancelTranscriptRender();
     // A gone seat's conversation is over: it is not connected again, and does not say it will be.
     if (page.queueSeat === null || page.transcriptError !== null || subject === "gone") return;
-    transcriptBroke(TX_BROKEN.connection);
+    transcriptBroke("connection");
   }
 
   /** The page is connected again: the drawer's figures come anew, its conversation goes on. */
@@ -2824,7 +2841,7 @@ export function createSeatDrawerController(deps) {
     txLastEntryRenderAt = null;
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
-    sayTranscriptBroken(page.transcriptEntries.length > 0 ? TX_BROKEN.gone : null);
+    sayTranscriptBroken(page.transcriptEntries.length > 0 ? "gone" : null);
     // Drawn again: its last turn is not being worked on any more.
     flushTranscriptRender();
   }
@@ -2905,10 +2922,10 @@ export function createSeatDrawerController(deps) {
     if (code === "lost") noteLostBeforeSynced();
     transcriptBroke(
       code === "no_instance"
-        ? TX_BROKEN.noSession
+        ? "noSession"
         : page.connected && code !== "disconnected"
-          ? TX_BROKEN.reading
-          : TX_BROKEN.connection,
+          ? "reading"
+          : "connection",
     );
   }
 
@@ -2941,7 +2958,7 @@ export function createSeatDrawerController(deps) {
       if (txPendingRender) flushTranscriptRender();
       else cancelTranscriptRender();
       deps.sendWs({ unfollow: page.transcriptId });
-      transcriptBroke(TX_BROKEN.reading);
+      transcriptBroke("reading");
     }
   }
 
@@ -3055,22 +3072,30 @@ export function createSeatDrawerController(deps) {
     if (!r.ok) {
       const detail =
         r.error.code === "no_attach"
-          ? `${seat} has no attach method (no_attach)`
-          : `Enter failed (${r.error.code}${r.error.message ? `: ${r.error.message}` : ""})`;
+          ? say("drawer.noAttachMethod", { seat })
+          : r.error.message
+            ? say("drawer.enterFailedDetail", {
+                code: String(r.error.code),
+                message: String(r.error.message),
+              })
+            : say("drawer.enterFailedCode", { code: String(r.error.code) });
       deps.showReceipt(detail, true);
       if (btn !== null) triggerShake(btn);
       return;
     }
     const parsed = parseSeatEnterResult(r.result);
     if (parsed === null) {
-      deps.showReceipt("Unrecognized seat.enter response", true);
+      deps.showReceipt(say("drawer.unrecognizedEnterResponse"), true);
       return;
     }
     if (parsed.opened) {
       if (btn !== null) {
-        morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 }), t("span", "Opened")]);
+        morphButtonInPlace(btn, [
+          iconEl(document, "check", { size: 11 }),
+          t("span", say("drawer.opened")),
+        ]);
       }
-      deps.showReceipt(`Opened @${seat} in terminal`);
+      deps.showReceipt(say("drawer.openedInTerminal", { seat }));
       return;
     }
     const shell = parsed.command.shell;
@@ -3085,14 +3110,14 @@ export function createSeatDrawerController(deps) {
           // Clipboard may be unavailable in non-secure/background contexts.
         }
       }
-      const whereHint =
+      deps.showReceipt(
         parsed.where === "remote" && parsed.command.device_name
-          ? `Run on ${parsed.command.device_name}:`
-          : "Copied attach command:";
-      deps.showReceipt(`${whereHint}${shell}`);
+          ? say("drawer.runOnRemote", { device: parsed.command.device_name, command: shell })
+          : say("drawer.copiedAttachCmd", { command: shell }),
+      );
       return;
     }
-    deps.showReceipt(`${seat} did not return a command to copy`, true);
+    deps.showReceipt(say("drawer.noCommandToCopy", { seat }), true);
   }
 
   /**
@@ -3109,15 +3134,32 @@ export function createSeatDrawerController(deps) {
     try {
       const r = await deps.ask(op, { seat }, targetLine);
       if (!r.ok) {
-        const msg = r.error.message ? `: ${r.error.message}` : "";
-        deps.showReceipt(`${op} failed (${r.error.code}${msg})`, true);
+        deps.showReceipt(
+          r.error.message
+            ? say("drawer.opFailedDetail", {
+                op,
+                code: String(r.error.code),
+                message: String(r.error.message),
+              })
+            : say("drawer.opFailedCode", { op, code: String(r.error.code) }),
+          true,
+        );
         if (btn !== null) triggerShake(btn);
         return;
       }
       const label =
-        op === "seat.start" ? "Started" : op === "seat.stop" ? "Stopped" : "Cleared failure";
-      deps.recordHistory({ kind: "seat", line: targetLine, seat, summary: `${label} (${op})` });
-      deps.showReceipt(`@${seat} ${label}`);
+        op === "seat.start"
+          ? say("drawer.started")
+          : op === "seat.stop"
+            ? say("drawer.stopped")
+            : say("drawer.clearedFailure");
+      deps.recordHistory({
+        kind: "seat",
+        line: targetLine,
+        seat,
+        summary: say("drawer.historySummary", { label, op }),
+      });
+      deps.showReceipt(say("drawer.lifecycleReceipt", { seat, label }));
       if (btn !== null) {
         morphButtonInPlace(btn, [iconEl(document, "check", { size: 11 }), t("span", label)], {
           morphClass: "is-morphed-gold",
@@ -3278,8 +3320,8 @@ export function createSeatDrawerController(deps) {
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.className = "ic-btn sm q-drop-outcome-close";
-      dismissBtn.title = "Dismiss";
-      dismissBtn.setAttribute("aria-label", "Dismiss notice");
+      dismissBtn.title = say("drawer.dismiss");
+      dismissBtn.setAttribute("aria-label", say("drawer.dismissNoticeAria"));
       dismissBtn.textContent = "×";
       dismissBtn.addEventListener("click", () => {
         queueDropOutcomeBySeat.delete(seatKeyStr);
@@ -3296,7 +3338,7 @@ export function createSeatDrawerController(deps) {
     }
 
     if (rows.length === 0) {
-      children.push(t("li", "Queue is empty", { className: "hint" }));
+      children.push(t("li", say("drawer.queueEmpty"), { className: "hint" }));
       list.replaceChildren(...children);
       return;
     }
@@ -3370,11 +3412,23 @@ export function createSeatDrawerController(deps) {
       if (isClosedStage) {
         const headRow = document.createElement("div");
         headRow.className = "q-stage-row";
-        headRow.append(t("span", "Waiting (closed)", { className: "q-stage-pill is-closed" }));
+        headRow.append(
+          t("span", say("drawer.queueWaitingClosed"), { className: "q-stage-pill is-closed" }),
+        );
         if (closedUntilStr !== "") {
-          headRow.append(t("span", `until ${closedUntilStr}`, { className: "q-stage-until mono" }));
+          headRow.append(
+            t("span", say("drawer.queueUntil", { until: closedUntilStr }), {
+              className: "q-stage-until mono",
+            }),
+          );
         }
-        const idBit = `${String(msg["id"] ?? "")}${msg["subject"] === undefined ? "" : ` on ${String(msg["subject"])}`}`;
+        const idBit =
+          msg["subject"] === undefined
+            ? String(msg["id"] ?? "")
+            : say("drawer.queueIdOnSubject", {
+                id: String(msg["id"] ?? ""),
+                subject: String(msg["subject"]),
+              });
         if (idBit.trim() !== "") {
           headRow.append(t("span", idBit, { className: "mono q-stage-id" }));
         }
@@ -3383,8 +3437,12 @@ export function createSeatDrawerController(deps) {
         main.append(t("span", row.text, { className: "mono" }));
       }
       if (hasMeta) {
+        const queueFromSender =
+          senderLabel === say("cap.queueSenderYou") || senderLabel === say("cap.queueSenderSystem")
+            ? ours(senderLabel)
+            : senderLabel;
         const previewBits = [
-          ...(fromObj !== undefined ? [`from ${senderLabel}`] : []),
+          ...(fromObj !== undefined ? [say("drawer.queueFrom", { sender: queueFromSender })] : []),
           ...(whenLabel !== "" ? [whenLabel] : []),
           ...(beginLabel !== null ? [beginLabel] : []),
         ];
@@ -3401,7 +3459,7 @@ export function createSeatDrawerController(deps) {
         askBtn.type = "button";
         askBtn.className = "btn-subtle sm q-drop-btn";
         askBtn.setAttribute("data-q-drop-ask", msgId);
-        askBtn.textContent = "Take out";
+        askBtn.textContent = say("drawer.queueTakeOut");
         askBtn.disabled = inFlightIdForSeat !== null;
         askBtn.addEventListener("click", () => {
           if (queueDropInFlightBySeat.has(seatKeyStr)) return;
@@ -3421,27 +3479,28 @@ export function createSeatDrawerController(deps) {
         confirmBox.className = "q-drop-confirm";
         confirmBox.setAttribute("role", "group");
         confirmBox.setAttribute("data-q-drop-confirm", msgId);
-        confirmBox.setAttribute("aria-label", "Confirm taking message out of queue");
+        confirmBox.setAttribute("aria-label", say("drawer.queueDropConfirmAria"));
 
         const summary = document.createElement("div");
         summary.className = "q-drop-summary";
-        const whoWhen = `From ${senderLabel}${whenLabel !== "" ? ` · ${whenLabel}` : ""}`;
+        const whoWhen =
+          whenLabel !== ""
+            ? say("drawer.queueDropFromWhen", { sender: senderLabel, when: whenLabel })
+            : say("drawer.queueDropFrom", { sender: senderLabel });
         summary.append(
           t("div", whoWhen, { className: "q-drop-meta" }),
           t(
             "div",
             beginLabel !== null
-              ? `Begins: ${beginLabel}`
-              : "Begins: (message body not shown in queue envelope)",
+              ? say("drawer.queueDropBegins", { text: beginLabel })
+              : say("drawer.queueDropBeginsHidden"),
             { className: "q-drop-snippet" },
           ),
         );
 
-        const question = t(
-          "p",
-          `Take this message out of @${visible(seat)}'s queue? It will not go to the session.`,
-          { className: "q-drop-question" },
-        );
+        const question = t("p", say("drawer.queueDropQuestion", { seat: visible(seat) }), {
+          className: "q-drop-question",
+        });
 
         const btnRow = document.createElement("div");
         btnRow.className = "q-drop-btns";
@@ -3451,7 +3510,7 @@ export function createSeatDrawerController(deps) {
         noBtn.type = "button";
         noBtn.className = "btn-subtle sm q-drop-no is-default-choice";
         noBtn.setAttribute("data-q-drop-no", msgId);
-        noBtn.textContent = "No, keep";
+        noBtn.textContent = say("drawer.queueDropNo");
         noBtn.disabled = inFlight;
         noBtn.addEventListener("click", () => {
           if (queueDropInFlightBySeat.has(seatKeyStr)) return;
@@ -3463,7 +3522,7 @@ export function createSeatDrawerController(deps) {
         yesBtn.type = "button";
         yesBtn.className = "btn-subtle sm q-drop-yes";
         yesBtn.setAttribute("data-q-drop-yes", msgId);
-        yesBtn.textContent = inFlight ? "Taking out…" : "Yes, take out";
+        yesBtn.textContent = inFlight ? say("drawer.queueDropWorking") : say("drawer.queueDropYes");
         yesBtn.disabled = inFlight;
         yesBtn.addEventListener("click", () => {
           void submitQueueDrop(line, seat, msgId, rawList);
@@ -3513,11 +3572,11 @@ export function createSeatDrawerController(deps) {
         const code = String(r.error?.code ?? "");
         const text =
           code === "not_listed" || code === "unknown_op"
-            ? QUEUE_DROP_UNSUPPORTED_NOTE
+            ? say("cap.queueDropUnsupported")
             : visible(
                 r.error?.message
                   ? `${code || "error"}: ${r.error.message}`
-                  : code || "Could not take message out of queue.",
+                  : code || say("drawer.queueDropFailed"),
               );
         queueDropOutcomeBySeat.set(seatKeyStr, { kind: "error", text });
       } else {
@@ -3549,7 +3608,7 @@ export function createSeatDrawerController(deps) {
       clearFinishedQueueDropState(line, seat, msgId);
       queueDropOutcomeBySeat.set(seatKeyStr, {
         kind: "error",
-        text: "Could not take message out of queue.",
+        text: say("drawer.queueDropFailed"),
       });
       if (page.queueSeat === seat && drawerLine() === line) {
         renderQueueItems(line, seat, currentRaw);
@@ -3600,14 +3659,16 @@ export function createSeatDrawerController(deps) {
     /** @type {string[]} */
     const parts = [];
     if (seg.messageCount > 0) {
-      parts.push(seg.messageCount === 1 ? "1 message" : `${seg.messageCount} messages`);
+      parts.push(say("drawer.foldMessages", { count: seg.messageCount }));
     }
     if (seg.toolCount > 0) {
-      parts.push(seg.toolCount === 1 ? "1 tool call" : `${seg.toolCount} tool calls`);
+      parts.push(say("drawer.foldToolCalls", { count: seg.toolCount }));
     }
     const detail = parts.join(" · ");
-    if (seg.active) return detail ? `Working · ${detail}` : "Working";
-    return detail || "Steps";
+    if (seg.active) {
+      return detail ? say("drawer.foldWorkingDetail", { detail }) : say("drawer.foldWorking");
+    }
+    return detail || say("drawer.foldSteps");
   }
 
   /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
@@ -3624,6 +3685,7 @@ export function createSeatDrawerController(deps) {
       syncMessageJumpRail(document, list, railEl, []);
     };
 
+    const lang = getLanguage();
     const line = drawerLine();
     const o = drawerObject(line, seat);
     const seatDisplayTitle = seatTitle(o, seat, page.localDevice);
@@ -3642,12 +3704,17 @@ export function createSeatDrawerController(deps) {
     badge.textContent = String(rawEntries.length);
 
     const caps = hostCapabilities(o, adaptersList());
-    const of = caps.host === "" ? "" : `${caps.host} · `;
     scopeEl.textContent =
-      rawEntries.length > 0 ? `${of}read-only (${rawEntries.length})` : `${of}read-only`;
+      caps.host !== ""
+        ? rawEntries.length > 0
+          ? say("drawer.txScopeHostCount", { host: caps.host, count: rawEntries.length })
+          : say("drawer.txScopeHost", { host: caps.host })
+        : rawEntries.length > 0
+          ? say("drawer.txScopePlainCount", { count: rawEntries.length })
+          : say("drawer.txScopePlain");
 
     if (!caps.supportsTranscript && rawEntries.length === 0) {
-      const nextSig = `no-tx|${line ?? ""}|${seat}|${caps.host}`;
+      const nextSig = `no-tx|${lang}|${line ?? ""}|${seat}|${caps.host}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -3660,7 +3727,7 @@ export function createSeatDrawerController(deps) {
       notice.className = "tx-notice";
       notice.replaceChildren(
         iconEl(document, "server", { size: 12 }),
-        t("span", "This host's adapter does not provide a session transcript."),
+        t("span", say("drawer.txNoAdapterTranscript")),
       );
       list.replaceChildren();
       clearJumpRail();
@@ -3668,7 +3735,7 @@ export function createSeatDrawerController(deps) {
     }
 
     if (isForeign) {
-      const nextSig = `foreign|${line ?? ""}|${seat}`;
+      const nextSig = `foreign|${lang}|${line ?? ""}|${seat}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -3681,7 +3748,7 @@ export function createSeatDrawerController(deps) {
       notice.className = "tx-notice is-warn";
       notice.replaceChildren(
         iconEl(document, "lock", { size: 12 }),
-        t("span", "Cross-user boundary (§6.2): transcripts of other users are not read."),
+        t("span", say("drawer.txCrossUserBoundary")),
       );
       list.replaceChildren();
       clearJumpRail();
@@ -3695,8 +3762,9 @@ export function createSeatDrawerController(deps) {
       const errCode = txErr?.code ?? "not_local";
       const errMsg = txErr?.message ?? "";
       const errReason = typeof txErr?.reason === "string" ? txErr.reason : "";
-      const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
-      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errReason}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
+      const rawDev = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+      const dev = rawDev ?? ours(say("drawer.remoteDeviceFallback"));
+      const nextSig = `err|${lang}|${line ?? ""}|${seat}|${errCode}|${errReason}|${errMsg}|${rawDev ?? ""}|${caps.canAttach ? 1 : 0}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -3710,21 +3778,23 @@ export function createSeatDrawerController(deps) {
       const msg =
         errCode === "not_local"
           ? caps.canAttach
-            ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-            : `Runs on ${dev} (not_local): transcripts are readable on that computer only.`
+            ? say("drawer.txNotLocalAttach", { device: dev })
+            : say("drawer.txNotLocalOnly", { device: dev })
           : errCode === "no_instance"
-            ? "This seat has no session yet. Its conversation appears here once it has one."
+            ? say("drawer.txNoInstance")
             : errCode === "not_available"
               ? errReason === "not_declared"
-                ? "This host's adapter does not provide a session transcript."
+                ? say("drawer.txNoAdapterTranscript")
                 : errReason === "not_served"
-                  ? "This session is not tracked by its host adapter (for example, it joined under an ordinary title), so its conversation cannot be read here."
+                  ? say("drawer.txNotServed")
                   : errReason === "offline"
-                    ? "This host's adapter is not online right now, so the conversation cannot be read."
+                    ? say("drawer.txAdapterOffline")
                     : errReason === "no_session"
-                      ? "This session has no session ID on record, so its conversation cannot be found."
-                      : "This conversation cannot be read here."
-              : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
+                      ? say("drawer.txNoSessionId")
+                      : say("drawer.txCannotReadHere")
+              : errMsg
+                ? say("drawer.txReadErrorDetail", { code: errCode, message: errMsg })
+                : say("drawer.txReadErrorCode", { code: errCode });
       const children = [iconEl(document, "server", { size: 12 }), t("span", msg)];
       if (caps.canAttach && errCode !== "not_available") {
         const enterBtn = document.createElement("button");
@@ -3732,7 +3802,7 @@ export function createSeatDrawerController(deps) {
         enterBtn.className = "btn-subtle sm";
         enterBtn.append(
           iconEl(document, "terminal", { size: 11 }),
-          t("span", "Get attach command"),
+          t("span", say("drawer.txGetAttachCmd")),
         );
         enterBtn.addEventListener("click", () => {
           void enterSeatAction(seat, line ?? "", enterBtn);
@@ -3750,7 +3820,7 @@ export function createSeatDrawerController(deps) {
     const waitingFor = typeof o?.["waiting_for"] === "string" ? o["waiting_for"].trim() : "";
     const firstEntry = rawEntries[0] ?? null;
     const lastEntry = rawEntries[rawEntries.length - 1] ?? null;
-    const nextSig = `${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${txLineBreaksActive ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}|${lastEntry?.truncated ? 1 : 0}`;
+    const nextSig = `${lang}|${line ?? ""}|${seat}|${filter}|${isWorking ? 1 : 0}|${txLineBreaksActive ? 1 : 0}|${waitingFor}|${rawEntries.length}|${lastEntry?.at ?? ""}|${lastEntry?.kind ?? ""}|${lastEntry?.tool ?? ""}|${lastEntry?.text.length ?? 0}|${lastEntry?.truncated ? 1 : 0}`;
     const sameEndpoints = firstEntry === lastFirstEntry && lastEntry === lastTailEntry;
     if (renderOpts.replaySynced === true) {
       transcriptReplaySynced = true;
@@ -3834,13 +3904,13 @@ export function createSeatDrawerController(deps) {
     const gone = isGone(line, seat);
     const canEnterSession = caps.canAttach && o?.["instance"] !== null && !isForeign && !gone;
     const kindLabel = {
-      batolin: "Message via batolin",
-      user: "You",
-      assistant: "Agent",
-      tool_call: "Tool",
-      tool_result: "Output",
-      progress: "Agent",
-      unknown: "Skipped",
+      batolin: say("drawer.kindBatolin"),
+      user: say("drawer.kindUser"),
+      assistant: say("drawer.kindAgent"),
+      tool_call: say("drawer.kindTool"),
+      tool_result: say("drawer.kindOutput"),
+      progress: say("drawer.kindAgent"),
+      unknown: say("drawer.kindSkipped"),
     };
 
     /**
@@ -3864,7 +3934,7 @@ export function createSeatDrawerController(deps) {
     const fillComposerFromAsk = (questions, selMap) => {
       if (isForeign) return false;
       if (!canFillComposerFromAsk()) {
-        deps.showReceipt("Kept your current draft in the message box");
+        deps.showReceipt(say("drawer.keptCurrentDraft"));
         return false;
       }
       /** @type {string[]} */
@@ -3898,7 +3968,9 @@ export function createSeatDrawerController(deps) {
       const timeText = seg.entry.at !== "" ? formatTranscriptTime(seg.entry.at) : "";
       const rawSnippet = seg.entry.text.replace(/\s+/g, " ").trim();
       const fallbackSummary =
-        rawSnippet.length > 72 ? `${rawSnippet.slice(0, 71)}…` : rawSnippet || "Question";
+        rawSnippet.length > 72
+          ? `${rawSnippet.slice(0, 71)}…`
+          : rawSnippet || say("drawer.askFallbackTitle");
 
       if (seg.status !== "pending") {
         const isAnswered = seg.status === "answered";
@@ -3908,7 +3980,7 @@ export function createSeatDrawerController(deps) {
         const sum = document.createElement("summary");
         sum.className = "tx-ask-answered-sum";
         sum.append(
-          t("span", isAnswered ? "Answered" : "No answer seen", {
+          t("span", isAnswered ? say("drawer.answered") : say("drawer.askNoAnswerSeen"), {
             className: `tx-ask-badge ${isAnswered ? "is-answered" : "is-unanswered"}`,
           }),
           t("span", parsed?.[0]?.question ?? fallbackSummary, { className: "tx-ask-answered-q" }),
@@ -3950,7 +4022,7 @@ export function createSeatDrawerController(deps) {
           const ansRow = document.createElement("div");
           ansRow.className = "tx-ask-answer-row";
           ansRow.append(
-            t("span", "Answer", { className: "tx-ask-badge is-answered" }),
+            t("span", say("drawer.askAnswerBadge"), { className: "tx-ask-badge is-answered" }),
             t("span", seg.answerText, { className: "tx-ask-answer-txt" }),
           );
           body.append(ansRow);
@@ -3964,7 +4036,7 @@ export function createSeatDrawerController(deps) {
       card.setAttribute("data-ask-id", seg.id);
       const top = document.createElement("div");
       top.className = "tx-ask-top";
-      top.append(t("span", "Waiting in session", { className: "tx-ask-badge" }));
+      top.append(t("span", say("drawer.askWaitingInSession"), { className: "tx-ask-badge" }));
       if (timeText !== "") top.append(t("span", timeText, { className: "tx-at" }));
       card.append(top);
 
@@ -3990,7 +4062,9 @@ export function createSeatDrawerController(deps) {
             qHead.append(t("span", q.header, { className: "tx-ask-hdr mono" }));
           }
           if (q.multiSelect) {
-            qHead.append(t("span", "Multi-select", { className: "tx-ask-multi mono" }));
+            qHead.append(
+              t("span", say("drawer.askMultiSelect"), { className: "tx-ask-multi mono" }),
+            );
           }
           if (qHead.childNodes.length > 0) qBox.append(qHead);
           qBox.append(t("p", q.question, { className: "tx-ask-q-text" }));
@@ -4029,7 +4103,9 @@ export function createSeatDrawerController(deps) {
               line1.className = "tx-ask-opt-top";
               line1.append(t("span", opt.label, { className: "tx-ask-opt-lbl" }));
               if (opt.recommended) {
-                line1.append(t("span", "Recommended", { className: "tx-ask-rec mono" }));
+                line1.append(
+                  t("span", say("drawer.askRecommended"), { className: "tx-ask-rec mono" }),
+                );
               }
               main.append(line1);
               if (opt.description !== "") {
@@ -4039,7 +4115,7 @@ export function createSeatDrawerController(deps) {
               btn.addEventListener("click", () => {
                 if (isForeign) return;
                 if (!canFillComposerFromAsk()) {
-                  deps.showReceipt("Kept your current draft in the message box");
+                  deps.showReceipt(say("drawer.keptCurrentDraft"));
                   return;
                 }
                 let cur = selMap.get(qi);
@@ -4071,12 +4147,15 @@ export function createSeatDrawerController(deps) {
       if (!isForeign) {
         const footRow = document.createElement("div");
         footRow.className = "tx-ask-foot-row";
-        footRow.append(t("p", PERMISSION_WAIT_NOTE, { className: "tx-ask-foot" }));
+        footRow.append(t("p", say("cap.permissionWaitNote"), { className: "tx-ask-foot" }));
         if (canEnterSession) {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
           enterBtn.className = "btn-gold sm tx-ask-enter-btn";
-          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.append(
+            iconEl(document, "terminal", { size: 11 }),
+            t("span", say("drawer.askEnterSession")),
+          );
           enterBtn.addEventListener("click", () => {
             void enterSeatAction(seat, line ?? "", enterBtn);
           });
@@ -4114,9 +4193,16 @@ export function createSeatDrawerController(deps) {
         }
         row.append(
           head,
-          t("span", entry.text || `Skipped host frame${entry.tool ? ` (${entry.tool})` : ""}`, {
-            className: "tx-step-text",
-          }),
+          t(
+            "span",
+            entry.text ||
+              (entry.tool
+                ? say("drawer.skippedHostFrameTool", { tool: entry.tool })
+                : say("drawer.skippedHostFrame")),
+            {
+              className: "tx-step-text",
+            },
+          ),
         );
         return row;
       }
@@ -4144,8 +4230,9 @@ export function createSeatDrawerController(deps) {
         const qBtn = document.createElement("button");
         qBtn.type = "button";
         qBtn.className = "tx-copy-btn tx-quote-btn";
-        qBtn.title = "Quote in message";
-        qBtn.setAttribute("aria-label", "Quote in message");
+        const quoteLabel = say("drawer.quoteInMessage");
+        qBtn.title = quoteLabel;
+        qBtn.setAttribute("aria-label", quoteLabel);
         qBtn.append(iconEl(document, "reply", { size: 11 }));
         qBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -4161,8 +4248,9 @@ export function createSeatDrawerController(deps) {
         const cpBtn = document.createElement("button");
         cpBtn.type = "button";
         cpBtn.className = "tx-copy-btn";
-        cpBtn.title = "Copy reply";
-        cpBtn.setAttribute("aria-label", "Copy reply");
+        const copyLabel = say("drawer.copyReply");
+        cpBtn.title = copyLabel;
+        cpBtn.setAttribute("aria-label", copyLabel);
         cpBtn.append(iconEl(document, "copy", { size: 11 }));
         cpBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -4232,7 +4320,7 @@ export function createSeatDrawerController(deps) {
         row.append(head, t("p", entry.text, { multiline: true, className: "tx-body" }));
         if (isTruncated) {
           row.append(
-            t("p", "The rest of this entry was cut off before it reached the page.", {
+            t("p", say("drawer.entryCutOff"), {
               className: "md-truncated-note",
             }),
           );
@@ -4246,7 +4334,7 @@ export function createSeatDrawerController(deps) {
       const row = document.createElement("div");
       row.className = "tx-row tx-waiting";
       row.append(
-        t("span", "Waiting for you", { className: "tx-waiting-lbl" }),
+        t("span", say("drawer.waitingForYou"), { className: "tx-waiting-lbl" }),
         renderPlainText(document, waitText, { className: "tx-waiting-text" }),
       );
       return row;
@@ -4492,12 +4580,7 @@ export function createSeatDrawerController(deps) {
       notice.hidden = false;
       notice.className = "tx-notice";
       notice.replaceChildren(
-        t(
-          "span",
-          rawEntries.length === 0
-            ? "No transcript entries yet."
-            : "No transcript entries match this filter.",
-        ),
+        t("span", rawEntries.length === 0 ? say("drawer.txEmpty") : say("drawer.txNoFilterMatch")),
       );
       list.replaceChildren();
       clearJumpRail();
@@ -4560,11 +4643,8 @@ export function createSeatDrawerController(deps) {
           same === true
             ? ["", ""]
             : same === false
-              ? [
-                  "A new session has this name now. What was above was another one's.",
-                  OTHER_SESSION_DRAFT,
-                ]
-              : ["A seat has this name again.", PERHAPS_OTHER_DRAFT];
+              ? [say("drawer.backNoteNewSession"), say("sameSeat.otherSessionDraft")]
+              : [say("drawer.backNoteSeatAgain"), say("sameSeat.perhapsOtherDraft")];
         followSeatTranscript(seat, line);
       } else followOnceThere(o, seat, line);
       lastSession = session;
@@ -4589,7 +4669,7 @@ export function createSeatDrawerController(deps) {
     const unnamed = isElsewhereUnnamed(o);
     const namedDevice =
       typeof o?.["device_name"] === "string" && o["device_name"] !== "" ? o["device_name"] : null;
-    const dev = namedDevice ?? (unnamed ? ANOTHER_COMPUTER : page.localDevice);
+    const dev = namedDevice ?? (unnamed ? anotherComputerLabel() : page.localDevice);
     const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const hasUserField = o !== undefined && "user" in o;
     const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
@@ -4607,11 +4687,13 @@ export function createSeatDrawerController(deps) {
         ? null
         : explicitOwner !== null
           ? isForeign
-            ? `Owner: ${explicitOwner}`
-            : `Owner: ${explicitOwner} (you)`
+            ? say("drawer.ownerNamed", { owner: explicitOwner })
+            : say("drawer.ownerNamedYou", { owner: explicitOwner })
           : isForeign
-            ? "Owner: unknown"
-            : `Owner: ${page.me && page.me !== "you" ? `${page.me} (you)` : "you"}`;
+            ? say("drawer.ownerUnknown")
+            : page.me && page.me !== "you"
+              ? say("drawer.ownerNamedYou", { owner: page.me })
+              : say("drawer.ownerYou");
     const sandboxInfo = !isForeign
       ? resolveSeatSandbox(o, {
           line,
@@ -4632,9 +4714,9 @@ export function createSeatDrawerController(deps) {
     el("drawer-seat-name").textContent = visible(formatSeatHeading(o, seat, page.localDevice));
     const statePill = el("drawer-seat-state");
     statePill.className = `state-pill st-${st}`;
-    statePill.textContent = gone ? "gone" : seatStateLabel(o, st);
+    statePill.textContent = gone ? say("drawer.stateGone") : seatStateLabel(o, st);
     el("drawer-seat-sub").textContent = visible(
-      gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
+      gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || say("drawer.unknownHost")} · ${dev}`,
     );
 
     const actions = el("drawer-actions");
@@ -4669,10 +4751,10 @@ export function createSeatDrawerController(deps) {
           thBtn.type = "button";
           thBtn.id = "drawer-threads-btn";
           thBtn.className = "btn-subtle sm";
-          thBtn.title = visible(`Open threads involving @${seat} on the board`);
+          thBtn.title = visible(say("drawer.openThreadsTitle", { seat }));
           thBtn.append(
             iconEl(document, "threads", { size: 11 }),
-            t("span", `Threads (${sortedRoots.length})`),
+            t("span", say("drawer.threadsCount", { count: sortedRoots.length })),
           );
           thBtn.addEventListener("click", () => {
             const latestId = sortedRoots[0]?.id ?? "";
@@ -4687,8 +4769,11 @@ export function createSeatDrawerController(deps) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
-      enterBtn.title = "Open terminal or copy attach command (seat.enter)";
-      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Enter"));
+      enterBtn.title = say("drawer.enterBtnTitle");
+      enterBtn.append(
+        iconEl(document, "terminal", { size: 12 }),
+        t("span", say("drawer.enterBtn")),
+      );
       enterBtn.addEventListener("click", () => {
         void enterSeatAction(seat, line ?? "", enterBtn);
       });
@@ -4699,8 +4784,8 @@ export function createSeatDrawerController(deps) {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
         startBtn.className = "btn-subtle sm";
-        startBtn.title = "Start seat (seat.start)";
-        startBtn.append(iconEl(document, "play", { size: 11 }), t("span", "Start"));
+        startBtn.title = say("drawer.startBtnTitle");
+        startBtn.append(iconEl(document, "play", { size: 11 }), t("span", say("drawer.startBtn")));
         startBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.start", seat, line ?? "", startBtn);
         });
@@ -4710,8 +4795,8 @@ export function createSeatDrawerController(deps) {
         const stopBtn = document.createElement("button");
         stopBtn.type = "button";
         stopBtn.className = "btn-subtle sm";
-        stopBtn.title = "Stop seat (seat.stop)";
-        stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", "Stop"));
+        stopBtn.title = say("drawer.stopBtnTitle");
+        stopBtn.append(iconEl(document, "stop", { size: 11 }), t("span", say("drawer.stopBtn")));
         stopBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.stop", seat, line ?? "", stopBtn);
         });
@@ -4721,8 +4806,8 @@ export function createSeatDrawerController(deps) {
         const clrBtn = document.createElement("button");
         clrBtn.type = "button";
         clrBtn.className = "btn-subtle sm";
-        clrBtn.title = "Clear failure (seat.clear)";
-        clrBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", "Clear"));
+        clrBtn.title = say("drawer.clearBtnTitle");
+        clrBtn.append(iconEl(document, "refresh", { size: 11 }), t("span", say("drawer.clearBtn")));
         clrBtn.addEventListener("click", () => {
           void lifecycleSeatAction("seat.clear", seat, line ?? "", clrBtn);
         });
@@ -4739,8 +4824,11 @@ export function createSeatDrawerController(deps) {
         rebindBtn.type = "button";
         rebindBtn.id = "drawer-rebind-seat-btn";
         rebindBtn.className = "btn-subtle sm";
-        rebindBtn.title = "Change the session on this seat (seat.rebind)";
-        rebindBtn.append(iconEl(document, "layers", { size: 11 }), t("span", "Change session"));
+        rebindBtn.title = say("drawer.rebindBtnTitle");
+        rebindBtn.append(
+          iconEl(document, "layers", { size: 11 }),
+          t("span", say("drawer.rebindBtn")),
+        );
         rebindBtn.addEventListener("click", () => {
           deps.openRebindSeatSheet?.(seat, line ?? "");
         });
@@ -4752,8 +4840,8 @@ export function createSeatDrawerController(deps) {
         rmBtn.type = "button";
         rmBtn.id = "drawer-remove-seat-btn";
         rmBtn.className = "btn-subtle sm";
-        rmBtn.title = "Remove seat declaration";
-        rmBtn.append(iconEl(document, "close", { size: 11 }), t("span", "Remove"));
+        rmBtn.title = say("drawer.removeBtnTitle");
+        rmBtn.append(iconEl(document, "close", { size: 11 }), t("span", say("drawer.removeBtn")));
         rmBtn.addEventListener("click", () => {
           deps.openRemoveSeatSheet?.(seat, line ?? "");
         });
@@ -4791,7 +4879,7 @@ export function createSeatDrawerController(deps) {
           const manageBtn = document.createElement("button");
           manageBtn.type = "button";
           manageBtn.className = "btn-subtle sm drawer-closed-manage";
-          manageBtn.textContent = "Manage hours";
+          manageBtn.textContent = say("drawer.manageHours");
           manageBtn.addEventListener("click", () => {
             closeDrawer();
             deps.openOpsHours?.();
@@ -4831,7 +4919,7 @@ export function createSeatDrawerController(deps) {
         } else if (describeEditKey === curSeatKey && !elsewhere) {
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
-          head.append(t("span", "Name & description", { className: "drawer-subhead" }));
+          head.append(t("span", say("drawer.describeHeading"), { className: "drawer-subhead" }));
 
           const form = document.createElement("form");
           form.id = "drawer-describe-form";
@@ -4842,7 +4930,7 @@ export function createSeatDrawerController(deps) {
           titleWrap.className = "sf-field";
           const titleLbl = t(
             "label",
-            `Name (up to ${SEAT_TITLE_MAX.chars} characters, shown beside @${seat})`,
+            say("drawer.describeNameLabel", { max: SEAT_TITLE_MAX.chars, seat }),
             {
               className: "sf-label",
             },
@@ -4853,7 +4941,7 @@ export function createSeatDrawerController(deps) {
           titleInp.id = "drawer-describe-title";
           titleInp.maxLength = SEAT_TITLE_MAX.chars;
           titleInp.autocomplete = "off";
-          titleInp.placeholder = `Optional display name for @${seat}`;
+          titleInp.placeholder = say("drawer.describeNamePh", { seat });
           titleInp.value = describeDraftTitle;
           titleInp.disabled = describeSaving;
           titleInp.addEventListener("input", () => {
@@ -4865,7 +4953,7 @@ export function createSeatDrawerController(deps) {
           aboutWrap.className = "sf-field";
           const aboutLbl = t(
             "label",
-            `Description (one line, up to ${SEAT_ABOUT_MAX.chars} characters — seen by your devices and sessions, never collaborators)`,
+            say("drawer.describeAboutLabel", { max: SEAT_ABOUT_MAX.chars }),
             { className: "sf-label" },
           );
           aboutLbl.setAttribute("for", "drawer-describe-about");
@@ -4873,7 +4961,7 @@ export function createSeatDrawerController(deps) {
           aboutInp.id = "drawer-describe-about";
           aboutInp.rows = 2;
           aboutInp.maxLength = SEAT_ABOUT_MAX.chars;
-          aboutInp.placeholder = "What this seat handles…";
+          aboutInp.placeholder = say("drawer.describeAboutPh");
           aboutInp.value = describeDraftAbout;
           aboutInp.disabled = describeSaving;
           aboutInp.addEventListener("input", () => {
@@ -4881,11 +4969,7 @@ export function createSeatDrawerController(deps) {
           });
           aboutWrap.append(aboutLbl, aboutInp);
 
-          const guardHint = t(
-            "p",
-            "Leave a field empty to clear it. Do not store secrets in descriptions on shared lines.",
-            { className: "sf-hint" },
-          );
+          const guardHint = t("p", say("drawer.describeGuardHint"), { className: "sf-hint" });
 
           const errEl = t("p", describeError ?? "", { className: "sf-field-err" });
           errEl.id = "drawer-describe-error";
@@ -4898,7 +4982,7 @@ export function createSeatDrawerController(deps) {
           cancelBtn.type = "button";
           cancelBtn.id = "drawer-describe-cancel-btn";
           cancelBtn.className = "btn-subtle sm";
-          cancelBtn.textContent = "Cancel";
+          cancelBtn.textContent = say("drawer.describeCancel");
           cancelBtn.disabled = describeSaving;
           cancelBtn.addEventListener("click", () => {
             describeEditKey = null;
@@ -4912,7 +4996,9 @@ export function createSeatDrawerController(deps) {
           saveBtn.id = "drawer-describe-save-btn";
           saveBtn.className = "btn-gold sm";
           saveBtn.disabled = describeSaving;
-          saveBtn.textContent = describeSaving ? "Saving…" : "Save";
+          saveBtn.textContent = describeSaving
+            ? say("drawer.describeSaving")
+            : say("drawer.describeSave");
           foot.append(cancelBtn, saveBtn);
 
           form.append(titleWrap, aboutWrap, guardHint, errEl, foot);
@@ -4959,7 +5045,7 @@ export function createSeatDrawerController(deps) {
             aboutInp.disabled = true;
             cancelBtn.disabled = true;
             saveBtn.disabled = true;
-            saveBtn.textContent = "Saving…";
+            saveBtn.textContent = say("drawer.describeSaving");
             const r = await deps.ask("seat.describe", reqParams, line);
             describeSaving = false;
             if (page.queueSeat !== seat || drawerLine() !== line) return;
@@ -4967,15 +5053,15 @@ export function createSeatDrawerController(deps) {
               const code = r?.error?.code;
               describeError =
                 code === "unknown_op" || code === "not_listed"
-                  ? "Restart batolin (batolin start) to edit seat names and descriptions from the page."
+                  ? say("drawer.describeRestart")
                   : code === "not_local"
-                    ? `This seat is on ${quoted(dev)}. Change its name or description on that computer.`
-                    : String(r?.error?.message || code || "Could not save description.");
+                    ? say("drawer.describeNotLocal", { device: quoted(dev) })
+                    : String(r?.error?.message || code || say("drawer.describeSaveFailed"));
               titleInp.disabled = false;
               aboutInp.disabled = false;
               cancelBtn.disabled = false;
               saveBtn.disabled = false;
-              saveBtn.textContent = "Save";
+              saveBtn.textContent = say("drawer.describeSave");
               errEl.hidden = false;
               errEl.textContent = visible(describeError);
               return;
@@ -5006,7 +5092,7 @@ export function createSeatDrawerController(deps) {
             describeEditKey = null;
             describeError = null;
             descSec.replaceChildren();
-            deps.showReceipt(`Updated @${seat} name and description.`);
+            deps.showReceipt(say("drawer.describeUpdated", { seat }));
             deps.draw();
             renderSeatDrawer();
           });
@@ -5015,14 +5101,16 @@ export function createSeatDrawerController(deps) {
           describeEditKey = null;
           const head = document.createElement("div");
           head.className = "drawer-sec-head";
-          head.append(t("span", "Name & description", { className: "drawer-subhead" }));
+          head.append(t("span", say("drawer.describeHeading"), { className: "drawer-subhead" }));
           if (!elsewhere) {
             const editBtn = document.createElement("button");
             editBtn.type = "button";
             editBtn.id = "drawer-describe-edit-btn";
             editBtn.className = "btn-subtle sm";
             editBtn.textContent =
-              seatInfo.title !== null || seatInfo.about !== null ? "Edit" : "Add";
+              seatInfo.title !== null || seatInfo.about !== null
+                ? say("drawer.describeEdit")
+                : say("drawer.describeAdd");
             editBtn.addEventListener("click", () => {
               describeEditKey = curSeatKey;
               describeInitialTitle = typeof o["title"] === "string" ? o["title"] : null;
@@ -5044,17 +5132,15 @@ export function createSeatDrawerController(deps) {
               t("strong", quoted(seatInfo.title), { className: "drawer-describe-title" }),
               t("span", `@${seat}`, { className: "mono hint" }),
               ...(seatInfo.titleBy === "session"
-                ? [t("span", "written by session", { className: "badge-muted" })]
+                ? [t("span", say("drawer.writtenBySession"), { className: "badge-muted" })]
                 : []),
             );
             content.append(nameRow);
           } else if (seatInfo.sessionName !== null) {
             content.append(
-              t(
-                "p",
-                `No seat name set — showing session name ${quoted(seatInfo.sessionName)} on this computer.`,
-                { className: "hint" },
-              ),
+              t("p", say("drawer.noSeatNameSessionShown", { name: quoted(seatInfo.sessionName) }), {
+                className: "hint",
+              }),
             );
           }
 
@@ -5064,27 +5150,27 @@ export function createSeatDrawerController(deps) {
             aboutRow.append(
               t("p", seatInfo.about, { className: "drawer-describe-about" }),
               ...(seatInfo.aboutBy === "session"
-                ? [t("span", "written by session", { className: "badge-muted" })]
+                ? [t("span", say("drawer.writtenBySession"), { className: "badge-muted" })]
                 : []),
             );
             content.append(aboutRow);
           } else if (seatInfo.title === null && seatInfo.sessionName === null) {
-            content.append(
-              t("p", `No name or description set for @${seat}.`, { className: "hint" }),
-            );
+            content.append(t("p", say("drawer.noNameOrDesc", { seat }), { className: "hint" }));
           }
 
           if (elsewhere) {
             content.append(
               t(
                 "p",
-                `This seat is on ${namedDevice === null ? ANOTHER_COMPUTER : quoted(namedDevice)}. Change its name or description on that computer.`,
+                say("drawer.describeNotLocal", {
+                  device: namedDevice === null ? ours(anotherComputerLabel()) : quoted(namedDevice),
+                }),
                 { className: "hint drawer-remote-describe-note" },
               ),
             );
           } else if (page.sessionListSupported === false) {
             content.append(
-              t("p", "Restart batolin (batolin start) to change a seat's session from the page.", {
+              t("p", say("drawer.rebindRestartHint"), {
                 className: "hint drawer-rebind-old-note",
               }),
             );
@@ -5101,11 +5187,11 @@ export function createSeatDrawerController(deps) {
     if (gone) {
       qSec.hidden = false;
       qSec.replaceChildren(
-        t("div", "This seat is gone", { className: "drawer-subhead" }),
+        t("div", say("drawer.seatGoneHeading"), { className: "drawer-subhead" }),
         t(
           "p",
           refusedHere ??
-            `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
+            say("drawer.seatGoneDetail", { seat: visible(seat), line: visible(line ?? "") }),
         ),
       );
     } else if (sq === null && refusedHere !== null) {
@@ -5115,7 +5201,7 @@ export function createSeatDrawerController(deps) {
     } else if (sq !== null) {
       qSec.hidden = false;
       qSec.replaceChildren(
-        t("div", sq.title || "Waiting for input", { className: "drawer-subhead" }),
+        t("div", sq.title || say("drawer.waitingForInput"), { className: "drawer-subhead" }),
         t("p", sq.detail || sq.text || "", { multiline: true }),
       );
       if (sq.optionItems.length > 0) {
@@ -5194,7 +5280,12 @@ export function createSeatDrawerController(deps) {
         sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;
         sbChip.setAttribute("data-seat-sandbox", sandboxInfo.mode);
         sbChip.append(
-          t("span", `${sandboxInfo.isSandbox ? "Sandbox" : "Mode"}: ${sandboxInfo.mode}`),
+          t(
+            "span",
+            sandboxInfo.isSandbox
+              ? say("drawer.sandboxPill", { mode: sandboxInfo.mode })
+              : say("drawer.modePill", { mode: sandboxInfo.mode }),
+          ),
         );
         healthSec.append(sbChip);
       }
@@ -5202,15 +5293,20 @@ export function createSeatDrawerController(deps) {
         const bar = document.createElement("div");
         bar.className = `ctx-health-pill is-${ctxRead.tier}`;
         bar.setAttribute("data-seat-context", "known");
-        bar.append(t("span", `Context ${ctxRead.detailLabel} · ${ctxRead.label}`));
+        bar.append(
+          t(
+            "span",
+            say("drawer.contextKnown", { detail: ctxRead.detailLabel, label: ctxRead.label }),
+          ),
+        );
         healthSec.append(bar);
       } else if (ctxRead?.kind === "tokens_only") {
         const bar = document.createElement("div");
         bar.className = "ctx-health-pill is-neutral";
         bar.setAttribute("data-seat-context", "tokens_only");
         bar.setAttribute("data-seat-context-tokens", String(ctxRead.usedTokens));
-        bar.title = "Context window size is not reported by this host";
-        bar.append(t("span", `Context ${ctxRead.shortLabel}`));
+        bar.title = say("drawer.contextWindowUnreported");
+        bar.append(t("span", say("drawer.contextShort", { short: ctxRead.shortLabel })));
         healthSec.append(bar);
       }
       for (const lk of refLinks.slice(0, 4)) {
@@ -5249,7 +5345,7 @@ export function createSeatDrawerController(deps) {
     if (bg !== null) {
       bgSec.hidden = false;
       bgSec.replaceChildren(
-        t("div", `Background tasks (${bg.count})`, { className: "drawer-subhead" }),
+        t("div", say("drawer.bgTasksCount", { count: bg.count }), { className: "drawer-subhead" }),
         t("p", bg.summary, { className: "hint" }),
       );
     } else {
@@ -5302,8 +5398,37 @@ export function createSeatDrawerController(deps) {
         isForeign,
         elsewhere,
       });
+      /** @type {Record<string, () => string>} */
+      const fieldLabelMap = {
+        state: () => say("drawer.fieldState"),
+        hours: () => say("drawer.fieldHours"),
+        title: () => say("drawer.fieldTitle"),
+        about: () => say("drawer.fieldAbout"),
+        host: () => say("drawer.fieldHost"),
+        session: () => say("drawer.fieldSession"),
+        account: () => say("drawer.fieldAccount"),
+        running: () => say("drawer.fieldRunning"),
+        context: () => say("drawer.fieldContext"),
+        exposure: () => say("drawer.fieldExposure"),
+        reply: () => say("drawer.fieldReply"),
+        usage: () => say("drawer.fieldUsage"),
+        queued: () => say("drawer.fieldQueued"),
+        name: () => say("drawer.fieldName"),
+        launcher: () => say("drawer.fieldLauncher"),
+        open: () => say("drawer.fieldOpen"),
+      };
       for (const [k, v] of row.cells) {
-        detailDl.append(t("dt", k), t("dd", v));
+        const labelFn = Object.hasOwn(fieldLabelMap, k) ? fieldLabelMap[k] : undefined;
+        const label = labelFn !== undefined ? labelFn() : k;
+        const val =
+          k === "running"
+            ? v === "yes"
+              ? say("drawer.fieldYes")
+              : v === "no"
+                ? say("drawer.fieldNo")
+                : v
+            : v;
+        detailDl.append(t("dt", label), t("dd", val));
       }
     }
 

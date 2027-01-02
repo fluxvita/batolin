@@ -9,7 +9,9 @@
 //     remaining allowed lines appear when a seat is chosen or hovered.
 
 import { isSeat, isSeatOnThisComputer } from "./graph.js";
+import { ours } from "./i18n.js";
 import { evaluatePermissions, isOwnSeat, placeOf, resolveSeatUser } from "./threads.js";
+import { t as say } from "./words-board.js";
 
 /**
  * @typedef {"now" | "turn" | "passive" | "hold"} DeliverTier
@@ -112,17 +114,17 @@ export function wakesSession(mode) {
  * @returns {string}
  */
 export function describeDirectionPermission(dir) {
-  if (dir.effect === "unknown") return "rules not loaded";
+  if (dir.effect === "unknown") return say("edges.dirRulesNotLoaded");
   if (dir.allowed) {
-    if (dir.maxDeliver === "now") return "allowed, wakes right away (now)";
-    if (dir.maxDeliver === "turn") return "allowed, wakes (turn)";
-    if (dir.maxDeliver === "passive") return "allowed, does not wake (passive)";
-    if (dir.maxDeliver === "hold") return "allowed, held (hold)";
-    return "allowed";
+    if (dir.maxDeliver === "now") return say("edges.dirAllowedNow");
+    if (dir.maxDeliver === "turn") return say("edges.dirAllowedTurn");
+    if (dir.maxDeliver === "passive") return say("edges.dirAllowedPassive");
+    if (dir.maxDeliver === "hold") return say("edges.dirAllowedHold");
+    return say("edges.dirAllowed");
   }
-  if (dir.denied) return "refused by rule";
-  if (dir.refusedCount > 0) return "not allowed (delivery refused)";
-  return "not allowed";
+  if (dir.denied) return say("edges.dirRefusedByRule");
+  if (dir.refusedCount > 0) return say("edges.dirNotAllowedRefused");
+  return say("edges.dirNotAllowed");
 }
 
 /**
@@ -141,24 +143,30 @@ export function describePairTraffic(ab, ba) {
     if (totalWritten > 0) {
       const breakdown =
         ab.writtenCount > 0 && ba.writtenCount > 0
-          ? `${totalWritten} ${totalWritten === 1 ? "message" : "messages"} (@${ab.from} → @${ab.to}: ${ab.writtenCount}, @${ba.from} → @${ba.to}: ${ba.writtenCount})`
+          ? say("edges.trafficBothActive", {
+              count: totalWritten,
+              from: ab.from,
+              to: ab.to,
+              ab: ab.writtenCount,
+              ba: ba.writtenCount,
+            })
           : ab.writtenCount > 0
-            ? `${ab.writtenCount} ${ab.writtenCount === 1 ? "message" : "messages"} (@${ab.from} → @${ab.to})`
-            : `${ba.writtenCount} ${ba.writtenCount === 1 ? "message" : "messages"} (@${ba.from} → @${ba.to})`;
-      parts.push(`Going on now: ${breakdown}`);
+            ? say("edges.trafficOneActive", { count: ab.writtenCount, from: ab.from, to: ab.to })
+            : say("edges.trafficOneActive", { count: ba.writtenCount, from: ba.from, to: ba.to });
+      parts.push(say("edges.goingOnNowBreakdown", { breakdown: ours(breakdown) }));
     } else {
-      parts.push("Going on now");
+      parts.push(say("edges.goingOnNow"));
     }
   } else if (totalWritten > 0) {
     const breakdown =
       ab.writtenCount > 0 && ba.writtenCount > 0
-        ? `${totalWritten} earlier (@${ab.from} ↔ @${ab.to}, quiet)`
+        ? say("edges.writtenBothQuiet", { count: totalWritten, from: ab.from, to: ab.to })
         : ab.writtenCount > 0
-          ? `${ab.writtenCount} earlier (@${ab.from} → @${ab.to}, quiet)`
-          : `${ba.writtenCount} earlier (@${ba.from} → @${ba.to}, quiet)`;
-    parts.push(`Written: ${breakdown}`);
+          ? say("edges.writtenOneQuiet", { count: ab.writtenCount, from: ab.from, to: ab.to })
+          : say("edges.writtenOneQuiet", { count: ba.writtenCount, from: ba.from, to: ba.to });
+    parts.push(say("edges.writtenBreakdown", { breakdown: ours(breakdown) }));
   } else {
-    parts.push("Written: none in the messages loaded here");
+    parts.push(say("edges.writtenNone"));
   }
 
   if (totalRefused > 0) {
@@ -168,7 +176,7 @@ export function describePairTraffic(ab, ba) {
         : ab.refusedCount > 0
           ? `@${ab.from} → @${ab.to}`
           : `@${ba.from} → @${ba.to}`;
-    parts.push(`Refused: ${totalRefused} not delivered (${who})`);
+    parts.push(say("edges.refusedNotDelivered", { count: totalRefused, who }));
   }
 
   return parts.join(" · ");
@@ -456,7 +464,7 @@ export function buildBoardPairEdges(opts) {
           maxDeliver: rel !== null ? rel.maxDeliver : null,
           wakes: allowed && wakesSession(rel?.maxDeliver),
           canManage: rel !== null ? rel.canManage : false,
-          ruleSource: rel !== null ? rel.ruleSource : "rules not loaded",
+          ruleSource: rel !== null ? rel.ruleSource : say("edges.dirRulesNotLoaded"),
           hasExplicitCap: rel !== null && cappedSeats.has(to),
           writtenCount: wc,
           activeNow,
@@ -639,30 +647,30 @@ export function buildBoardPairEdges(opts) {
       let tooltipHead = "";
       let ruleLine = "";
       if (symmetry === "rules_unloaded") {
-        tooltipHead = `@${a} — @${b} · Rules not loaded`;
-        ruleLine = "Rules not loaded";
+        tooltipHead = say("edges.tipHeadUnloaded", { a, b });
+        ruleLine = say("edges.rulesNotLoaded");
       } else if (symmetry === "both_wake") {
-        tooltipHead = `@${a} ↔ @${b} · Both ways (wakes)`;
-        ruleLine = `Allowed both ways · wakes recipient`;
+        tooltipHead = say("edges.tipHeadBothWakes", { a, b });
+        ruleLine = say("edges.ruleBothWakes");
       } else if (symmetry === "both_passive") {
         const tier = forward.maxDeliver ?? "passive";
-        tooltipHead = `@${a} ↔ @${b} · Both ways (${tier}, does not wake)`;
-        ruleLine = `Allowed both ways · ${tier} (queued without waking)`;
+        tooltipHead = say("edges.tipHeadBothPassive", { a, b, tier });
+        ruleLine = say("edges.ruleBothPassive", { tier });
       } else if (symmetry === "asymmetric_wake" || symmetry === "asymmetric_tier") {
-        tooltipHead = `@${forward.from} ↔ @${forward.to} · Both ways, not alike`;
+        tooltipHead = say("edges.tipHeadBothAsym", { from: forward.from, to: forward.to });
         ruleLine = `@${forward.from} → @${forward.to}: ${describeDirectionPermission(forward)} · @${reverse.from} → @${reverse.to}: ${describeDirectionPermission(reverse)}`;
       } else if (symmetry === "one_way") {
-        tooltipHead = `@${forward.from} → @${forward.to} · One way only`;
+        tooltipHead = say("edges.tipHeadOneWay", { from: forward.from, to: forward.to });
         ruleLine = `@${forward.from} → @${forward.to}: ${describeDirectionPermission(forward)} · @${reverse.from} → @${reverse.to}: ${describeDirectionPermission(reverse)}`;
       } else if (symmetry === "one_way_refused") {
-        tooltipHead = `@${forward.from} → @${forward.to} · One way (other way refused)`;
+        tooltipHead = say("edges.tipHeadOneWayRefused", { from: forward.from, to: forward.to });
         ruleLine = `@${forward.from} → @${forward.to}: ${describeDirectionPermission(forward)} · @${reverse.from} → @${reverse.to}: ${describeDirectionPermission(reverse)}`;
       } else if (symmetry === "refused") {
-        tooltipHead = `@${pathFrom} ✕ @${pathTo} · Refused`;
+        tooltipHead = say("edges.tipHeadRefused", { from: pathFrom, to: pathTo });
         ruleLine = `@${forward.from} → @${forward.to}: ${describeDirectionPermission(forward)} · @${reverse.from} → @${reverse.to}: ${describeDirectionPermission(reverse)}`;
       } else {
-        tooltipHead = `@${a} — @${b} · Not allowed now`;
-        ruleLine = `Not allowed by current rules`;
+        tooltipHead = say("edges.tipHeadNotAllowed", { a, b });
+        ruleLine = say("edges.ruleNotAllowed");
       }
       const trafficLine = describePairTraffic(aToB, bToA);
       const tooltipSub = `${ruleLine} — ${trafficLine}`;
@@ -712,7 +720,8 @@ export function buildBoardPairEdges(opts) {
     const key = `${fe.from}->${fe.to}`;
     seenNonSeat.add(key);
     const activeNow = fe.quietMs === null || fe.quietMs === undefined;
-    const fromLabel = fe.from === "__person__" ? "You" : fe.from;
+    const isPerson = fe.from === "__person__";
+    const fromVal = isPerson ? ours(say("edges.you")) : fe.from;
     nonSeatFlows.push({
       kind: "non_seat",
       id: fe.id,
@@ -732,12 +741,14 @@ export function buildBoardPairEdges(opts) {
       count: fe.count,
       last: fe.last,
       quietMs: fe.quietMs ?? null,
-      tooltipHead: `${fromLabel} → @${fe.to} · One way`,
-      tooltipSub: `${fe.from === "__person__" ? "Operator to own seat" : "Inbound source"} — ${
-        activeNow
-          ? `Going on now: ${fe.count} ${fe.count === 1 ? "message" : "messages"}`
-          : `Written: ${fe.count} earlier (quiet)`
-      }`,
+      tooltipHead: say("edges.nonSeatOneWayHead", { from: fromVal, to: fe.to }),
+      tooltipSub: isPerson
+        ? activeNow
+          ? say("edges.opToOwnActive", { count: fe.count })
+          : say("edges.opToOwnQuiet", { count: fe.count })
+        : activeNow
+          ? say("edges.sourceToSeatActive", { count: fe.count })
+          : say("edges.sourceToSeatQuiet", { count: fe.count }),
     });
   }
 
@@ -772,8 +783,8 @@ export function buildBoardPairEdges(opts) {
             count: 0,
             last: undefined,
             quietMs: null,
-            tooltipHead: `${src} → @${toSeat} · Source subscription`,
-            tooltipSub: `Allowed one way (${sub}) — Written: none in the messages loaded here`,
+            tooltipHead: say("edges.sourceSubHead", { source: src, to: toSeat }),
+            tooltipSub: say("edges.sourceSubSub", { subject: sub }),
           });
         }
       }
@@ -784,19 +795,19 @@ export function buildBoardPairEdges(opts) {
   let restSummary = "";
   if (!rulesLoaded) {
     if (seats.length >= 2) {
-      restSummary = "Rules are not loaded.";
+      restSummary = say("edges.restRulesNotLoaded");
     }
   } else if (ownSeatNames.length >= 2) {
-    if (ownerBoundByHub) {
+    if (ownerBoundByHub && hubName !== null) {
       restSummary =
         restrictedOwnPairs > 0
-          ? `Your seats route via @${hubName} (${restrictedOwnPairs} custom) · hover or select a seat for all lines.`
-          : `Your seats write to and from @${hubName} · hover or select a seat for all lines.`;
+          ? say("edges.restHubCustom", { hub: hubName, count: restrictedOwnPairs })
+          : say("edges.restHubDefault", { hub: hubName });
     } else {
       restSummary =
         restrictedOwnPairs > 0
-          ? `Your seats may write to each other (${restrictedOwnPairs} restricted) · hover or select a seat for all lines.`
-          : "Your seats may all write to each other · hover or select a seat for all lines.";
+          ? say("edges.restMeshRestricted", { count: restrictedOwnPairs })
+          : say("edges.restMeshAll");
     }
   }
 

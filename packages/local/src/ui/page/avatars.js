@@ -3,6 +3,8 @@
 // Every role locks its organic flat silhouette; users may customize skin color, headwear, and
 // eyewear through the lightweight porcelain popover.
 
+import { t as say } from "./words-board.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const INK = "#111318";
 const WHITE = "#ffffff";
@@ -29,16 +31,77 @@ const OFFLINE_FILL = "#d8d5cc";
 
 /** @type {readonly AvatarSkin[]} */
 export const AVATAR_SKINS = [
-  { id: "apricot", name: "Apricot", hex: "#FFE08A" },
-  { id: "coral", name: "Coral", hex: "#FF8566" },
-  { id: "mint", name: "Mint", hex: "#74D680" },
-  { id: "sky", name: "Sky", hex: "#6EC6F8" },
-  { id: "berry", name: "Berry", hex: "#FF7B93" },
-  { id: "lilac", name: "Lilac", hex: "#B49BFF" },
-  { id: "aqua", name: "Aqua", hex: "#5CD6C8" },
-  { id: "lemon", name: "Lemon", hex: "#FFD95A" },
-  { id: "peach", name: "Peach", hex: "#FFA88C" },
-  { id: "porcelain", name: "Porcelain", hex: "#FFFFFF", rim: "#DDD9CE" },
+  {
+    id: "apricot",
+    get name() {
+      return say("avatar.skinApricot");
+    },
+    hex: "#FFE08A",
+  },
+  {
+    id: "coral",
+    get name() {
+      return say("avatar.skinCoral");
+    },
+    hex: "#FF8566",
+  },
+  {
+    id: "mint",
+    get name() {
+      return say("avatar.skinMint");
+    },
+    hex: "#74D680",
+  },
+  {
+    id: "sky",
+    get name() {
+      return say("avatar.skinSky");
+    },
+    hex: "#6EC6F8",
+  },
+  {
+    id: "berry",
+    get name() {
+      return say("avatar.skinBerry");
+    },
+    hex: "#FF7B93",
+  },
+  {
+    id: "lilac",
+    get name() {
+      return say("avatar.skinLilac");
+    },
+    hex: "#B49BFF",
+  },
+  {
+    id: "aqua",
+    get name() {
+      return say("avatar.skinAqua");
+    },
+    hex: "#5CD6C8",
+  },
+  {
+    id: "lemon",
+    get name() {
+      return say("avatar.skinLemon");
+    },
+    hex: "#FFD95A",
+  },
+  {
+    id: "peach",
+    get name() {
+      return say("avatar.skinPeach");
+    },
+    hex: "#FFA88C",
+  },
+  {
+    id: "porcelain",
+    get name() {
+      return say("avatar.skinPorcelain");
+    },
+    hex: "#FFFFFF",
+    rim: "#DDD9CE",
+  },
 ];
 
 /** @type {Record<string, AvatarSkin>} */
@@ -46,22 +109,82 @@ const SKIN_BY_ID = Object.fromEntries(AVATAR_SKINS.map((s) => [s.id, s]));
 
 /** @type {readonly AvatarOption[]} */
 export const AVATAR_HATS = [
-  { id: "none", name: "None" },
-  { id: "captain", name: "Captain" },
-  { id: "hardhat", name: "Hardhat" },
-  { id: "headphones", name: "Headphones" },
-  { id: "postman", name: "Postman" },
-  { id: "books", name: "Books" },
-  { id: "windup", name: "Wind-up" },
+  {
+    id: "none",
+    get name() {
+      return say("avatar.none");
+    },
+  },
+  {
+    id: "captain",
+    get name() {
+      return say("avatar.hatCaptain");
+    },
+  },
+  {
+    id: "hardhat",
+    get name() {
+      return say("avatar.hatHardhat");
+    },
+  },
+  {
+    id: "headphones",
+    get name() {
+      return say("avatar.hatHeadphones");
+    },
+  },
+  {
+    id: "postman",
+    get name() {
+      return say("avatar.hatPostman");
+    },
+  },
+  {
+    id: "books",
+    get name() {
+      return say("avatar.hatBooks");
+    },
+  },
+  {
+    id: "windup",
+    get name() {
+      return say("avatar.hatWindup");
+    },
+  },
 ];
 
 /** @type {readonly AvatarOption[]} */
 export const AVATAR_EYEWEAR = [
-  { id: "none", name: "None" },
-  { id: "magnifier", name: "Magnifier" },
-  { id: "square-glasses", name: "Square" },
-  { id: "round-glasses", name: "Round" },
-  { id: "sunglasses", name: "Shades" },
+  {
+    id: "none",
+    get name() {
+      return say("avatar.none");
+    },
+  },
+  {
+    id: "magnifier",
+    get name() {
+      return say("avatar.eyeMagnifier");
+    },
+  },
+  {
+    id: "square-glasses",
+    get name() {
+      return say("avatar.eyeSquare");
+    },
+  },
+  {
+    id: "round-glasses",
+    get name() {
+      return say("avatar.eyeRound");
+    },
+  },
+  {
+    id: "sunglasses",
+    get name() {
+      return say("avatar.eyeShades");
+    },
+  },
 ];
 
 /**
@@ -97,7 +220,9 @@ function svgEl(doc, tag, attrs = {}, children = []) {
  */
 const SHAPES = {
   circle: {
-    name: "Orb",
+    get name() {
+      return say("avatar.shapeOrb");
+    },
     top: { x: 46, y: 31, rot: -11 },
     eyes: { x: 50, y: 56 },
     sides: { lx: 21, rx: 79, y: 57 },
@@ -114,7 +239,9 @@ const SHAPES = {
     },
   },
   bean: {
-    name: "Bean",
+    get name() {
+      return say("avatar.shapeBean");
+    },
     top: { x: 56, y: 27, rot: 7 },
     eyes: { x: 53, y: 52 },
     sides: { lx: 31, rx: 78, y: 55 },
@@ -129,7 +256,9 @@ const SHAPES = {
     },
   },
   pillow: {
-    name: "Squircle",
+    get name() {
+      return say("avatar.shapeSquircle");
+    },
     top: { x: 50, y: 38, rot: 0 },
     eyes: { x: 50, y: 58 },
     sides: { lx: 22, rx: 78, y: 58 },
@@ -144,7 +273,9 @@ const SHAPES = {
     },
   },
   oval: {
-    name: "Mochi",
+    get name() {
+      return say("avatar.shapeMochi");
+    },
     top: { x: 50, y: 36, rot: 0 },
     eyes: { x: 50, y: 60 },
     sides: { lx: 18, rx: 82, y: 60 },
@@ -159,7 +290,9 @@ const SHAPES = {
     },
   },
   onigiri: {
-    name: "Onigiri",
+    get name() {
+      return say("avatar.shapeOnigiri");
+    },
     top: { x: 50, y: 28, rot: 0 },
     eyes: { x: 50, y: 55 },
     sides: { lx: 24, rx: 76, y: 58 },
@@ -174,7 +307,9 @@ const SHAPES = {
     },
   },
   cloud: {
-    name: "Cloud",
+    get name() {
+      return say("avatar.shapeCloud");
+    },
     top: { x: 61, y: 39, rot: 14 },
     eyes: { x: 48, y: 59 },
     sides: { lx: 19, rx: 81, y: 60 },
@@ -205,7 +340,9 @@ const SHAPES = {
     },
   },
   gourd: {
-    name: "Pudding",
+    get name() {
+      return say("avatar.shapePudding");
+    },
     top: { x: 50, y: 37, rot: 0 },
     eyes: { x: 50, y: 58 },
     sides: { lx: 23, rx: 77, y: 58 },
@@ -220,7 +357,9 @@ const SHAPES = {
     },
   },
   pear: {
-    name: "Drop",
+    get name() {
+      return say("avatar.shapeDrop");
+    },
     top: { x: 50, y: 34, rot: 0 },
     eyes: { x: 50, y: 61 },
     sides: { lx: 24, rx: 76, y: 63 },
@@ -246,7 +385,9 @@ const shapeOf = (name) => SHAPES[name] ?? /** @type {ShapeDef} */ (SHAPES["circl
 export const ROLE_PRESETS = {
   hub: {
     roleId: "hub",
-    roleZh: "Hub",
+    get roleZh() {
+      return say("avatar.roleHub");
+    },
     shape: "circle",
     eyes: "glancing",
     badge: "none",
@@ -256,7 +397,9 @@ export const ROLE_PRESETS = {
   },
   research: {
     roleId: "research",
-    roleZh: "Research",
+    get roleZh() {
+      return say("avatar.roleResearch");
+    },
     shape: "bean",
     eyes: "wink-peek",
     badge: "none",
@@ -266,7 +409,9 @@ export const ROLE_PRESETS = {
   },
   testing: {
     roleId: "testing",
-    roleZh: "QA",
+    get roleZh() {
+      return say("avatar.roleQa");
+    },
     shape: "pillow",
     eyes: "lookup",
     badge: "none",
@@ -276,7 +421,9 @@ export const ROLE_PRESETS = {
   },
   coding: {
     roleId: "coding",
-    roleZh: "Dev",
+    get roleZh() {
+      return say("avatar.roleDev");
+    },
     shape: "oval",
     eyes: "coder",
     badge: "none",
@@ -286,7 +433,9 @@ export const ROLE_PRESETS = {
   },
   security: {
     roleId: "security",
-    roleZh: "Security",
+    get roleZh() {
+      return say("avatar.roleSecurity");
+    },
     shape: "onigiri",
     eyes: "glancing",
     badge: "shield",
@@ -296,7 +445,9 @@ export const ROLE_PRESETS = {
   },
   inbox: {
     roleId: "inbox",
-    roleZh: "Inbox",
+    get roleZh() {
+      return say("avatar.roleInbox");
+    },
     shape: "cloud",
     eyes: "happy-arc",
     badge: "envelope",
@@ -306,7 +457,9 @@ export const ROLE_PRESETS = {
   },
   memory: {
     roleId: "memory",
-    roleZh: "Memory",
+    get roleZh() {
+      return say("avatar.roleMemory");
+    },
     shape: "gourd",
     eyes: "glancing",
     badge: "none",
@@ -316,7 +469,9 @@ export const ROLE_PRESETS = {
   },
   cron: {
     roleId: "cron",
-    roleZh: "Cron",
+    get roleZh() {
+      return say("avatar.roleCron");
+    },
     shape: "pear",
     eyes: "star",
     badge: "none",

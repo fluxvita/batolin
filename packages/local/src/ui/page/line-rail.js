@@ -17,8 +17,10 @@ import {
   polygonToFilletedPath,
   SOFT_COSMOS_CONFIG,
 } from "./graph.js";
+import { getLanguage } from "./i18n.js";
 import { prefersReducedMotion } from "./motion.js";
 import { visible } from "./text.js";
+import { t as say } from "./words-board.js";
 
 /**
  * @typedef {{
@@ -846,7 +848,7 @@ export function renderLineRail(ctx) {
       return `${x.line}:${x.displayName ?? ""}:${x.hueKey}:${x.seatCount}:${x.workingCount}:${x.failedCount}:${x.blockedCount}:${r.devices.join(",")}:${r.quotas.join(",")}:${r.hotQuotas.join(",")}`;
     })
     .join("|");
-  const sig = `${currentLine}|softsqueeze|${relSig}`;
+  const sig = `${getLanguage()}|${currentLine}|softsqueeze|${relSig}`;
 
   const lineChanged = runtime.lastLine !== currentLine;
   const shouldAnimateBus = Boolean(ctx.animateBus) || lineChanged;
@@ -884,8 +886,8 @@ export function renderLineRail(ctx) {
   const allBtn = doc.createElement("button");
   allBtn.type = "button";
   allBtn.className = "lr-all-btn";
-  allBtn.title = "All lines overview (G or pinch out)";
-  allBtn.setAttribute("aria-label", "Return to All lines overview");
+  allBtn.title = say("rail.allLinesTitle");
+  allBtn.setAttribute("aria-label", say("rail.allLinesAria"));
   const allSvg = svgEl(doc, "svg", {
     class: "lr-all-ic",
     width: 15,
@@ -899,7 +901,7 @@ export function renderLineRail(ctx) {
     svgEl(doc, "circle", { cx: 4.5, cy: 11.5, r: 1.75, fill: "currentColor", opacity: "0.52" }),
     svgEl(doc, "circle", { cx: 11.5, cy: 11.5, r: 2, fill: "currentColor" }),
   );
-  const allLabel = te(doc, "span", "All lines", { className: "lr-all-label" });
+  const allLabel = te(doc, "span", say("rail.allLines"), { className: "lr-all-label" });
   const allMeta = te(doc, "span", `${lines.length}`, { className: "lr-all-cnt" });
   allBtn.append(allSvg, allLabel, allMeta);
   allBtn.addEventListener("click", (ev) => {
@@ -922,7 +924,7 @@ export function renderLineRail(ctx) {
 
   const bubblesSvg = svgEl(doc, "svg", {
     class: "lr-bubbles-svg",
-    "aria-label": "Lines",
+    "aria-label": say("rail.linesAria"),
   });
   const bubbleDefs = svgEl(doc, "defs", {});
   bubblesSvg.append(bubbleDefs);
@@ -1129,15 +1131,17 @@ export function renderLineRail(ctx) {
 
     const statLine =
       item.workingCount > 0
-        ? `${item.seatCount} ${item.seatCount === 1 ? "seat" : "seats"} · ${item.workingCount} busy`
-        : `${item.seatCount} ${item.seatCount === 1 ? "seat" : "seats"}`;
+        ? say("rail.seatsBusy", { count: item.seatCount, working: item.workingCount })
+        : say("ov.seatsCount", { count: item.seatCount });
     peekFace.append(te(doc, "span", statLine, { className: "lr-peek-sub" }));
 
     if (item.failedCount > 0 || item.blockedCount > 0) {
       const badge = te(
         doc,
         "span",
-        item.failedCount > 0 ? `${item.failedCount} failed` : `${item.blockedCount} blocked`,
+        item.failedCount > 0
+          ? say("ov.countFailed", { count: item.failedCount })
+          : say("ov.countBlocked", { count: item.blockedCount }),
         { className: `lr-orb-badge ${item.failedCount > 0 ? "is-fail" : "is-warn"}` },
       );
       peekFace.append(badge);

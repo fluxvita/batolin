@@ -1,6 +1,7 @@
 // Shared SVG helpers, state labels, and motion primitives for the board canvas.
 
 import { textElement } from "./text.js";
+import { t as say } from "./words-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -35,6 +36,30 @@ export function isSeatOffline(obj, st = "") {
   return reason === "holder_offline" || reason === "offline";
 }
 
+/** @param {string} st @returns {string} */
+function knownStateLabel(st) {
+  switch (st) {
+    case "working":
+      return say("canvas.stateWorking");
+    case "running":
+      return say("canvas.stateRunning");
+    case "idle":
+      return say("canvas.stateIdle");
+    case "blocked":
+      return say("canvas.stateBlocked");
+    case "failed":
+      return say("canvas.stateFailed");
+    case "start_failed":
+      return say("canvas.stateStartFailed");
+    case "starting":
+      return say("canvas.stateStarting");
+    case "stopped":
+      return say("canvas.stateStopped");
+    default:
+      return SEAT_STATE_TEXT[st] ?? st;
+  }
+}
+
 /**
  * Honest display label for a seat's state object (spec §4.7 / §4.14).
  * Never labels a live `state: "unknown"` seat `"offline"`.
@@ -43,7 +68,7 @@ export function isSeatOffline(obj, st = "") {
  * @returns {string}
  */
 export function seatStateLabel(obj, st) {
-  if (st !== "unknown") return SEAT_STATE_TEXT[st] ?? st;
+  if (st !== "unknown") return knownStateLabel(st);
   const reason =
     obj !== null &&
     obj !== undefined &&
@@ -51,14 +76,14 @@ export function seatStateLabel(obj, st) {
     obj["remote_reason"] !== ""
       ? obj["remote_reason"]
       : "";
-  if (reason === "holder_offline" || reason === "offline") return "offline";
+  if (reason === "holder_offline" || reason === "offline") return say("canvas.stateOffline");
   if (reason !== "") return reason.replaceAll("_", " ");
   const hasInstance =
     obj !== null &&
     obj !== undefined &&
     typeof obj["instance"] === "string" &&
     obj["instance"] !== "";
-  return hasInstance ? "joined" : "unknown";
+  return hasInstance ? say("canvas.stateJoined") : say("canvas.stateUnknown");
 }
 
 /** @param {Document} doc @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */

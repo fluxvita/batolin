@@ -2,7 +2,9 @@
 // Capabilities are determined strictly from `ui.info` (`api`, `version`, `presence`) and real
 // request error codes — never from `local.status` fields or version-string heuristics.
 
+import { getLanguage, ours } from "./i18n.js";
 import { quoted, visible } from "./text.js";
+import { t as say } from "./words-seat.js";
 
 /** Honest message shown wherever sending a message to a seat is not supported by the local process. */
 export const SENDING_UNAVAILABLE_MESSAGE =
@@ -30,9 +32,9 @@ export const PERMISSION_WAIT_NOTE =
  */
 export function formatForeignSeatNote(owner) {
   if (typeof owner === "string" && owner !== "") {
-    return `This is ${quoted(owner)}'s seat. You can write only to your own.`;
+    return say("cap.foreignSeatNamed", { owner: quoted(owner) });
   }
-  return "This seat's owner is unknown (treated as another user's seat). You can write only to your own.";
+  return say("cap.foreignSeatUnknown");
 }
 
 /**
@@ -160,42 +162,34 @@ export function isSendingUnavailableError(error) {
  * @returns {string}
  */
 export function formatPersonPublishError(error) {
-  if (isSendingUnavailableError(error)) return SENDING_UNAVAILABLE_MESSAGE;
+  if (isSendingUnavailableError(error)) return say("cap.sendingUnavailable");
   const code = typeof error?.code === "string" ? error.code : "";
   const message = typeof error?.message === "string" ? error.message.trim() : "";
   switch (code) {
     case "offline":
-      return message || "This shared line is offline right now. Try again once connected.";
+      return message || say("cap.pubOffline");
     case "queue_full":
-      return "This seat's message queue is full right now. Try again after it processes queued messages.";
+      return say("cap.pubQueueFull");
     case "limit_reached":
-      return message || "Rate or naming limit reached for this seat. Try again later.";
+      return message || say("cap.pubLimitReached");
     case "body_too_large":
-      return "This message (with its quotes and files) exceeds the 256 KiB limit. Shorten it and try again.";
+      return say("cap.pubBodyTooLarge");
     case "unknown_name":
-      return /on this computer/i.test(message)
-        ? message
-        : "This seat is no longer registered on this line.";
+      return /on this computer/i.test(message) ? message : say("cap.pubUnknownName");
     case "not_found":
-      return message
-        ? `A quoted message could not be found on this line (${message}).`
-        : "A quoted message could not be found on this line.";
+      return message ? say("cap.pubNotFoundDetail", { message }) : say("cap.pubNotFound");
     case "hub_unsupported":
-      return (
-        message ||
-        "Not sent: the hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again."
-      );
+      return message || say("cap.pubHubUnsupported");
     case "unsupported_target":
-      return (
-        message ||
-        "The receiving computer's batolin is too old for this message; upgrade batolin on that computer, then send it again."
-      );
+      return message || say("cap.pubUnsupportedTarget");
     case "not_allowed":
-      return message || "This message was refused by the line's rules or ownership boundary.";
+      return message || say("cap.pubNotAllowed");
     case "unreachable":
-      return "The local process did not answer — the message may have been sent all the same. Check this seat before sending it again.";
+      return say("cap.pubUnreachable");
     default:
-      return message || `Could not send message (${code || "unknown error"}).`;
+      return (
+        message || say("cap.pubUnknownError", { code: code || say("cap.unknownErrorFallback") })
+      );
   }
 }
 
@@ -236,86 +230,79 @@ export function formatRejectedReason(reason, opts = {}) {
   const deviceLabel =
     typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
       ? quoted(opts.deviceName.trim())
-      : "the remote computer";
+      : ours(say("cap.remoteComputer"));
   const seatLabel =
     typeof opts.seat === "string" && opts.seat.trim() !== "" ? opts.seat.trim() : "";
   /** @param {string} text */
-  const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
+  const withSeat = (text) =>
+    seatLabel !== "" ? say("cap.forSeatPrefix", { seat: visible(seatLabel), text }) : text;
 
   if (opts.type === "expired") {
     // The person did it (batolin queue drop): not that it waited too long.
-    if (clean === "dropped") return withSeat("Taken out by you.");
+    if (clean === "dropped") return withSeat(say("cap.takenOutByYou"));
     if (/\bunregistered\b/i.test(clean)) {
-      return withSeat("The seat was removed before it got the message.");
+      return withSeat(say("cap.expUnregistered"));
     }
     if (/not sent to the relay within the line's retention/i.test(clean)) {
-      return withSeat("The message expired before it could be sent to the hub.");
+      return withSeat(say("cap.expBeforeHub"));
     }
-    return withSeat("The message expired before it was delivered.");
+    return withSeat(say("cap.expBeforeDelivered"));
   }
   if (/hub_unsupported/i.test(clean)) {
-    return withSeat(
-      "The hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again.",
-    );
+    return withSeat(say("cap.rejHubUnsupported"));
   }
   if (opts.type === "not_sent") {
     if (/\bleft_line\b/i.test(clean)) {
-      return withSeat("The message was not sent because this computer left the shared line.");
+      return withSeat(say("cap.notSentLeftLine"));
     }
     if (/\bleft_cloud\b/i.test(clean)) {
-      return withSeat("The message was not sent because this computer left the cloud.");
+      return withSeat(say("cap.notSentLeftCloud"));
     }
-    return withSeat("The message was dropped before it reached the hub.");
+    return withSeat(say("cap.notSentDropped"));
   }
 
   if (/rules no longer allow/i.test(clean)) {
     const where =
       typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
         ? quoted(opts.deviceName.trim())
-        : "that computer";
-    return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
+        : ours(say("cap.thatComputer"));
+    return withSeat(say("cap.rejRulesNoLongerAllow", { device: where }));
   }
   if (/unsupported_target/i.test(clean)) {
     if (opts.hasParts === true || /\bparts\b|envelope.*3|quote|file/i.test(clean)) {
-      return withSeat(
-        `The batolin on ${deviceLabel} is too old for quotes and files. Upgrade batolin on ${deviceLabel}, then send it again.`,
-      );
+      return withSeat(say("cap.rejTargetOldParts", { device: deviceLabel }));
     }
-    return withSeat(
-      `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`,
-    );
+    return withSeat(say("cap.rejTargetOldPerson", { device: deviceLabel }));
   }
   if (/\bexpired\b/i.test(clean)) {
-    return withSeat("The message expired before it could be delivered.");
+    return withSeat(say("cap.rejExpired"));
   }
   if (/\bleft_line\b/i.test(clean)) {
-    return withSeat("The message was not sent because this computer left the shared line.");
+    return withSeat(say("cap.notSentLeftLine"));
   }
   if (/\bleft_cloud\b/i.test(clean)) {
-    return withSeat("The message was not sent because this computer left the cloud.");
+    return withSeat(say("cap.notSentLeftCloud"));
   }
   if (/\bnot_sent\b/i.test(clean)) {
-    return withSeat("The message was dropped before it reached the hub.");
+    return withSeat(say("cap.notSentDropped"));
   }
   if (/\bqueue_full\b/i.test(clean)) {
-    return withSeat("The recipient's message queue was full.");
+    return withSeat(say("cap.rejQueueFull"));
   }
   if (/\bnot_allowed\b/i.test(clean)) {
-    return withSeat("The rules or ownership settings did not allow this message.");
+    return withSeat(say("cap.rejNotAllowed"));
   }
   if (/\bunregistered\b/i.test(clean)) {
-    return withSeat("The seat is no longer registered on that computer.");
+    return withSeat(say("cap.rejUnregistered"));
   }
   if (/\boffline\b/i.test(clean)) {
-    return withSeat("The hub could not be reached in time.");
+    return withSeat(say("cap.rejOffline"));
   }
   if (/\bbad_request\b/i.test(clean)) {
-    return withSeat("The hub or receiving device rejected the message format.");
+    return withSeat(say("cap.rejBadRequest"));
   }
   return withSeat(
-    clean !== ""
-      ? `The hub or receiving device refused the message (${visible(clean)}).`
-      : "The hub or receiving device refused the message.",
+    clean !== "" ? say("cap.rejGenericReason", { reason: visible(clean) }) : say("cap.rejGeneric"),
   );
 }
 
@@ -570,7 +557,9 @@ function clock(at, now = Date.now()) {
   if (!Number.isFinite(ms)) return null;
   const d = new Date(ms);
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === new Date(now).toDateString() ? time : `tomorrow ${time}`;
+  return d.toDateString() === new Date(now).toDateString()
+    ? time
+    : say("cap.tomorrowTime", { time });
 }
 
 /**
@@ -591,19 +580,19 @@ export function formatDeliveryLimitNotice(input) {
   if (limitedBy === null) return null;
   switch (limitedBy) {
     case "seat_hour":
-      return "Accepted, but it cannot wake this seat now: woken as often as the limit for one hour allows. It can wake again within the hour.";
+      return say("cap.limitSeatHour");
     case "sender_seat_hour":
-      return "Accepted, but it cannot wake this seat now: woken by you as often as the limit for one hour allows. It can wake again within the hour.";
+      return say("cap.limitSenderSeatHour");
     case "person_seat_hour":
-      return "Accepted, but it cannot wake this seat now: woken by your own messages as often as the limit for one hour allows. It can wake again within the hour.";
+      return say("cap.limitPersonSeatHour");
     case "line_day": {
       const back = clock(input.nearLimit?.resets_at, input.now);
       return back !== null
-        ? `Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours. The earliest comes back at ${back}.`
-        : "Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours.";
+        ? say("cap.limitLineDayBack", { time: ours(back) })
+        : say("cap.limitLineDay");
     }
     default:
-      return "Accepted, but it cannot wake this seat right now because a queue or rate limit was reached.";
+      return say("cap.limitOther");
   }
 }
 
@@ -990,38 +979,32 @@ export function resolveSeatSandbox(o, opts = {}) {
 }
 
 /**
- * Sandboxed `reply_blocked` reasons and remedies (spec §4.11 "Codex", §4.14 `reply_blocked`,
- * matching `packages/local/src/cli/reply-blocked.ts`).
- * @type {Readonly<Record<string, { why: string, action: string }>>}
+ * Resolves localized reason + remedy for a known sandbox / tool `reply_blocked` code
+ * (spec §4.11 "Codex", §4.14 `reply_blocked`, matching `packages/local/src/cli/reply-blocked.ts`).
+ * @param {string} reason
+ * @param {boolean} byTool
+ * @returns {{ why: string, action: string } | null}
  */
-const SANDBOX_REPLY_BLOCKED = {
-  declared: {
-    why: 'its start.options.batolin_socket is set to "deny"',
-    action: "Remove start.options.batolin_socket from config.json to let it answer.",
-  },
-  collaborators: {
-    why: "other people take part in its line",
-    action:
-      'It can answer again by itself once they have all left. For it to answer while they are there: set start.options.batolin_socket to "allow" in config.json, if its session, which can read your files, may send to them.',
-  },
-  line_pending: {
-    why: "who takes part in its line is not known yet",
-    action: "It can answer again once the line has been read from its cloud or hub.",
-  },
-  platform: {
-    why: "its host's sandbox is let through on macOS only so far",
-    action:
-      'Only start.permission_mode "danger-full-access", which has no sandbox at all, lets it answer here.',
-  },
-  socket_path: {
-    why: "the path of its endpoint would be longer than the system takes",
-    action: "Move batolin's data directory (BATOLIN_HOME) to a shorter path.",
-  },
-  socket_failed: {
-    why: "its endpoint could not be made",
-    action: "It is tried again when the seat is next started.",
-  },
-};
+function replyBlockedCopy(reason, byTool) {
+  switch (reason) {
+    case "declared":
+      return { why: say("cap.rbDeclaredWhy"), action: say("cap.rbDeclaredAction") };
+    case "collaborators":
+      return { why: say("cap.rbCollabWhy"), action: say("cap.rbCollabAction") };
+    case "line_pending":
+      return { why: say("cap.rbLinePendingWhy"), action: say("cap.rbLinePendingAction") };
+    case "platform":
+      return byTool
+        ? { why: say("cap.rbToolPlatformWhy"), action: say("cap.rbToolPlatformAction") }
+        : { why: say("cap.rbPlatformWhy"), action: say("cap.rbPlatformAction") };
+    case "socket_path":
+      return { why: say("cap.rbSocketPathWhy"), action: say("cap.rbSocketPathAction") };
+    case "socket_failed":
+      return { why: say("cap.rbSocketFailedWhy"), action: say("cap.rbSocketFailedAction") };
+    default:
+      return null;
+  }
+}
 
 /**
  * @typedef {{
@@ -1034,11 +1017,6 @@ const SANDBOX_REPLY_BLOCKED = {
  *   fullText: string,
  * }} ReplyBlockedDescription
  */
-
-const TOOL_SOCKET_PLATFORM_BLOCKED = {
-  why: "this system has no such endpoint",
-  action: "Have this seat on another computer, or of another host.",
-};
 
 /**
  * Explains why a seat with `reply_blocked` cannot answer, and what to do (spec §4.11, §4.14).
@@ -1055,66 +1033,65 @@ const TOOL_SOCKET_PLATFORM_BLOCKED = {
 export function describeReplyBlocked(reason, opts = {}) {
   if (typeof reason !== "string" || reason.trim() === "") return null;
   const r = reason.trim();
+  const sep = getLanguage() === "zh" ? "" : " ";
   const cleanCause =
     typeof opts.cause === "string" && opts.cause.trim() !== ""
       ? visible(opts.cause.trim()).slice(0, 200)
       : null;
 
   if (r === "no_tool") {
-    const summary =
-      "Cannot answer: the mode of its dsh session has no batolin tool (dsh's Chat mode has none), so its messages wait.";
-    const action =
-      "Open a session in Standard mode and have it join this seat (allowed once this one has been so for 3 minutes).";
+    const summary = say("cap.rbNoToolSummary");
+    const action = say("cap.rbNoToolAction");
     return {
       reason: r,
       receives: false,
       passesByItself: false,
-      badge: "Cannot answer",
+      badge: say("cap.rbBadgeCannotAnswer"),
       summary,
       action,
-      fullText: `${summary} ${action}`,
+      fullText: `${summary}${sep}${action}`,
     };
   }
 
-  if (Object.hasOwn(SANDBOX_REPLY_BLOCKED, r)) {
-    const ad = findAdapterDeclaration(opts.host, opts.adapters);
-    const byTool =
-      opts.seatSocketFor === "tool" ||
-      ad?.seatSocketFor === "tool" ||
-      (ad === null && opts.host === "opencode");
-    const entry =
-      byTool && r === "platform" ? TOOL_SOCKET_PLATFORM_BLOCKED : SANDBOX_REPLY_BLOCKED[r];
-    if (entry !== undefined) {
-      const passesByItself = r === "line_pending";
-      const causePart = r === "socket_failed" && cleanCause !== null ? ` (${cleanCause})` : "";
-      const summary = passesByItself
-        ? `Receives messages, cannot answer yet: ${entry.why}${causePart}.`
-        : byTool
-          ? `Receives messages, cannot answer, as batolin's tool does not work for it: ${entry.why}${causePart}.`
-          : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
-      return {
-        reason: r,
-        receives: true,
-        passesByItself,
-        badge: passesByItself ? "Answer pending" : "Receives only",
-        summary,
-        action: entry.action,
-        fullText: `${summary} ${entry.action}`,
-      };
-    }
+  const ad = findAdapterDeclaration(opts.host, opts.adapters);
+  const byTool =
+    opts.seatSocketFor === "tool" ||
+    ad?.seatSocketFor === "tool" ||
+    (ad === null && opts.host === "opencode");
+  const entry = replyBlockedCopy(r, byTool);
+  if (entry !== null) {
+    const passesByItself = r === "line_pending";
+    const summary = passesByItself
+      ? say("cap.rbPendingSummary", { why: ours(entry.why) })
+      : byTool
+        ? r === "socket_failed" && cleanCause !== null
+          ? say("cap.rbToolSummaryCause", { why: ours(entry.why), cause: cleanCause })
+          : say("cap.rbToolSummary", { why: ours(entry.why) })
+        : r === "socket_failed" && cleanCause !== null
+          ? say("cap.rbSandboxSummaryCause", { why: ours(entry.why), cause: cleanCause })
+          : say("cap.rbSandboxSummary", { why: ours(entry.why) });
+    return {
+      reason: r,
+      receives: true,
+      passesByItself,
+      badge: passesByItself ? say("cap.rbBadgeAnswerPending") : say("cap.rbBadgeReceivesOnly"),
+      summary,
+      action: entry.action,
+      fullText: `${summary}${sep}${entry.action}`,
+    };
   }
 
   const safeReason = visible(r);
-  const summary = `Cannot answer (${safeReason}).`;
-  const action = "Update batolin to see details and what to do for this reason.";
+  const summary = say("cap.rbUnknownSummary", { reason: safeReason });
+  const action = say("cap.rbUnknownAction");
   return {
     reason: r,
     receives: true,
     passesByItself: false,
-    badge: "Cannot answer",
+    badge: say("cap.rbBadgeCannotAnswer"),
     summary,
     action,
-    fullText: `${summary} ${action}`,
+    fullText: `${summary}${sep}${action}`,
   };
 }
 
@@ -1237,11 +1214,14 @@ export function describeSeatOpenExposure(o, opts = {}) {
 
   const namesText = openedTo.map((p) => p.name).join(", ");
   const peersWithDeliverText = openedTo.map((p) => `${p.name} (${p.deliver})`).join(", ");
-  const modeSuffix = mode !== null ? ` (mode: ${mode})` : "";
+  const sep = getLanguage() === "zh" ? "" : " ";
 
   if (asks === "never") {
-    const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Commands run without asking you, so this session may do at once what they write.`;
-    const action = "Put it back to a mode that asks you, or close it to them in the line's rules.";
+    const summary =
+      mode !== null
+        ? say("cap.openUnaskedSummaryMode", { peers: peersWithDeliverText, mode })
+        : say("cap.openUnaskedSummary", { peers: peersWithDeliverText });
+    const action = say("cap.openUnaskedAction");
     return {
       asks,
       rawAsks,
@@ -1250,16 +1230,19 @@ export function describeSeatOpenExposure(o, opts = {}) {
       namesText,
       peersWithDeliverText,
       opensUnasked: true,
-      badge: "No ask",
-      heading: "Open to others · runs commands without asking",
+      badge: say("cap.openUnaskedBadge"),
+      heading: say("cap.openUnaskedHeading"),
       summary,
       action,
-      fullText: `${summary} ${action}`,
+      fullText: `${summary}${sep}${action}`,
     };
   }
 
   if (asks === "host_decides") {
-    const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Its host decides whether to ask before running commands.`;
+    const summary =
+      mode !== null
+        ? say("cap.openHostDecidesSummaryMode", { peers: peersWithDeliverText, mode })
+        : say("cap.openHostDecidesSummary", { peers: peersWithDeliverText });
     return {
       asks,
       rawAsks,
@@ -1269,7 +1252,7 @@ export function describeSeatOpenExposure(o, opts = {}) {
       peersWithDeliverText,
       opensUnasked: false,
       badge: null,
-      heading: "Open to others · host decides whether to ask",
+      heading: say("cap.openHostDecidesHeading"),
       summary,
       action: null,
       fullText: summary,
@@ -1279,8 +1262,8 @@ export function describeSeatOpenExposure(o, opts = {}) {
   if (asks === "reported") {
     const summary =
       mode !== null
-        ? `Open to ${peersWithDeliverText}. Host reports mode ${quoted(mode)} (what you allowed in host settings is not read here).`
-        : `Open to ${peersWithDeliverText}. What you allowed in host settings is not read here.`;
+        ? say("cap.openReportedSummaryMode", { peers: peersWithDeliverText, mode: quoted(mode) })
+        : say("cap.openReportedSummary", { peers: peersWithDeliverText });
     return {
       asks,
       rawAsks,
@@ -1290,14 +1273,20 @@ export function describeSeatOpenExposure(o, opts = {}) {
       peersWithDeliverText,
       opensUnasked: false,
       badge: null,
-      heading: mode !== null ? `Open to others · mode: ${mode}` : "Open to others",
+      heading:
+        mode !== null
+          ? say("cap.openReportedHeadingMode", { mode })
+          : say("cap.openReportedHeading"),
       summary,
       action: null,
       fullText: summary,
     };
   }
 
-  const summary = `Open to ${peersWithDeliverText}${modeSuffix}. Whether this session asks before running commands is not known.`;
+  const summary =
+    mode !== null
+      ? say("cap.openUnknownSummaryMode", { peers: peersWithDeliverText, mode })
+      : say("cap.openUnknownSummary", { peers: peersWithDeliverText });
   return {
     asks: "unknown",
     rawAsks: null,
@@ -1307,7 +1296,7 @@ export function describeSeatOpenExposure(o, opts = {}) {
     peersWithDeliverText,
     opensUnasked: false,
     badge: null,
-    heading: "Open to others · command asking not known",
+    heading: say("cap.openUnknownHeading"),
     summary,
     action: null,
     fullText: summary,
@@ -1334,10 +1323,15 @@ export function handleBoardEnded(page, m, deps) {
       ? /** @type {{ code?: unknown, message?: unknown }} */ (m["error"])
       : null;
   const code = typeof err?.code === "string" && err.code !== "" ? err.code : "ended";
-  const msg = typeof err?.message === "string" && err.message !== "" ? `: ${err.message}` : "";
+  const errMsg = typeof err?.message === "string" && err.message !== "" ? err.message : "";
   page.boardEndReason = code;
-  deps.say(`stopped (${code})`, "off");
-  deps.showReceipt(`Board follow ended (${code}${msg}); live updates stopped.`, true);
+  deps.say(say("cap.boardStopped", { code }), "off");
+  deps.showReceipt(
+    errMsg !== ""
+      ? say("cap.boardFollowEndedDetail", { code, message: errMsg })
+      : say("cap.boardFollowEndedCode", { code }),
+    true,
+  );
   deps.draw();
   return true;
 }
@@ -1397,7 +1391,7 @@ export function canDropQueueStage(stage) {
  */
 export function formatQueueSender(fromRaw, me = "") {
   if (fromRaw === null || fromRaw === undefined || typeof fromRaw !== "object") {
-    return "unknown sender";
+    return say("cap.queueSenderUnknown");
   }
   const f = /** @type {Record<string, unknown>} */ (fromRaw);
   const kind = f["kind"];
@@ -1411,18 +1405,18 @@ export function formatQueueSender(fromRaw, me = "") {
   }
   if (kind === "source") {
     const name = typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : "?";
-    return `source ${quoted(name)}`;
+    return say("cap.queueSenderSource", { name: quoted(name) });
   }
   if (kind === "person") {
     const rawUser =
       typeof f["user"] === "string" ? f["user"] : typeof f["name"] === "string" ? f["name"] : null;
     if (rawUser === null || rawUser === "" || (me !== "" && rawUser === me)) {
-      return "you";
+      return say("cap.queueSenderYou");
     }
-    return `person ${quoted(rawUser)}`;
+    return say("cap.queueSenderPerson", { name: quoted(rawUser) });
   }
-  if (kind === "system") return "system";
-  return "unknown sender";
+  if (kind === "system") return say("cap.queueSenderSystem");
+  return say("cap.queueSenderUnknown");
 }
 
 /**
@@ -1437,13 +1431,11 @@ export function formatQueueAge(ts, nowMs = Date.now()) {
   const parsed = Date.parse(ts);
   if (!Number.isFinite(parsed)) return "";
   const ms = Math.max(0, nowMs - parsed);
-  let span = "";
-  if (ms < 9_950) span = `${Math.round(ms / 100) / 10} s`;
-  else if (ms < 59_500) span = `${Math.round(ms / 1000)} s`;
-  else if (ms < 59.5 * MINUTE_MS) span = `${Math.round(ms / MINUTE_MS)} min`;
-  else if (ms < 47.5 * HOUR_MS) span = `${Math.round(ms / HOUR_MS)} h`;
-  else span = `${Math.round(ms / DAY_MS)} d`;
-  return `${span} ago`;
+  if (ms < 9_950) return say("cap.queueAgeSeconds", { n: Math.round(ms / 100) / 10 });
+  if (ms < 59_500) return say("cap.queueAgeSeconds", { n: Math.round(ms / 1000) });
+  if (ms < 59.5 * MINUTE_MS) return say("cap.queueAgeMinutes", { n: Math.round(ms / MINUTE_MS) });
+  if (ms < 47.5 * HOUR_MS) return say("cap.queueAgeHours", { n: Math.round(ms / HOUR_MS) });
+  return say("cap.queueAgeDays", { n: Math.round(ms / DAY_MS) });
 }
 
 /**
@@ -1473,13 +1465,13 @@ export function formatQueueBeginning(body) {
  */
 export function describeQueueDropReply(raw, opts) {
   if (raw === null || raw === undefined || typeof raw !== "object") {
-    return { kind: "error", droppedIds: [], text: "Unexpected response from queue.drop." };
+    return { kind: "error", droppedIds: [], text: say("cap.queueDropUnexpected") };
   }
   const obj = /** @type {Record<string, unknown>} */ (raw);
   const droppedArr = Array.isArray(obj["dropped"]) ? obj["dropped"] : null;
   const keptArr = Array.isArray(obj["kept"]) ? obj["kept"] : null;
   if (droppedArr === null || keptArr === null) {
-    return { kind: "error", droppedIds: [], text: "Unexpected response from queue.drop." };
+    return { kind: "error", droppedIds: [], text: say("cap.queueDropUnexpected") };
   }
 
   if (droppedArr.length > 0) {
@@ -1504,19 +1496,19 @@ export function describeQueueDropReply(raw, opts) {
       }
     }
     /** @type {string[]} */
-    const sentences = ["Taken out by you."];
-    if (toldSenders.length === 1) {
-      sentences.push(`@${toldSenders[0]} is told.`);
+    const sentences = [say("cap.takenOutByYou")];
+    if (toldSenders.length === 1 && toldSenders[0] !== undefined) {
+      sentences.push(say("cap.queueDropToldOne", { sender: toldSenders[0] }));
     } else if (anyTold) {
-      sentences.push("The sender on this computer is told.");
+      sentences.push(say("cap.queueDropToldLocal"));
     }
     for (const away of awaySenders) {
-      sentences.push(`@${away} is on another computer and is not told.`);
+      sentences.push(say("cap.queueDropAwayNotTold", { sender: away }));
     }
     return {
       kind: "dropped",
       droppedIds,
-      text: sentences.join(" "),
+      text: sentences.join(getLanguage() === "zh" ? "" : " "),
     };
   }
 
@@ -1530,26 +1522,26 @@ export function describeQueueDropReply(raw, opts) {
       return {
         kind: "kept",
         droppedIds: [],
-        text: "Not taken out: this message is in the session already.",
+        text: say("cap.queueDropAlreadyHanded"),
       };
     }
     if (stage === "unconfirmed") {
       return {
         kind: "kept",
         droppedIds: [],
-        text: "Not taken out: this message was given to the session, and whether it got there is not known.",
+        text: say("cap.queueDropUnconfirmed"),
       };
     }
     return {
       kind: "kept",
       droppedIds: [],
-      text: `Not taken out: this message is no longer in the queue of @${visible(opts.seat)}.`,
+      text: say("cap.queueDropNotInQueue", { seat: visible(opts.seat) }),
     };
   }
 
   return {
     kind: "kept",
     droppedIds: [],
-    text: `Not taken out: this message is no longer in the queue of @${visible(opts.seat)}.`,
+    text: say("cap.queueDropNotInQueue", { seat: visible(opts.seat) }),
   };
 }

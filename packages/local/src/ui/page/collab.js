@@ -17,7 +17,6 @@ import {
   hasArrivedReplyToMessage,
   isDroppedByPersonRecord,
   rememberSeatDeviceName,
-  TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
 import { keyedList } from "./dom.js";
 import {
@@ -35,8 +34,9 @@ import {
   seatQuestion,
   stateClass,
 } from "./graph.js";
+import { ours } from "./i18n.js";
 import { iconEl } from "./icons.js";
-import { ANOTHER_COMPUTER, isElsewhereUnnamed } from "./not-delivered.js";
+import { anotherComputerLabel, isElsewhereUnnamed } from "./not-delivered.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
@@ -57,6 +57,8 @@ import {
   threadOrder,
   threadPrimarySeat,
 } from "./threads.js";
+import { t as say } from "./words-foryou.js";
+import { t as saySeat } from "./words-seat.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -138,7 +140,9 @@ const DELIVERY_TEXT = {
 
 /** Human-readable seat display label (always keeps `@seat` beside any seat title per 0057). @param {View} v @param {string} name */
 function seatLabel(v, name) {
-  if (name === v.me || name === "You" || name === "batolin") return name;
+  if (name === v.me || name === "You" || name === say("collab.you") || name === "batolin") {
+    return name;
+  }
   const o = v.states.get(name);
   if (o === undefined) return name;
   return formatSeatHeading(o, name, v.localDevice);
@@ -172,10 +176,9 @@ export function avatar(name, kind, label, opts) {
     a.append(
       createCritterPeekSvg(document, cfg, { size: opts?.size ?? 26, state: opts?.state ?? "idle" }),
     );
+    const baseTitle = label && label !== name ? `${label} (@${name})` : name;
     a.title = visible(
-      label && label !== name
-        ? `${label} (@${name})${interactive ? " · click to customize" : ""}`
-        : `${name}${interactive ? " · click to customize" : ""}`,
+      interactive ? say("collab.avatarCustomize", { label: baseTitle }) : baseTitle,
     );
     if (interactive) {
       a.addEventListener("click", (ev) => {
@@ -246,7 +249,10 @@ export function renderTasks(target, coverageBanner, v) {
   coverageBanner.hidden = !cov.partial;
   if (cov.partial) {
     coverageBanner.textContent = visible(
-      `${cov.visibleDevices}/${cov.totalDevices} devices visible (local relay only)`,
+      say("collab.deviceCoverage", {
+        visible: cov.visibleDevices,
+        total: cov.totalDevices,
+      }),
     );
   }
 
@@ -256,7 +262,7 @@ export function renderTasks(target, coverageBanner, v) {
     .sort(threadOrder);
 
   if (allRoots.length === 0) {
-    target.replaceChildren(t("li", "No threads yet.", { className: "empty" }));
+    target.replaceChildren(t("li", say("collab.noThreadsYet"), { className: "empty" }));
     return;
   }
 
@@ -267,9 +273,13 @@ export function renderTasks(target, coverageBanner, v) {
 
   if (roots.length === 0) {
     target.replaceChildren(
-      t("li", query !== "" ? `No threads matching "${query}".` : "No threads in this filter.", {
-        className: "empty",
-      }),
+      t(
+        "li",
+        query !== "" ? say("collab.noThreadsMatching", { query }) : say("collab.noThreadsInFilter"),
+        {
+          className: "empty",
+        },
+      ),
     );
     return;
   }
@@ -287,7 +297,7 @@ export function renderTasks(target, coverageBanner, v) {
       entries.push({
         key: "group:stale",
         kind: "group",
-        label: `Older quiet (${staleQuiet.length})`,
+        label: say("collab.groupOlderQuiet", { count: staleQuiet.length }),
         items: staleQuiet,
       });
     }
@@ -295,7 +305,7 @@ export function renderTasks(target, coverageBanner, v) {
       entries.push({
         key: "group:done",
         kind: "group",
-        label: `Done (${doneRoots.length})`,
+        label: say("collab.groupDone", { count: doneRoots.length }),
         items: doneRoots,
       });
     }
@@ -434,7 +444,7 @@ function stateWord(o) {
     case "failed":
       return "failed";
     case "start_failed":
-      return "start failed";
+      return say("collab.stateStartFailed");
     case "unknown":
       return String(o["remote_reason"] ?? "unknown");
     default:
@@ -629,9 +639,10 @@ export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
       const btn = /** @type {HTMLButtonElement} */ (node);
       railBtnTarget.set(btn, { scrollEl, el: item.el, key: item.key });
       const cleanSnip = clip(item.preview.replace(/\s+/g, " ").trim(), 36);
-      const tipLabel = `${item.time ? `${item.time} · ` : ""}${cleanSnip || `Message ${item.origIdx + 1}`}`;
+      const fallback = say("collab.railMessageN", { index: item.origIdx + 1 });
+      const tipLabel = `${item.time ? `${item.time} · ` : ""}${cleanSnip || fallback}`;
       const safeTip = visible(tipLabel);
-      const aria = visible(`Jump to message ${item.origIdx + 1}: ${tipLabel}`);
+      const aria = visible(say("collab.railJumpTo", { index: item.origIdx + 1, label: tipLabel }));
       const wasActive = btn.className.includes("is-active");
       const nextCls = `tx-rail-dot${item.isAsk ? " is-ask" : ""}${wasActive ? " is-active" : ""}`;
       if (btn.className !== nextCls) btn.className = nextCls;
@@ -764,15 +775,11 @@ export function renderThread(target, v) {
     const hub = hubOf(v);
     const emptyHead = h("div", "thread-head");
     emptyHead.append(
-      t("p", "New thread", { className: "eyebrow" }),
-      t("h2", hub === null ? "Message a seat" : `Message hub ${hub}`),
-      t(
-        "p",
-        hub === null
-          ? "This line has no hub configured; messages go directly to the selected seat."
-          : "Messages default to the hub for routing; choosing another seat warns before bypassing it and supports passive CC.",
-        { className: "hint" },
-      ),
+      t("p", say("collab.newThread"), { className: "eyebrow" }),
+      t("h2", hub === null ? say("collab.messageSeat") : say("collab.messageHub", { hub })),
+      t("p", hub === null ? say("collab.noHubHint") : say("collab.hubRoutingHint"), {
+        className: "hint",
+      }),
     );
     target.head.replaceChildren(emptyHead);
     target.body.replaceChildren();
@@ -785,16 +792,22 @@ export function renderThread(target, v) {
   const crumbs = h("p", "eyebrow crumbs");
   if (th.parent !== null && v.threads.has(th.parent)) {
     const p = /** @type {Thread} */ (v.threads.get(th.parent));
-    const a = t("button", `↖ From: ${clip(p.title, 42)}`, { className: "link" });
+    const a = t("button", say("collab.fromParent", { title: clip(p.title, 42) }), {
+      className: "link",
+    });
     a.addEventListener("click", () => v.onSelect(p.id));
     crumbs.append(a);
   } else {
-    crumbs.append(t("span", "Threads"));
+    crumbs.append(t("span", say("collab.threads")));
   }
 
   const closeBtn = t(
     "button",
-    th.closedManually ? "Reopen" : th.status === "done" ? "Done" : "Close",
+    th.closedManually
+      ? say("collab.reopen")
+      : th.status === "done"
+        ? say("collab.done")
+        : say("collab.close"),
     { className: "btn-line sm" },
   );
   if (th.status === "done" && !th.closedManually) closeBtn.disabled = true;
@@ -814,14 +827,20 @@ export function renderThread(target, v) {
     headAlso.setAttribute("data-thread-also-to", rootAlsoNote.seats.join(","));
     headAlsoNodes.push(headAlso);
   }
+  const openerLabel = seatLabel(v, th.opener);
+  const openerVal = openerLabel === say("collab.you") ? ours(openerLabel) : openerLabel;
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
-    t("span", `Opened by ${seatLabel(v, th.opener)}`),
-    t("span", `${th.assignees.length} seats`),
+    t("span", say("collab.openedBy", { who: openerVal })),
+    t("span", say("collab.seatsCount", { count: th.assignees.length })),
     ...headAlsoNodes,
-    ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
-    t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
+    ...(th.children.length > 0
+      ? [t("span", say("collab.subThreadsCount", { count: th.children.length }))]
+      : []),
+    t("span", say("collab.updatedAgo", { ago: ours(agoText(th.updated, v.now)) }), {
+      className: "muted",
+    }),
     faces,
   );
   head.append(headTop, t("h2", th.title), meta);
@@ -924,11 +943,11 @@ function spawnCard(k, v) {
   chipHost.append(chip(k.status));
   b.append(
     iconEl(document, "threads", { size: 12 }),
-    t("span", "spawned ref", { className: "spawn-eyebrow" }),
+    t("span", say("collab.spawnedRef"), { className: "spawn-eyebrow" }),
     t("b", k.title),
     chipHost,
   );
-  b.title = "Open sub-thread";
+  b.title = say("collab.openSubThread");
   b.addEventListener("click", () => v.onSelect(k.id));
   li.append(b);
   return li;
@@ -946,15 +965,23 @@ function message(m, v, allLineIds = []) {
   const li = h("li", `msg${mine ? " mine" : ""}${needsReply ? " asks" : ""}`);
   const bubble = h("div", "bubble");
   const top = h("p", "msg-top");
-  top.append(t("b", mine && fromLabel !== "You" ? `${fromLabel} (you)` : fromLabel));
+  const youLabel = say("collab.you");
+  top.append(
+    t(
+      "b",
+      mine && fromLabel !== "You" && fromLabel !== youLabel
+        ? say("collab.labelYou", { label: fromLabel })
+        : fromLabel,
+    ),
+  );
   if (to !== null) {
-    const toLabel = to.kind === "person" || to.name === v.me ? "You" : seatLabel(v, to.name);
+    const toLabel = to.kind === "person" || to.name === v.me ? youLabel : seatLabel(v, to.name);
     top.append(t("span", `→ ${toLabel}`, { className: "to" }));
   }
   if (kind !== null) {
     top.append(t("span", KIND_TEXT[kind], { className: `kind-pill k-${kind}` }));
   } else if (m.origin === "external" || m.from?.kind === "source") {
-    top.append(t("span", "external", { className: "kind-pill k-external" }));
+    top.append(t("span", say("collab.kindExternal"), { className: "kind-pill k-external" }));
   }
   const stage = v.deliveries.get(m.id) ?? m.delivery;
   const stageEl = t(
@@ -995,7 +1022,9 @@ function message(m, v, allLineIds = []) {
     });
     const fullText = isDroppedByPersonRecord(rej)
       ? reasonText
-      : `${/hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered"}: ${reasonText}`;
+      : /hub_unsupported/i.test(rej.reason)
+        ? say("collab.notSentReason", { reason: reasonText })
+        : say("collab.notDeliveredReason", { reason: reasonText });
     bubble.append(
       t("p", fullText, {
         className: "msg-rejected",
@@ -1077,9 +1106,8 @@ function syncBubbleTurnEnded(bubble, m, v) {
     btn.type = "button";
     btn.setAttribute("data-turn-ended-for", m.id);
     btn.setAttribute("data-turn-ended-seat", seatName);
-    const label = isMulti
-      ? `@${seatName}: ${TURN_ENDED_NO_ANSWER_MESSAGE}`
-      : TURN_ENDED_NO_ANSWER_MESSAGE;
+    const turnEndedMsg = saySeat("cap.turnEndedNoAnswer");
+    const label = isMulti ? `@${seatName}: ${turnEndedMsg}` : turnEndedMsg;
     btn.append(iconEl(document, "transcript", { size: 11 }), t("span", label));
     btn.addEventListener("click", () => {
       if (v.onOpenTranscript !== undefined) v.onOpenTranscript(seatName);
@@ -1107,28 +1135,29 @@ function decision(seat, o, v) {
   const isFailed = st === "failed" || st === "start_failed";
   const isQuestion = !isFailed && attention?.kind === "question";
   const here = !isElsewhereUnnamed(o);
-  const where =
+  const whereRaw =
     typeof o["device_name"] === "string"
       ? o["device_name"]
       : here
         ? v.localDevice
-        : ANOTHER_COMPUTER;
+        : anotherComputerLabel();
+  const where = typeof o["device_name"] !== "string" && !here ? ours(whereRaw) : whereRaw;
 
   card.append(
     t(
       "span",
       isFailed
-        ? `${seat} stopped with error (${st})`
+        ? say("collab.blockerStoppedError", { seat, state: st })
         : isQuestion
-          ? `${seat} is waiting for your answer`
-          : `${seat} is waiting for approval`,
+          ? say("collab.blockerWaitingAnswer", { seat })
+          : say("collab.blockerWaitingApproval", { seat }),
       { className: "eyebrow bad" },
     ),
     t(
       "p",
       String(
         o["waiting_for"] ??
-          (isFailed ? "Seat failed repeatedly; restart or clear state." : "Needs human attention."),
+          (isFailed ? say("collab.blockerFailedDetail") : say("collab.blockerNeedsAttention")),
       ),
       {
         className: "decision-what",
@@ -1143,7 +1172,11 @@ function decision(seat, o, v) {
     sq.optionItems.forEach((opt, idx) => {
       const optBtn = h("button", `drawer-q-opt${opt.recommended ? " is-rec" : ""}`);
       /** @type {HTMLButtonElement} */ (optBtn).type = "button";
-      optBtn.title = visible(`Run option ${idx + 1}${opt.desc ? `\n${opt.desc}` : ""}`);
+      optBtn.title = visible(
+        opt.desc
+          ? say("collab.runOptionDesc", { index: idx + 1, desc: opt.desc })
+          : say("collab.runOption", { index: idx + 1 }),
+      );
       const goWrap = h("span", "drawer-q-opt-go");
       goWrap.append(iconEl(document, "chevron-right", { size: 11 }));
       const bodyWrap = h("div", "drawer-q-opt-body");
@@ -1168,53 +1201,43 @@ function decision(seat, o, v) {
   const canAttach = hostCapabilities(o, v.adapters).canAttach;
   const row = h("div", "decision-actions");
   if (hasOpts) {
-    row.append(t("span", "Click an option above to run it.", { className: "hint" }));
+    row.append(t("span", say("collab.clickOptionHint"), { className: "hint" }));
     if (v.onOpenDecision !== undefined) {
-      const detBtn = t("button", "Full context", { className: "btn-line sm" });
+      const detBtn = t("button", say("collab.fullContext"), { className: "btn-line sm" });
       detBtn.addEventListener("click", () => v.onOpenDecision?.(seat, o));
       row.append(detBtn);
     }
   } else if (isQuestion) {
     row.append(
-      t(
-        "span",
-        canAttach
-          ? "This seat has an open question. Click Enter to reply in the host terminal."
-          : "This seat has an open question. Open its details to inspect or write.",
-        {
-          className: "hint",
-        },
-      ),
+      t("span", canAttach ? say("collab.questionEnterHint") : say("collab.questionDetailsHint"), {
+        className: "hint",
+      }),
     );
     if (canAttach && v.onEnterSeat !== undefined) {
-      const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
+      const enter = t("button", say("collab.enterSeat", { seat }), { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
     }
   } else if (isFailed) {
     row.append(
-      t("span", `Check host logs on ${where} and restart, or clear the error state.`, {
+      t("span", say("collab.failedCheckLogs", { where }), {
         className: "hint",
       }),
     );
   } else {
     row.append(
-      t(
-        "span",
-        `Boundary: approvals happen in the host (${where}); the UI never approves on your behalf.`,
-        {
-          className: "hint",
-        },
-      ),
+      t("span", say("collab.approvalBoundary", { where }), {
+        className: "hint",
+      }),
     );
     if (canAttach && v.onEnterSeat !== undefined) {
-      const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
+      const enter = t("button", say("collab.enterSeat", { seat }), { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
     }
   }
 
-  const done = t("button", isFailed ? "Clear failure (seat.clear)" : "Clear state (seat.clear)", {
+  const done = t("button", isFailed ? say("collab.clearFailure") : say("collab.clearState"), {
     className: "btn-line sm",
   });
   done.addEventListener("click", () => v.onClear(seat));
@@ -1244,7 +1267,11 @@ function causalSplitStrip(root, v) {
   const tx = (/** @type {number} */ ms) => TREE + 14 + ((ms - t0) / (t1 - t0)) * (W - TREE - 28);
 
   const det = h("details", "causal-details");
-  det.append(t("summary", `Sub-thread tree (${parts.length})`, { className: "causal-sum" }));
+  det.append(
+    t("summary", say("collab.subThreadTree", { count: parts.length }), {
+      className: "causal-sum",
+    }),
+  );
 
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "tmap" });
   /** @type {Map<string, number>} */
@@ -1321,12 +1348,12 @@ export function renderRelations(target, v) {
     if (refsDetails !== null) refsDetails.hidden = true;
     if (ctxStrip !== null) ctxStrip.hidden = true;
     target.map.replaceChildren(
-      t("p", "Select a thread to view its causal refs and concurrent seat activity.", {
+      t("p", say("collab.selectThreadHint"), {
         className: "hint",
       }),
     );
     target.list.replaceChildren(...openList(open, v, null));
-    target.people.replaceChildren(t("li", "No participants yet.", { className: "empty" }));
+    target.people.replaceChildren(t("li", say("collab.noParticipants"), { className: "empty" }));
     return;
   }
 
@@ -1358,7 +1385,9 @@ export function renderRelations(target, v) {
   const meX = cx - NW / 2;
   if (rel.parent !== null) {
     lines.append(s("path", { d: `M${cx} ${10 + NH} V${top}`, class: "rl" }));
-    lines.append(s("text", { x: cx + 7, y: 10 + NH + 21, class: "rlabel" }, "ref"));
+    lines.append(
+      s("text", { x: cx + 7, y: 10 + NH + 21, class: "rlabel" }, say("collab.refEdgeLabel")),
+    );
     nodes.append(node(rel.parent, meX, 10, "parent"));
   }
   kids.forEach((k, i) => {
@@ -1391,12 +1420,12 @@ export function renderRelations(target, v) {
   /** @type {Element[]} */
   const mapNodes = [svg];
   if (rel.parent === null && kids.length === 0) {
-    mapNodes.push(t("p", "Standalone thread with no parent or child refs.", { className: "hint" }));
+    mapNodes.push(t("p", say("collab.standaloneThread"), { className: "hint" }));
   }
   // Honest shared-seat badges (explicitly NOT drawn as causal arrows).
   if (rel.shared.length > 0) {
     const sharedBox = h("div", "shared-badges");
-    sharedBox.append(t("p", "Same-seat overlap", { className: "eyebrow" }));
+    sharedBox.append(t("p", say("collab.sameSeatOverlap"), { className: "eyebrow" }));
     for (const sItem of rel.shared.slice(0, 4)) {
       const b = h("button", "shared-row");
       b.type = "button";
@@ -1405,7 +1434,9 @@ export function renderRelations(target, v) {
         t("span", seatNames, { className: "crew-tag" }),
         t("span", clip(sItem.thread.title, 22), { className: "shared-title" }),
       );
-      b.title = visible(`Active alongside ${seatNames}: ${sItem.thread.title}`);
+      b.title = visible(
+        say("collab.activeAlongside", { seats: seatNames, title: sItem.thread.title }),
+      );
       b.addEventListener("click", () => v.onSelect(sItem.thread.id));
       sharedBox.append(b);
     }
@@ -1443,14 +1474,18 @@ export function renderRelations(target, v) {
     const seatParticipant = o !== undefined && isSeat(o);
     const text = h("span", "member-text");
     text.append(
-      t("b", p === v.me ? `${label} (you)` : label),
-      t("small", o === undefined ? "person / external" : stateWord(o)),
+      t("b", p === v.me ? say("collab.labelYou", { label }) : label),
+      t("small", o === undefined ? say("collab.personOrExternal") : stateWord(o)),
     );
     if (seatParticipant) {
       const pill = h("button", "who-pill is-seat");
       pill.type = "button";
       pill.setAttribute("data-participant-seat", p);
-      pill.title = visible(`Open ${formatSeatAddressFirst(o, p, v.localDevice)} details`);
+      pill.title = visible(
+        say("collab.titleOpenSeatDetails", {
+          seat: formatSeatAddressFirst(o, p, v.localDevice),
+        }),
+      );
       pill.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 20, false)), text);
       pill.addEventListener("click", () => v.onFocusReply(p));
       li.append(pill);
@@ -1466,7 +1501,9 @@ export function renderRelations(target, v) {
 
 /** @param {Thread[]} open @param {View} v @param {Thread | null} th */
 function openList(open, v, th) {
-  if (open.length === 0) return [t("li", "No other open threads.", { className: "empty" })];
+  if (open.length === 0) {
+    return [t("li", say("collab.noOtherOpenThreads"), { className: "empty" })];
+  }
   return open
     .sort(threadOrder)
     .slice(0, 8)
@@ -1477,9 +1514,9 @@ function openList(open, v, th) {
       const shared = th === null ? [] : x.assignees.filter((a) => th.assignees.includes(a));
       const note =
         th !== null && x.parent === th.id
-          ? "child ref"
+          ? say("collab.childRef")
           : th !== null && th.parent === x.id
-            ? "parent ref"
+            ? say("collab.parentRef")
             : shared.length > 0
               ? seatLabel(v, shared[0] ?? "")
               : x.assignees.length > 0

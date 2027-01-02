@@ -4,6 +4,7 @@ import { prefersReducedMotion, te } from "./canvas-shared.js";
 import { iconEl } from "./icons.js";
 import { visible } from "./text.js";
 import { dryRunDispatch, evaluatePermissions } from "./threads.js";
+import { t as say } from "./words-board.js";
 
 /**
  * Floating Permission Governance & Live Dry-Run Policy Inspector (`#perm-inspector`),
@@ -80,40 +81,54 @@ export function renderPermissionInspector(ctx) {
   actorEl.className = "pi-actor";
   actorEl.append(
     iconEl(doc, "shield", { size: 14 }),
-    te(doc, "span", mat.isPerson ? `you (${ctx.me})` : `@${ctx.actor}`),
+    te(doc, "span", mat.isPerson ? say("perm.actorYou", { me: ctx.me }) : `@${ctx.actor}`),
   );
   const closeBtn = doc.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "btn-subtle sm";
-  closeBtn.textContent = "Exit lens";
+  closeBtn.textContent = say("perm.exitLens");
   closeBtn.addEventListener("click", ctx.onExitPermLens);
   head.append(actorEl, closeBtn);
 
   const stats = doc.createElement("div");
   stats.className = "pi-stats";
   stats.append(
-    te(doc, "span", `Allow ${mat.allowCount}`, { className: "pi-pill is-allow" }),
+    te(doc, "span", say("perm.pillAllow", { count: mat.allowCount }), {
+      className: "pi-pill is-allow",
+    }),
     ...(mat.manageCount > 0
-      ? [te(doc, "span", `Manage ${mat.manageCount}`, { className: "pi-pill is-manage" })]
+      ? [
+          te(doc, "span", say("perm.pillManage", { count: mat.manageCount }), {
+            className: "pi-pill is-manage",
+          }),
+        ]
       : []),
     ...(mat.denyCount > 0
-      ? [te(doc, "span", `Deny ${mat.denyCount}`, { className: "pi-pill is-deny" })]
+      ? [
+          te(doc, "span", say("perm.pillDeny", { count: mat.denyCount }), {
+            className: "pi-pill is-deny",
+          }),
+        ]
       : []),
     ...(mat.isolatedCount > 0
-      ? [te(doc, "span", `Isolated ${mat.isolatedCount}`, { className: "pi-pill is-iso" })]
+      ? [
+          te(doc, "span", say("perm.pillIsolated", { count: mat.isolatedCount }), {
+            className: "pi-pill is-iso",
+          }),
+        ]
       : []),
   );
 
   const dry = doc.createElement("div");
   dry.className = "pi-dry";
-  dry.append(te(doc, "span", "Dry-run rule probe", { className: "pi-sub" }));
+  dry.append(te(doc, "span", say("perm.dryRunHeading"), { className: "pi-sub" }));
 
   const row = doc.createElement("div");
   row.className = "pi-dry-row";
   const sel = doc.createElement("select");
   sel.className = "pi-dry-sel";
   sel.id = "pi-target-sel";
-  sel.setAttribute("aria-label", "Probe target seat");
+  sel.setAttribute("aria-label", say("perm.ariaTargetSeat"));
   for (const s of allSeats) {
     const opt = doc.createElement("option");
     opt.value = s;
@@ -130,7 +145,12 @@ export function renderPermissionInspector(ctx) {
     b.type = "button";
     b.className = `pi-tier-btn${ctx.dryTier === tier ? " is-on" : ""}`;
     b.dataset["dryTier"] = tier;
-    b.textContent = tier;
+    b.textContent =
+      tier === "passive"
+        ? say("perm.tierPassive")
+        : tier === "turn"
+          ? say("perm.tierTurn")
+          : say("perm.tierNow");
     b.addEventListener("click", () => ctx.onChangeTier(tier));
     tiers.append(b);
   }

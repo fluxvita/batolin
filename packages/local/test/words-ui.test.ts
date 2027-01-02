@@ -20,7 +20,10 @@ import { accountGroups, lineRows, queueRows, rulesView, seatRow } from "../src/u
 import { lostRows, refusedText } from "../src/ui/page/not-delivered.js";
 import { formatRelativeShort } from "../src/ui/page/text.js";
 import { wakesUsedUp } from "../src/ui/page/wakes.js";
+import * as wordsBoard from "../src/ui/page/words-board.js";
 import * as wordsChrome from "../src/ui/page/words-chrome.js";
+import * as wordsForyou from "../src/ui/page/words-foryou.js";
+import * as wordsSeat from "../src/ui/page/words-seat.js";
 import { all, COMMAND, textsOf } from "./words-list.ts";
 
 // Decision 0054 drift gate for `batolin ui` browser catalogues (`src/ui/page/words-*.js`).
@@ -39,10 +42,25 @@ const PAGE_DIR = new URL("../src/ui/page/", import.meta.url);
 
 /** Registered UI catalogues (every `src/ui/page/words-*.js` must be listed here). */
 const UI_WORDS: Record<string, UiCatalogue> = {
+  "words-board": {
+    en: wordsBoard.en,
+    zh: wordsBoard.zh,
+    asTheyAre: wordsBoard.asTheyAre,
+  },
   "words-chrome": {
     en: wordsChrome.en,
     zh: wordsChrome.zh,
     asTheyAre: wordsChrome.asTheyAre,
+  },
+  "words-foryou": {
+    en: wordsForyou.en,
+    zh: wordsForyou.zh,
+    asTheyAre: wordsForyou.asTheyAre,
+  },
+  "words-seat": {
+    en: wordsSeat.en,
+    zh: wordsSeat.zh,
+    asTheyAre: wordsSeat.asTheyAre,
   },
 };
 
@@ -70,6 +88,61 @@ const CONVERTED_UI_FILES: Record<string, readonly RegExp[]> = {
     /^Not on the hub yet: other computers do not see them\.$/,
     /^Only the line's owner can change these\.$/,
   ],
+  // Slice 2 — Board / Canvas / Overview
+  "overview.js": [/^No ask$/],
+  "triage-dock.js": [],
+  "graph.js": [],
+  "board-edges.js": [],
+  "avatars.js": [/^xMidYMax meet$/],
+  "timeline-rail.js": [],
+  "constellation.js": [],
+  "constellation-interior.js": [],
+  "perm-inspector.js": [],
+  "line-rail.js": [],
+  "canvas-shared.js": [/^start fail$/],
+  // Slice 2 — Seat Drawer / Forms / Capabilities / Rebind / Compose / Same-Seat
+  "seat-drawer.js": [
+    /^This host's adapter does not provide a live session transcript\.$/,
+    /^noopener noreferrer$/,
+    /^mono hint$/,
+  ],
+  "seat-form.js": [/^confirm-quoted-name mono\$\{extraCls \?$/],
+  "capabilities.js": [
+    /^Sending messages from this page is not available on this local process yet\. Click Enter to continue in the host terminal\.$/,
+    /^Write to a seat from its details\.$/,
+    /^The session sees the message only when the command it is running is done\. To stop a running command, enter the session and interrupt it\.$/,
+    /^This seat cannot reply to you under the current rules\. You can still send; to allow replies, add person\.\* to its publish\.allow in version 4 rules\.$/,
+    /^This does not answer the question it is waiting for: enter the session for that\.$/,
+    /^Its turn ended, with no answer here\.$/,
+    /^Accepted here, waiting for the hub$/,
+    /^Sent on to the other computer$/,
+    /^Passed on to the hub\. If it is refused, this says so\.$/,
+    /^Restart batolin \(batolin start\) to take waiting messages out of a queue from this page\.$/,
+  ],
+  "seat-rebind.js": [/^its session is changed in a terminal$/],
+  "drawer-compose.js": [
+    /^Only UTF-8 plain-text files can be attached \(binary and image files are not supported\)\.$/,
+    /^Kept as long as the message, by default up to 14 days\.$/,
+    /^Over 4 KiB: the session sees the beginning first and has to fetch the rest\.$/,
+    /^Send \(Enter · Shift\+Enter for new line\)$/,
+  ],
+  "same-seat.js": [
+    /^A new session has this name now: read what you wrote before you send it\.$/,
+    /^A seat has this name again, perhaps another session: read what you wrote before you send it\.$/,
+  ],
+  // Slice 2 — For You / Threads / Collab
+  "threads.js": [],
+  "for-you.js": [
+    /^Written by your sessions — not verified by batolin\.$/,
+    /^the seat is no more$/,
+    /^it waited too long$/,
+    /^the line's rules do not allow it any more$/,
+    /^this computer left the line before it was sent$/,
+    /^the hub, or the other computer, did not take it$/,
+    /^hint error$/,
+  ],
+  "collab.js": [/^eyebrow crumbs$/, /^tag ask$/, /^eyebrow bad$/],
+  "collab-view.js": [],
 };
 
 describe("what a person reads in batolin ui, in both languages (0054)", () => {

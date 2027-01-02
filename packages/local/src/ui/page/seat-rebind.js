@@ -3,10 +3,12 @@
 // External names (session, account, seat title) use `quoted` from `text.js` on indented lines.
 
 import { isProtectedRebindSeat, seatDisplayInfo } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoteShellWord } from "./seat-form.js";
 import { quoted, textElement, visible } from "./text.js";
+import { t as say } from "./words-seat.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -104,20 +106,20 @@ export function describeDisabledSessionReason(session, targetLine, targetSeat) {
     const heldLine = session.seat?.line ?? "";
     const heldSeat = session.seat?.seat ?? "";
     if (heldLine === targetLine && heldSeat === targetSeat) {
-      return `Already the session of ${targetLine}:${targetSeat}.`;
+      return say("rebind.disabledAlreadyThisSeat", { line: targetLine, seat: targetSeat });
     }
     if (heldLine !== "" && heldSeat !== "") {
-      return `Already seat ${heldLine}:${heldSeat} — ask that session to leave its line first.`;
+      return say("rebind.disabledAlreadyOtherSeat", { line: heldLine, seat: heldSeat });
     }
-    return "Already holding another seat — ask that session to leave its line first.";
+    return say("rebind.disabledHoldingOther");
   }
   if (session.why_not === "started_by_batolin") {
-    return "Started by batolin for a declared seat — cannot be moved to another seat.";
+    return say("rebind.disabledStartedByBatolin");
   }
   if (session.why_not === "host_off") {
-    return `Host ${session.host} is not enabled (run batolin account add --host ${session.host}).`;
+    return say("rebind.disabledHostOff", { host: session.host });
   }
-  return String(session.why_not ?? "Not selectable.");
+  return String(session.why_not ?? say("rebind.disabledGeneric"));
 }
 
 /**
@@ -152,41 +154,39 @@ export function describeSeatRebindConsequences(line, seat, seatObj) {
 
   if (knownStartedByBatolin) {
     items.push({
-      text: "The session batolin started stops once its current turn is idle. batolin only starts a declared session again after this new session closes or leaves.",
+      text: say("rebind.consStartedByBatolin"),
       ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
     });
   } else if (knownOpenedByPerson) {
     items.push({
-      text: `The previous session stays open and is no longer seat ${line}:${seat}.`,
+      text: say("rebind.consOpenedByPerson", { line, seat }),
       ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
     });
   } else if (hasInstance) {
     items.push({
-      text: "If batolin started the session that is there now, it stops once it is idle. If you opened it, it stays open and is no longer this seat.",
+      text: say("rebind.consHasInstance"),
       ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
     });
   } else if (isDeclaredLauncher) {
     items.push({
-      text: `${line}:${seat} currently has no running session. While this session holds the seat, batolin will not start the declared session until this session closes or leaves.`,
+      text: say("rebind.consNoRunningDeclared", { line, seat }),
     });
   } else {
     items.push({
-      text: `${line}:${seat} currently has no active session; the chosen session takes it now.`,
+      text: say("rebind.consNoActive", { line, seat }),
     });
   }
 
   items.push({
-    text: "The seat's queue, name, description, and rules stay unchanged.",
+    text: say("rebind.consUnchanged"),
   });
 
   const unconfirmed = Number(seatObj?.["unconfirmed"] ?? 0);
-  const unconfirmedTail =
-    " It is not known whether that session read them, and they are not sent again.";
   items.push({
     text:
       unconfirmed > 0
-        ? `Messages already handed to the previous session and not yet confirmed (${unconfirmed} currently unconfirmed) are marked unconfirmed.${unconfirmedTail}`
-        : `Messages already handed to the previous session and not yet confirmed are marked unconfirmed.${unconfirmedTail}`,
+        ? say("rebind.consUnconfirmedWithCount", { count: unconfirmed })
+        : say("rebind.consUnconfirmed"),
   });
 
   return items;
@@ -240,7 +240,10 @@ export function formatWasSeatDay(at) {
   if (typeof at !== "string" || at === "") return null;
   const ms = Date.parse(at);
   if (Number.isNaN(ms)) return null;
-  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(new Date(ms));
+  return new Intl.DateTimeFormat(getLanguage() === "zh" ? "zh-CN" : "en-GB", {
+    day: "numeric",
+    month: "short",
+  }).format(new Date(ms));
 }
 
 /**
@@ -262,25 +265,36 @@ export function formatWasSeatDay(at) {
 export function describeWasSeat(was, opts) {
   const addr = `${was.line}:${was.seat}`;
   const day = formatWasSeatDay(was.at);
-  const onDay = day !== null ? ` on ${day}` : "";
   const canSelect = opts?.canSelect !== false;
 
   const whyClause =
     was.reason === "left"
-      ? `it left${onDay}`
+      ? day !== null
+        ? say("rebind.wasLeftOn", { day })
+        : say("rebind.wasLeft")
       : was.reason === "unregistered"
-        ? `the seat was removed${onDay}`
+        ? day !== null
+          ? say("rebind.wasRemovedOn", { day })
+          : say("rebind.wasRemoved")
         : was.reason === "rebound"
-          ? `the seat was given to another session${onDay}`
-          : `another session took the seat${onDay}`;
+          ? day !== null
+            ? say("rebind.wasReboundOn", { day })
+            : say("rebind.wasRebound")
+          : day !== null
+            ? say("rebind.wasSupersededOn", { day })
+            : say("rebind.wasSuperseded");
 
   if (was.held) {
     return {
       address: addr,
-      summary: `Was ${addr}, and is no longer a seat (${whyClause}) — it gets no messages and can send none.`,
+      summary: say("rebind.wasSeatSummary", {
+        line: was.line,
+        seat: was.seat,
+        why: ours(whyClause),
+      }),
       action: {
         kind: "held",
-        note: `Another session holds ${addr} now.`,
+        note: say("rebind.wasSeatHeldNote", { line: was.line, seat: was.seat }),
       },
     };
   }
@@ -288,28 +302,40 @@ export function describeWasSeat(was, opts) {
   if (was.reason === "unregistered") {
     return {
       address: addr,
-      summary: `Was ${addr}, and is no longer a seat (${whyClause}) — it gets no messages and can send none.`,
+      summary: say("rebind.wasSeatSummary", {
+        line: was.line,
+        seat: was.seat,
+        why: ours(whyClause),
+      }),
       action: {
         kind: "copy_join",
         joinText: `join ${addr}`,
-        guidance: "The page cannot recreate seats of that kind. Tell that session:",
+        guidance: say("rebind.wasSeatRecreateGuidance"),
       },
     };
   }
 
-  const waitingNote =
-    was.waiting !== null && was.waiting > 0
-      ? `; ${was.waiting} ${was.waiting === 1 ? "message waits" : "messages wait"} for it`
-      : "";
   return {
     address: addr,
-    summary: `Was ${addr}, and is no longer a seat (${whyClause}; no session holds ${addr} now${waitingNote}) — it gets no messages and can send none.`,
+    summary:
+      was.waiting !== null && was.waiting > 0
+        ? say("rebind.wasSeatFreeWaiting", {
+            line: was.line,
+            seat: was.seat,
+            why: ours(whyClause),
+            count: was.waiting,
+          })
+        : say("rebind.wasSeatFreeSummary", {
+            line: was.line,
+            seat: was.seat,
+            why: ours(whyClause),
+          }),
     action: canSelect
       ? {
           kind: "give_seat",
           line: was.line,
           seat: was.seat,
-          label: `Give ${addr} to this session…`,
+          label: say("rebind.wasSeatGiveBtn", { line: was.line, seat: was.seat }),
         }
       : null,
   };
@@ -404,8 +430,8 @@ export function createSeatRebindController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ic-btn";
-    closeBtn.title = "Close (Esc)";
-    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.title = say("rebind.closeEsc");
+    closeBtn.setAttribute("aria-label", say("rebind.close"));
     closeBtn.append(iconEl(document, "close", { size: 14 }));
     closeBtn.addEventListener("click", () => {
       if (!writing) closeRebindSeatSheet();
@@ -470,26 +496,25 @@ export function createSeatRebindController(deps) {
     const body = h("div", "sf-confirm");
     const why =
       reason === "hub"
-        ? `${line}:${seat} is the hub of line ${line} (star.hub). Its session is changed in a terminal, not from the page.`
+        ? say("rebind.terminalOnlyHub", { line, seat })
         : reason === "manage"
-          ? `${line}:${seat} has management rights on line ${line}. Its session is changed in a terminal, not from the page.`
-          : detailMessage ||
-            `${line}:${seat} cannot have its session changed from the page. Run this command in a terminal instead.`;
+          ? say("rebind.terminalOnlyManage", { line, seat })
+          : detailMessage || say("rebind.terminalOnlyOther", { line, seat });
     body.append(t("p", why, { className: "sf-warn" }));
     const cmd = buildTerminalRebindCommand(line, seat);
     const termBox = h("div", "sf-term-box");
     termBox.append(
-      t("p", "Run in a terminal (find open session IDs with batolin session ls):", {
+      t("p", say("rebind.terminalHint"), {
         className: "sf-label",
       }),
       t("pre", cmd, { className: "sf-term-cmd mono" }),
-      t("p", "Replace SESSION_ID before you run it.", { className: "sf-hint" }),
+      t("p", say("rebind.replaceSessionId"), { className: "sf-hint" }),
     );
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
     copyBtn.id = "sr-copy-terminal-cmd-btn";
     copyBtn.className = "btn-subtle sm";
-    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy command"));
+    copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", say("rebind.copyCommand")));
     copyBtn.addEventListener("click", () => deps.copyText(cmd, copyBtn));
     termBox.append(copyBtn);
     body.append(termBox);
@@ -499,7 +524,7 @@ export function createSeatRebindController(deps) {
       const backBtn = document.createElement("button");
       backBtn.type = "button";
       backBtn.className = "btn-subtle sm";
-      backBtn.textContent = "Back";
+      backBtn.textContent = say("rebind.back");
       backBtn.addEventListener("click", () => {
         if (!writing) onBack();
       });
@@ -508,12 +533,12 @@ export function createSeatRebindController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn-subtle sm";
-    closeBtn.textContent = "Close";
+    closeBtn.textContent = say("rebind.close");
     closeBtn.addEventListener("click", () => closeRebindSeatSheet());
     foot.append(closeBtn);
 
     sheet.replaceChildren(
-      buildHeader("CHANGE SESSION", `Change session for ${line}:${seat}`),
+      buildHeader(say("rebind.eyebrow"), say("rebind.titleForSeat", { line, seat })),
       body,
       foot,
     );
@@ -532,10 +557,10 @@ export function createSeatRebindController(deps) {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "btn-subtle sm";
-    closeBtn.textContent = "Close";
+    closeBtn.textContent = say("rebind.close");
     closeBtn.addEventListener("click", () => closeRebindSeatSheet());
     foot.append(closeBtn);
-    sheet.replaceChildren(buildHeader("CHANGE SESSION", heading), body, foot);
+    sheet.replaceChildren(buildHeader(say("rebind.eyebrow"), heading), body, foot);
   }
 
   /**
@@ -560,11 +585,9 @@ export function createSeatRebindController(deps) {
     const body = h("div", "sf-confirm");
 
     if (state.instanceChangedNotice) {
-      const warn = t(
-        "p",
-        `${state.line}:${state.seat} changed sessions while you were reviewing. Nothing was changed — review the updated state below and confirm again.`,
-        { className: "sf-warn" },
-      );
+      const warn = t("p", say("rebind.raceChangedReview", { line: state.line, seat: state.seat }), {
+        className: "sf-warn",
+      });
       warn.setAttribute("role", "alert");
       body.append(warn);
     }
@@ -576,21 +599,25 @@ export function createSeatRebindController(deps) {
 
     // 0057 §2: Seat address `<line>:<seat>` is primary; seat name is secondary context only.
     body.append(
-      t("p", "Seat:", { className: "confirm-label" }),
+      t("p", say("rebind.confirmSeatLabel"), { className: "confirm-label" }),
       t("p", `${state.line}:${state.seat}`, { className: "confirm-quoted-name mono" }),
     );
     if (info.title !== null) {
       body.append(
-        t("p", "Current seat name (unchanged):", { className: "sf-hint" }),
+        t("p", say("rebind.confirmCurrentName"), { className: "sf-hint" }),
         t("p", quoted(info.title), { className: "confirm-quoted-name mono" }),
       );
     }
 
-    body.append(t("p", "New session to assign:", { className: "confirm-label" }));
+    body.append(t("p", say("rebind.confirmNewSession"), { className: "confirm-label" }));
     const sessSummary = [
       state.chosen.host,
       state.chosen.session_id,
-      state.chosen.busy === true ? "busy" : state.chosen.busy === false ? "idle" : null,
+      state.chosen.busy === true
+        ? say("rebind.stateBusy")
+        : state.chosen.busy === false
+          ? say("rebind.stateIdle")
+          : null,
       state.chosen.cwd,
     ]
       .filter((x) => x !== null && x !== "")
@@ -598,14 +625,14 @@ export function createSeatRebindController(deps) {
     body.append(t("p", sessSummary, { className: "confirm-quoted-name mono" }));
     if (state.chosen.session_name !== null && state.chosen.session_name !== "") {
       body.append(
-        t("p", `Session title: ${quoted(state.chosen.session_name)}`, {
+        t("p", say("rebind.confirmSessionTitle", { title: quoted(state.chosen.session_name) }), {
           className: "confirm-quoted-name mono",
         }),
       );
     }
     if (state.chosen.account_label !== null && state.chosen.account_label.trim() !== "") {
       body.append(
-        t("p", `Account: ${quoted(state.chosen.account_label)}`, {
+        t("p", say("rebind.confirmAccount", { account: quoted(state.chosen.account_label) }), {
           className: "confirm-quoted-name mono",
         }),
       );
@@ -618,7 +645,7 @@ export function createSeatRebindController(deps) {
       );
     }
 
-    body.append(t("p", "What happens when you confirm:", { className: "confirm-label" }));
+    body.append(t("p", say("rebind.confirmWhatHappens"), { className: "confirm-label" }));
     const list = h("ul", "confirm-impact-list");
     for (const item of describeSeatRebindConsequences(state.line, state.seat, seatObj)) {
       const li = h("li", "confirm-impact-item");
@@ -640,7 +667,7 @@ export function createSeatRebindController(deps) {
     const backBtn = document.createElement("button");
     backBtn.type = "button";
     backBtn.className = "btn-subtle sm";
-    backBtn.textContent = "Back";
+    backBtn.textContent = say("rebind.back");
     backBtn.addEventListener("click", () => {
       if (!writing) {
         renderPickStep({
@@ -657,14 +684,14 @@ export function createSeatRebindController(deps) {
     confirmBtn.type = "button";
     confirmBtn.id = "sr-confirm-rebind-btn";
     confirmBtn.className = "btn-gold sm";
-    confirmBtn.textContent = "Change session";
+    confirmBtn.textContent = say("rebind.confirmBtn");
     confirmBtn.addEventListener("click", async () => {
       if (writing) return;
       const mySeq = openSeq;
       writing = true;
       backBtn.disabled = true;
       confirmBtn.disabled = true;
-      confirmBtn.textContent = "Changing…";
+      confirmBtn.textContent = say("rebind.changing");
       const params = buildRebindParams(
         state.line,
         state.seat,
@@ -713,7 +740,7 @@ export function createSeatRebindController(deps) {
               sessions: nextList.sessions,
               more: nextList.more,
               selectedId: "",
-              warningText: `${state.line}:${state.seat} or the chosen session changed before rebind ran. Nothing was changed — pick an available session again.`,
+              warningText: say("rebind.raceChangedPick", { line: state.line, seat: state.seat }),
             });
             return;
           }
@@ -743,19 +770,22 @@ export function createSeatRebindController(deps) {
         }
         renderConfirmStep({
           ...state,
-          errorMessage: String(r?.error?.message || r?.error?.code || "Could not change session."),
+          errorMessage: String(r?.error?.message || r?.error?.code || say("rebind.couldNotChange")),
         });
         return;
       }
       closeRebindSeatSheet(true);
       await deps.onSeatRebound?.(state.line, state.seat);
-      deps.showReceipt(`Changed session for ${state.line}:${state.seat}.`);
+      deps.showReceipt(say("rebind.changedReceipt", { line: state.line, seat: state.seat }));
       deps.draw();
     });
 
     foot.append(backBtn, confirmBtn);
     sheet.replaceChildren(
-      buildHeader("CONFIRM SESSION CHANGE", `Change session for ${state.line}:${state.seat}?`),
+      buildHeader(
+        say("rebind.confirmEyebrow"),
+        say("rebind.confirmTitle", { line: state.line, seat: state.seat }),
+      ),
       body,
       foot,
     );
@@ -803,7 +833,7 @@ export function createSeatRebindController(deps) {
     writing = true;
     const prevLabel = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "Checking…";
+    btn.textContent = say("rebind.checking");
     const [stRes, rulesRes] = await Promise.all([
       deps.ask("status.get", {}, was.line),
       deps.ask("rules.show", { line: was.line }, was.line).catch(() => null),
@@ -908,11 +938,11 @@ export function createSeatRebindController(deps) {
       copyBtn.type = "button";
       copyBtn.className = "btn-subtle sm sr-was-copy-btn";
       copyBtn.setAttribute("data-copy-was-join", joinText);
-      copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy"));
+      copyBtn.append(iconEl(document, "copy", { size: 11 }), t("span", say("rebind.copy")));
       copyBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         deps.copyText(joinText, copyBtn);
-        deps.showReceipt(`Copied "${joinText}".`);
+        deps.showReceipt(say("rebind.copiedText", { text: joinText }));
       });
       cmdRow.append(copyBtn);
       box.append(cmdRow);
@@ -954,28 +984,24 @@ export function createSeatRebindController(deps) {
 
     const targetBox = h("div", "sr-target-summary");
     targetBox.append(
-      t("span", `Seat ${state.line}:${state.seat}`, { className: "mono sf-label" }),
+      t("span", say("rebind.targetSeatLabel", { line: state.line, seat: state.seat }), {
+        className: "mono sf-label",
+      }),
       ...(info.title !== null
-        ? [t("span", `Name: ${quoted(info.title)}`, { className: "sf-hint" })]
+        ? [
+            t("span", say("rebind.targetNameLabel", { title: quoted(info.title) }), {
+              className: "sf-hint",
+            }),
+          ]
         : []),
     );
     body.append(targetBox);
 
     // Spec §4.14 `session.list`: explicitly state that some hosts only report part of their open sessions.
-    body.append(
-      t(
-        "p",
-        "Choose an open session on this computer. Some hosts only report part of their open sessions (for example, Antigravity only reports conversations whose title looks like a seat name).",
-        { className: "sf-hint" },
-      ),
-    );
+    body.append(t("p", say("rebind.pickHint"), { className: "sf-hint" }));
     if (state.more > 0) {
       body.append(
-        t(
-          "p",
-          `${state.more} more open ${state.more === 1 ? "session is" : "sessions are"} not shown (at most 200 are listed).`,
-          { className: "sf-hint" },
-        ),
+        t("p", say("rebind.moreNotShown", { count: state.more }), { className: "sf-hint" }),
       );
     }
 
@@ -983,7 +1009,7 @@ export function createSeatRebindController(deps) {
     nextBtn.type = "button";
     nextBtn.id = "sr-review-rebind-btn";
     nextBtn.className = "btn-gold sm";
-    nextBtn.textContent = "Review consequences";
+    nextBtn.textContent = say("rebind.reviewConsequences");
     nextBtn.disabled = chosenId === "";
 
     if (selectable.length === 0) {
@@ -991,15 +1017,15 @@ export function createSeatRebindController(deps) {
         t(
           "p",
           state.sessions.length === 0
-            ? "No open sessions are currently reported on this computer."
-            : "No unassigned open sessions are available to take this seat right now.",
+            ? say("rebind.noOpenSessions")
+            : say("rebind.noUnassignedSessions"),
           { className: "sf-warn" },
         ),
       );
     } else {
       const listWrap = h("div", "sr-session-list");
       listWrap.setAttribute("role", "radiogroup");
-      listWrap.setAttribute("aria-label", "Available open sessions");
+      listWrap.setAttribute("aria-label", say("rebind.availableSessionsAria"));
       for (let idx = 0; idx < selectable.length; idx++) {
         const s = selectable[idx];
         if (s === undefined) continue;
@@ -1028,7 +1054,12 @@ export function createSeatRebindController(deps) {
         pickLabel.className = "sr-session-pick";
         pickLabel.setAttribute("for", radioId);
         const topLine = h("div", "sr-session-top");
-        const stateBadge = s.busy === true ? "busy" : s.busy === false ? "idle" : "open";
+        const stateBadge =
+          s.busy === true
+            ? say("rebind.stateBusy")
+            : s.busy === false
+              ? say("rebind.stateIdle")
+              : say("rebind.stateOpen");
         topLine.append(
           iconEl(document, hostIconName(s.host), { size: 13 }),
           t("strong", s.host, { className: "sr-session-host" }),
@@ -1038,9 +1069,13 @@ export function createSeatRebindController(deps) {
           }),
           ...(s.was_seat !== null
             ? [
-                t("span", `was ${s.was_seat.line}:${s.was_seat.seat}`, {
-                  className: "badge-muted mono sr-was-badge",
-                }),
+                t(
+                  "span",
+                  say("rebind.wasBadge", { line: s.was_seat.line, seat: s.was_seat.seat }),
+                  {
+                    className: "badge-muted mono sr-was-badge",
+                  },
+                ),
               ]
             : []),
         );
@@ -1050,7 +1085,7 @@ export function createSeatRebindController(deps) {
         }
         const metaParts = [];
         if (s.account_label !== null && s.account_label.trim() !== "") {
-          metaParts.push(`account ${quoted(s.account_label)}`);
+          metaParts.push(say("rebind.accountMeta", { label: quoted(s.account_label) }));
         }
         if (s.cwd !== null && s.cwd.trim() !== "") {
           metaParts.push(s.cwd);
@@ -1069,9 +1104,7 @@ export function createSeatRebindController(deps) {
 
     if (disabledList.length > 0) {
       const disSec = h("div", "sr-disabled-sec");
-      disSec.append(
-        t("p", "Open sessions that cannot be selected:", { className: "confirm-label" }),
-      );
+      disSec.append(t("p", say("rebind.disabledHeading"), { className: "confirm-label" }));
       const disList = h("div", "sr-session-list is-disabled");
       for (const s of disabledList) {
         const row = h("div", "sr-session-row is-disabled");
@@ -1085,9 +1118,13 @@ export function createSeatRebindController(deps) {
           t("span", s.session_id, { className: "mono sr-session-id" }),
           ...(s.was_seat !== null
             ? [
-                t("span", `was ${s.was_seat.line}:${s.was_seat.seat}`, {
-                  className: "badge-muted mono sr-was-badge",
-                }),
+                t(
+                  "span",
+                  say("rebind.wasBadge", { line: s.was_seat.line, seat: s.was_seat.seat }),
+                  {
+                    className: "badge-muted mono sr-was-badge",
+                  },
+                ),
               ]
             : []),
         );
@@ -1128,14 +1165,14 @@ export function createSeatRebindController(deps) {
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = say("rebind.cancel");
     cancelBtn.addEventListener("click", () => closeRebindSeatSheet());
     foot.append(cancelBtn, nextBtn);
 
     sheet.replaceChildren(
       buildHeader(
-        "CHANGE SESSION",
-        `Change session for ${visible(state.line)}:${visible(state.seat)}`,
+        say("rebind.eyebrow"),
+        say("rebind.titleForSeat", { line: visible(state.line), seat: visible(state.seat) }),
       ),
       body,
       foot,
@@ -1157,8 +1194,8 @@ export function createSeatRebindController(deps) {
     open = true;
     writing = false;
     sheet.replaceChildren(
-      buildHeader("CHANGE SESSION", `Change session for ${targetLine}:${seat}`),
-      t("p", "Loading open sessions on this computer…", { className: "sf-note" }),
+      buildHeader(say("rebind.eyebrow"), say("rebind.titleForSeat", { line: targetLine, seat })),
+      t("p", say("rebind.loadingSessions"), { className: "sf-note" }),
     );
     showOverlaySurface(sheet, backdrop);
 
@@ -1184,15 +1221,12 @@ export function createSeatRebindController(deps) {
       if (listRes?.error?.code === "unknown_op" || listRes?.error?.code === "not_listed") {
         page.sessionListSupported = false;
         deps.draw();
-        renderUnavailable(
-          "Restart batolin required",
-          "This running batolin process is from an older version without session.list. Run batolin start in a terminal to restart batolin and change a seat's session from the page.",
-        );
+        renderUnavailable(say("rebind.restartRequiredTitle"), say("rebind.restartRequiredBody"));
         return;
       }
       renderUnavailable(
-        "Cannot list open sessions",
-        String(listRes?.error?.message || listRes?.error?.code || "Could not load open sessions."),
+        say("rebind.cannotListTitle"),
+        String(listRes?.error?.message || listRes?.error?.code || say("rebind.cannotListBody")),
       );
       return;
     }

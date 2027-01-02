@@ -362,7 +362,10 @@ const EXPECTED_PAGE_SCRIPTS = [
   "timeline-rail.js",
   "triage-dock.js",
   "wakes.js",
+  "words-board.js",
   "words-chrome.js",
+  "words-foryou.js",
+  "words-seat.js",
   "work-hours.js",
 ];
 

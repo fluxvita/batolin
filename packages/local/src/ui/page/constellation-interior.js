@@ -6,6 +6,7 @@ import { isSeatOffline, svgEl } from "./canvas-shared.js";
 import { arcPathD, fitPebbleLabel, splitIslandMetaBits, stateClass } from "./graph.js";
 import { appendSvgIcon } from "./icons.js";
 import { quoted, visible } from "./text.js";
+import { t as say } from "./words-board.js";
 
 const BUSY_ORANGE = "#E06D34";
 const BLOCKED_AMBER = "#B45309";
@@ -413,11 +414,13 @@ export function renderStarIslandInterior(opts) {
     isl.seats.length > 0
       ? isl.seats.filter((s) => seatVisualState(s) === "working").length
       : isl.workingCount;
-  const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
-  const metaBits = [...(hasDistinctTitle ? [isl.line] : []), `${isl.seats.length} ${seatUnit}`];
-  if (busyCount > 0) metaBits.push(`${busyCount} busy`);
+  const metaBits = [
+    ...(hasDistinctTitle ? [isl.line] : []),
+    say("ov.seatsCount", { count: isl.seats.length }),
+  ];
+  if (busyCount > 0) metaBits.push(say("ov.poolBusy", { count: busyCount }));
   if (isl.waitCount > 0) {
-    metaBits.push(`${isl.waitCount} ${isl.waitCount === 1 ? "needs you" : "need you"}`);
+    metaBits.push(say("interior.needsYou", { count: isl.waitCount }));
   }
   const fullMeta = metaBits.join(" · ");
   const metaLines = splitIslandMetaBits(metaBits);
@@ -622,8 +625,8 @@ export function renderStarIslandInterior(opts) {
 
   if (hasBadge) {
     const badgeParts = [];
-    if (failedCount > 0) badgeParts.push(`${failedCount} failed`);
-    if (blockedOnlyCount > 0) badgeParts.push(`${blockedOnlyCount} blocked`);
+    if (failedCount > 0) badgeParts.push(say("ov.countFailed", { count: failedCount }));
+    if (blockedOnlyCount > 0) badgeParts.push(say("ov.countBlocked", { count: blockedOnlyCount }));
     const badgeText = badgeParts.join(" · ");
     const badgeW = Math.min(
       Math.round(R * 1.66),
@@ -656,11 +659,11 @@ export function renderStarIslandInterior(opts) {
     class: "c-isl-quick cc-quick-btn",
     tabindex: "0",
     role: "button",
-    "aria-label": visible(`Jump to seat on line ${lineLabel}`),
+    "aria-label": visible(say("interior.jumpAria", { line: lineLabel })),
   });
   qBtn.append(svgEl(doc, "rect", { x: qx, y: btnY, width: 42, height: btnH, rx: btnH / 2 }));
   const qt = svgEl(doc, "text", { x: qx + 21, y: btnY + btnH - 4.8, "text-anchor": "middle" });
-  qt.textContent = "Jump";
+  qt.textContent = say("interior.jumpBtn");
   qBtn.append(qt);
   qBtn.addEventListener("pointerdown", (e) => {
     e.stopPropagation();
@@ -685,7 +688,7 @@ export function renderStarIslandInterior(opts) {
       class: "c-isl-quick c-isl-edit",
       tabindex: "0",
       role: "button",
-      "aria-label": visible(`Edit name and description for line ${lineLabel}`),
+      "aria-label": visible(say("interior.editAria", { line: lineLabel })),
     });
     eBtn.append(svgEl(doc, "rect", { x: qx + 46, y: btnY, width: 20, height: btnH, rx: btnH / 2 }));
     appendSvgIcon(doc, eBtn, "edit", qx + 51, btnY + 2.8, 10.5, "c-isl-edit-ic");

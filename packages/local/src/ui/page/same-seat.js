@@ -2,6 +2,8 @@
 // may be another computer's seat's from one moment to the next, or a new session's after the seat
 // was gone. What was written is never sent to another without the person being told.
 
+import { t as say } from "./words-seat.js";
+
 /** Beside a draft: the name is certainly another's now. */
 export const OTHER_SESSION_DRAFT =
   "A new session has this name now: read what you wrote before you send it.";
@@ -16,11 +18,12 @@ export function watchSeat() {
   /** @type {{ device: string, session: string | null } | null} */
   let was = null;
   let gone = false;
-  let note = "";
+  /** @type {"" | "other" | "perhaps"} */
+  let noteKind = "";
   let times = 0;
-  /** @param {string} text */
-  const went = (text) => {
-    note = text;
+  /** @param {"other" | "perhaps"} kind */
+  const went = (kind) => {
+    noteKind = kind;
     times++;
   };
   return {
@@ -42,15 +45,20 @@ export function watchSeat() {
       // One of another computer that the hub cannot say now: where it was.
       const unsaid = at === "" && "remote_reason" in o;
       const device = unsaid ? was.device : at === localDevice ? "" : at;
-      if (device !== was.device) went(OTHER_SESSION_DRAFT);
+      if (device !== was.device) went("other");
       else if (gone && (session === null || was.session === null)) {
-        went(note === "" ? PERHAPS_OTHER_DRAFT : note);
-      } else if (gone && session !== was.session) went(OTHER_SESSION_DRAFT);
+        went(noteKind === "" ? "perhaps" : noteKind);
+      } else if (gone && session !== was.session) went("other");
       gone = false;
       was = { device, session };
     },
     /** What to say beside the draft ("": it is the same seat). */
-    note: () => note,
+    note: () =>
+      noteKind === "other"
+        ? say("sameSeat.otherSessionDraft")
+        : noteKind === "perhaps"
+          ? say("sameSeat.perhapsOtherDraft")
+          : "",
     /** How often the name went to another: told of one, the person is told of the next as well. */
     times: () => times,
   };

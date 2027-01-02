@@ -12,16 +12,8 @@
 //     drafts isolated by `message.id` while `"New message"` shares per-seat drafts with the drawer.
 
 import { te } from "./canvas-shared.js";
+import { describeReplyBlocked } from "./capabilities.js";
 import {
-  CANNOT_ANSWER_WARNING,
-  DELIVER_NOW_NOTE,
-  describeReplyBlocked,
-  PERMISSION_WAIT_NOTE,
-  SENDING_UNAVAILABLE_MESSAGE,
-  TURN_ENDED_NO_ANSWER_MESSAGE,
-} from "./capabilities.js";
-import {
-  COMPOSE_SEND_SHORTCUT_HINT,
   normalizeAlsoTo,
   normalizePartsCount,
   renderMessageExtras,
@@ -35,10 +27,13 @@ import {
   isSeat,
   seatDisplayInfo,
 } from "./graph.js";
+import { getLanguage, ours } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
 import { quoted, textElement, visible } from "./text.js";
 import { agoText, clock, parseLinks } from "./threads.js";
+import { t as say } from "./words-foryou.js";
+import { t as saySeat } from "./words-seat.js";
 
 export const FOR_YOU_DISCLAIMER = "Written by your sessions — not verified by batolin.";
 export const FOR_YOU_MARK_MAX = 100;
@@ -57,6 +52,24 @@ const ND_MINUTE_MS = 60_000;
 const ND_HOUR_MS = 60 * ND_MINUTE_MS;
 const ND_DAY_MS = 24 * ND_HOUR_MS;
 export const NOT_DELIVERED_WINDOW_MS = ND_DAY_MS;
+
+/** @param {string} why @returns {string | null} */
+function notDeliveredReasonText(why) {
+  switch (why) {
+    case "seat_gone":
+      return say("forYou.ndReasonSeatGone");
+    case "too_long":
+      return say("forYou.ndReasonTooLong");
+    case "not_allowed":
+      return say("forYou.ndReasonNotAllowed");
+    case "left":
+      return say("forYou.ndReasonLeft");
+    case "refused":
+      return say("forYou.ndReasonRefused");
+    default:
+      return null;
+  }
+}
 
 /** @param {unknown} value @returns {value is string} */
 function isValidWireName(value) {
@@ -94,11 +107,13 @@ export function formatNotDeliveredAge(writtenIso, nowMs = Date.now()) {
   const writtenMs = Date.parse(String(writtenIso ?? ""));
   if (Number.isNaN(writtenMs)) return "";
   const ms = Math.max(0, nowMs - writtenMs);
-  if (ms < 9_950) return `${Math.round(ms / 100) / 10} s`;
-  if (ms < 59_500) return `${Math.round(ms / 1000)} s`;
-  if (ms < 59.5 * ND_MINUTE_MS) return `${Math.round(ms / ND_MINUTE_MS)} min`;
-  if (ms < 47.5 * ND_HOUR_MS) return `${Math.round(ms / ND_HOUR_MS)} h`;
-  return `${Math.round(ms / ND_DAY_MS)} d`;
+  if (ms < 9_950) return say("forYou.ageSeconds", { count: Math.round(ms / 100) / 10 });
+  if (ms < 59_500) return say("forYou.ageSeconds", { count: Math.round(ms / 1000) });
+  if (ms < 59.5 * ND_MINUTE_MS) {
+    return say("forYou.ageMinutes", { count: Math.round(ms / ND_MINUTE_MS) });
+  }
+  if (ms < 47.5 * ND_HOUR_MS) return say("forYou.ageHours", { count: Math.round(ms / ND_HOUR_MS) });
+  return say("forYou.ageDays", { count: Math.round(ms / ND_DAY_MS) });
 }
 
 /**
@@ -165,9 +180,7 @@ export function normalizeLocalNotDelivered(raw, nowMs = Date.now()) {
       continue;
     }
     const why = typeof rec["why"] === "string" ? rec["why"] : "";
-    const whyText = Object.hasOwn(NOT_DELIVERED_REASONS, why)
-      ? NOT_DELIVERED_REASONS[/** @type {keyof typeof NOT_DELIVERED_REASONS} */ (why)]
-      : null;
+    const whyText = notDeliveredReasonText(why);
     const body = typeof rec["body"] === "string" ? rec["body"] : "";
     messages.push({
       messageId,
@@ -415,8 +428,8 @@ export function chunkMarkIds(ids, maxChunk = FOR_YOU_MARK_MAX) {
  */
 export function formatForYouQuestionNotification(seat, line) {
   return {
-    title: `@${seat} is asking you`,
-    body: `Line ${line}`,
+    title: say("forYou.notifyTitle", { seat }),
+    body: say("forYou.notifyBody", { line }),
   };
 }
 
@@ -461,12 +474,12 @@ export function describeForYouSeatCaveats(input) {
   const { line, seat, seatObj, lineKnown, cannotAnswer } = input;
   if (lineKnown && seatObj === undefined) {
     return {
-      seatGone: `@${seat} is no longer on line ${line}. A message cannot reach it unless the seat is added again; you can mark a waiting question as needing no answer.`,
+      seatGone: say("forYou.caveatSeatGone", { seat, line }),
       seatStopped: null,
       windowPrompt: null,
       permissionWait: null,
       replyBlocked: null,
-      cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
+      cannotAnswer: cannotAnswer ? saySeat("cap.cannotAnswerWarning") : null,
     };
   }
   const state = seatObj?.["state"];
@@ -475,14 +488,14 @@ export function describeForYouSeatCaveats(input) {
     ?.code;
   const seatStopped =
     seatObj !== undefined && isStopped && launcherCode !== "waiting_for_message"
-      ? `@${seat} is stopped and does not start when a message arrives. Start it or open a session so it receives your message.`
+      ? say("forYou.caveatSeatStopped", { seat })
       : null;
   const att = /** @type {{ kind?: unknown } | undefined} */ (seatObj?.["attention"]);
   const windowPrompt = hasInWindowPrompt(seatObj)
-    ? `@${seat} is waiting on a prompt in its own session window. Sending a message here does not answer that prompt — enter the session to answer it.`
+    ? say("forYou.caveatWindowPrompt", { seat })
     : null;
   const permissionWait =
-    windowPrompt === null && att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
+    windowPrompt === null && att?.kind === "permission" ? saySeat("cap.permissionWaitNote") : null;
   const rb = describeReplyBlocked(seatObj?.["reply_blocked"], {
     cause: input.replyBlockedCause ?? null,
   });
@@ -492,7 +505,7 @@ export function describeForYouSeatCaveats(input) {
     windowPrompt,
     permissionWait,
     replyBlocked: rb !== null ? rb.fullText : null,
-    cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
+    cannotAnswer: cannotAnswer ? saySeat("cap.cannotAnswerWarning") : null,
   };
 }
 
@@ -608,7 +621,7 @@ export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
       ctx.openLinkConfirm?.(lk, {
         seat: ctx.seat,
         line: ctx.line,
-        title: "For you message",
+        title: say("forYou.linkSourceTitle"),
       });
     });
     p.append(btn);
@@ -793,7 +806,7 @@ export function createForYouController(deps) {
     btn.setAttribute("data-turn-ended-seat", seat);
     btn.append(
       iconEl(doc, "transcript", { size: 11 }),
-      te(doc, "span", TURN_ENDED_NO_ANSWER_MESSAGE),
+      te(doc, "span", saySeat("cap.turnEndedNoAnswer")),
     );
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1554,7 +1567,7 @@ export function createForYouController(deps) {
     ta.className = "drawer-compose-input fy-compose-input";
     ta.rows = 2;
     ta.disabled = true;
-    ta.placeholder = "Choose a seat above to write a message…";
+    ta.placeholder = say("forYou.phChooseSeatAbove");
     const foot = doc.createElement("div");
     foot.className = "drawer-compose-foot fy-compose-foot";
     const left = doc.createElement("div");
@@ -1564,13 +1577,13 @@ export function createForYouController(deps) {
     const cancelBtn = doc.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.className = "btn-subtle sm";
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = say("forYou.cancel");
     cancelBtn.addEventListener("click", onCancel);
     const sendBtn = doc.createElement("button");
     sendBtn.type = "submit";
     sendBtn.className = "btn-gold sm fy-send-btn";
     sendBtn.disabled = true;
-    sendBtn.append(iconEl(doc, "send", { size: 11 }), te(doc, "span", "Send"));
+    sendBtn.append(iconEl(doc, "send", { size: 11 }), te(doc, "span", say("forYou.send")));
     right.append(cancelBtn, sendBtn);
     foot.append(left, right);
     form.append(ta, foot);
@@ -1617,7 +1630,7 @@ export function createForYouController(deps) {
       page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
         : page.capabilities?.supportsApiV1 === false
-          ? SENDING_UNAVAILABLE_MESSAGE
+          ? saySeat("cap.sendingUnavailable")
           : null;
     const sending = drawerCtrl.isSeatInFlight(cfg.line, cfg.seat);
     const disabled = unavailable !== null || sending;
@@ -1692,11 +1705,11 @@ export function createForYouController(deps) {
       unavailable !== null
         ? unavailable
         : replyMsgId !== null
-          ? `Reply to @${cfg.seat} on ${cfg.line}…`
-          : `Message @${cfg.seat} on ${cfg.line}…`;
+          ? say("forYou.phReplyToSeat", { seat: cfg.seat, line: cfg.line })
+          : say("forYou.phMessageSeat", { seat: cfg.seat, line: cfg.line });
     ta.value = getDraft();
 
-    const nowNote = textElement(doc, "p", cfg.deliverNow ? DELIVER_NOW_NOTE : "", {
+    const nowNote = textElement(doc, "p", cfg.deliverNow ? saySeat("cap.deliverNowNote") : "", {
       className: "drawer-compose-now-note",
     });
     nowNote.hidden = !cfg.deliverNow;
@@ -1705,7 +1718,7 @@ export function createForYouController(deps) {
     const deliveryWrap = doc.createElement("div");
     deliveryWrap.className = "drawer-compose-delivery fy-compose-delivery";
     deliveryWrap.setAttribute("role", "radiogroup");
-    deliveryWrap.setAttribute("aria-label", "Delivery timing");
+    deliveryWrap.setAttribute("aria-label", say("forYou.ariaDeliveryTiming"));
 
     const turnLbl = doc.createElement("label");
     turnLbl.className = "radio-inline";
@@ -1722,7 +1735,7 @@ export function createForYouController(deps) {
         nowNote.textContent = "";
       }
     });
-    turnLbl.append(turnInp, te(doc, "span", "When this turn ends"));
+    turnLbl.append(turnInp, te(doc, "span", say("forYou.whenTurnEnds")));
 
     const nowLbl = doc.createElement("label");
     nowLbl.className = "radio-inline";
@@ -1736,20 +1749,20 @@ export function createForYouController(deps) {
       if (nowInp.checked) {
         cfg.onDeliverChange(true);
         nowNote.hidden = false;
-        nowNote.textContent = DELIVER_NOW_NOTE;
+        nowNote.textContent = saySeat("cap.deliverNowNote");
       }
     });
-    nowLbl.append(nowInp, te(doc, "span", "Now"));
+    nowLbl.append(nowInp, te(doc, "span", say("forYou.deliverNow")));
     deliveryWrap.append(turnLbl, nowLbl);
 
     const sendBtn = doc.createElement("button");
     sendBtn.type = "submit";
     sendBtn.className = "btn-gold sm fy-send-btn";
-    sendBtn.title = COMPOSE_SEND_SHORTCUT_HINT;
+    sendBtn.title = saySeat("compose.sendShortcutHint");
     sendBtn.disabled = disabled || ta.value.trim() === "";
     sendBtn.append(
       iconEl(doc, "send", { size: 11 }),
-      te(doc, "span", sending ? "Sending…" : "Send"),
+      te(doc, "span", sending ? say("forYou.sending") : say("forYou.send")),
     );
 
     ta.addEventListener("input", () => {
@@ -1776,7 +1789,10 @@ export function createForYouController(deps) {
       const enterBtn = doc.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
-      enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter session"));
+      enterBtn.append(
+        iconEl(doc, "terminal", { size: 11 }),
+        te(doc, "span", say("forYou.enterSession")),
+      );
       enterBtn.addEventListener("click", () => {
         void drawerCtrl.enterSeatAction(cfg.seat, cfg.line, enterBtn);
       });
@@ -1786,7 +1802,7 @@ export function createForYouController(deps) {
       const cancelBtn = doc.createElement("button");
       cancelBtn.type = "button";
       cancelBtn.className = "btn-subtle sm";
-      cancelBtn.textContent = "Cancel";
+      cancelBtn.textContent = say("forYou.cancel");
       cancelBtn.addEventListener("click", cfg.onCancel);
       right.append(cancelBtn);
     }
@@ -1916,6 +1932,7 @@ export function createForYouController(deps) {
       .map((m) => `${m.messageId}:${m.line}:${m.seat}:${m.written}:${m.at}:${m.why}:${m.snippet}`)
       .join(",")}`;
     return [
+      getLanguage(),
       page.line ?? "",
       counts.unread,
       counts.questions,
@@ -2002,14 +2019,14 @@ export function createForYouController(deps) {
     const filterGroup = doc.createElement("div");
     filterGroup.className = "fy-filter-seg";
     filterGroup.setAttribute("role", "group");
-    filterGroup.setAttribute("aria-label", "Filter messages");
+    filterGroup.setAttribute("aria-label", say("forYou.ariaFilterMessages"));
 
     const filterAllBtn = doc.createElement("button");
     filterAllBtn.type = "button";
     filterAllBtn.id = "fy-filter-all-btn";
     filterAllBtn.className = `fy-seg-btn${!waitingOnly ? " is-on" : ""}`;
     filterAllBtn.setAttribute("aria-pressed", String(!waitingOnly));
-    filterAllBtn.textContent = "All";
+    filterAllBtn.textContent = say("forYou.filterAll");
     filterAllBtn.addEventListener("click", () => {
       if (waitingOnly) {
         waitingOnly = false;
@@ -2022,7 +2039,9 @@ export function createForYouController(deps) {
     filterWaitingBtn.className = `fy-seg-btn${waitingOnly ? " is-on" : ""}`;
     filterWaitingBtn.setAttribute("aria-pressed", String(waitingOnly));
     filterWaitingBtn.textContent =
-      counts.questions > 0 ? `Waiting (${counts.questions})` : "Waiting";
+      counts.questions > 0
+        ? say("forYou.filterWaitingCount", { count: counts.questions })
+        : say("forYou.filterWaiting");
     filterWaitingBtn.addEventListener("click", () => {
       if (!waitingOnly) {
         waitingOnly = true;
@@ -2050,8 +2069,8 @@ export function createForYouController(deps) {
       markAllBtn.type = "button";
       markAllBtn.id = "fy-mark-all-read-btn";
       markAllBtn.className = "ic-btn sm";
-      markAllBtn.title = "Mark visible messages read";
-      markAllBtn.setAttribute("aria-label", "Mark read");
+      markAllBtn.title = say("forYou.titleMarkVisibleRead");
+      markAllBtn.setAttribute("aria-label", say("forYou.markRead"));
       markAllBtn.append(iconEl(doc, "check", { size: 12 }));
       markAllBtn.addEventListener("click", () => {
         void markMessages(unreadShownIds, "read");
@@ -2063,8 +2082,8 @@ export function createForYouController(deps) {
     refreshBtn.type = "button";
     refreshBtn.id = "fy-refresh-btn";
     refreshBtn.className = "ic-btn sm";
-    refreshBtn.title = "Refresh messages";
-    refreshBtn.setAttribute("aria-label", "Refresh For you");
+    refreshBtn.title = say("forYou.titleRefresh");
+    refreshBtn.setAttribute("aria-label", say("forYou.ariaRefresh"));
     refreshBtn.append(iconEl(doc, "refresh", { size: 11 }));
     refreshBtn.addEventListener("click", async () => {
       refreshBtn.disabled = true;
@@ -2081,7 +2100,7 @@ export function createForYouController(deps) {
     newMsgBtn.id = "fy-new-msg-btn";
     newMsgBtn.className = "btn-subtle sm";
     newMsgBtn.setAttribute("aria-expanded", String(newMsgOpen));
-    newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", "New"));
+    newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", say("forYou.newMessage")));
     newMsgBtn.addEventListener("click", () => {
       newMsgOpen = !newMsgOpen;
       if (newMsgOpen) {
@@ -2102,7 +2121,7 @@ export function createForYouController(deps) {
       const box = doc.createElement("div");
       box.className = "fy-new-box";
       if (owned.length === 0) {
-        box.append(textElement(doc, "p", "You have no seats yet.", { className: "hint" }));
+        box.append(textElement(doc, "p", say("forYou.noSeatsYet"), { className: "hint" }));
       } else {
         if (newMsgTarget !== "" && !owned.some((s) => s.key === newMsgTarget)) {
           newMsgTarget = "";
@@ -2110,14 +2129,14 @@ export function createForYouController(deps) {
         const chosen = owned.find((s) => s.key === newMsgTarget);
         const pickRow = doc.createElement("div");
         pickRow.className = "fy-seat-pick-row";
-        const lbl = textElement(doc, "label", "To seat", { className: "fy-pick-lbl" });
+        const lbl = textElement(doc, "label", say("forYou.toSeat"), { className: "fy-pick-lbl" });
         lbl.setAttribute("for", "fy-new-seat-select");
         const sel = doc.createElement("select");
         sel.id = "fy-new-seat-select";
         sel.className = "fy-seat-select";
         const emptyOpt = doc.createElement("option");
         emptyOpt.value = "";
-        emptyOpt.textContent = "Choose a seat";
+        emptyOpt.textContent = say("forYou.chooseSeat");
         emptyOpt.selected = chosen === undefined;
         sel.append(emptyOpt);
         for (const s of owned) {
@@ -2147,7 +2166,7 @@ export function createForYouController(deps) {
         openSeatBtn.type = "button";
         openSeatBtn.className = "btn-subtle sm";
         openSeatBtn.disabled = chosen === undefined;
-        openSeatBtn.textContent = "Open details";
+        openSeatBtn.textContent = say("forYou.openDetails");
         openSeatBtn.addEventListener("click", () => {
           const cur = owned.find((s) => s.key === newMsgTarget);
           if (cur !== undefined) drawerCtrl.openSeatDrawer(cur.seat, { line: cur.line });
@@ -2168,7 +2187,7 @@ export function createForYouController(deps) {
               textElement(
                 doc,
                 "p",
-                `Quoting messages is not offered here because @${chosen.seat} is on another line (${chosen.line}); open its details on ${chosen.line} to quote messages from that line.`,
+                say("forYou.crossLineQuoteNote", { seat: chosen.seat, line: chosen.line }),
                 { className: "hint fy-cross-line-quote-note" },
               ),
             );
@@ -2252,14 +2271,9 @@ export function createForYouController(deps) {
       ndHeadLeft.className = "fy-nd-head-left";
       ndHeadLeft.append(
         iconEl(doc, "alert", { size: 12 }),
-        textElement(
-          doc,
-          "strong",
-          nd.count === 1
-            ? "In the last 24 hours, 1 message you wrote did not get there:"
-            : `In the last 24 hours, ${nd.count} messages you wrote did not get there:`,
-          { className: "fy-nd-title" },
-        ),
+        textElement(doc, "strong", say("forYou.ndHeading", { count: nd.count }), {
+          className: "fy-nd-title",
+        }),
       );
       ndHead.append(ndHeadLeft);
 
@@ -2270,7 +2284,9 @@ export function createForYouController(deps) {
         toggleBtn.className = "btn-subtle sm fy-nd-toggle";
         toggleBtn.setAttribute("aria-expanded", String(ndExpanded));
         const hiddenCount = nd.messages.length - NOT_DELIVERED_SHOWN_DEFAULT;
-        toggleBtn.textContent = ndExpanded ? "Show fewer" : `Show ${hiddenCount} more`;
+        toggleBtn.textContent = ndExpanded
+          ? say("forYou.ndShowFewer")
+          : say("forYou.ndShowMore", { count: hiddenCount });
         toggleBtn.addEventListener("click", () => {
           ndExpanded = !ndExpanded;
           render({ force: true });
@@ -2296,13 +2312,18 @@ export function createForYouController(deps) {
           className: "fy-nd-target",
         });
         const ageStr = formatNotDeliveredAge(item.written, nowMs);
-        const ageChip = textElement(doc, "span", ageStr !== "" ? `${ageStr} ago` : "earlier", {
-          className: "fy-nd-age",
-        });
+        const ageChip = textElement(
+          doc,
+          "span",
+          ageStr !== "" ? say("forYou.ndAgeAgo", { age: ours(ageStr) }) : say("forYou.ndEarlier"),
+          {
+            className: "fy-nd-age",
+          },
+        );
         ageChip.title =
           item.at !== ""
-            ? visible(`Written ${item.written} · given up ${item.at}`)
-            : visible(`Written ${item.written}`);
+            ? visible(say("forYou.ndTitleWrittenGivenUp", { written: item.written, at: item.at }))
+            : visible(say("forYou.ndTitleWritten", { written: item.written }));
         rowMeta.append(targetChip, ageChip);
         if (item.whyText !== null) {
           const whyEl = textElement(doc, "span", item.whyText, { className: "fy-nd-why" });
@@ -2318,7 +2339,7 @@ export function createForYouController(deps) {
 
       if (nd.count > nd.messages.length) {
         ndSec.append(
-          textElement(doc, "p", `and ${nd.count - nd.messages.length} more: batolin log`, {
+          textElement(doc, "p", say("forYou.ndMoreLog", { count: nd.count - nd.messages.length }), {
             className: "fy-nd-more hint",
           }),
         );
@@ -2332,13 +2353,13 @@ export function createForYouController(deps) {
           doc,
           "p",
           loading
-            ? "Loading messages…"
+            ? say("forYou.loadingMessages")
             : waitingOnly
-              ? "No questions waiting for your answer."
-              : "No messages from your sessions yet.",
+              ? say("forYou.emptyWaiting")
+              : say("forYou.emptyAll"),
           { className: "fy-empty hint" },
         ),
-        textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer is-foot" }),
+        textElement(doc, "p", say("forYou.disclaimer"), { className: "fy-disclaimer is-foot" }),
       );
       return;
     }
@@ -2366,7 +2387,7 @@ export function createForYouController(deps) {
       if (!item.read) {
         const dot = doc.createElement("span");
         dot.className = "fy-unread-dot";
-        dot.title = "Unread";
+        dot.title = say("forYou.unread");
         leftMeta.append(dot);
       }
       const { seatObj } = seatObjectFor(item.line, item.seat);
@@ -2376,7 +2397,9 @@ export function createForYouController(deps) {
       seatBtn.type = "button";
       seatBtn.className = "tr-seat-tag";
       seatBtn.textContent = visible(seatHeading);
-      seatBtn.title = visible(`Open ${seatHeading} details (${item.line})`);
+      seatBtn.title = visible(
+        say("forYou.titleOpenSeatDetails", { seat: seatHeading, line: item.line }),
+      );
       seatBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!item.read) void markMessages([item.id], "read");
@@ -2390,17 +2413,17 @@ export function createForYouController(deps) {
             doc,
             "span",
             item.answered
-              ? "Question · Answered"
+              ? say("forYou.badgeQuestionAnswered")
               : item.dismissed
-                ? "Question · No answer needed"
-                : "Needs answer",
+                ? say("forYou.badgeQuestionDismissed")
+                : say("forYou.badgeNeedsAnswer"),
             { className: item.isWaitingQuestion ? "prio-tag is-p1" : "badge-muted" },
           ),
         );
       } else if (item.mark === "done") {
-        leftMeta.append(te(doc, "span", "Done", { className: "badge-ok" }));
+        leftMeta.append(te(doc, "span", say("forYou.badgeDone"), { className: "badge-ok" }));
       } else if (item.mark === "progress") {
-        leftMeta.append(te(doc, "span", "Progress", { className: "badge-muted" }));
+        leftMeta.append(te(doc, "span", say("forYou.badgeProgress"), { className: "badge-muted" }));
       }
 
       const timeEl = te(doc, "span", agoText(item.ts, nowMs) || clock(item.ts), {
@@ -2414,7 +2437,7 @@ export function createForYouController(deps) {
       // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
       if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
         card.append(
-          textElement(doc, "p", `Also waiting in @${item.seat}'s own session window.`, {
+          textElement(doc, "p", say("forYou.windowCaveatShort", { seat: item.seat }), {
             className: "fy-window-caveat",
           }),
         );
@@ -2485,7 +2508,9 @@ export function createForYouController(deps) {
         const expBtn = doc.createElement("button");
         expBtn.type = "button";
         expBtn.className = "btn-subtle sm";
-        expBtn.textContent = expandedItems.has(item.id) ? "Show less" : "Read full message";
+        expBtn.textContent = expandedItems.has(item.id)
+          ? say("forYou.showLess")
+          : say("forYou.readFullMessage");
         expBtn.addEventListener("click", () => {
           if (expandedItems.has(item.id)) expandedItems.delete(item.id);
           else {
@@ -2499,7 +2524,7 @@ export function createForYouController(deps) {
         const readBtn = doc.createElement("button");
         readBtn.type = "button";
         readBtn.className = "btn-subtle sm";
-        readBtn.textContent = "Mark read";
+        readBtn.textContent = say("forYou.markRead");
         readBtn.addEventListener("click", () => {
           void markMessages([item.id], "read");
         });
@@ -2511,7 +2536,7 @@ export function createForYouController(deps) {
       replyBtn.className = `${item.isWaitingQuestion ? "btn-gold sm" : "btn-subtle sm"} fy-reply-btn`;
       replyBtn.append(
         iconEl(doc, "send", { size: 10 }),
-        te(doc, "span", activeReplyId === item.id ? "Close reply" : "Reply"),
+        te(doc, "span", activeReplyId === item.id ? say("forYou.closeReply") : say("forYou.reply")),
       );
       replyBtn.addEventListener("click", () => {
         if (activeReplyId === item.id) {
@@ -2531,7 +2556,7 @@ export function createForYouController(deps) {
         const dismissBtn = doc.createElement("button");
         dismissBtn.type = "button";
         dismissBtn.className = "btn-subtle sm fy-dismiss-btn";
-        dismissBtn.textContent = "No answer needed";
+        dismissBtn.textContent = say("forYou.noAnswerNeeded");
         dismissBtn.addEventListener("click", () => {
           if (activeReplyId === item.id) activeReplyId = null;
           void markMessages([item.id], "dismissed");
@@ -2595,8 +2620,14 @@ export function createForYouController(deps) {
         foldBtn.setAttribute("aria-expanded", String(foldOpen));
         const unreadExtra = grp.extra.filter((e) => !e.read).length;
         foldBtn.textContent = foldOpen
-          ? `Hide ${grp.extra.length} consecutive from @${grp.seat}`
-          : `+${grp.extra.length} more from @${grp.seat}${unreadExtra > 0 ? ` (${unreadExtra} unread)` : ""}`;
+          ? say("forYou.foldHide", { count: grp.extra.length, seat: grp.seat })
+          : unreadExtra > 0
+            ? say("forYou.foldShowUnread", {
+                count: grp.extra.length,
+                seat: grp.seat,
+                unread: unreadExtra,
+              })
+            : say("forYou.foldShow", { count: grp.extra.length, seat: grp.seat });
         foldBtn.addEventListener("click", () => {
           if (expandedFolds.has(grp.key)) {
             expandedFolds.delete(grp.key);
@@ -2618,12 +2649,9 @@ export function createForYouController(deps) {
 
     if (unshownWaitingCount > 0) {
       rootEl.append(
-        textElement(
-          doc,
-          "p",
-          `${unshownWaitingCount} older ${unshownWaitingCount === 1 ? "question" : "questions"} waiting for your answer are not shown yet — answer or dismiss some above to load them.`,
-          { className: "fy-older-waiting-note hint" },
-        ),
+        textElement(doc, "p", say("forYou.olderWaitingNote", { count: unshownWaitingCount }), {
+          className: "fy-older-waiting-note hint",
+        }),
       );
     }
 
@@ -2635,13 +2663,13 @@ export function createForYouController(deps) {
       moreBtn.id = "fy-load-more-btn";
       moreBtn.className = "btn-subtle sm";
       moreBtn.disabled = loadingMore;
-      moreBtn.textContent = loadingMore ? "Loading…" : "Load older messages";
+      moreBtn.textContent = loadingMore ? say("forYou.loading") : say("forYou.loadOlder");
       moreBtn.addEventListener("click", () => void loadMore());
       moreWrap.append(moreBtn);
       rootEl.append(moreWrap);
     }
     rootEl.append(
-      textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer is-foot" }),
+      textElement(doc, "p", say("forYou.disclaimer"), { className: "fy-disclaimer is-foot" }),
     );
     forgetUnwritten();
   }
