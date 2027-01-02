@@ -429,10 +429,34 @@ test("its account taken in later: heard then, by itself", async (t) => {
 test("while the adapter cannot be reached it retries with a doubling wait, up to a ceiling", async (t) => {
   const s = await setup(t);
   const { createServer } = await import("node:net");
-  const at: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pending: { ms: number; fn: () => void }[] = [];
+  const fakeHandles = new Set<object>();
+  t.mock.method(globalThis, "setTimeout", ((fn: () => void, ms?: number, ...args: unknown[]) => {
+    // Only intercept the plugin's own reconnect timer (`open`), never test/preload timers.
+    if (typeof ms === "number" && typeof fn === "function" && fn.name === "open") {
+      const handle = { unref: () => handle };
+      fakeHandles.add(handle);
+      pending.push({ ms, fn: () => fn(...(args as [])) });
+      return handle as unknown as ReturnType<typeof setTimeout>;
+    }
+    return origSetTimeout(fn, ms, ...(args as []));
+  }) as typeof setTimeout);
+  t.mock.method(globalThis, "clearTimeout", ((handle: unknown) => {
+    if (typeof handle === "object" && handle !== null && fakeHandles.has(handle)) {
+      fakeHandles.delete(handle);
+      return;
+    }
+    origClearTimeout(handle as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout);
+  let connects = 0;
+  let wakeConnect: (() => void) | null = null;
   // Something that takes connections and drops them at once, so each try is seen.
   const server = createServer((c) => {
-    at.push(Date.now());
+    connects++;
+    wakeConnect?.();
+    wakeConnect = null;
     c.destroy();
   });
   const path = (s.channel as unknown as { o: { path: string } }).o.path;
@@ -451,17 +475,25 @@ test("while the adapter cannot be reached it retries with a doubling wait, up to
   t.after(() => {
     for (const fn of handlers) fn();
   });
-  await until(() => at.length >= 6, 5000);
-  const gaps = at.slice(1).map((v, i) => v - (at[i] as number));
-  // A busy computer makes a wait longer, never shorter: each is held to its least (a millisecond
-  // off, as two clocks are read), and one of those past the ceiling to about the ceiling.
-  for (const [i, least] of [20, 40, 80, 80, 80].entries()) {
-    assert.ok(
-      (gaps[i] as number) >= least - 2,
-      `wait ${i + 1}, at least ${least}: ${gaps.join(",")}`,
-    );
+  const waitFor = async (pred: () => boolean) => {
+    const deadline = Date.now() + 5_000;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error("condition not met in time");
+      await new Promise<void>((r) => origSetTimeout(r, 5));
+    }
+  };
+  const waits: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    await waitFor(() => connects === i + 1 && pending.length === 1);
+    const next = pending.shift() as { ms: number; fn: () => void };
+    waits.push(next.ms);
+    const connected = new Promise<void>((r) => {
+      wakeConnect = r;
+    });
+    next.fn();
+    await connected;
   }
-  assert.ok(Math.min(...gaps.slice(3)) < 160, `capped near 80 ms: ${gaps.join(",")}`);
+  assert.deepEqual(waits, [20, 40, 80, 80, 80]);
 });
 
 // --- the tool `batolin` (decision 0039) -------------------------------------------------------
