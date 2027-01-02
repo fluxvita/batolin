@@ -84,7 +84,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" aria-expanded="false" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" aria-expanded="false" hidden></button>
 <button type="button" id="hours-btn" class="hdr-btn is-icon-only hours-btn is-calm" title="Work hours" aria-label="Work hours" aria-expanded="false" hidden></button>
-<button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
+<button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="history"></span></button>
 <button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
 <button type="button" id="quiet-toggle-btn" class="hdr-btn is-icon-only" title="Quiet mode (P0 alerts only)" aria-label="Quiet mode" aria-pressed="false"><span class="btn-ic" data-icon="sleep"></span></button>
 <button type="button" id="desk-toggle-btn" class="hdr-btn is-icon-only" title="Entry view (⌘.)" aria-label="Entry view" hidden><span class="btn-ic" data-icon="desk"></span><span id="desk-toggle-label" class="sr-only">Entry</span></button>

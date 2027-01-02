@@ -2812,6 +2812,9 @@ button.skydive-pill:not(:disabled):active {
     display: none;
   }
 }
+body.has-board-threads .board-rest-note {
+  display: none;
+}
 .canvas-tools {
   position: relative;
   pointer-events: auto;
@@ -16696,6 +16699,51 @@ html[data-batolin-surface="overlay"] .undo-toast {
   .conn.on {
     gap: 0;
     font-size: 0;
+  }
+}
+@media (max-width: 520px) {
+  /* Keep every top-right control (including #quick-dispatch-btn and #status) inside 420px without clipping. */
+  .top {
+    padding: 6px 6px 0;
+    gap: 5px;
+  }
+  .top-right {
+    gap: 2px;
+    padding: 2px;
+    height: 32px;
+  }
+  .top-right .hdr-btn.is-icon-only,
+  .top-right #quick-dispatch-btn {
+    width: 26px;
+    min-width: 26px;
+    height: 26px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .top-right #quick-dispatch-btn kbd {
+    display: none;
+  }
+  .top-right .hours-btn.is-elevated {
+    height: 26px;
+    padding: 0 5px;
+    gap: 3px;
+  }
+  .top-right .bg-pill-btn {
+    height: 26px;
+    padding: 0 6px;
+    gap: 3px;
+    font-size: 10.5px;
+  }
+  .top-right .needs-btn {
+    height: 26px;
+    padding: 0 6px;
+    gap: 3px;
+    font-size: 10.5px;
+  }
+  .top-right .conn {
+    height: 26px;
+    padding: 0 4px;
   }
 }
 
