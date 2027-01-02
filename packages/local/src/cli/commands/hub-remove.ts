@@ -11,21 +11,16 @@ import { HUB_DIR, type HubStatus, hubDir, hubStatus, stopHub } from "../../hub/l
 import { handedOverRecord, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { leaveRecord } from "../../hub/lan/start.ts";
 import { holderAnswers, LOCK_FILE } from "../../hub/process.ts";
-import {
-  devicesIn,
-  type HubContents,
-  hubContents,
-  lastRun,
-  memberships,
-} from "../../local/hub-standing.ts";
+import { type HubContents, hubContents, lastRun, memberships } from "../../local/hub-standing.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
 import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
-import { readLine, yesNo } from "../asking.ts";
+import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { visible } from "../picker.ts";
-import type { Language } from "../words/catalogue.ts";
+import { type Language, ours } from "../words/catalogue.ts";
 import { hubWords } from "../words/hub.ts";
+import { hubRemoveWords } from "../words/hub-remove.ts";
 import { interactive, nextOf, operatorHubDir } from "./hub.ts";
 
 /** Others registered, and the hub run within this long: they still use it (initial value). */
@@ -34,49 +29,51 @@ const IN_USE_MS = 7 * 24 * 3600_000;
 const TYPED = 8;
 
 /** Replaced by tests: what the person types, whether there is a person, and the time. */
-export const hubRemoveHooks = { ask: readLine, yes: yesNo, interactive, now: Date.now };
+export const hubRemoveHooks = {
+  ask: readLine,
+  yes: (ctx: CommandContext, question: string, language: Language) =>
+    yesNoIn(language)(ctx, question),
+  interactive,
+  now: Date.now,
+};
 
 export const hubRemove: Command = {
   name: "hub remove",
   summary: "put the LAN hub on this machine aside: it is no hub any more",
   usage: "batolin hub remove [--yes]",
   options: { yes: { type: "boolean" } },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
+    const language = await ctx.language("stderr");
+    const [say, out] = [hubRemoveWords(language), hubRemoveWords(await ctx.language("stdout"))];
+    if (positionals.length > 0) {
+      throw new UsageError(say("unexpected", { given: visible(positionals[0] as string) }));
+    }
     const dir = await operatorHubDir(ctx, "hub remove");
     const home = join(dir, "..");
     const s = await hubStatus(dir);
-    refuseUnfinished(dir, s, "en");
+    refuseUnfinished(dir, s, language);
     if (s === null) {
-      const before = readHandedOver(dir) === null ? "" : " (one was here, and was handed over)";
-      ctx.emit({ state: "none" }, () => `no hub on this machine${before}`);
+      const before = readHandedOver(dir) !== null;
+      ctx.emit({ state: "none" }, () => out(before ? "none_now" : "none"));
       return EXIT.ok;
     }
     const contents = hubContents(home);
     if (s.storage_unread || contents === null) {
-      throw refused(
-        "the hub's storage could not be read, so what would be removed is not known: nothing changed",
-        ["Try again in a moment; batolin hub status says how it stands."],
-      );
+      throw refused(say("unread"), [say("unread_then")]);
     }
     const yes = values["yes"] === true;
-    if (s.moved_away !== null) return retire(ctx, dir, s, yes);
+    if (s.moved_away !== null) return retire(ctx, dir, s, yes, language);
     if (s.running || s.not_answering !== null) {
-      throw refused("the hub is running: nothing changed", [
-        "batolin hub stop first, then batolin hub remove",
-      ]);
+      throw refused(say("running"), [say("running_then")]);
     }
-    if (!(await agreed(ctx, home, s, contents, yes))) return EXIT.ok;
-    const to = await putAside(home, dir, s);
+    if (!(await agreed(ctx, home, s, contents, yes, language))) return EXIT.ok;
+    const to = await putAside(home, dir, s, "removed", language);
     ctx.emit({ state: "removed", network_id: s.network_id, path: to }, () =>
       [
-        `the hub is put aside: ${to}`,
-        "It holds the hub's private key and all its state. Delete it yourself once you are sure.",
-        ...(joinedTo(home, s)
-          ? [
-              "This device is still registered to that hub: batolin device reset-key --force lets it join another, or set one up",
-            ]
-          : []),
+        out("aside", { path: to }),
+        out("aside_holds"),
+        ...(joinedTo(home, s) ? [out("still_registered")] : []),
       ].join("\n"),
     );
     return EXIT.ok;
@@ -114,7 +111,9 @@ async function agreed(
   s: HubStatus,
   contents: HubContents,
   yes: boolean,
+  language: Language,
 ): Promise<boolean> {
+  const say = hubRemoveWords(language);
   // One that has stayed connected since long ago was last seen when it began: the hub's own last
   // run counts for it.
   const last = Math.max(contents.others_seen ?? 0, lastRun(hubDir(home)) ?? 0);
@@ -124,45 +123,36 @@ async function agreed(
     (m) => m.network_id === s.network_id && (m.epoch ?? 0) > s.epoch,
   );
   const used = later === undefined && (joinedTo(home, s) || others);
+  const mine = joinedTo(home, s);
   const lines = [
-    `the hub of network ${s.network_id} (administrator ${s.admin ?? "none"}), with ${devicesIn(contents)} registered in it, is removed from this machine`,
+    say("no_hub_more", {
+      ...{ id: s.network_id, admin: s.admin ?? ours(say("no_admin")), n: contents.devices },
+    }),
     ...(used
-      ? [
-          `It is in use: ${[...(joinedTo(home, s) ? ["this device belongs to it"] : []), ...(others ? ["it ran in the last 7 days, with other devices registered in it"] : [])].join(", and ")}. Every device in it is left without a hub, and what they share stops.`,
-          "To keep the network, hand the hub over first: batolin hub handover <device>",
-        ]
+      ? [say(mine && others ? "used_both" : mine ? "used_mine" : "used_ran"), say("hand_over")]
       : []),
-    ...(later === undefined
-      ? []
-      : [
-          `The network has another hub since, at ${visible(later.origin)}, and this device belongs to that one: it goes on without this one.`,
-        ]),
+    ...(later === undefined ? [] : [say("later", { origin: visible(later.origin) })]),
+    say("not_deleted"),
   ];
   ctx.stderr.write(`${lines.join("\n")}\n`);
   if (!used && yes) return true;
   if (!hubRemoveHooks.interactive(ctx)) {
-    if (used) {
-      throw refused("a hub in use is removed only in a terminal, by typing its network's id", [
-        "--yes does not stand for that: run batolin hub remove in your own terminal",
-      ]);
-    }
-    throw new UsageError("not in a terminal: give --yes");
+    if (used) throw refused(say("in_terminal"), [say("in_terminal_then")]);
+    throw new UsageError(say("needs_yes"));
   }
   const ok = used
-    ? (await hubRemoveHooks.ask(
-        ctx,
-        `Type the first ${TYPED} characters of its network's id to remove it: `,
-      )) === s.network_id.slice(0, TYPED)
-    : await hubRemoveHooks.yes(ctx, "Remove it?");
-  if (!ok) ctx.stderr.write("batolin: nothing changed\n");
+    ? (await hubRemoveHooks.ask(ctx, say("type_id", { n: TYPED }))) === s.network_id.slice(0, TYPED)
+    : await hubRemoveHooks.yes(ctx, say("put_aside"), language);
+  if (!ok) ctx.stderr.write(`${say("nothing_changed")}\n`);
   return ok;
 }
 
 /** Runs `work` with the hub's lock held: none starts meanwhile, nor one that has just started. */
-async function locked<T>(dir: string, work: () => T): Promise<T> {
+async function locked<T>(dir: string, language: Language, work: () => T): Promise<T> {
   const path = join(dir, LOCK_FILE);
   if (!(await acquirePidLock({ path, answers: (pid) => holderAnswers(dir, pid) }))) {
-    throw refused("the hub has started meanwhile: nothing changed", ["batolin hub stop first"]);
+    const say = hubRemoveWords(language);
+    throw refused(say("started"), [say("started_then")]);
   }
   try {
     return work();
@@ -178,13 +168,14 @@ export async function putAside(
   dir: string,
   s: HubStatus,
   as: "removed" | "superseded" = "removed",
+  language: Language = "en",
 ): Promise<string> {
   const at = new Date(hubRemoveHooks.now()).toISOString().replace(/[-:]|\.\d+/g, "");
   let to = join(home, `${HUB_DIR}.${as}-${at}`);
   for (let n = 2; existsSync(to); n++) to = join(home, `${HUB_DIR}.${as}-${at}-${n}`);
-  await locked(dir, () => {
+  await locked(dir, language, () => {
     // What was agreed to is what goes: not one taken over here since.
-    refuseUnfinished(dir, s, "en");
+    refuseUnfinished(dir, s, language);
     renameSync(dir, to);
   });
   releasePidLock(join(to, LOCK_FILE));
@@ -197,16 +188,17 @@ async function retire(
   dir: string,
   s: HubStatus,
   yes: boolean,
+  language: Language,
 ): Promise<number> {
+  const say = hubRemoveWords(language);
+  const out = hubRemoveWords(await ctx.language("stdout"));
   const m = s.moved_away as NonNullable<HubStatus["moved_away"]>;
   const to = m.device_name === null ? visible(m.device) : quoted(m.device_name);
-  ctx.stderr.write(
-    `this hub was handed over to ${to}. It only tells devices that have not followed yet where the network went; once it is removed, those have to join again. Its private key and state are deleted.\n`,
-  );
+  ctx.stderr.write(`${say("deleted_for_good", { to })}\n`);
   if (!yes) {
-    if (!hubRemoveHooks.interactive(ctx)) throw new UsageError("not in a terminal: give --yes");
-    if (!(await hubRemoveHooks.yes(ctx, "Remove it?"))) {
-      ctx.stderr.write("batolin: nothing changed\n");
+    if (!hubRemoveHooks.interactive(ctx)) throw new UsageError(say("needs_yes"));
+    if (!(await hubRemoveHooks.yes(ctx, say("delete"), language))) {
+      ctx.stderr.write(`${say("nothing_changed")}\n`);
       return EXIT.ok;
     }
   }
@@ -214,10 +206,10 @@ async function retire(
   if (stopped.state === "timeout" || stopped.state === "unsure") {
     throw new RequestError({
       code: "internal",
-      message: `the hub (pid ${stopped.pid}) has not stopped: nothing removed. batolin hub stop, then this again`,
+      message: say("not_stopped", { pid: String(stopped.pid) }),
     });
   }
-  await locked(dir, () => {
+  await locked(dir, language, () => {
     const db = new DatabaseSync(join(dir, "control.db"), {
       readOnly: true,
       timeout: BUSY_TIMEOUT_MS,
@@ -230,9 +222,6 @@ async function retire(
     }
     leaveRecord(dir, record, (l) => ctx.stderr.write(`batolin: ${l}\n`));
   });
-  ctx.emit(
-    { state: "retired", network_id: s.network_id },
-    () => `the hub handed over to ${to} is removed; batolin hub status says where it went`,
-  );
+  ctx.emit({ state: "retired", network_id: s.network_id }, () => out("retired", { to }));
   return EXIT.ok;
 }

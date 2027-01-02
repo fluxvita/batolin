@@ -11,14 +11,20 @@ import { type Command, EXIT, UsageError } from "../command.ts";
 import { inTerminal } from "../confirming.ts";
 import { noSuchLine } from "../new-line.ts";
 
-/** The line and name of `[<line>:]<name>`; the line null when not written. */
-export function seatTarget(arg: string): { line: string | null; name: string } {
+/**
+ * The line and name of `[<line>:]<name>`; the line null when not written. `bad`: what is said of
+ * anything else, by a command said in Chinese.
+ */
+export function seatTarget(
+  arg: string,
+  bad = "give [<line>:]<name>: a line name, one colon, then the seat's name",
+): { line: string | null; name: string } {
   const at = arg.indexOf(":");
   if (at < 0) return { line: null, name: arg };
   const line = arg.slice(0, at);
   const name = arg.slice(at + 1);
   if (!isName(line) || name.includes(":")) {
-    throw new UsageError("give [<line>:]<name>: a line name, one colon, then the seat's name");
+    throw new UsageError(bad);
   }
   return { line, name };
 }

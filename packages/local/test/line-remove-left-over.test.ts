@@ -87,12 +87,15 @@ it("the same from the command line: one question, one y", async (t) => {
   assert.equal(removed.exit, 0, removed.err);
   assert.equal(asked.length, 1);
   assert.match(removed.err, /1 seat: tester \(/);
-  assert.match(removed.err, /1 message not delivered yet: it is lost, and who sent it is not told/);
+  assert.match(
+    removed.err,
+    /1 message not delivered yet: it is lost, and whoever sent it is not told/,
+  );
   assert.match(removed.out, /line test-line is removed from this computer: 1 seat, 1 message/);
   assert.doesNotMatch((await btl("line", "ls")).out, /test-line/);
 
   assert.equal((await btl("line", "init", "test-line")).exit, 0);
   const again = await btl("line", "remove", "test-line", "--yes");
   assert.equal(again.exit, 0, again.err);
-  assert.match(again.err, /no seats\n {2}no message waits/);
+  assert.match(again.err, /no message waits\n {2}no seats/);
 });
