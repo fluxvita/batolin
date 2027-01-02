@@ -4593,9 +4593,7 @@ export function createSeatDrawerController(deps) {
     const isForeign = isForeignSeat(o, page.me, page.localDevice);
     const hasUserField = o !== undefined && "user" in o;
     const explicitOwner = typeof o?.["user"] === "string" && o["user"] !== "" ? o["user"] : null;
-    const hideDescribeForOwner =
-      (explicitOwner !== null && page.me !== "" && explicitOwner !== page.me) ||
-      (o?.["user"] === null && isForeign);
+    const hideDescribeForOwner = isForeign;
     const lineObjs = objectsForLine(line);
     const lineHasForeignSeats =
       isForeign ||
@@ -4683,7 +4681,7 @@ export function createSeatDrawerController(deps) {
         }
       }
     }
-    if (caps.canAttach && o?.["instance"] !== null && !isForeign && !gone) {
+    if (caps.canAttach && o?.["instance"] !== null && !isForeign && !gone && !unnamed) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";

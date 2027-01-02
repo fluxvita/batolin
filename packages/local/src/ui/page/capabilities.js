@@ -492,6 +492,7 @@ export function canShowSeatConversation(obj, opts = {}) {
   if (obj === null || obj === undefined || typeof obj !== "object" || !("instance" in obj)) {
     return false;
   }
+  if (obj["device_name"] === null) return false;
   const owner = typeof obj["user"] === "string" ? obj["user"] : "";
   const me = typeof opts.me === "string" ? opts.me : "";
   if (owner !== "" && me !== "" && owner !== me) return false;

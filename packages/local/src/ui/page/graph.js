@@ -73,12 +73,12 @@ export function isForeignSeat(o, me = "", localDevice = null) {
   if (o === null || o === undefined) return false;
   const owner = typeof o["user"] === "string" ? o["user"].trim() : "";
   const self = typeof me === "string" ? me.trim() : "";
-  if (owner !== "" && self !== "" && self !== "you") {
+  if (owner !== "" && self !== "" && self !== "you" && self !== "operator") {
     return owner !== self;
   }
   const device = typeof o["device_name"] === "string" ? o["device_name"].trim() : "";
   const isRemote = "remote_reason" in o && o["remote_reason"] !== undefined;
-  // Spec §4.13 (#1134): explicit `user: null` off this computer is unknown-owner -> treat as foreign.
+  // Spec §4.13 (#1134, #705): explicit `user: null` off this computer is unknown-owner -> foreign.
   if (o["user"] === null) {
     if (isRemote || o["device_name"] === null) return true;
     if (
@@ -91,6 +91,8 @@ export function isForeignSeat(o, me = "", localDevice = null) {
     }
     return false;
   }
+  // Omitted `user` with explicit `device_name: null` and no `remote_reason` is off this computer.
+  if (!isRemote && o["device_name"] === null) return true;
   if (isRemote && device === "") {
     const reason = o["remote_reason"];
     return reason !== "offline" && reason !== "hub_offline";
@@ -1251,7 +1253,8 @@ export function hostCapabilities(o, adapters = []) {
   const listOf = (v) =>
     Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : [];
 
-  const isRemote = o !== undefined && o !== null && "remote_reason" in o;
+  const isRemote =
+    o !== undefined && o !== null && ("remote_reason" in o || o["device_name"] === null);
   const hasExplicitAttach =
     (typeof o?.["attach"] === "object" && o["attach"] !== null) ||
     (Array.isArray(o?.["attach_argv"]) && o["attach_argv"].length > 0);
@@ -2268,6 +2271,8 @@ export const T_POOL_W = 166;
 export const T_POOL_H = 54;
 export const T_SRC_W = 108;
 export const T_SRC_H = 30;
+export const T_NO_SEAT_W = 212;
+export const T_NO_SEAT_H = 74;
 const T_GAP = 12;
 const T_ENC_PAD = 14;
 const T_ENC_HEAD = 30;
@@ -2295,11 +2300,16 @@ const UNNAMED_COMPUTER_LABEL = "computer not named";
  * @typedef {{ x: number, y: number, w: number, h: number, cx: number, cy: number, r: number,
  *   name: string, linkPath: string | null }} TOperator
  * @typedef {{ x: number, y: number, w: number, h: number, user: string, label: string,
- *   cx: number, cy: number, r: number }} TForeignOperator
+ *   displayName: string, role: "collaborator" | "owner" | "unknown", prefix: string,
+ *   privacyNote: string, cx: number, cy: number, r: number }} TForeignOperator
+ * @typedef {{ x: number, y: number, w: number, h: number, user: string,
+ *   role: "collaborator" | "owner", statusLine: string, nextStepLine: string,
+ *   prefix: string }} TNoSeatCollaborator
  * @typedef {{ x1: number, y1: number, x2: number, y2: number }} TDividerRay
  * @typedef {{ width: number, height: number, mode: "star" | "mesh", team: boolean,
  *   operator: TOperator,
  *   foreignOperators: TForeignOperator[],
+ *   noSeatCards: TNoSeatCollaborator[],
  *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null,
  *   dividerRays: TDividerRay[],
  *   gates: TGate[],
@@ -2447,6 +2457,7 @@ export function deriveRescueSeats(objects, me, localDevice = null) {
  *     last?: number, quietMs?: number | null }[],
  *   pairModel?: ReturnType<typeof import("./board-edges.js").buildBoardPairEdges>,
  *   nodeOffsets?: ReadonlyMap<string, { dx: number, dy: number }>,
+ *   collaborators?: import("./perm-inspector.js").CollaboratorLineInfo | null,
  * }} opts
  * @returns {TerritoryLayout}
  */
@@ -2461,12 +2472,42 @@ export function territoryLayout(opts) {
   const expanded = opts.expandedPools ?? new Set();
   const visMap = opts.collabVisibility ?? new Map();
   const nodeOffsets = opts.nodeOffsets ?? new Map();
+  const collabInfo = opts.collaborators ?? null;
   let me = opts.me || "you";
-  if (me === "you") {
-    const localNamed = seats.find(
-      (s) => isSeatOnThisComputer(s, opts.localDevice) && str(s["user"]) !== null,
-    );
-    if (localNamed !== undefined) me = /** @type {string} */ (str(localNamed["user"]));
+  if (me === "you" || me === "operator") {
+    if (typeof collabInfo?.self === "string" && collabInfo.self !== "") {
+      me = collabInfo.self;
+    } else {
+      const localNamed = seats.find(
+        (s) => isSeatOnThisComputer(s, opts.localDevice) && str(s["user"]) !== null,
+      );
+      if (localNamed !== undefined) me = /** @type {string} */ (str(localNamed["user"]));
+    }
+  }
+
+  /** @type {Map<string, { displayName: string, role: "collaborator" | "owner", prefix: string }>} */
+  const collabMetaByUser = new Map();
+  if (collabInfo !== null) {
+    if (collabInfo.view === "collaborator") {
+      // Spec §6.2: Collaborator view sees ONLY the line owner (never any other collaborators).
+      if (collabInfo.owner !== null && collabInfo.owner !== "" && collabInfo.owner !== me) {
+        collabMetaByUser.set(collabInfo.owner, {
+          displayName: shortUserHandle(collabInfo.owner),
+          role: "owner",
+          prefix: "",
+        });
+      }
+    } else {
+      for (const c of collabInfo.collaborators) {
+        if (c.user !== "" && c.user !== me) {
+          collabMetaByUser.set(c.user, {
+            displayName: c.name !== "" ? c.name : shortUserHandle(c.user),
+            role: "collaborator",
+            prefix: c.prefix,
+          });
+        }
+      }
+    }
   }
 
   /** Applies user-dragged spatial offset to any box keyed by `offsetKey`. @template {Box} T @param {T} box @param {string} offsetKey @returns {T} */
@@ -2488,6 +2529,10 @@ export function territoryLayout(opts) {
     return isSeatOnThisComputer(o, opts.localDevice) ? me : "unknown";
   };
   const users = new Set(seats.map(userOf));
+  if (collabMetaByUser.size > 0) {
+    users.add(me);
+    for (const u of collabMetaByUser.keys()) users.add(u);
+  }
   const team = users.size > 1;
   const foreignUsers = [...users].filter((u) => u !== me).sort();
 
@@ -2535,6 +2580,8 @@ export function territoryLayout(opts) {
   const dividerRays = [];
   /** @type {TForeignOperator[]} */
   const foreignOperators = [];
+  /** @type {TNoSeatCollaborator[]} */
+  const noSeatCards = [];
 
   /** Maps seat name (or `"__person__"`) -> bounding box. @type {Map<string, Box>} */
   const anchorOf = new Map();
@@ -2693,6 +2740,10 @@ export function territoryLayout(opts) {
     r = 26,
   ) => {
     const box = applyBoxOffset({ x: cx - r, y: cy - r, w: r * 2, h: r * 2 }, `fop:${user}`);
+    const meta = collabMetaByUser.get(user);
+    const isUnknown = user === "unknown";
+    /** @type {"collaborator" | "owner" | "unknown"} */
+    const role = isUnknown ? "unknown" : (meta?.role ?? "collaborator");
     return {
       x: box.x,
       y: box.y,
@@ -2700,9 +2751,40 @@ export function territoryLayout(opts) {
       h: box.h,
       user,
       label: shortUserHandle(user),
+      displayName: isUnknown ? "Owner unknown" : (meta?.displayName ?? shortUserHandle(user)),
+      role,
+      prefix: meta?.prefix ?? "",
+      privacyNote: isUnknown
+        ? "owner unknown · off this computer"
+        : "their computers are not shown to you",
       cx: Math.round(box.x + box.w / 2),
       cy: Math.round(box.y + box.h / 2),
       r,
+    };
+  };
+
+  /**
+   * Creates a card for a person who takes part on this line (`collaborator.list`) with 0 visible seats.
+   * @param {string} user
+   * @param {number} x
+   * @param {number} y
+   * @returns {TNoSeatCollaborator}
+   */
+  const makeNoSeatCard = (user, x, y) => {
+    const meta = collabMetaByUser.get(user);
+    const role = meta?.role === "owner" ? "owner" : "collaborator";
+    const box = applyBoxOffset({ x, y, w: T_NO_SEAT_W, h: T_NO_SEAT_H }, `noseat:${user}`);
+    return {
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      user,
+      role,
+      statusLine: role === "owner" ? "line owner" : "takes part, with no seat yet",
+      nextStepLine:
+        role === "owner" ? "no seats opened to you now" : "a session of theirs is still to join",
+      prefix: meta?.prefix ?? "",
     };
   };
 
@@ -2783,9 +2865,11 @@ export function territoryLayout(opts) {
     const fRows = Math.ceil(fCount / fCols);
     const fMinW = Math.max(
       260,
-      vis === "transparent"
-        ? 24 * 2 + fEncRowW
-        : 24 * 2 + fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP,
+      fSeats.length === 0
+        ? 24 * 2 + T_NO_SEAT_W
+        : vis === "transparent"
+          ? 24 * 2 + fEncRowW
+          : 24 * 2 + fCols * T_SEAT_W + Math.max(0, fCols - 1) * T_GAP,
     );
 
     const gapW = 84;
@@ -2899,9 +2983,12 @@ export function territoryLayout(opts) {
     const fCenterX = foreignX + fZoneW / 2;
     const fOpCy = ownZoneY + 52;
     foreignOperators.push(makeForeignOperator(fu, Math.round(fCenterX), fOpCy, 26));
-    const fStartY = fOpCy + 60;
+    const fStartY = fOpCy + 76;
     let fBottom = fStartY + 60;
-    if (vis === "transparent" && fDevMeasured.length > 0) {
+    if (fSeats.length === 0) {
+      noSeatCards.push(makeNoSeatCard(fu, Math.round(fCenterX - T_NO_SEAT_W / 2), fStartY));
+      fBottom = fStartY + T_NO_SEAT_H + 36;
+    } else if (vis === "transparent" && fDevMeasured.length > 0) {
       let ex = Math.round(fCenterX - fEncRowW / 2);
       let maxFH = 0;
       for (const item of fDevMeasured) {
@@ -3100,7 +3187,7 @@ export function territoryLayout(opts) {
     };
 
     const OP_R = 26;
-    const OP_TO_GRID = 74;
+    const OP_TO_GRID = 96;
     const hasSrcs = sources.length > 0;
     const srcStackH = hasSrcs ? sources.length * T_SRC_H + (sources.length - 1) * 8 : 0;
 
@@ -3135,11 +3222,19 @@ export function territoryLayout(opts) {
 
       const sectorHub = !p.isForeign ? hubObj : null;
       const gridSeats = sectorHub !== null ? p.seats.filter((s) => s["seat"] !== hubName) : p.seats;
+      const hasNoSeatCard = p.isForeign && gridSeats.length === 0;
       const cols = sectorColsFor(Math.max(1, gridSeats.length));
       const rows = gridSeats.length > 0 ? Math.ceil(gridSeats.length / cols) : 0;
-      const gridW =
-        gridSeats.length > 0 ? cols * T_SEAT_W + Math.max(0, cols - 1) * T_GAP : T_HUB_W;
-      const gridH = rows > 0 ? rows * T_SEAT_H + Math.max(0, rows - 1) * T_GAP : 0;
+      const gridW = hasNoSeatCard
+        ? T_NO_SEAT_W
+        : gridSeats.length > 0
+          ? cols * T_SEAT_W + Math.max(0, cols - 1) * T_GAP
+          : T_HUB_W;
+      const gridH = hasNoSeatCard
+        ? T_NO_SEAT_H
+        : rows > 0
+          ? rows * T_SEAT_H + Math.max(0, rows - 1) * T_GAP
+          : 0;
       const hubExtraH = sectorHub !== null ? T_HUB_H + (gridSeats.length > 0 ? 24 : 0) : 0;
       const blockW = Math.max(gridW, sectorHub !== null ? T_HUB_W : 0);
       const blockH = OP_TO_GRID + hubExtraH + gridH;
@@ -3227,10 +3322,11 @@ export function territoryLayout(opts) {
     let minY = -32;
     let maxY = 32;
     for (const ps of placedSectors) {
-      minX = Math.min(minX, ps.opCx - 34, ps.gridX);
-      maxX = Math.max(maxX, ps.opCx + 34, ps.gridX + ps.gridW);
+      const fopPadX = ps.p.isForeign ? 96 : 34;
+      minX = Math.min(minX, ps.opCx - fopPadX, ps.gridX);
+      maxX = Math.max(maxX, ps.opCx + fopPadX, ps.gridX + ps.gridW);
       minY = Math.min(minY, ps.opCy - 34, ps.gridY);
-      maxY = Math.max(maxY, ps.opCy + 34, ps.gridY + ps.gridH);
+      maxY = Math.max(maxY, ps.opCy + 60, ps.gridY + ps.gridH);
       if (!ps.p.isForeign && hasSrcs) {
         minX = Math.min(minX, ps.srcX);
         maxY = Math.max(maxY, ps.srcY + srcStackH);
@@ -3307,6 +3403,9 @@ export function territoryLayout(opts) {
         sectorHub !== null ? ps.p.seats.filter((s) => s["seat"] !== hubName) : ps.p.seats;
       const startX = (ps.seatGridX ?? ps.gridX) + shiftX;
       const startY = (ps.seatGridY ?? ps.gridY) + shiftY;
+      if (ps.p.isForeign && gridSeats.length === 0) {
+        noSeatCards.push(makeNoSeatCard(ps.p.user, Math.round(opCx - T_NO_SEAT_W / 2), startY));
+      }
       for (let j = 0; j < gridSeats.length; j++) {
         const s = /** @type {StateObject} */ (gridSeats[j]);
         const node = withOffset({
@@ -3998,6 +4097,7 @@ export function territoryLayout(opts) {
     team,
     operator,
     foreignOperators,
+    noSeatCards,
     zones,
     divider,
     dividerRays,

@@ -266,7 +266,7 @@ export function renderTriageDock(ctx) {
     })
     .join(
       ",",
-    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${ndCount}:${forYouFirst ? "first" : "last"}|tab:${resolvedTab}|ad:${adapterSig}`;
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => `${j.index}:${j.admission ? `${j.admission.kind}:${j.admission.name}:${j.admission.line}` : ""}`).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${ndCount}:${forYouFirst ? "first" : "last"}|tab:${resolvedTab}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
@@ -710,15 +710,53 @@ export function renderTriageDock(ctx) {
       main.className = "tr-gov-main";
       const top = doc.createElement("div");
       top.className = "tr-gov-top";
+      const adm = j.admission ?? null;
       top.append(
         iconEl(doc, "shield", { size: 11 }),
-        te(doc, "span", j.rejoin ? "LAN broadcast · Rejoin" : "LAN broadcast · New device"),
+        te(
+          doc,
+          "span",
+          adm !== null
+            ? adm.kind === "own"
+              ? "Invitation · Own computer waiting to be checked"
+              : "Invitation · Computer waiting to be checked"
+            : j.rejoin
+              ? "LAN broadcast · Rejoin"
+              : "LAN broadcast · New device",
+        ),
       );
       main.append(
         top,
         te(doc, "span", quoted(j.device_name), { className: "tr-gov-title" }),
+        ...(adm !== null && adm.name !== ""
+          ? [
+              (() => {
+                const row = doc.createElement("span");
+                row.className = "tr-gov-sub";
+                row.append(te(doc, "span", "Invited · "), te(doc, "span", adm.name));
+                return row;
+              })(),
+            ]
+          : []),
+        ...(adm !== null && adm.line !== ""
+          ? [
+              (() => {
+                const row = doc.createElement("span");
+                row.className = "tr-gov-sub";
+                row.append(te(doc, "span", "Line · "), te(doc, "span", adm.line));
+                return row;
+              })(),
+            ]
+          : []),
         ...(j.address ? [te(doc, "span", j.address, { className: "tr-gov-sub" })] : []),
-        te(doc, "span", "Only claim if this is your computer", { className: "tr-gov-sub" }),
+        te(
+          doc,
+          "span",
+          adm !== null
+            ? "Not taking part yet · run batolin invite admit in terminal"
+            : "Only claim if this is your computer",
+          { className: "tr-gov-sub" },
+        ),
       );
       btn.append(main, te(doc, "span", "Inspect", { className: "btn-subtle sm" }));
       btn.addEventListener("click", () => ctx.onOpenJoin?.(j));

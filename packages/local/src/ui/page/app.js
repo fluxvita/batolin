@@ -130,6 +130,12 @@ import {
   syncTimelineDockSize,
   TIMELINE_SIZE_PREF_KEY,
 } from "./overview.js";
+import {
+  parseCollaboratorList,
+  parseWaitingInvites,
+  parseWaitingOpenings,
+  renderPeopleOpsPanel,
+} from "./perm-inspector.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
@@ -1007,6 +1013,9 @@ function startBrowserApp() {
     lineMeta: new Map(),
     /** @type {Map<string, import("./line-describe.js").LineRole>} */
     lineRoles: new Map(),
+    collaboratorsSupported: true,
+    /** @type {Map<string, import("./perm-inspector.js").CollaboratorLineInfo | null>} */
+    collaboratorsByLine: new Map(),
     /** @type {Map<string, LineSnapshot>} */
     allLines: new Map(),
     activeThreadCacheKey: "",
@@ -2087,6 +2096,61 @@ function startBrowserApp() {
     draw();
   }
 
+  /**
+   * Queries `collaborator.list` for `line` (§4.14, #705), caching `collaboratorsSupported = false`
+   * when an older UI process or daemon rejects the op (`403`, `not_listed`, `unknown_op`) so line
+   * switches and `synced` events do not repeat unsupported requests.
+   * @param {string} line
+   * @returns {Promise<import("./perm-inspector.js").CollaboratorLineInfo | null>}
+   */
+  async function fetchCollaboratorsForLine(line) {
+    if (
+      !page.connected ||
+      !page.collaboratorsSupported ||
+      !page.capabilities.supportsApiV1 ||
+      line === ""
+    ) {
+      return null;
+    }
+    const res = await ask("collaborator.list", { line }, line);
+    if (!res.ok) {
+      if (
+        res.status === 403 ||
+        res.error.code === "not_listed" ||
+        res.error.code === "unknown_op"
+      ) {
+        page.collaboratorsSupported = false;
+      }
+      return null;
+    }
+    return parseCollaboratorList(res.result);
+  }
+
+  /** @param {string} line */
+  async function loadCollaborators(line) {
+    if (!page.connected || !page.capabilities.supportsApiV1 || line === "") return;
+    const parsed = await fetchCollaboratorsForLine(line);
+    page.collaboratorsByLine.set(line, parsed);
+    if (line === page.line) draw();
+  }
+
+  function renderPeopleSection() {
+    renderPeopleOpsPanel({
+      doc: document,
+      hostEl: document.getElementById("people-body"),
+      line: page.line,
+      me: page.me,
+      localDevice: page.localDevice,
+      objects: page.status.objects,
+      collaborators: page.line !== null ? (page.collaboratorsByLine.get(page.line) ?? null) : null,
+      joins: page.inbox.joins,
+      invites: parseWaitingInvites(page.localRawStatus),
+      openings: parseWaitingOpenings(page.localRawStatus),
+      copyText,
+      onOpenJoin: (j) => inboxCtrl.openJoinSheet(j),
+    });
+  }
+
   /** @param {string} line */
   async function fetchLineSnapshot(line) {
     page.pendingLineSnapshots++;
@@ -2102,11 +2166,13 @@ function startBrowserApp() {
           bumpLineObjectsRev(page.allLines, line);
         }
       });
-      const [, rulesRes, logRes] = await Promise.all([
+      const [, rulesRes, logRes, collabParsed] = await Promise.all([
         stTask,
         ask("rules.show", { line }, line),
         ask("log.query", { limit: 80 }, line),
+        fetchCollaboratorsForLine(line),
       ]);
+      page.collaboratorsByLine.set(line, collabParsed);
       if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
         const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
         snap.rules = rObj.rules ?? null;
@@ -2243,6 +2309,7 @@ function startBrowserApp() {
     if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
     void opsCtrl.loadRules();
+    void loadCollaborators(line);
     void opsStatsCtrl.refresh();
     wakesNote.lineChanged();
     void refusedNote.refresh();
@@ -2502,6 +2569,7 @@ function startBrowserApp() {
       } else if (kind === "lines") {
         void loadLines();
       } else if (kind === "synced") {
+        if (page.line !== null) void loadCollaborators(page.line);
         draw();
       }
       return;
@@ -2602,6 +2670,7 @@ function startBrowserApp() {
     if (was) return;
 
     // Spec §4.13: ALWAYS query `ui.info` first; derive capabilities strictly from it.
+    page.collaboratorsSupported = true;
     const infoRes = await ask("ui.info");
     if (infoRes.ok) {
       page.capabilities = parseUiInfo(infoRes.result);
@@ -2707,13 +2776,23 @@ function startBrowserApp() {
       const roots = [...s.threads.values()].filter(
         (th) => th.parent === null && !isSystemNoticeThread(th),
       );
+      const collabInfo = page.collaboratorsByLine.get(s.line) ?? null;
       const users = new Set(
         seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
       );
+      if (collabInfo !== null) {
+        if (collabInfo.view === "collaborator" && collabInfo.owner !== null) {
+          users.add(page.me);
+          users.add(collabInfo.owner);
+        } else if (collabInfo.view === "owner" && collabInfo.collaborators.length > 0) {
+          users.add(page.me);
+          for (const c of collabInfo.collaborators) users.add(c.user);
+        }
+      }
       let failedCount = 0;
       let blockedCount = 0;
       for (const o of seats) {
-        if (isForeignSeat(o, page.me)) continue;
+        if (isForeignSeat(o, page.me, page.localDevice)) continue;
         const st = stateClass(o["state"]);
         if (st === "failed" || st === "start_failed") failedCount += 1;
         else if (st === "blocked") blockedCount += 1;
@@ -3780,9 +3859,19 @@ function startBrowserApp() {
           const roots = [...s.threads.values()].filter(
             (th) => th.parent === null && !isSystemNoticeThread(th),
           );
+          const collabInfo = page.collaboratorsByLine.get(s.line) ?? null;
           const users = new Set(
             seats.map((o) => resolveSeatUser(o, page.me, page.localDevice)).filter((u) => u !== ""),
           );
+          if (collabInfo !== null) {
+            if (collabInfo.view === "collaborator" && collabInfo.owner !== null) {
+              users.add(page.me);
+              users.add(collabInfo.owner);
+            } else if (collabInfo.view === "owner" && collabInfo.collaborators.length > 0) {
+              users.add(page.me);
+              for (const c of collabInfo.collaborators) users.add(c.user);
+            }
+          }
           const lMeta = page.lineMeta.get(s.line) ?? null;
           const lRole = page.lineRoles.get(s.line) ?? "unknown";
           return {
@@ -3890,6 +3979,8 @@ function startBrowserApp() {
           primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
           wildcardDevices: wcDevices,
           replyBlockedCauses: page.replyBlockedCauses,
+          collaborators:
+            page.line !== null ? (page.collaboratorsByLine.get(page.line) ?? null) : null,
           getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
           onPanToSvg: (x, y, w, h) => panZoom?.panToSvgPoint(x, y, w, h),
           onInteractionChange: (active) => {
@@ -4126,6 +4217,8 @@ function startBrowserApp() {
           openBoardThreadsDrawer(rootId);
         },
       });
+    } else if (page.view === "dev") {
+      renderPeopleSection();
     }
 
     if (page.queueSeat !== null) drawerCtrl.renderSeatDrawer();
@@ -4154,6 +4247,7 @@ function startBrowserApp() {
     if (view === "now") ambient?.redraw();
     if (view === "dev") {
       void opsStatsCtrl.refresh();
+      if (page.line !== null) void loadCollaborators(page.line);
       hoursCtrl.renderOpsPanel();
       if (hoursCtrl.isSupported()) void hoursCtrl.refresh();
     }
@@ -4875,6 +4969,10 @@ function startBrowserApp() {
       }
     });
     el("doctor-again").addEventListener("click", () => void opsCtrl.loadDoctor());
+    document.getElementById("people-again")?.addEventListener("click", () => {
+      if (page.line !== null) void loadCollaborators(page.line);
+      void refreshInbox().then(() => draw());
+    });
     document.getElementById("stats-again")?.addEventListener("click", () => {
       void opsStatsCtrl.refresh({ force: true });
     });

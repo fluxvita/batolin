@@ -122,14 +122,18 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
  * @returns {OverlayBlocker}
  */
 export function joinBlocker(j, priority) {
+  const adm = j.admission ?? null;
   return {
     key: `join|${j.index}`,
-    line: "LAN Hub",
+    line: adm !== null && adm.line !== "" ? adm.line : "LAN Hub",
     seat: `join #${j.index}`,
     seatTitle: quoted(j.device_name),
     kind: "join",
     priority,
-    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    detail:
+      adm !== null
+        ? "Invitation · waiting to be checked in terminal"
+        : `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
     bad: false,
     join: j,
   };
@@ -1963,7 +1967,9 @@ export function createOverlayController(deps) {
           act.textContent = isGovTop
             ? topB.kind === "proposal"
               ? "Review"
-              : "Claim"
+              : topB.join?.admission !== undefined
+                ? "Inspect"
+                : "Claim"
             : topOpts > 0
               ? blockers.length > 1
                 ? `Triage (${blockers.length})`
@@ -2461,7 +2467,12 @@ export function createOverlayController(deps) {
                 gBtn.type = "button";
                 gBtn.className = "btn-gold sm";
                 gBtn.dataset["ovPrimary"] = "1";
-                gBtn.title = b.kind === "proposal" ? "Review proposal" : "Claim device join";
+                gBtn.title =
+                  b.kind === "proposal"
+                    ? "Review proposal"
+                    : b.join?.admission !== undefined
+                      ? "Inspect waiting invitation"
+                      : "Claim device join";
                 gBtn.append(
                   iconEl(document, b.kind === "proposal" ? "key" : "shield", { size: 12 }),
                 );

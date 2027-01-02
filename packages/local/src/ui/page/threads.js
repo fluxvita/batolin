@@ -3497,6 +3497,7 @@ export function formatExpiryShort(ms) {
  *   address: string,
  *   created: string,
  *   rejoin: boolean,
+ *   admission?: { kind: "person" | "own", name: string, line: string },
  * }} DecisionJoin
  *
  * @typedef {{ rev: number | null, proposals: DecisionProposal[], joins: DecisionJoin[] }} DecisionInbox
@@ -3577,6 +3578,28 @@ export function normalizeDecisionInbox(raw, nowMs = Date.now()) {
       const idx = typeof j["index"] === "number" ? j["index"] : -1;
       if (idx < 0) continue;
       const jCreatedMs = parseTimestampMs(j["created"], "ms");
+      const rawAdmission = j["admission"];
+      /** @type {{ kind: "person" | "own", name: string, line: string } | undefined} */
+      let admission;
+      if (
+        rawAdmission !== null &&
+        rawAdmission !== undefined &&
+        typeof rawAdmission === "object" &&
+        !Array.isArray(rawAdmission)
+      ) {
+        // Fail closed (#705, #1303): any object `admission` is an invitation join that must be
+        // checked in a terminal (`batolin invite admit`) — never drop it back to `undefined` even
+        // when `line` or `name` is empty (e.g. 0069 `:own` / `{ kind: "own" }`).
+        const adm = /** @type {Record<string, unknown>} */ (rawAdmission);
+        const rawName = typeof adm["name"] === "string" ? adm["name"].trim() : "";
+        const rawLine = typeof adm["line"] === "string" ? adm["line"].trim() : "";
+        const isOwn = adm["kind"] === "own" || rawName === ":own";
+        admission = {
+          kind: isOwn ? "own" : "person",
+          name: isOwn ? "" : rawName,
+          line: rawLine,
+        };
+      }
       joins.push({
         index: idx,
         device_name: typeof j["device_name"] === "string" ? j["device_name"] : `device-${idx}`,
@@ -3588,6 +3611,7 @@ export function normalizeDecisionInbox(raw, nowMs = Date.now()) {
               ? j["created"]
               : "",
         rejoin: Boolean(j["rejoin"]),
+        ...(admission !== undefined ? { admission } : {}),
       });
     }
   }
