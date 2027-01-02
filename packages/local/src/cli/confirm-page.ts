@@ -354,6 +354,21 @@ export function proposalWhat(content: Record<string, unknown>, language: Languag
   }
 }
 
+/**
+ * The kinds this version has words for (confirmSummary): what the others do it cannot say, so it
+ * never signs for one.
+ */
+const KNOWN_KINDS: ReadonlySet<unknown> = new Set([
+  ...["device.approve", "device.rejoin", "device.revoke", "device.lines"],
+  ...["hub.handover", "hub.rekey", "user.add", "user.reset", "user.remove", "user.admit"],
+  ...["invite.create", "invite.open", "invite.accept", "invite.revoke", "collaborator.remove"],
+  ...["line.create", "line.rules", "line.remove"],
+]);
+
+/** Whether this version can say what `content` does. */
+export const isKnownKind = (content: Record<string, unknown>): boolean =>
+  KNOWN_KINDS.has(content["kind"]);
+
 /** On which computer a proposal was asked for, and until when it can be confirmed. */
 export function proposalFrom(content: Record<string, unknown>, language: Language): string {
   const { say, short } = drawIn(language);

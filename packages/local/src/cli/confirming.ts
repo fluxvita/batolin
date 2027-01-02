@@ -22,7 +22,7 @@ import { canonicalize } from "../hub/proposals/jcs.ts";
 import { quoted } from "../names.ts";
 import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
-import { confirmPage, confirmSummary } from "./confirm-page.ts";
+import { confirmPage, confirmSummary, isKnownKind } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { whyNoKey } from "./no-confirm-key.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
@@ -102,6 +102,21 @@ export async function lanDevice(
     fingerprint: cloud.file.fingerprint ?? null,
     control,
   };
+}
+
+/**
+ * Never signed by a version that cannot say what it does (5.11): a newer hub's kind. Refusing one is
+ * always possible.
+ */
+export function refuseUnknown(content: Record<string, unknown>, language: Language): void {
+  if (isKnownKind(content)) return;
+  throw new RequestError({
+    code: "not_allowed",
+    message: confirmWords(language)("unknown_kind", {
+      kind: visible(String(content["kind"])),
+      id: visible(String(content["proposal_id"])),
+    }),
+  });
 }
 
 /**
@@ -217,6 +232,8 @@ export async function decide(
     orNotNow?: boolean;
   },
 ): Promise<Record<string, unknown> | null> {
+  // Before the passphrase is asked: it is for nothing that cannot be said.
+  if (o.kind === "confirm") refuseUnknown(o.content, o.language);
   // Said again right before the passphrase: a long page cannot push it off the screen.
   const say = confirmWords(o.language);
   const summary = confirmSummary(o.content, o.language);
@@ -245,6 +262,7 @@ export async function decideWith(
   passphrase: string,
   language: Language,
 ): Promise<Record<string, unknown>> {
+  if (kind === "confirm") refuseUnknown(content, language);
   // Hashed here, from what is shown: never the hub's hash (5.11).
   const hash = createHash("sha256").update(canonicalize(content)).digest();
   let key: KeyObject;

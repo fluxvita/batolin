@@ -8,7 +8,7 @@ import { describe, it, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { confirm } from "../src/cli/commands/confirm.ts";
-import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
+import { confirmPage, confirmSummary, isKnownKind } from "../src/cli/confirm-page.ts";
 import { decideWith, tellPending } from "../src/cli/confirming.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { visible } from "../src/cli/picker.ts";
@@ -23,6 +23,7 @@ import { confirmationPreimage } from "../src/hub/lan/confirm-preimage.ts";
 import { initHub } from "../src/hub/lan/hub-data.ts";
 import { openLanStores, startLanHub } from "../src/hub/lan/start.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
+import { PROPOSAL_KINDS } from "../src/hub/proposals/proposals.ts";
 import { defaultRulesText } from "../src/local/line-files.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -670,6 +671,38 @@ describe("batolin confirm against a hub that answers otherwise", () => {
     const other = await fake(t, { contentFor: (_me, id) => handover("Z".repeat(43), id) });
     assert.equal(await code(other.run), EXIT.ok, other.err.join(""));
     assert.deepEqual(other.results, [{ proposal_id: other.id, state: "confirmed" }]);
+  });
+
+  // Fails if what this version cannot say is signed all the same, having said not to; if a
+  // passphrase is asked for it; if the page does not show what there is of it; or if it cannot be
+  // refused either.
+  it("a kind it does not know: shown, not confirmed; rejected as ever", async (t) => {
+    const paint = (id: string) => ({
+      ...contentOf(id),
+      kind: "line.paint",
+      params: { colour: "blue" },
+    });
+    for (const passFile of [true, false]) {
+      const f = await fake(t, { contentFor: (_me, id) => paint(id), passFile });
+      const message = new RegExp(`nothing was signed.*line\\.paint.*Upgrade.*--reject ${f.id}`);
+      await assert.rejects(f.run(), { code: "not_allowed", message });
+      assert.deepEqual(f.ops, ["proposal.show"]);
+      assert.match(f.err.join(""), /blue/);
+      assert.doesNotMatch(f.err.join(""), /passphrase/);
+    }
+    const rejected = await fake(t, { contentFor: (_me, id) => paint(id), reject: true });
+    assert.equal(await rejected.run(), EXIT.ok, rejected.err.join(""));
+    assert.deepEqual(rejected.results, [{ proposal_id: rejected.id, state: "rejected" }]);
+  });
+
+  // Fails if a kind of the hub's is taken for one that cannot be said while there are words for it,
+  // or the other way round.
+  it("the kinds it knows are those it has words for", () => {
+    for (const kind of [...PROPOSAL_KINDS, "line.paint", "constructor"]) {
+      const content = { ...contentOf("P".repeat(22)), kind, params: {} };
+      const said = !confirmSummary(content, "en").startsWith("Something this version");
+      assert.equal(isKnownKind(content), said, kind);
+    }
   });
 
   // Fails if the content of another proposal than the one asked for is signed.
